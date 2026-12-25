@@ -49,6 +49,14 @@ pub fn bind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape, v: V) {
     }
 }
 
+/// NCollection_DataMap::UnBind.
+pub fn unbind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape) {
+    let i = m.find_index(k);
+    if i != 0 {
+        m.remove_from_index(i);
+    }
+}
+
 /// The list bound to a key, made empty when there is none.
 pub fn bound_list<'a>(m: &'a mut IndexedDataMapOfShape<Vec<Shape>>, k: &Shape) -> &'a mut Vec<Shape> {
     let i = m.add(k, Vec::new());

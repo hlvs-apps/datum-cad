@@ -248,6 +248,18 @@ impl Builder {
         ts.set_modified(true);
         Ok(())
     }
+    /// BRep_TVertex::Tolerance(T): sets it, also to less than it was.
+    pub fn set_vertex_tolerance(&self, v: &Vertex, tol: f64) {
+        if let Some(mut tv) = tshape(v).vertex_data_mut() {
+            tv.tolerance = tol;
+        }
+    }
+    /// BRep_TEdge::Tolerance(T): sets it, also to less than it was.
+    pub fn set_edge_tolerance(&self, e: &Edge, tol: f64) {
+        if let Some(mut te) = tshape(e).edge_data_mut() {
+            te.tolerance = tol;
+        }
+    }
     /// BRep_Builder::UpdateVertex(V, Tol)
     pub fn update_vertex_tol(&self, v: &Vertex, tol: f64) -> Result<()> {
         locked(v, "BRep_Builder::UpdateVertex")?;

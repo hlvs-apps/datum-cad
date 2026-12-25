@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_classify::ext_pc2d::ExtPC2d;
+use occt_extrema2::ext_pc2d::ExtPC2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, SurfaceType};
 use occt_gp::{precision, Dir, Pnt, Pnt2d, Trsf, TrsfForm};
 use occt_topo::brep::tool as bt;

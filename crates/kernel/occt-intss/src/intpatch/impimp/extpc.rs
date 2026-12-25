@@ -33,17 +33,12 @@ impl ConicExtPC {
 
     /// Perform(P): the squared distances of the extrema; empty when not done or none.
     pub(super) fn perform(&mut self, p: &Pnt) -> Result<Vec<f64>> {
-        let mut e = ExtPC::initialized(&self.curve, self.uinf, self.usup, 1.0e-10).map_err(ext)?;
-        e.perform(p).map_err(ext)?;
+        let mut e = ExtPC::initialized(&self.curve, self.uinf, self.usup, 1.0e-10)?;
+        e.perform(p)?;
         if !e.is_done() {
             return Ok(Vec::new());
         }
-        let n = e.nb_ext().map_err(ext)?;
-        (1..=n).map(|i| e.square_distance(i)).collect::<std::result::Result<Vec<_>, _>>().map_err(ext)
+        let n = e.nb_ext()?;
+        (1..=n).map(|i| Ok(e.square_distance(i)?)).collect()
     }
-}
-
-/// Extrema errors (none expected on conics) as a bare failure: occt-intss has no Extrema variant.
-fn ext(_e: occt_extrema::Error) -> crate::Error {
-    crate::Error::Failure("Extrema_ExtPC")
 }

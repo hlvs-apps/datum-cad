@@ -13,7 +13,7 @@ use occt_geom::{BSplineCurve, HCurve, HSurface, Plane, Surface};
 use occt_gp::{Ax2, Circ, Dir, Pln, Pnt};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_shapeupgrade::{
-    c0_bspline_to_sequence_of_c1_bspline_curve_3d, RemoveInternalWires, ShapeDivideAngle,
+    c0_bspline_to_sequence_of_c1_bspline_curve_3d, RemoveInternalWires, ShapeDivide,
     UnifySameDomain,
 };
 use occt_topo::top_tools::IndexedMapOfShape;
@@ -143,28 +143,28 @@ fn main() {
 
     bench("unify_fused_boxes", 50, || {
         let mut u = UnifySameDomain::from_shape(fused_boxes.clone(), true, true, false);
-        u.build();
+        u.build().unwrap();
         count(u.shape(), ShapeEnum::Face) * 100 + count(u.shape(), ShapeEnum::Edge)
     });
     bench("unify_l_bracket", 50, || {
         let mut u = UnifySameDomain::from_shape(l_bracket.clone(), true, true, false);
-        u.build();
+        u.build().unwrap();
         count(u.shape(), ShapeEnum::Face) * 100 + count(u.shape(), ShapeEnum::Edge)
     });
     bench("unify_cyl_halves", 50, || {
         let mut u = UnifySameDomain::from_shape(cyl_halves.clone(), true, true, false);
-        u.build();
+        u.build().unwrap();
         count(u.shape(), ShapeEnum::Face) * 100 + count(u.shape(), ShapeEnum::Edge)
     });
     bench("remove_internal_wires", 200, || {
-        let mut r = RemoveInternalWires::from_shape(plate.clone());
-        r.set_min_area(50.0);
-        r.perform();
-        count(r.get_result(), ShapeEnum::Wire)
+        let mut r = RemoveInternalWires::new(&plate);
+        r.min_area = 50.0;
+        r.perform().unwrap();
+        count(r.result(), ShapeEnum::Wire)
     });
     bench("divide_angle_cyl", 200, || {
-        let mut d = ShapeDivideAngle::from_shape(PI / 2.0, cyl.clone());
-        d.perform(true);
+        let mut d = ShapeDivide::angle(&cyl, PI / 2.0);
+        d.perform(true).unwrap();
         count(d.result(), ShapeEnum::Face)
     });
     bench("c0_to_c1_3d", 2000, || {

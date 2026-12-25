@@ -95,8 +95,11 @@ pub fn translate_edge_loop(
         let (start_was_bound, end_was_bound) = (was_bound(start, tool), was_bound(end, tool));
         let v1 = vertex(model, start, tool, nm_tool, tp, factors)?;
         let v2 = vertex(model, end, tool, nm_tool, tp, factors)?;
-        let (Some(v1), Some(v2), Some(start), Some(end)) = (v1, v2, start, end) else { continue };
-        if point_of(&v1)?.distance(&point_of(&v2)?) <= precision::confusion() {
+        let (Some(v2), Some(end)) = (v2, end) else { continue };
+        // Without the first point there is no edge and no solid.
+        let v1 = v1.unwrap_or_default();
+        let near = point_of(&v1)?.distance(&point_of(&v2)?) <= precision::confusion();
+        if let Some(start) = start.filter(|_| near) {
             if end_was_bound && !start_was_bound {
                 tool.bind(start, &v2, tp)?;
             } else {

@@ -85,8 +85,9 @@ impl<'a> ShapeVisitor<'a> {
         wire_tool.set_face(&self.model.faces[face_idx].face);
         wire_tool.set_precision(precision::confusion());
         let mut order_tool = WireOrder::new();
-        wire_tool.check_order_with(&mut order_tool, true, false, false).map_err(|e| crate::Error::Topo(e.to_string()))?;
-        if wire_tool.last_check_status(Status::Fail) {
+        // An edge without vertices has no place in the order.
+        let ordered = wire_tool.check_order_with(&mut order_tool, true, false, false);
+        if ordered.is_err() || wire_tool.last_check_status(Status::Fail) {
             return Ok(false);
         }
         let face = &mut self.model.faces[face_idx];

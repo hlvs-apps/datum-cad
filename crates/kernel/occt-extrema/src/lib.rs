@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of OCCT 8.0.2 Extrema (point-curve and point-surface extrema), ProjLib (projection of curves on planes and
-//! elementary surfaces), GeomProjLib and GeomAPI_ProjectPoint* (ModelingData/TKGeomBase, ModelingAlgorithms/TKGeomAlgo).
+//! Port of OCCT 8.0.2 Extrema (point-curve extrema, and point-surface extrema on elementary
+//! surfaces), ProjLib (projection of curves on planes and elementary surfaces), GeomProjLib and
+//! GeomAPI_ProjectPointOnCurve (ModelingData/TKGeomBase, ModelingAlgorithms/TKGeomAlgo).
 //!
 //! Bit-identical with OCCT 8.0.2 where measured (docs/occt-extrema.md): the closed forms keep OCCT's operation order,
 //! and the iterative extrema run OCCT's sampling and math_FunctionRoots iterations (occt-math), so solution counts,
@@ -10,11 +11,10 @@
 pub mod error;
 pub mod pon;
 pub mod curve_tool;
-mod gcpnts_td;
+pub mod gcpnts;
 pub mod ext_pelc;
 pub mod ext_pc;
 pub mod ext_pels;
-pub mod ext_ps;
 pub mod geom_api;
 pub mod geom_proj_lib;
 pub mod proj_lib;
@@ -24,6 +24,5 @@ pub use error::{Error, Result};
 pub use ext_pc::ExtPC;
 pub use ext_pelc::ExtPElC;
 pub use ext_pels::ExtPElS;
-pub use ext_ps::{ExtPS, ProjectPointOnSurf};
 pub use geom_api::ProjectPointOnCurve;
 pub use pon::{POnCurv, POnSurf};

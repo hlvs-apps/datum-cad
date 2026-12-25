@@ -42,8 +42,8 @@ pub fn make_curve(model: &mut StepModel, c: &Curve, factors: &StepFactors) -> Re
     })
 }
 
-/// `None`: a trimmed or an offset curve. A circle or an ellipse that runs clockwise becomes a spline, since a placement in
-/// the plane has no direction of rotation in a file.
+/// `None`: an offset curve, or one of a class that has no entity. A circle or an ellipse that runs clockwise becomes a
+/// spline, since a placement in the plane has no direction of rotation in a file.
 pub fn make_curve2d(model: &mut StepModel, c: &Curve2d) -> Result<Option<Ref<step_geom::Curve>>> {
     let clockwise = match c {
         Curve2d::Circle(c) => !c.circ2d().is_direct(),
@@ -60,6 +60,6 @@ pub fn make_curve2d(model: &mut StepModel, c: &Curve2d) -> Result<Option<Ref<ste
             make_conic2d(model, c).map(Into::into)
         }
         Curve2d::BSpline(_) | Curve2d::Bezier(_) | Curve2d::Trimmed(_) => make_bounded_curve2d(model, c)?.map(Into::into),
-        Curve2d::Offset(_) => None,
+        Curve2d::Offset(_) | Curve2d::Other(_) => None,
     })
 }

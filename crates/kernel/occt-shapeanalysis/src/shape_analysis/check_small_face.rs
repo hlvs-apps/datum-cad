@@ -492,7 +492,7 @@ impl CheckSmallFace {
                 if d == 0. {
                     return Ok((false, map_edges));
                 }
-                if d / tol >= 1. && d / tol > 3. {
+                if d / tol > 3. {
                     first = Some((e, d / tol));
                 }
                 continue;
@@ -549,7 +549,7 @@ impl CheckSmallFace {
         }
         let (a, b) = (c1.d2(paramc1)?, c2.d2(paramc2)?);
         let (Ok(angle1), Ok(angle2)) = (a.d1.angle(&b.d1), a.d2.angle(&b.d2)) else { return Ok(false) };
-        Ok((angle1 <= 0.001 && angle2 <= 0.01) || ((PI - angle2) <= 0.001 && (PI - angle2) <= 0.01))
+        Ok((angle1 <= 0.001 && angle2 <= 0.01) || (PI - angle2) <= 0.001)
     }
 }
 

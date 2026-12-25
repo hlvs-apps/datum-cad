@@ -9,7 +9,7 @@
 use std::cell::Cell;
 
 use occt_brepadaptor::CurveAdaptor;
-use occt_brepbuilder2::gcpnts::{GcCurve, PolyFacts};
+use occt_extrema::gcpnts::{GcCurve, PolyFacts};
 use occt_geom::{BSplineCurve, BezierCurve, CurveD1, CurveD2, CurveD3, CurveType, GeomCurve, OffsetCurve, Shape};
 use occt_gp::{Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3};
 
@@ -172,56 +172,56 @@ impl GcCurve for CountingCurve<'_> {
     fn get_type(&self) -> CurveType {
         self.c.get_type()
     }
-    fn nb_intervals(&self, s: Shape) -> occt_brepbuilder2::Result<i32> {
+    fn nb_intervals(&self, s: Shape) -> occt_extrema::Result<i32> {
         GcCurve::nb_intervals(self.c, s)
     }
-    fn intervals(&self, s: Shape) -> occt_brepbuilder2::Result<Vec<f64>> {
+    fn intervals(&self, s: Shape) -> occt_extrema::Result<Vec<f64>> {
         GcCurve::intervals(self.c, s)
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
+    fn resolution(&self, r: f64) -> occt_extrema::Result<f64> {
         GcCurve::resolution(self.c, r)
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_periodic(&self) -> occt_extrema::Result<bool> {
         GcCurve::is_periodic(self.c)
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_rational(&self) -> occt_extrema::Result<bool> {
         GcCurve::is_rational(self.c)
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
+    fn degree(&self) -> occt_extrema::Result<i32> {
         GcCurve::degree(self.c)
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
+    fn nb_poles(&self) -> occt_extrema::Result<i32> {
         GcCurve::nb_poles(self.c)
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
+    fn circle_radius(&self) -> occt_extrema::Result<f64> {
         GcCurve::circle_radius(self.c)
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
+    fn d0(&self, u: f64) -> occt_extrema::Result<Pnt> {
         inc(&self.n_d0);
         GcCurve::d0(self.c, u)
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
+    fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
         inc(&self.n_d1);
         GcCurve::d1(self.c, u)
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
+    fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
         inc(&self.n_d2);
         GcCurve::d2(self.c, u)
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         inc(&self.n_dn);
         GcCurve::dn(self.c, u, n)
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bezier_facts(&self) -> occt_extrema::Result<PolyFacts> {
         GcCurve::bezier_facts(self.c)
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bspline_facts(&self) -> occt_extrema::Result<PolyFacts> {
         GcCurve::bspline_facts(self.c)
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bezier_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         GcCurve::bezier_dn(self.c, u, n)
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bspline_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         GcCurve::bspline_dn(self.c, u, n)
     }
 }

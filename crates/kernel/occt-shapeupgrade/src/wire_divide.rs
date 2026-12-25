@@ -2,7 +2,7 @@
 //! ShapeUpgrade_WireDivide: cuts the edges of a wire, and gives the pieces their curves, ranges and vertices.
 
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
-use occt_brepbuilder::make_face::MakeFace;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_brepbuilder::MakeWire;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface};
 use occt_shapeanalysis::prelude::*;
@@ -40,7 +40,7 @@ impl Default for WireDivide {
             split3d: split_curve3d(Split3d::Plain),
             split2d: split_curve2d(Split2d::Plain),
             edge_divide: EdgeDivide::new(false),
-            transfer: TransferParamTool::Proj(TransferParametersProj::new()),
+            transfer: TransferParamTool::Proj(Box::default()),
             edge_mode: 2,
             small_bezier: false,
             status: 0,
@@ -133,7 +133,7 @@ impl WireDivide {
     }
 
     pub fn set_surface(&mut self, s: &HSurface) -> Result<()> {
-        self.face = MakeFace::surface(s, CONFUSION)?.face_result()?.clone();
+        self.face = make_face(s, CONFUSION)?.face_result()?.clone();
         Ok(())
     }
 

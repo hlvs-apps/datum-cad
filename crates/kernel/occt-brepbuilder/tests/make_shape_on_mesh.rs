@@ -1,7 +1,8 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepBuilderAPI_MakeShapeOnMesh: the text of the shape is OCCT's. Answers from oracle/mesh_onmesh.cpp.
 
-use occt_brepbuilder::{brep_write, make_shape_on_mesh};
+use occt_brepbuilder::make_shape_on_mesh;
+use occt_topo::brep_tools;
 use occt_gp::Pnt;
 use occt_testkit::{fa, golden};
 use occt_topo::poly::Triangulation;
@@ -16,7 +17,7 @@ fn the_shape_on_a_mesh() {
         let triangles = c["triangles"].as_array().unwrap().iter().map(|t| [0, 1, 2].map(|k| t[k].as_u64().unwrap() as usize));
         let mesh = Triangulation::from_nodes(nodes.collect(), triangles.collect());
         let text = match make_shape_on_mesh(&mesh) {
-            Ok(Some(s)) => brep_write::write(&s),
+            Ok(Some(s)) => brep_tools::write(&s),
             Ok(None) => "not done".into(),
             Err(_) => "raised".into(),
         };

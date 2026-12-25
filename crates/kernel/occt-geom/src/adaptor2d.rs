@@ -212,6 +212,7 @@ impl Geom2dAdaptorCurve {
                     let basis = Geom2dAdaptorCurve::with_bounds(oc.basis_curve(), u_first, u_last)?;
                     self.data = CurveData::Offset(OffsetData { basis: Box::new(basis), offset: oc.offset() });
                 }
+                Curve2d::Other(_) => self.type_curve = CurveType::OtherCurve,
             }
         } else {
             match &self.data {

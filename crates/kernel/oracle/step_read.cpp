@@ -1,6 +1,6 @@
 // What STEPControl_Reader makes of files: step_read [NAME=VALUE ...] FILE...
 // {"input":TEXT,"options":"NAME=VALUE ...","log":[...],"brep":[TEXT,...]}: the roots, whether each gave a shape, the messages
-// of the transfer ("12 W text"), and the shapes with their triangulations. With files=1 the name stands for the input.
+// of the transfer ("12 W text", 0 for a null entity), and the shapes with their triangulations. With files=1 the name stands for the input.
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
       const occ::handle<Transfer_TransientProcess> tp = reader.WS()->TransferReader()->TransientProcess();
       for (int i = 1; i <= tp->NbMapped(); ++i) {
         const occ::handle<Transfer_Binder> b = tp->MapItem(i);
-        if (b.IsNull() || tp->Mapped(i).IsNull()) continue;
+        if (b.IsNull()) continue;
         const occ::handle<Interface_Check> c = b->Check();
         const std::string number = std::to_string(model->Number(tp->Mapped(i)));
         for (int k = 1; k <= c->NbFails(); ++k) say(number + " F " + c->CFail(k));

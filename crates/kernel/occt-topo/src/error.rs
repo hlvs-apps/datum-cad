@@ -20,8 +20,10 @@ pub enum Error {
     NoSuchObject(&'static str),
     /// Standard_ConstructionError.
     Construction(&'static str),
-    /// Standard_Failure raised by text I/O (BRepTools::Read).
+    /// Standard_Failure raised by the readers of `.brep` files (BRepTools::Read, BinTools::Read).
     Format(&'static str),
+    /// What this port does not have.
+    NotImplemented(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -36,6 +38,7 @@ impl std::fmt::Display for Error {
             Error::NoSuchObject(m) => write!(f, "Standard_NoSuchObject: {m}"),
             Error::Construction(m) => write!(f, "Standard_ConstructionError: {m}"),
             Error::Format(m) => write!(f, "Standard_Failure: {m}"),
+            Error::NotImplemented(m) => write!(f, "not ported: {m}"),
         }
     }
 }

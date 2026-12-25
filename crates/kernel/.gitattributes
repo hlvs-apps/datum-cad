@@ -1,0 +1,2 @@
+# Every package adds rows to this table: keep the rows of both sides.
+DEPARTURES.md merge=union

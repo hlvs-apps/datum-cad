@@ -7,7 +7,6 @@ use std::sync::Arc;
 use occt_geom::geom2d::{Curve2d, Line2d};
 use occt_geom::{Curve, Line, Plane, Surface};
 use occt_gp::{Ax3, Pnt, Trsf};
-use occt_shapediff::brep_write;
 use occt_step::destep::Parameters;
 use occt_step::entities::{step_geom as sg, Any, Ref};
 use occt_step::step_data::{StepFactors, StepModel};
@@ -70,8 +69,8 @@ impl Case {
         let what = match made {
             Ok(Some(t)) => {
                 let v = (0..12).map(|k| t.value(k / 4 + 1, k % 4 + 1).unwrap());
-                let text: String = v.map(|x| occt_shapediff::fmt::g(x, 17) + " ").collect();
-                format!("{text}{} {}", occt_shapediff::fmt::g(t.scale_factor(), 17), t.form() as i32)
+                let text: String = v.map(|x| occt_topo::brep_tools::fmt::g(x, 17) + " ").collect();
+                format!("{text}{} {}", occt_topo::brep_tools::fmt::g(t.scale_factor(), 17), t.form() as i32)
             }
             Ok(None) => "none".into(),
             Err(_) => "raised".into(),
@@ -120,7 +119,7 @@ fn translate(text: &str, factors: &StepFactors, occt: Vec<String>) -> (Vec<Strin
             c.trsf(i, "t2", to_geom::make_transformation2d(m, x, factors).map(|t| t.map(|t| Trsf::from_trsf2d(&t))));
         }
     }
-    (c.log, brep_write::write(&c.all))
+    (c.log, occt_topo::brep_tools::write(&c.all))
 }
 
 /// How far the numbers of two lines are from each other. `None`: something else is different.

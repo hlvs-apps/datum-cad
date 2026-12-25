@@ -78,6 +78,13 @@ pub fn imprint_boolean_crossings(on: bool) {
     ffi::set_imprint_crossings(on);
 }
 
+/// TESTS: after how many looks this thread's search for the places where two shapes cross gives up (0: as
+/// many as ever). What it did not see has to be told in another way then, or be an error.
+#[doc(hidden)]
+pub fn limit_crossing_looks(most: usize) {
+    ffi::set_crossing_looks(most);
+}
+
 /// TESTS: the volume check of every boolean (`kind`: 0 cut, 1 fuse, 2 intersect) on numbers: the
 /// volume (mm³) of each operand and of the result, each with how far it may be off.
 #[doc(hidden)]
@@ -185,6 +192,20 @@ pub fn spline_outside(spline: &TestSpline, most: i32) -> GeometryResult<f64> {
         most,
     )
     .map_err(err)
+}
+
+/// TESTS: how far (mm) the spline curve over `[0, 1]` with these `poles` (x, y, z and weight) and single
+/// knots at `inner`, or its offset by `aside` (mm) about Z, lies beside its chord between two parameters,
+/// at most, as the shim tells it (`src/chords.cpp`): the point at some part of the parameter's way from
+/// that at the same part of the way along the chord.
+#[doc(hidden)]
+pub fn beside_chord(
+    poles: &[[f64; 4]],
+    inner: &[f64],
+    [from, to]: [f64; 2],
+    aside: f64,
+) -> GeometryResult<f64> {
+    ffi::beside_chord(poles.as_flattened(), inner, from, to, aside).map_err(err)
 }
 
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
@@ -324,6 +345,9 @@ mod ffi {
         /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
+
+        /// TESTS: after how many looks this thread's search for crossings gives up (0: as many as ever).
+        fn set_crossing_looks(most: usize);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
@@ -359,6 +383,15 @@ mod ffi {
             part: &[f64],
             form: u8,
             most: i32,
+        ) -> Result<f64>;
+
+        /// TESTS: how far a spline lies beside its chord at most.
+        fn beside_chord(
+            poles: &[f64],
+            inner: &[f64],
+            from: f64,
+            to: f64,
+            aside: f64,
         ) -> Result<f64>;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
@@ -705,6 +738,10 @@ mod ffi {
         fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
         /// TESTS: what the shim's `Overlap` measures of `a` and `b`.
         fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
+        /// TESTS: where faces of `a` and `b` cross, as the shim's own search finds them.
+        fn face_crossings(self: &OcctCtx, a: usize, b: usize) -> Result<Vec<f64>>;
+        /// TESTS: how near `a` and `b` come, as the shim's own search finds it below `gap`.
+        fn nearer_than(self: &OcctCtx, a: usize, b: usize, gap: f64) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -1367,12 +1404,29 @@ pub struct OcctBackend {
 
 impl OcctBackend {
     /// TESTS: the volume (mm³) that `a` and `b` share as the shim's `Overlap`, which uses no
-    /// boolean, measures it, and how far that may be off (infinite: it cannot tell).
+    /// boolean, measures it from where their crossings are seen best, and how far that may be off
+    /// (infinite: it cannot tell).
     #[doc(hidden)]
     pub fn overlap(&self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
         let mut error = 0.0;
         let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
         Ok((volume, error))
+    }
+
+    /// TESTS: how near (mm) `a` and `b`, which do not cross, come where that is less than `gap`, as the
+    /// shim's own search finds it; else `gap`. `None`: not everything could be looked at.
+    #[doc(hidden)]
+    pub fn nearer_than(&self, a: Handle, b: Handle, gap: f64) -> GeometryResult<Option<f64>> {
+        let near = self.ctx.nearer_than(a.0, b.0, gap).map_err(err)?;
+        Ok((near >= 0.0).then_some(near))
+    }
+
+    /// TESTS: the places (mm) where faces of `a` and `b` cross, found without the kernel: at least one on
+    /// every line in which they do.
+    #[doc(hidden)]
+    pub fn face_crossings(&self, a: Handle, b: Handle) -> GeometryResult<Vec<[f64; 3]>> {
+        let flat = self.ctx.face_crossings(a.0, b.0).map_err(err)?;
+        Ok(flat.as_chunks::<3>().0.to_vec())
     }
 
     /// TESTS: between which volumes (mm³) lies what `a` and `b` share, told by their triangles
@@ -2678,8 +2732,16 @@ fn err(e: cxx::Exception) -> GeometryError {
 /// A shim message as a [`GeometryError`]. One failure carries its code from wherever a boolean
 /// runs, and the operations around it may have put their own name in front: `E0417:`, the
 /// kernel returned a solid that contradicts its operands. What follows the tag names the
-/// boolean; any other message has no code.
+/// boolean; any other message has no code. `BETWEEN:<low>:<high>:` in front is a volume that lies
+/// between the two (`common_volume_of`).
 fn message_err(msg: &str) -> GeometryError {
+    if let Some((_, rest)) = msg.split_once("BETWEEN:") {
+        let mut parts = rest.splitn(3, ':');
+        let ends = [parts.next(), parts.next()].map(|x| x.and_then(|x| x.parse::<f64>().ok()));
+        if let ([Some(low), Some(high)], Some(message)) = (ends, parts.next()) {
+            return GeometryError::new(message).with_between([low, high]);
+        }
+    }
     match msg.split_once("E0417:") {
         Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
         None => GeometryError::new(msg),

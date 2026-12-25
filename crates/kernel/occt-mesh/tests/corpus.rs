@@ -4,7 +4,6 @@
 
 mod common;
 
-use occt_brepbuilder::brep_write;
 use occt_topo::{brep::tool, brep_tools};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -60,18 +59,18 @@ fn meshes_in_brep_text() {
         let brep = shapes.iter().find(|s| s["file"] == file && s["brep"].is_string()).unwrap()["brep"].as_str().unwrap();
         let s = brep_tools::read(brep).unwrap().shape;
         common::mesh(&s, c["preset"].as_str().unwrap());
-        assert!(brep_write::write(&s) == text, "{file}: written");
+        assert!(brep_tools::write(&s) == text, "{file}: written");
         for f in common::faces(&s) {
             if let Some(t) = tool::triangulation(&f).0 {
                 t.write().compute_normals().unwrap();
             }
         }
         let is = |text: &str, what: &str| assert_eq!(common::hash(&format!("{text}\n")), c[what], "{file}: {what}");
-        let normals = brep_write::write_with(&s, true, true);
+        let normals = brep_tools::write_with(&s, true, true);
         is(&normals, "normals");
-        is(&brep_write::write_with(&s, false, false), "plain");
+        is(&brep_tools::write_with(&s, false, false), "plain");
         let again = brep_tools::read(&normals).unwrap().shape;
-        is(&brep_write::write_with(&again, true, true), "again");
+        is(&brep_tools::write_with(&again, true, true), "again");
     }
 }
 

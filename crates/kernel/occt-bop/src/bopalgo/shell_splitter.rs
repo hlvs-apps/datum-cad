@@ -2,7 +2,7 @@
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_ShellSplitter.{hxx,cxx}`.
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use occt_bopds::boptools::ConnexityBlock;
 use occt_inttools::Context;
@@ -11,7 +11,7 @@ use occt_topo::{Builder as BRepBuilder, Edge, Explorer, Face, Orientation, Shape
 
 use crate::error::BopReport;
 use crate::shape_ext::{
-    IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
+    map_shapes_and_ancestors, IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
 };
 use crate::tools;
 
@@ -78,32 +78,29 @@ impl ShellSplitter {
         let mut lcb =
             tools::make_connexity_blocks(&self.start_shapes, ShapeEnum::Edge, ShapeEnum::Face);
         self.shells.clear();
-        let mut ctx = self.context.take().unwrap_or_default();
-
-        for cb in &mut lcb {
+        // The shells of the regular blocks come first.
+        lcb.retain(|cb| {
             if cb.is_regular() {
                 let shell = make_shell(cb.shapes());
                 shell.set_closed(true);
                 self.shells.push(shell);
-            } else {
-                Self::split_block_with_ctx(cb, &mut ctx);
-                for sh in cb.loops() {
-                    let sh_c = sh.clone();
-                    sh_c.set_closed(true);
-                    self.shells.push(sh_c);
-                }
             }
+            !cb.is_regular()
+        });
+        // The blocks do not depend on each other. Each has its own context in OCCT too.
+        let long = lcb.iter().any(|cb| cb.shapes().len() > 50);
+        let own = self.context.get_or_insert_with(Context::new);
+        occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+            Self::split_block(cb, ctx);
+        });
+        for shell in lcb.iter().flat_map(ConnexityBlock::loops) {
+            shell.set_closed(true);
+            self.shells.push(shell.clone());
         }
-        self.context = Some(ctx);
     }
 
     /// `BOPAlgo_ShellSplitter::SplitBlock`.
-    pub fn split_block(cb: &mut ConnexityBlock) {
-        let mut ctx = Context::new();
-        Self::split_block_with_ctx(cb, &mut ctx);
-    }
-
-    fn split_block_with_ctx(cb: &mut ConnexityBlock, ctx: &mut Context) {
+    pub fn split_block(cb: &mut ConnexityBlock, ctx: &mut Context) {
         let bb = BRepBuilder;
         let my_shapes = cb.shapes().to_vec();
         cb.change_loops().clear();
@@ -111,40 +108,25 @@ impl ShellSplitter {
         // Copy faces into oriented map for recursive free-bound removal.
         let mut mf: HashSet<OrientedShapeKey> =
             my_shapes.iter().map(|f| OrientedShapeKey(f.clone())).collect();
-        // Map each edge -> list of (face_shape, oriented_edge_in_face) in O(E) per iteration.
-        let mut ef_map: IndexedDataMap<ShapeKey, Vec<(Shape, Edge)>> = IndexedDataMap::new();
-
-        let max_iters = my_shapes.len() + 1;
-        for _ in 0..max_iters {
+        let mut ef_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+        loop {
             ef_map.clear();
             for f in &my_shapes {
                 if mf.contains(&OrientedShapeKey(f.clone())) {
-                    let mut exp = Explorer::find(f, ShapeEnum::Edge);
-                    while exp.more() {
-                        let es = exp.current();
-                        if let Some(e) = es.as_edge() {
-                            ef_map
-                                .entry_or_default(ShapeKey(es.clone()))
-                                .push((f.clone(), e));
-                        }
-                        exp.next();
-                    }
+                    map_shapes_and_ancestors(f, ShapeEnum::Edge, ShapeEnum::Face, &mut ef_map);
                 }
             }
             let nb_begin = mf.len();
             for i in 0..ef_map.len() {
-                let (ek, lf) = ef_map.get_index(i).unwrap();
-                let Some(e) = ek.0.as_edge() else {
-                    continue;
-                };
-                if !brep_tool::degenerated(&e) && ek.0.orientation() != Orientation::Internal {
-                    if lf.len() == 1 {
-                        mf.remove(&OrientedShapeKey(lf[0].0.clone()));
-                    }
+                let Some((ek, lf)) = ef_map.get_index(i) else { continue };
+                let is_bound = lf.len() == 1
+                    && ek.0.orientation() != Orientation::Internal
+                    && ek.0.as_edge().is_some_and(|e| !brep_tool::degenerated(&e));
+                if is_bound {
+                    mf.remove(&OrientedShapeKey(lf[0].clone()));
                 }
             }
-            let nb_end = mf.len();
-            if nb_end == nb_begin || nb_end == 0 {
+            if mf.len() == nb_begin || mf.is_empty() {
                 break;
             }
         }
@@ -170,12 +152,7 @@ impl ShellSplitter {
         let mut mefp: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
 
         let add_face_edges = |f: &Shape, map: &mut IndexedDataMap<ShapeKey, Vec<Shape>>| {
-            let mut exp = Explorer::find(f, ShapeEnum::Edge);
-            while exp.more() {
-                map.entry_or_default(ShapeKey(exp.current().clone()))
-                    .push(f.clone());
-                exp.next();
-            }
+            map_shapes_and_ancestors(f, ShapeEnum::Edge, ShapeEnum::Face, map);
         };
 
         for ff in &lf_connected {
@@ -225,27 +202,26 @@ impl ShellSplitter {
                         continue;
                     }
 
-                    let or_opp = e_shape.orientation().reverse();
                     let mut lcs_off: Vec<(Edge, Face)> = Vec::new();
                     let mut nb_ways_inside = 0;
                     let mut sel_f: Option<Face> = None;
 
-                    for (fl_s, el) in lf {
+                    for fl_s in lf {
                         if f_shape.is_same(fl_s) || added.contains(&OrientedShapeKey(fl_s.clone()))
                         {
                             continue;
                         }
-                        if el.as_shape().orientation() != or_opp {
-                            continue;
-                        }
                         let Some(fl) = fl_s.as_face() else {
+                            continue;
+                        };
+                        let Some(el) = tools::get_edge_off(&e, &fl) else {
                             continue;
                         };
                         if is_boundary && !boundary_faces.contains(&ShapeKey(fl_s.clone())) {
                             nb_ways_inside += 1;
                             sel_f = Some(fl.clone());
                         }
-                        lcs_off.push((el.clone(), fl));
+                        lcs_off.push((el, fl));
                     }
 
                     let nb_off = lcs_off.len();
@@ -257,8 +233,9 @@ impl ShellSplitter {
                         if nb_off == 1 {
                             sel_f = Some(lcs_off[0].1.clone());
                         } else {
-                            let (_, picked) = tools::get_face_off(&e, &f, &lcs_off, ctx);
-                            sel_f = picked;
+                            if let Ok((_, Some(picked))) = tools::get_face_off(&e, &f, &lcs_off, ctx) {
+                                sel_f = Some(picked);
+                            }
                         }
                     }
 
@@ -312,6 +289,18 @@ fn make_shell(faces: &[Shape]) -> Shape {
     shell
 }
 
+/// The orientation of the edge where it comes first in the face.
+fn orientation_in(e: &Shape, f: &Shape) -> Option<Orientation> {
+    let mut exp = Explorer::find(f, ShapeEnum::Edge);
+    while exp.more() {
+        if exp.current().is_same(e) {
+            return Some(exp.current().orientation());
+        }
+        exp.next();
+    }
+    None
+}
+
 fn refine_shell(
     shell: &Shape,
     mef: &IndexedDataMap<ShapeKey, Vec<Shape>>,
@@ -322,54 +311,20 @@ fn refine_shell(
         return;
     }
 
-    // Single O(E) pass over shell faces to classify stop edges (replacing O(E^2) per-face scans).
-    struct EdgeStat {
-        first_ori: Orientation,
-        same_ori_pair: bool,
-        nb_f: u32,
-        count: u32,
-    }
-    let mut stats: HashMap<ShapeKey, EdgeStat> = HashMap::with_capacity(mef.len());
-    for f in &faces {
-        let mut seen_in_face: HashSet<ShapeKey> = HashSet::new();
-        let mut exp = Explorer::find(f, ShapeEnum::Edge);
-        while exp.more() {
-            let es = exp.current();
-            let ek = ShapeKey(es.clone());
-            let ori = es.orientation();
-            let first_in_face = seen_in_face.insert(ek.clone());
-            stats
-                .entry(ek)
-                .and_modify(|st| {
-                    st.count += 1;
-                    if st.count == 2 && st.first_ori == ori {
-                        st.same_ori_pair = true;
-                    }
-                    if first_in_face {
-                        st.nb_f += if ori == Orientation::Internal { 2 } else { 1 };
-                    }
-                })
-                .or_insert(EdgeStat {
-                    first_ori: ori,
-                    same_ori_pair: false,
-                    nb_f: if ori == Orientation::Internal { 2 } else { 1 },
-                    count: 1,
-                });
-            exp.next();
-        }
-    }
-
+    // The edges at which the shell is cut into pieces.
     let mut me_stop: HashSet<ShapeKey> = HashSet::new();
     for i in 0..mef.len() {
-        let (ek, lf) = mef.get_index(i).unwrap();
-        if lf.len() > 2 {
-            me_stop.insert(ek.clone());
-            continue;
-        }
-        if let Some(st) = stats.get(ek) {
-            if (lf.len() == 2 && st.same_ori_pair) || st.nb_f > 2 {
-                me_stop.insert(ek.clone());
+        let Some((ek, lf)) = mef.get_index(i) else { continue };
+        let stops = match &lf[..] {
+            [f1, f2] if orientation_in(&ek.0, f1) == orientation_in(&ek.0, f2) => true,
+            [_] | [_, _] => {
+                let internal = lf.iter().filter(|f| orientation_in(&ek.0, f) == Some(Orientation::Internal)).count();
+                lf.len() + internal > 2
             }
+            _ => lf.len() > 2,
+        };
+        if stops {
+            me_stop.insert(ek.clone());
         }
     }
 
@@ -388,8 +343,7 @@ fn refine_shell(
         let mut lfp: Vec<Shape> = vec![f1.clone()];
         mfb.add(ShapeKey(f1.clone()));
 
-        let max_iters = faces.len() + 1;
-        for _ in 0..max_iters {
+        loop {
             let mut lfp1: Vec<Shape> = Vec::new();
             for fp in &lfp {
                 let mut exp = Explorer::find(fp, ShapeEnum::Edge);

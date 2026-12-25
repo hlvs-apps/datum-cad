@@ -5,15 +5,18 @@
 //! GeomConvert_BSplineSurfaceKnotSplitting.cxx, GeomConvert_BSplineSurfaceToBezierSurface.cxx).
 //!
 //! OCCT's handles become owned values: a converter returns a new `BSplineCurve` / `BSplineSurface`; inputs are
-//! never modified. The branches that need GeomConvert_ApproxCurve / GeomConvert_ApproxSurface (offset curves,
-//! offset surfaces without an equivalent elementary surface) are not ported and return
-//! `Error::NotImplemented`.
+//! never modified.
 
+use crate::approx_curve::GeomConvertApproxCurve;
+use crate::approx_surface::ApproxSurface;
 use crate::conic::{ConicToBSplineCurve, ParameterisationType};
 use crate::elementary::ElementarySurfaceToBSplineSurface;
 use crate::trig::cos1;
 use occt_bspl::bsplclib;
-use occt_geom::{BSplineCurve, BSplineSurface, BezierCurve, BezierSurface, Curve, Error, GeomCurve, GeomSurface, Result, Surface, TrimmedCurve};
+use occt_geom::{
+    BSplineCurve, BSplineSurface, BezierCurve, BezierSurface, Curve, Error, GeomAdaptorSurface, GeomCurve, GeomSurface, Result, Shape, Surface,
+    TrimmedCurve,
+};
 use occt_gp::{elclib, gp, precision, Ax3, Circ2d, Elips2d, GTrsf, Hypr2d, Parab2d, Pnt, Trsf, Vec3};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -53,6 +56,13 @@ fn conic_arc(position: &occt_gp::Ax2, make: &dyn Fn(f64, f64) -> Result<ConicToB
     let mut cc = CompCurveToBSplineCurve::with_curve(&Curve::BSpline(c1), p)?;
     cc.add(&Curve::BSpline(c2), PCONF, true, true, 0)?;
     Ok(cc.bspline_curve().expect("curve").clone())
+}
+
+/// The offset curves of CurveToBSplineCurve, which are approximated.
+fn approximated_offset(c: &Curve) -> Result<BSplineCurve> {
+    GeomConvertApproxCurve::from_curve(&Arc::new(c.clone()), 1e-4, Shape::C2, 16, 14)?
+        .into_curve()
+        .ok_or(Error::Construction("GeomConvert::CurveToBSplineCurve"))
 }
 
 /// GeomConvert::CurveToBSplineCurve: the B-spline form of a bounded or closed curve.
@@ -111,7 +121,7 @@ pub fn curve_to_bspline_curve(c: &Curve, p: ParameterisationType) -> Result<BSpl
                 tc.segment(u1, u2, PCONF)?;
                 Ok(tc)
             }
-            Curve::Offset(_) => Err(Error::NotImplemented("GeomConvert_ApproxCurve (offset curve)")),
+            Curve::Offset(_) => approximated_offset(c),
             _ => Err(Error::Domain("No such curve")),
         };
     }
@@ -130,7 +140,7 @@ pub fn curve_to_bspline_curve(c: &Curve, p: ParameterisationType) -> Result<BSpl
         }
         Curve::Bezier(b) => bezier_to_bspline(b),
         Curve::BSpline(b) => Ok(b.clone()),
-        Curve::Offset(_) => Err(Error::NotImplemented("GeomConvert_ApproxCurve (offset curve)")),
+        Curve::Offset(_) => approximated_offset(c),
         _ => Err(Error::Domain("No such curve")),
     }
 }
@@ -704,8 +714,8 @@ fn revolution_bspline(axis: &occt_gp::Ax1, c: &BSplineCurve, u_first: f64, alfa_
 }
 
 /// GeomConvert::SurfaceToBSplineSurface: the B-spline form of a bounded surface (elementary surfaces must be
-/// trimmed, except the sphere and the torus). Surfaces that OCCT approximates (GeomConvert_ApproxSurface)
-/// return `Error::NotImplemented`.
+/// trimmed, except the sphere and the torus). Offset surfaces without another surface that is equal to them are
+/// approximated.
 pub fn surface_to_bspline_surface(sr: &Surface) -> Result<BSplineSurface> {
     let (mut u1, mut u2, mut v1, mut v2) = sr.bounds();
     let mut u_first = u1.min(u2);
@@ -870,7 +880,11 @@ pub fn surface_to_bspline_surface(sr: &Surface) -> Result<BSplineSurface> {
                 }
                 Ok(bs)
             }
-            _ => Err(Error::NotImplemented("GeomConvert_ApproxSurface")),
+            _ => {
+                let a = GeomAdaptorSurface::new(&Arc::new(sr.clone()))?;
+                let smooth = a.nb_u_intervals(Shape::C2)? <= 1 && a.nb_v_intervals(Shape::C2)? <= 1;
+                approximated_surface(sr, &a, [if smooth { Shape::C2 } else { Shape::C1 }; 2])
+            }
         };
     }
     match sr {
@@ -882,7 +896,26 @@ pub fn surface_to_bspline_surface(sr: &Surface) -> Result<BSplineSurface> {
         }
         Surface::Bezier(b) => bezier_surface_to_bspline(b),
         Surface::BSpline(b) => Ok(b.clone()),
-        _ => Err(Error::NotImplemented("GeomConvert_ApproxSurface")),
+        _ => {
+            let smooth = |is: &dyn Fn(i32) -> Result<bool>| {
+                Ok::<_, Error>(if is(2)? {
+                    Shape::C2
+                } else if is(1)? {
+                    Shape::C1
+                } else {
+                    Shape::C0
+                })
+            };
+            let continuity = [smooth(&|n| sr.is_cnu(n))?, smooth(&|n| sr.is_cnv(n))?];
+            approximated_surface(sr, &GeomAdaptorSurface::new(&Arc::new(sr.clone()))?, continuity)
+        }
     }
+}
+
+/// The surfaces that SurfaceToBSplineSurface approximates, with the number of patches that the breaks of `a` allow.
+fn approximated_surface(sr: &Surface, a: &GeomAdaptorSurface, continuity: [Shape; 2]) -> Result<BSplineSurface> {
+    let patches = 4 * (a.nb_u_intervals(Shape::CN)? + 1) * (a.nb_v_intervals(Shape::CN)? + 1);
+    let approx = ApproxSurface::new(&Arc::new(sr.clone()), 1e-4, continuity, [14; 2], patches as usize, 1)?;
+    approx.surface().cloned().ok_or(Error::Construction("GeomConvert::SurfaceToBSplineSurface"))
 }
 

@@ -6,6 +6,10 @@
 // Every file is meshed, and written with triangles and normals: that text is the input of the case ("brep"), read
 // again for every operation. A case more has only what the mesh is, without geometry. An operation has a name, numbers,
 // and the hash of the text of the result.
+//
+//   mesh_copy nurbs <file.brep> ... > goldens/mesh_nurbs.json
+//
+// BRepBuilderAPI_NurbsConvert, which looks for the new parameters of the mesh.
 #include "oracle.hxx"
 
 #include <BRepBuilderAPI_Copy.hxx>
@@ -154,6 +158,23 @@ std::string operations(const std::string& text, bool with_gtrsf) {
 
 int main(int argc, char** argv) {
   oracle::Out o;
+  if (argc > 1 && std::string(argv[1]) == "nurbs") {
+    o.begin("mesh_nurbs");
+    for (int i = 2; i < argc; ++i) {
+      TopoDS_Shape s;
+      BRepTools::Read(s, argv[i], BRep_Builder());
+      meshed(s);
+      const std::string text = written(s);
+      std::string j;
+      is_first = true;
+      op(j, "nurbs", {}, text, [](const TopoDS_Shape& x) { return BRepBuilderAPI_NurbsConvert(x).Shape(); });
+      std::string name = argv[i];
+      name = name.substr(name.find_last_of('/') + 1);
+      o.case_("{\"name\":" + oracle::str(name) + ",\"brep\":" + escaped(text) + ",\"ops\":[" + j + "]}");
+    }
+    o.end();
+    return 0;
+  }
   o.begin("mesh_copy");
   gp_Trsf at;
   at.SetRotation(gp_Ax1(gp_Pnt(0, 1, 0), gp_Dir(0.3, -1, 2)), 1.1);

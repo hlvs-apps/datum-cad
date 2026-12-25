@@ -5,9 +5,10 @@ use crate::Result;
 use std::ops::Sub;
 use std::sync::Arc;
 
-use occt_brepadaptor::{BRepAdaptorCurve, CurveOnSurface};
+use occt_brepadaptor::{BRepAdaptorCurve, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
+use occt_check::validate_edge::ValidateEdge;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
@@ -493,6 +494,7 @@ impl ShapeAnalysisEdge {
             self.status |= encode_status(Status::Fail2);
             return (false, maxdev);
         };
+        let gac = CurveAdaptor::Geom(gac);
 
         let (face_surf, face_loc) = if !face.as_shape().is_null() {
             bt::surface(face)
@@ -525,19 +527,9 @@ impl ShapeAnalysisEdge {
                     }
                 }
             };
-            if let (Ok(ghpc), Ok(gahs)) = (Geom2dAdaptorCurve::with_bounds(&pc, f, l), GeomAdaptorSurface::new(&st)) {
-                let acs = CurveOnSurface::new(
-                    occt_brepadaptor::Curve2dAdaptor::Geom(ghpc),
-                    occt_brepadaptor::SurfaceAdaptor::Geom(gahs),
-                );
-                let ok = acs
-                    .map(|acs| validate_edge_approx(&gac, &acs, same_parameter, (nb_control - 1).max(1), &mut maxdev))
-                    .unwrap_or(false);
-                if !ok {
-                    self.status |= encode_status(Status::Fail2);
-                }
-            } else {
-                self.status |= encode_status(Status::Fail2);
+            match deviation(&gac, &pc, f, l, &st, same_parameter, nb_control - 1) {
+                Some(d) => maxdev = maxdev.max(d),
+                None => self.status |= encode_status(Status::Fail2),
             }
         }
 
@@ -549,19 +541,9 @@ impl ShapeAnalysisEdge {
                     } else {
                         fs.transformed(face_loc.transformation()).map(Arc::new).unwrap_or_else(|_| fs.clone())
                     };
-                    if let (Ok(ghpc), Ok(gahs)) =
-                        (Geom2dAdaptorCurve::with_bounds(&pc, a_first, a_last), GeomAdaptorSurface::new(&st))
-                    {
-                        let acs = CurveOnSurface::new(
-                            occt_brepadaptor::Curve2dAdaptor::Geom(ghpc),
-                            occt_brepadaptor::SurfaceAdaptor::Geom(gahs),
-                        );
-                        let ok = acs
-                            .map(|acs| validate_edge_approx(&gac, &acs, same_parameter, (nb_control - 1).max(1), &mut maxdev))
-                            .unwrap_or(false);
-                        if !ok {
-                            self.status |= encode_status(Status::Fail2);
-                        }
+                    match deviation(&gac, &pc, a_first, a_last, &st, same_parameter, nb_control - 1) {
+                        Some(d) => maxdev = maxdev.max(d),
+                        None => self.status |= encode_status(Status::Fail2),
                     }
                 }
             }
@@ -610,7 +592,7 @@ impl ShapeAnalysisEdge {
             while i <= nb_sol && !is_overlap {
                 let st1 = min_dist.support_type_shape1(i).ok();
                 let length_p = match st1 {
-                    Some(occt_extrema2::brep_extrema::SupportType::IsVertex) => {
+                    Some(occt_brepextrema::SupportType::IsVertex) => {
                         let sup = min_dist.support_on_shape1(i).ok();
                         let (v1, _) = top_exp::vertices(first_edge, true);
                         if sup.as_ref().is_some_and(|s| s.is_same(v1.as_shape())) {
@@ -619,7 +601,7 @@ impl ShapeAnalysisEdge {
                             length
                         }
                     }
-                    Some(occt_extrema2::brep_extrema::SupportType::IsOnEdge) => {
+                    Some(occt_brepextrema::SupportType::IsOnEdge) => {
                         let param1 = min_dist.par_on_edge_s1(i).unwrap_or(0.0);
                         let (a_first, _) = bt::range(first_edge);
                         if let Ok(an_ad) = BRepAdaptorCurve::new(first_edge) {
@@ -682,49 +664,15 @@ impl ShapeAnalysisEdge {
     }
 }
 
-/// Faithful port of `BRepLib_ValidateEdge::Process()` (approximate mode used by
-/// `ShapeAnalysis_Edge::CheckSameParameter`).
-fn validate_edge_approx(
-    c3d: &GeomAdaptorCurve,
-    acs: &CurveOnSurface,
-    same_parameter: bool,
-    nb_intervals: i32,
-    maxdev: &mut f64,
-) -> bool {
-    let f = c3d.first_parameter();
-    let l = c3d.last_parameter();
-    let f2 = acs.first_parameter();
-    let l2 = acs.last_parameter();
-    let nb = nb_intervals.max(1);
-    let mut tol = 0.0_f64;
-    let mut any_ok = false;
-
-    for i in 0..=nb {
-        let u = ((nb - i) as f64 * f + i as f64 * l) / nb as f64;
-        let u2 = if same_parameter {
-            u
-        } else {
-            ((nb - i) as f64 * f2 + i as f64 * l2) / nb as f64
-        };
-        let (Ok(p1), Ok(p2)) = (c3d.d0(u), acs.d0(u2)) else {
-            return false;
-        };
-        let d2 = p1.square_distance(&p2);
-        if d2 > tol {
-            tol = d2;
-        }
-        any_ok = true;
-    }
-    if any_ok {
-        let d = tol.sqrt() * 1.00001;
-        if d > *maxdev {
-            *maxdev = d;
-        }
-    }
-    any_ok
+/// `BRepLib_ValidateEdge`: how far the curve on the surface is from the curve in space. `None` where it fails.
+fn deviation(c3d: &CurveAdaptor, pc: &HCurve2d, f: f64, l: f64, s: &HSurface, same_parameter: bool, nb_intervals: i32) -> Option<f64> {
+    let pc = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(pc, f, l).ok()?);
+    let acs = CurveOnSurface::new(pc, SurfaceAdaptor::Geom(GeomAdaptorSurface::new(s).ok()?)).ok()?;
+    let mut v = ValidateEdge::new(c3d, &acs, same_parameter);
+    v.set_control_points_number(nb_intervals);
+    v.process().ok()?;
+    v.is_done().then(|| v.get_max_distance())
 }
-
-struct _Unused;
 
 fn abscissa_length_brep(c: &BRepAdaptorCurve) -> f64 {
     let e = c.edge();

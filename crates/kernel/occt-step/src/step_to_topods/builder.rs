@@ -23,7 +23,7 @@ use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::{caught, make_cartesian_point, make_curve, make_surface};
 use crate::transfer::TransientProcess;
 use occt_brepbuilder::MakeEdge;
-use occt_brepbuilder2::make_face;
+use occt_brepbuilder2::brep_lib::{make_face, make_face_bounds};
 use occt_geom::{GeomCurve, GeomSurface, Surface};
 use occt_gp::precision;
 use occt_shapefix::ShapeFixShapeTolerance;
@@ -426,9 +426,9 @@ fn translate_bounded_surf(
     let face = match &*made {
         Surface::RectangularTrimmed(t) => {
             let (u1, u2, v1, v2) = made.bounds();
-            make_face::surface_bounds(t.basis_surface(), u1, u2, v1, v2, tol_degen)?
+            make_face_bounds(t.basis_surface(), u1, u2, v1, v2, tol_degen)?
         }
-        _ => make_face::surface(&made, tol_degen)?,
+        _ => make_face(&made, tol_degen)?,
     };
     Ok(Some(face.face_result()?.clone()))
 }

@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include <Bnd_Box.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <TopoDS_Shape.hxx>
@@ -22,6 +23,10 @@ using BoxEnds = std::array<double, 6>;  // xmin, ymin, zmin, xmax, ymax, zmax
 // The proven box of `x` (`kind` 0 vertex, 1 edge, 2 face) grown by its tolerance, into `r`; `false`
 // when its geometry has no proven bound.
 bool sound_atom_box(const TopoDS_Shape& x, int kind, BoxEnds& r);
+
+// The same for a face, with a box that is hardly larger than it has to be to hold the surface over the
+// parameters of the face.
+bool tight_face_box(const TopoDS_Shape& face, BoxEnds& r);
 
 // The distance between two boxes (0 when they meet).
 double box_distance(const BoxEnds& a, const BoxEnds& b);
@@ -43,6 +48,11 @@ class Pieces {
   // `most` looks at a pair of them (`looks` receives how many). `false` says nothing.
   static bool apart(Pieces& a, Pieces& b, double gap, int most, int& looks);
 
+  // Into `r` a box that holds the atom and is too large by no more than 0.01 % of its size (or 0.001 mm) on
+  // any side, if no more than `most` cuts show it: else the best one found. `false` for an atom without a
+  // proven bound.
+  bool tight(int most, BoxEnds& r);
+
   // TESTS: how far (mm) samples of the atom lie outside the box of their piece: of the whole, and of
   // all it is halved into until there are `most` pieces. Infinite for an atom without pieces.
   double outside(int most);
@@ -54,7 +64,8 @@ class Pieces {
     int half = -1;  // its halves are `half` and `half + 1`; -1: not halved yet, -2: cannot be
   };
 
-  int dim_ = 0;  // how many parameters it has
+  int dim_ = 0;    // how many parameters it has
+  int only_ = -1;  // the one along which it is halved, if only one
   GeomAdaptor_Curve curve_;
   GeomAdaptor_Surface surface_;
   std::array<std::vector<double>, 2> knots_;  // between two of them the geometry is ONE polynomial
@@ -63,6 +74,7 @@ class Pieces {
   bool read(const TopoDS_Shape& atom, int kind, Piece& whole);
   void read_knots();
   bool bound(Piece& p) const;
+  void add_places(const Piece& p, Bnd_Box& out) const;
   bool halve(int i);
 };
 

@@ -48,7 +48,7 @@ const ITP_TANG: i32 = 64;
 #[derive(Clone)]
 pub enum TransferParamTool {
     Linear(TransferParameters),
-    Proj(TransferParametersProj),
+    Proj(Box<TransferParametersProj>),
 }
 
 impl TransferParamTool {
@@ -110,7 +110,7 @@ impl Default for ShapeFixComposeShell {
         Self {
             root: ShapeFixRoot::new(),
             closed_mode: false,
-            transfer_param_tool: TransferParamTool::Proj(TransferParametersProj::new()),
+            transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
             face: Face::default(),

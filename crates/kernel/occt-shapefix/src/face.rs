@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_bnd::{geom_bnd_lib2d, BndBox2d};
 use occt_brepbuilder::tools::compare_vertices;
-use occt_brepbuilder::MakeFace;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::Line2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface, RectangularTrimmedSurface, SurfaceType};
@@ -104,39 +104,61 @@ fn uv_infinite(s: &Surface) -> bool {
     [a, b, c, d].into_iter().any(precision::is_infinite)
 }
 
-/// Moves the pcurve of an edge on a face, as Geom2d_Curve::Transform on the curve that the edge holds.
-pub(crate) fn translate_pcurve(edge: &Edge, face: &Face, du: f64, dv: f64) -> Result<()> {
+/// Moves the pcurve of an edge on a face, as Geom2d_Curve::Translate on the curve that the edge holds. A copy of an edge
+/// holds the same curve as the edge, so the curve moves in all of `copies` that hold it.
+fn translate_pcurve(edge: &Edge, face: &Face, du: f64, dv: f64, copies: &[Shape]) -> Result<()> {
+    use occt_topo::brep::CurveRepresentation as Cr;
     let (Some(s), l) = bt::surface(face) else { return Ok(()) };
     let l = l.predivided(edge.location());
     let reversed = edge.orientation() == Orientation::Reversed;
+    let old = edge.tshape().and_then(|t| t.edge_data()).and_then(|te| {
+        te.curves.iter().find(|cr| cr.is_curve_on_surface_sl(Some(&s), &l)).and_then(|cr| match cr {
+            Cr::CurveOnClosedSurface { pcurve2, .. } if reversed => Some(pcurve2.clone()),
+            _ => cr.pcurve().cloned(),
+        })
+    });
+    let Some(old) = old else { return Ok(()) };
     let mut t = Trsf2d::default();
     t.set_translation(&Vec2d::new(du, dv));
-    let Some(mut te) = edge.tshape().and_then(|t| t.edge_data_mut()) else { return Ok(()) };
-    use occt_topo::brep::CurveRepresentation as Cr;
-    for cr in &mut te.curves {
-        if !cr.is_curve_on_surface_sl(Some(&s), &l) {
+    let mut new = (*old).clone();
+    new.transform(&t)?;
+    let new = Arc::new(new);
+    for e in std::iter::once(edge.as_shape()).chain(copies) {
+        let holds = |cr: &Cr| match cr {
+            Cr::CurveOnClosedSurface { pcurve, pcurve2, .. } => Arc::ptr_eq(pcurve, &old) || Arc::ptr_eq(pcurve2, &old),
+            _ => cr.pcurve().is_some_and(|c| Arc::ptr_eq(c, &old)),
+        };
+        let Some(ts) = e.tshape() else { continue };
+        if !ts.edge_data().is_some_and(|te| te.curves.iter().any(holds)) {
             continue;
         }
-        let c = match cr {
-            Cr::CurveOnClosedSurface { pcurve2, .. } if reversed => pcurve2,
-            Cr::CurveOnClosedSurface { pcurve, .. } | Cr::CurveOnSurface { pcurve, .. } => pcurve,
-            _ => continue,
-        };
-        Arc::make_mut(c).transform(&t)?;
-        break;
+        let Some(mut te) = ts.edge_data_mut() else { continue };
+        for cr in &mut te.curves {
+            if let Cr::CurveOnClosedSurface { pcurve2, .. } = cr {
+                if Arc::ptr_eq(pcurve2, &old) {
+                    *pcurve2 = new.clone();
+                }
+            }
+            if let Cr::CurveOnClosedSurface { pcurve, .. } | Cr::CurveOnSurface { pcurve, .. } = cr {
+                if Arc::ptr_eq(pcurve, &old) {
+                    *pcurve = new.clone();
+                }
+            }
+        }
     }
     Ok(())
 }
 
 /// Shift2dWire.
-fn shift_2d_wire(w: &Shape, f: &Face, vec: Vec2d, surf: &HSurfaceAnalysis, recompute3d: bool) -> Result<()> {
+fn shift_2d_wire(w: &Shape, f: &Face, vec: Vec2d, surf: &HSurfaceAnalysis, recompute3d: bool, context: Option<&HReShape>) -> Result<()> {
+    let copies = context.map(|c| c.edges()).unwrap_or_default();
     let sae = ShapeAnalysisEdge::new();
     for e in TIter::new(w, false, true) {
         let edge = as_e(&e);
         if sae.pcurve_face(&edge, f, true).0.is_none() {
             continue;
         }
-        translate_pcurve(&edge, f, vec.x(), vec.y())?;
+        translate_pcurve(&edge, f, vec.x(), vec.y(), &copies)?;
         if recompute3d {
             ShapeBuildEdge.remove_curve3d(&edge);
             ShapeBuildEdge.build_curve3d(&edge);
@@ -702,7 +724,7 @@ impl ShapeFixFace {
         let (mut ws, vs): (Vec<Shape>, Vec<Shape>) = TIter::new(&self.face, false, true).partition(is_bound);
         let gs = handle.borrow().surface().clone();
         if ws.is_empty() && !uv_infinite(&gs) {
-            let new_face = MakeFace::surface(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
+            let new_face = make_face(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
             if let Some(c) = &ctx {
                 c.replace(&self.face, &new_face);
             }
@@ -743,16 +765,16 @@ impl ShapeFixFace {
         for (w, c) in ws.iter().zip(&centers) {
             let du = if uclosed { adjust_by_period(c.0, center.0, sul - suf) } else { 0. };
             let dv = if vclosed { adjust_by_period(c.1, center.1, svl - svf) } else { 0. };
-            shift_2d_wire(w, &self.face, Vec2d::new(du, dv), &handle, false)?;
+            shift_2d_wire(w, &self.face, Vec2d::new(du, dv), &handle, false, self.root.context())?;
         }
         let (Some(surf), l) = bt::surface(&self.face) else { return Ok(false) };
-        let ftmp = MakeFace::surface(&surf, CONFUSION)?.face_result()?.located(l);
+        let ftmp = make_face(&surf, CONFUSION)?.face_result()?.located(l);
         for w in TIter::new(&ftmp, false, true) {
             if w.shape_type() != ShapeEnum::Wire {
                 continue;
             }
             if (shift.0 * shift.0 + shift.1 * shift.1).sqrt() >= P_CONFUSION {
-                shift_2d_wire(&w, &self.face, Vec2d::new(shift.0, shift.1), &handle, true)?;
+                shift_2d_wire(&w, &self.face, Vec2d::new(shift.0, shift.1), &handle, true, self.root.context())?;
             }
             ws.push(w);
         }
@@ -963,7 +985,7 @@ impl ShapeFixFace {
                                 let unp1 = Pnt2d::new(unp.x() + du, unp.y() + dv);
                                 if clas.perform(&unp1, false)? != staout {
                                     stb = if stb == State::In { State::Out } else { State::In };
-                                    shift_2d_wire(sh2, &self.face, Vec2d::from_points(&unp, &unp1), &handle, false)?;
+                                    shift_2d_wire(sh2, &self.face, Vec2d::from_points(&unp, &unp1), &handle, false, self.root.context())?;
                                     break;
                                 }
                             }
@@ -1260,9 +1282,10 @@ impl ShapeFixFace {
                     adjust_by_period(0.5 * (m.0 + m.1), 0.5 * (m1.0 + m1.1), period)
                 };
                 if shift != 0. {
+                    let copies = self.root.context().map(|c| c.edges()).unwrap_or_default();
                     let (du, dv) = if coord == 0 { (shift, 0.) } else { (0., shift) };
                     for e in TIter::of(&w) {
-                        translate_pcurve(&as_e(&e), &tmp_f, du, dv)?;
+                        translate_pcurve(&as_e(&e), &tmp_f, du, dv, &copies)?;
                     }
                 }
             }

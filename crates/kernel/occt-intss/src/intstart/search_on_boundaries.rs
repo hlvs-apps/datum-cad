@@ -1,55 +1,89 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of IntStart_SearchOnBoundaries.gxx as instantiated by IntPatch: IntPatch_TheSOnBounds (TheArc =
-//! Adaptor2d_Curve2d, TheVertex = Adaptor3d_HVertex, TheSOBTool = IntPatch_HInterTool, TheFunction =
-//! IntPatch_ArcFunction, TheTopolTool = Adaptor3d_TopolTool), with IntPatch_ThePathPointOfTheSOnBounds and
-//! IntPatch_TheSegmentOfTheSOnBounds.
+//! Port of IntStart_SearchOnBoundaries.gxx with IntStart_PathPoint.gxx and IntStart_Segment.gxx: IntPatch_TheSOnBounds
+//! (TheFunction = IntPatch_ArcFunction, TheTopolTool = Adaptor3d_TopolTool) and Contap_TheSearch (Contap_ArcFunction,
+//! BRepTopAdaptor_TopolTool). TheArc is Adaptor2d_Curve2d in both; the vertices are the domain's.
 //!
 //! For each restriction arc it finds the points where the arc's image on the surface meets the quadric
 //! (|F| <= tolerance, F = ArcFunction) and the parameter intervals where the image lies on the quadric.
 //!
-//! Private helpers (follow-ups for shared crates):
-//! - `cs_inter`: IntCurveSurface_HInter::Perform for an Adaptor3d_CurveOnSurface that is a conic against a
-//!   GeomAdaptor_Surface on a plane, cylinder, cone or sphere: the IntAna branches of IntCurveSurface_Inter.pxx
-//!   (PerformBounds, PerformConicSurf{Line,Circle,Ellipse,Parabola,Hyperbola}, AppendIntAna) and
-//!   IntCurveSurface_InterUtils.pxx (ProcessIntAna, ComputeAppendPoint, ComputeTransitions,
-//!   ComputeParamsOnQuadric), widened from occt-classify's line-only copy. The polyhedral branches are not
-//!   reachable from here (no torus, no near-flat cone) and give NotImplemented.
-//! - `all_roots`: math_FunctionSample and math_FunctionAllRoots with their state numbers.
-//!
-//! TreatLC and IsRegularity read the TopoDS_Edge behind the domain; Adaptor3d_TopolTool has none, so they return
-//! at once (1 and false), as in OCCT for this domain.
+//! `all_roots` holds math_FunctionSample and math_FunctionAllRoots with their state numbers.
 
 use super::all_roots::{FunctionAllRoots, FunctionSample};
 use crate::adaptor::hsurface_tool::real_to_int_x86;
-use crate::adaptor::topol_tool::TopolTool;
-use crate::adaptor::{HCurve2d, HVertexHandle};
+use crate::adaptor::{ArcDomain, HCurve2d, HVertexHandle, Surface};
 use crate::intpatch::arc_function::ArcFunction;
 use crate::intpatch::hinter_tool;
+use crate::intsurf::quadric::Quadric;
 use crate::{Error, Result};
-use occt_geom::{CurveType, SurfaceType};
-use occt_gp::{precision, Pnt};
+use occt_brepadaptor::curve_on_surface::CurveOnSurface;
+use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
+use occt_extrema2::curve::AdCurve;
+use occt_extrema2::ext_cc::ExtCC;
+use occt_extrema2::int_cs::{HInter, IntersectionPoint};
+use occt_geom::elementary::{ConicalSurface, CylindricalSurface, Plane, SphericalSurface};
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, Line, Surface as GSurface, SurfaceType};
+use occt_gp::{precision, Lin, Pnt};
 use occt_math::function::{Function, FunctionWithDerivative};
 use occt_math::BrentMinimum;
+use occt_topo::brep::tool;
 use std::sync::Arc;
 
-/// IntPatch_ThePathPointOfTheSOnBounds
+/// `TheFunction`: how far the image of an arc is from the solution.
+pub trait BoundaryFunction: FunctionWithDerivative {
+    /// Set(A)
+    fn set_arc(&mut self, a: &HCurve2d);
+    fn nb_samples(&self) -> Result<i32>;
+    /// Valpoint(Index), 1-based.
+    fn valpoint(&self, index: i32) -> Result<Pnt>;
+    fn last_computed_point(&self) -> Pnt;
+    fn quadric(&self) -> Quadric;
+    fn surface(&self) -> Option<&Surface>;
+    /// The first evaluation error since the last call.
+    fn take_error(&mut self) -> Option<Error>;
+}
+
+impl BoundaryFunction for ArcFunction<'_> {
+    fn set_arc(&mut self, a: &HCurve2d) {
+        ArcFunction::set_arc(self, a)
+    }
+    fn nb_samples(&self) -> Result<i32> {
+        ArcFunction::nb_samples(self)
+    }
+    fn valpoint(&self, index: i32) -> Result<Pnt> {
+        ArcFunction::valpoint(self, index)
+    }
+    fn last_computed_point(&self) -> Pnt {
+        *ArcFunction::last_computed_point(self)
+    }
+    fn quadric(&self) -> Quadric {
+        *ArcFunction::quadric(self)
+    }
+    fn surface(&self) -> Option<&Surface> {
+        ArcFunction::surface(self)
+    }
+    fn take_error(&mut self) -> Option<Error> {
+        ArcFunction::take_error(self)
+    }
+}
+
+/// IntPatch_ThePathPointOfTheSOnBounds, Contap_ThePathPointOfTheSearch
 #[derive(Clone, Debug)]
-pub struct PathPoint {
+pub struct PathPoint<V = HVertexHandle> {
     pub point: Pnt,
     pub tol: f64,
     pub isnew: bool,
-    pub vtx: Option<HVertexHandle>,
+    pub vtx: Option<V>,
     pub arc: HCurve2d,
     pub param: f64,
 }
 
-impl PathPoint {
+impl<V> PathPoint<V> {
     /// (P, Tol, V, A, Parameter): a point on a vertex.
-    pub fn on_vertex(p: Pnt, tol: f64, v: HVertexHandle, a: HCurve2d, param: f64) -> PathPoint {
+    pub fn on_vertex(p: Pnt, tol: f64, v: V, a: HCurve2d, param: f64) -> Self {
         PathPoint { point: p, tol, isnew: false, vtx: Some(v), arc: a, param }
     }
     /// (P, Tol, A, Parameter): a new point. OCCT's SetValue keeps the old vertex handle; it is unreadable then.
-    pub fn new_point(p: Pnt, tol: f64, a: HCurve2d, param: f64) -> PathPoint {
+    pub fn new_point(p: Pnt, tol: f64, a: HCurve2d, param: f64) -> Self {
         PathPoint { point: p, tol, isnew: true, vtx: None, arc: a, param }
     }
     pub fn value(&self) -> &Pnt {
@@ -62,7 +96,7 @@ impl PathPoint {
         self.isnew
     }
     /// Vertex(): DomainError on a new point.
-    pub fn vertex(&self) -> Result<&HVertexHandle> {
+    pub fn vertex(&self) -> Result<&V> {
         if self.isnew {
             return Err(Error::Domain("IntPatch_ThePathPointOfTheSOnBounds::Vertex"));
         }
@@ -76,16 +110,16 @@ impl PathPoint {
     }
 }
 
-/// IntPatch_TheSegmentOfTheSOnBounds
+/// IntPatch_TheSegmentOfTheSOnBounds, Contap_TheSegmentOfTheSearch
 #[derive(Clone, Debug)]
-pub struct Segment {
+pub struct Segment<V = HVertexHandle> {
     pub arc: HCurve2d,
-    pub first: Option<PathPoint>,
-    pub last: Option<PathPoint>,
+    pub first: Option<PathPoint<V>>,
+    pub last: Option<PathPoint<V>>,
 }
 
-impl Segment {
-    fn new(arc: &HCurve2d) -> Segment {
+impl<V: Clone> Segment<V> {
+    fn new(arc: &HCurve2d) -> Self {
         Segment { arc: arc.clone(), first: None, last: None }
     }
     pub fn curve(&self) -> &HCurve2d {
@@ -97,14 +131,14 @@ impl Segment {
     pub fn has_last_point(&self) -> bool {
         self.last.is_some()
     }
-    pub fn first_point(&self) -> Result<&PathPoint> {
+    pub fn first_point(&self) -> Result<&PathPoint<V>> {
         self.first.as_ref().ok_or(Error::Domain("IntPatch_TheSegmentOfTheSOnBounds::FirstPoint"))
     }
-    pub fn last_point(&self) -> Result<&PathPoint> {
+    pub fn last_point(&self) -> Result<&PathPoint<V>> {
         self.last.as_ref().ok_or(Error::Domain("IntPatch_TheSegmentOfTheSOnBounds::LastPoint"))
     }
     /// SetLimitPoint(V, First)
-    pub fn set_limit_point(&mut self, v: &PathPoint, first: bool) {
+    pub fn set_limit_point(&mut self, v: &PathPoint<V>, first: bool) {
         if first {
             self.first = Some(v.clone());
         } else {
@@ -113,13 +147,19 @@ impl Segment {
     }
 }
 
-/// IntPatch_TheSOnBounds
-#[derive(Clone, Debug, Default)]
-pub struct SearchOnBoundaries {
+/// IntPatch_TheSOnBounds, Contap_TheSearch
+#[derive(Clone, Debug)]
+pub struct SearchOnBoundaries<V = HVertexHandle> {
     done: bool,
     all: bool,
-    spnt: Vec<PathPoint>,
-    sseg: Vec<Segment>,
+    spnt: Vec<PathPoint<V>>,
+    sseg: Vec<Segment<V>>,
+}
+
+impl<V> Default for SearchOnBoundaries<V> {
+    fn default() -> Self {
+        SearchOnBoundaries { done: false, all: false, spnt: Vec::new(), sseg: Vec::new() }
+    }
 }
 
 /// RealToInt: clamped to the int range; a NaN converts to INT_MIN on x86.
@@ -133,7 +173,7 @@ fn real_to_int(x: f64) -> i32 {
     }
 }
 
-fn check(func: &mut ArcFunction) -> Result<()> {
+fn check<F: BoundaryFunction>(func: &mut F) -> Result<()> {
     match func.take_error() {
         Some(e) => Err(e),
         None => Ok(()),
@@ -141,11 +181,11 @@ fn check(func: &mut ArcFunction) -> Result<()> {
 }
 
 /// MinFunction: F(t)^2 for math_BrentMinimum.
-struct MinFunction<'f, 'a> {
-    func: &'f mut ArcFunction<'a>,
+struct MinFunction<'f, F: BoundaryFunction> {
+    func: &'f mut F,
 }
 
-impl Function for MinFunction<'_, '_> {
+impl<F: BoundaryFunction> Function for MinFunction<'_, F> {
     fn value(&mut self, x: f64, f: &mut f64) -> bool {
         if !self.func.value(x, f) {
             return false;
@@ -158,30 +198,48 @@ impl Function for MinFunction<'_, '_> {
     }
 }
 
-fn valpoint(func: &ArcFunction, i: i32) -> Result<Pnt> {
-    // OCCT reads the sequence unchecked (No_Exception); an index outside it is undefined behaviour there.
-    func.valpoint(i)
-}
-
-fn find_vertex(a: &HCurve2d, domain: &mut TopolTool, func: &mut ArcFunction, pnt: &mut Vec<PathPoint>, toler: f64) -> Result<()> {
+fn find_vertex<D: ArcDomain, F: BoundaryFunction>(
+    a: &HCurve2d,
+    domain: &mut D,
+    func: &mut F,
+    pnt: &mut Vec<PathPoint<D::Vertex>>,
+    toler: f64,
+) -> Result<()> {
     domain.initialize_arc(a)?;
     domain.init_vertex_iterator();
     while domain.more_vertex() {
         let vtx = domain.vertex()?;
-        let param = hinter_tool::parameter(&vtx, a)?;
+        let param = domain.vertex_parameter(&vtx, a)?;
         let mut valf = 0.0;
         func.value(param, &mut valf);
         check(func)?;
         if valf.abs() <= toler {
             let itemp = func.get_state_number();
-            pnt.push(PathPoint::on_vertex(valpoint(func, itemp)?, toler, vtx, a.clone(), param));
+            pnt.push(PathPoint::on_vertex(func.valpoint(itemp)?, toler, vtx, a.clone(), param));
         }
         domain.next_vertex();
     }
     Ok(())
 }
 
-fn is_degenerated_quadric(q: &crate::intsurf::quadric::Quadric) -> Result<bool> {
+/// A circle whose radius is as good as nothing.
+fn is_degenerated_curve(c: &CurveOnSurface) -> Result<bool> {
+    Ok(c.get_type() == CurveType::Circle && c.circle()?.radius() <= precision::confusion())
+}
+
+/// The quadric as a surface. A torus is not asked for here.
+fn quadric_surface(q: &Quadric) -> Result<Surface> {
+    let g = match q.type_quadric() {
+        SurfaceType::Plane => GSurface::Plane(Plane::from_pln(&q.plane())),
+        SurfaceType::Cylinder => GSurface::Cylinder(CylindricalSurface::from_cylinder(&q.cylinder()?)),
+        SurfaceType::Cone => GSurface::Cone(ConicalSurface::from_cone(&q.cone()?)),
+        SurfaceType::Sphere => GSurface::Sphere(SphericalSurface::from_sphere(&q.sphere()?)),
+        _ => return Err(Error::Failure("IntStart_SearchOnBoundaries: no such quadric")),
+    };
+    Ok(Surface::Geom(GeomAdaptorSurface::new(&Arc::new(g))?))
+}
+
+fn is_degenerated_quadric(q: &Quadric) -> Result<bool> {
     if q.type_quadric() == SurfaceType::Cone {
         let a = q.cone()?.semi_angle().abs();
         if !(0.02..=1.55).contains(&a) {
@@ -198,14 +256,14 @@ struct SolInfo {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bounded_arc(
+fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
     a: &HCurve2d,
-    domain: &mut TopolTool,
+    domain: &mut D,
     pdeb: f64,
     pfin: f64,
-    func: &mut ArcFunction,
-    pnt: &mut Vec<PathPoint>,
-    seg: &mut Vec<Segment>,
+    func: &mut F,
+    pnt: &mut Vec<PathPoint<D::Vertex>>,
+    seg: &mut Vec<Segment<D::Vertex>>,
     tol_boundary: f64,
     tol_tangency: f64,
     recheck_on_regularity: bool,
@@ -272,10 +330,10 @@ fn bounded_arc(
         return Ok(arcsol);
     }
 
-    let quadric = *func.quadric();
+    let quadric = func.quadric();
     let type_quad = quadric.type_quadric();
     let mut type_con_s = CurveType::OtherCurve;
-    let mut int_cs: Option<Vec<cs_inter::CSPoint>> = None;
+    let mut int_cs: Option<Vec<IntersectionPoint>> = None;
     let mut is_int_cs_done = false;
     let mut p_sol: Option<FunctionAllRoots> = None;
     let echant = FunctionSample::new(pdeb, pfin, nb_echant);
@@ -298,19 +356,16 @@ fn bounded_arc(
 
     if type_quad != SurfaceType::OtherSurface {
         let surf = func.surface().ok_or(Error::Failure("IntPatch_ArcFunction: no surface"))?;
-        let cons = occt_brepadaptor::curve_on_surface::CurveOnSurface::new((**a).clone(), surf.clone())?;
+        let cons = CurveOnSurface::new((**a).clone(), surf.clone())?;
         type_con_s = cons.get_type();
         let conic = matches!(
             type_con_s,
             CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Parabola | CurveType::Hyperbola
         );
-        if conic
-            && type_quad != SurfaceType::Torus
-            && !cs_inter::is_degenerated_curve(&cons)?
-            && !is_degenerated_quadric(&quadric)?
-        {
-            let gahsurf = cs_inter::quadric_surface(&quadric)?;
-            let pts = cs_inter::perform(&cons, &gahsurf)?;
+        if conic && type_quad != SurfaceType::Torus && !is_degenerated_curve(&cons)? && !is_degenerated_quadric(&quadric)? {
+            let gahsurf = quadric_surface(&quadric)?;
+            let c = AdCurve::new(CurveAdaptor::OnSurface(Box::new(cons)))?;
+            let pts = HInter::perform(&c, &gahsurf)?.points;
             nbp = pts.len();
             int_cs = Some(pts);
             is_int_cs_done = true;
@@ -330,8 +385,51 @@ fn bounded_arc(
         p_sol = Some(sol);
     }
 
-    // RecheckOnRegularity needs IsRegularity, false without an edge: the branch is never taken here.
-    let _ = recheck_on_regularity && nbp > 0 && is_regularity(domain);
+    // An arc between two faces that are smooth there and that comes near the solution everywhere is one.
+    if recheck_on_regularity && nbp > 0 && domain.edge().is_some_and(occt_topo::brep::tool::has_continuity) {
+        let the_tol = 5.0e-4;
+        let again = FunctionAllRoots::new(func, &echant, eps_x, the_tol, the_tol);
+        check(func)?;
+        if !again.is_done() {
+            return Err(Error::Failure("IntStart_SearchOnBoundaries: math_FunctionAllRoots"));
+        }
+        if again.nb_intervals() > 0 {
+            const NB_SAMPLES: i32 = 10;
+            let delta = (pfin - pdeb) / NB_SAMPLES as f64;
+            let global_tol = the_tol * 10.0;
+            let mut sol_on_boundary = true;
+            for i in 0..=NB_SAMPLES {
+                let mut value = 0.0;
+                func.value(pdeb + i as f64 * delta, &mut value);
+                check(func)?;
+                if value.abs() > global_tol {
+                    sol_on_boundary = false;
+                    break;
+                }
+            }
+            if sol_on_boundary {
+                for i in 1..=again.nb_intervals() {
+                    let mut newseg = Segment::new(a);
+                    (pardeb, parfin) = again.get_interval(i);
+                    if (pardeb - pdeb).abs() <= precision::p_confusion() {
+                        pardeb = pdeb;
+                    }
+                    if (parfin - pfin).abs() <= precision::p_confusion() {
+                        parfin = pfin;
+                    }
+                    let (ideb, ifin) = again.get_interval_state(i);
+                    let ptdeb = func.valpoint(ideb)?;
+                    let ptfin = func.valpoint(ifin)?;
+                    let ranged = point_process(&ptdeb, pardeb, a, domain, pnt, the_tol)?;
+                    newseg.set_limit_point(&pnt[ranged - 1], true);
+                    let rangef = point_process(&ptfin, parfin, a, domain, pnt, the_tol)?;
+                    newseg.set_limit_point(&pnt[rangef - 1], false);
+                    seg.push(newseg);
+                }
+                return Ok(true);
+            }
+        }
+    }
 
     if nbp > 0 {
         let mut a_si: Vec<SolInfo> = (1..=nbp)
@@ -346,8 +444,8 @@ fn bounded_arc(
             .collect();
         // std::sort on operator<; for up to 16 entries it is an insertion sort, which is stable like this one.
         a_si.sort_by(|x, y| x.value.partial_cmp(&y.value).unwrap_or(std::cmp::Ordering::Equal));
-        let ip = treat_lc(domain);
-        if ip != 0 {
+        let touches = treat_lc(a, domain, &quadric, tol_boundary, pnt)?;
+        if !touches {
             for i in 0..nbp - 1 {
                 let mut parap1 = a_si[i + 1].value;
                 let mut para = a_si[i].value;
@@ -432,7 +530,7 @@ fn bounded_arc(
                 {
                     an_indx = p_sol.as_ref().unwrap().get_point_state(a_si[i].index);
                 }
-                let mut a_pnt = if an_indx < 0 { *func.last_computed_point() } else { valpoint(func, an_indx)? };
+                let mut a_pnt = if an_indx < 0 { func.last_computed_point() } else { func.valpoint(an_indx)? };
                 if dist > 0.1 * precision::confusion() {
                     let a_f_par = if i == 0 { pdeb } else { (para + a_si[i - 1].value) / 2.0 };
                     let a_l_par = if i == nbp - 1 { pfin } else { (para + a_si[i + 1].value) / 2.0 };
@@ -464,8 +562,8 @@ fn bounded_arc(
         let mut newseg = Segment::new(a);
         (pardeb, parfin) = sol.get_interval(i);
         let (ideb, ifin) = sol.get_interval_state(i);
-        let ptdeb = valpoint(func, ideb)?;
-        let ptfin = valpoint(func, ifin)?;
+        let ptdeb = func.valpoint(ideb)?;
+        let ptfin = func.valpoint(ifin)?;
         let ranged = point_process(&ptdeb, pardeb, a, domain, pnt, tol_boundary)?;
         newseg.set_limit_point(&pnt[ranged - 1], true);
         let rangef = point_process(&ptfin, parfin, a, domain, pnt, tol_boundary)?;
@@ -479,7 +577,7 @@ fn bounded_arc(
 }
 
 /// ComputeBoundsfromInfinite: finite bounds for an infinite arc from the linear behaviour of F.
-fn compute_bounds_from_infinite(func: &mut ArcFunction) -> Result<(f64, f64)> {
+fn compute_bounds_from_infinite<F: BoundaryFunction>(func: &mut F) -> Result<(f64, f64)> {
     let (pdeb, pfin);
     let mut u0 = 0.0;
     let du = 0.001;
@@ -526,7 +624,14 @@ fn compute_bounds_from_infinite(func: &mut ArcFunction) -> Result<(f64, f64)> {
 }
 
 /// PointProcess: the index (1-based) in `pnt` of the point at `para` on `a`, added if new.
-fn point_process(pt: &Pnt, para: f64, a: &HCurve2d, domain: &mut TopolTool, pnt: &mut Vec<PathPoint>, tol: f64) -> Result<usize> {
+fn point_process<D: ArcDomain>(
+    pt: &Pnt,
+    para: f64,
+    a: &HCurve2d,
+    domain: &mut D,
+    pnt: &mut Vec<PathPoint<D::Vertex>>,
+    tol: f64,
+) -> Result<usize> {
     let nbsol = pnt.len();
     domain.initialize_arc(a)?;
     domain.init_vertex_iterator();
@@ -535,8 +640,8 @@ fn point_process(pt: &Pnt, para: f64, a: &HCurve2d, domain: &mut TopolTool, pnt:
     let mut range = 0;
     while goon {
         let vtx = domain.vertex()?;
-        let dist = (para - hinter_tool::parameter(&vtx, a)?).abs();
-        let toler = hinter_tool::tolerance(&vtx, a);
+        let dist = (para - domain.vertex_parameter(&vtx, a)?).abs();
+        let toler = domain.vertex_tolerance(&vtx, a)?;
         if dist <= toler {
             let mut k = 1;
             let mut fnd = k > nbsol;
@@ -589,31 +694,52 @@ fn point_process(pt: &Pnt, para: f64, a: &HCurve2d, domain: &mut TopolTool, pnt:
     Ok(range)
 }
 
-/// IsRegularity: BRep_Tool::HasContinuity of the domain's edge; false without one.
-fn is_regularity(domain: &TopolTool) -> bool {
-    if domain.edge().is_none() {
-        return false;
+/// TreatLC: whether a line edge touches a cylinder, which the roots cannot show. The point goes into `pnt`.
+fn treat_lc<D: ArcDomain>(
+    a: &HCurve2d,
+    domain: &D,
+    quadric: &Quadric,
+    tol_boundary: f64,
+    pnt: &mut Vec<PathPoint<D::Vertex>>,
+) -> Result<bool> {
+    let Some(e) = domain.edge() else { return Ok(false) };
+    if tool::degenerated(e) || quadric.type_quadric() != SurfaceType::Cylinder {
+        return Ok(false);
     }
-    // An edge-backed TopolTool (BRepTopAdaptor_TopolTool) is not part of this port.
-    false
+    let on_edge = BRepAdaptorCurve::new(e)?;
+    if on_edge.get_type() != CurveType::Line {
+        return Ok(false);
+    }
+    let (Some(c_edge), f, l) = tool::curve_transformed(e)? else { return Ok(false) };
+    let cyl = quadric.cylinder()?;
+    let axis: HCurve = Arc::new(Curve::Line(Line::from_lin(&Lin::new(*cyl.axis()))));
+    let (c1, c2) = (GeomAdaptorCurve::new(&axis)?, GeomAdaptorCurve::new(&c_edge)?);
+    let (u1, v1) = (axis.first_parameter(), axis.last_parameter());
+    let (u2, v2) = (c_edge.first_parameter(), c_edge.last_parameter());
+    let tol = precision::p_confusion();
+    let nearest = ExtCC::with_ranges(&c1, &c2, u1, v1, u2, v2, tol, tol)?;
+    if nearest.nb_ext()? != 1 {
+        return Ok(false);
+    }
+    let (on_axis, on_edge) = nearest.points(1)?;
+    let off = (on_edge.p.distance(&on_axis.p) - cyl.radius()).abs() / cyl.radius();
+    if off > tol_boundary || on_edge.u < f + tol_boundary || on_edge.u > l - tol_boundary {
+        return Ok(false);
+    }
+    pnt.push(PathPoint::new_point(on_edge.p, (1000. * tol_boundary).min(0.001), a.clone(), on_edge.u));
+    Ok(true)
 }
 
-/// TreatLC: returns 1 at once without an edge (the line/cone special case needs the TopoDS_Edge).
-fn treat_lc(domain: &TopolTool) -> i32 {
-    let _ = domain.edge();
-    1
-}
-
-impl SearchOnBoundaries {
+impl<V: Clone + std::fmt::Debug> SearchOnBoundaries<V> {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Perform(Func, Domain, TolBoundary, TolTangency, RecheckOnRegularity)
-    pub fn perform(
+    pub fn perform<D: ArcDomain<Vertex = V>, F: BoundaryFunction>(
         &mut self,
-        func: &mut ArcFunction,
-        domain: &mut TopolTool,
+        func: &mut F,
+        domain: &mut D,
         tol_boundary: f64,
         tol_tangency: f64,
         recheck_on_regularity: bool,
@@ -665,257 +791,26 @@ impl SearchOnBoundaries {
         self.spnt.len()
     }
     /// Point(Index), 1-based.
-    pub fn point(&self, index: usize) -> Result<&PathPoint> {
+    pub fn point(&self, index: usize) -> Result<&PathPoint<V>> {
         if index < 1 {
             return Err(Error::OutOfRange("IntStart_SearchOnBoundaries::Point"));
         }
         self.spnt.get(index - 1).ok_or(Error::OutOfRange("IntStart_SearchOnBoundaries::Point"))
     }
-    pub fn points(&self) -> &[PathPoint] {
+    pub fn points(&self) -> &[PathPoint<V>] {
         &self.spnt
     }
     pub fn nb_segments(&self) -> usize {
         self.sseg.len()
     }
     /// Segment(Index), 1-based.
-    pub fn segment(&self, index: usize) -> Result<&Segment> {
+    pub fn segment(&self, index: usize) -> Result<&Segment<V>> {
         if index < 1 {
             return Err(Error::OutOfRange("IntStart_SearchOnBoundaries::Segment"));
         }
         self.sseg.get(index - 1).ok_or(Error::OutOfRange("IntStart_SearchOnBoundaries::Segment"))
     }
-    pub fn segments(&self) -> &[Segment] {
+    pub fn segments(&self) -> &[Segment<V>] {
         &self.sseg
-    }
-}
-
-/// IntCurveSurface_HInter for a conic Adaptor3d_CurveOnSurface against an elementary quadric. See the module header.
-mod cs_inter {
-    use crate::intsurf::quadric::Quadric;
-    use crate::{Error, Result};
-    use occt_brepadaptor::curve_on_surface::CurveOnSurface;
-    use occt_brepadaptor::SurfaceAdaptor;
-    use occt_geom::{CurveType, GeomAdaptorSurface, Surface as GSurface, SurfaceType};
-    use occt_geom::elementary::{ConicalSurface, CylindricalSurface, Plane, SphericalSurface};
-    use occt_gp::{elclib, elslib, precision, Pnt, Vec3};
-    use occt_intana::{IntConicQuad, Quadric as AnaQuadric};
-    use std::f64::consts::PI;
-    use std::sync::Arc;
-
-    const THE_TOLTANGENCY: f64 = 0.00000001;
-    const THE_TOLERANCE_ANGULAIRE: f64 = 1.0e-12;
-    const THE_TOLERANCE: f64 = 0.00000001;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum TransitionOnCurve {
-        Tangent,
-        In,
-        Out,
-    }
-
-    /// IntCurveSurface_IntersectionPoint (the point is kept for fidelity; SearchOnBoundaries reads W only)
-    #[allow(dead_code)]
-    #[derive(Clone, Copy, Debug)]
-    pub struct CSPoint {
-        pub p: Pnt,
-        pub u: f64,
-        pub v: f64,
-        pub w: f64,
-        pub trans: TransitionOnCurve,
-    }
-
-    /// IsDegenerated(Adaptor3d_CurveOnSurface): a circle of radius <= Confusion.
-    pub fn is_degenerated_curve(c: &CurveOnSurface) -> Result<bool> {
-        if c.get_type() == CurveType::Circle && c.circle()?.radius() <= precision::confusion() {
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// new GeomAdaptor_Surface(new Geom_<quadric>(aQuadric.<quadric>())) (no torus here).
-    pub fn quadric_surface(q: &Quadric) -> Result<SurfaceAdaptor> {
-        let g = match q.type_quadric() {
-            SurfaceType::Plane => GSurface::Plane(Plane::from_pln(&q.plane())),
-            SurfaceType::Cylinder => GSurface::Cylinder(CylindricalSurface::from_cylinder(&q.cylinder()?)),
-            SurfaceType::Cone => GSurface::Cone(ConicalSurface::from_cone(&q.cone()?)),
-            SurfaceType::Sphere => GSurface::Sphere(SphericalSurface::from_sphere(&q.sphere()?)),
-            _ => return Err(Error::NotImplemented("IntCurveSurface_HInter on a torus quadric")),
-        };
-        Ok(SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(g))?))
-    }
-
-    /// IntCurveSurface_Intersection::Append(Point)
-    fn append(points: &mut Vec<CSPoint>, p: CSPoint) {
-        let eq = |a: f64, b: f64| (a - b).abs() < 1e-8;
-        for q in points.iter() {
-            if eq(p.u, q.u) && eq(p.v, q.v) && eq(p.w, q.w) && p.trans == q.trans {
-                return;
-            }
-        }
-        points.push(p);
-    }
-
-    /// Perform(curve, surface): the points (no segments: AppendSegment is empty). Always done.
-    pub fn perform(c: &CurveOnSurface, s: &SurfaceAdaptor) -> Result<Vec<CSPoint>> {
-        let mut points = Vec::new();
-        // DecomposeSurfaceIntervals: an elementary surface is one C2 interval; ClampUVParameters only feeds the
-        // polyhedral path.
-        let st = s.get_type()?;
-        let ana = match c.get_type() {
-            CurveType::Line => {
-                let l = c.line()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::lin_pln(&l, &s.plane()?, THE_TOLERANCE_ANGULAIRE, 0.0, 0.0),
-                    SurfaceType::Cylinder => IntConicQuad::lin_quadric(&l, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Sphere => IntConicQuad::lin_quadric(&l, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    SurfaceType::Cone => {
-                        let correction = 1.0e5 * precision::angular();
-                        let cn = s.cone()?;
-                        if cn.semi_angle().abs() < PI / 2.0 - correction {
-                            IntConicQuad::lin_quadric(&l, &AnaQuadric::from_cone(&cn))
-                        } else {
-                            return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path"));
-                        }
-                    }
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            CurveType::Circle => {
-                let k = c.circle()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::circ_pln(&k, &s.plane()?, THE_TOLERANCE_ANGULAIRE, THE_TOLERANCE),
-                    SurfaceType::Cylinder => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polygon path")),
-                }
-            }
-            CurveType::Ellipse => {
-                let e = c.ellipse()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::elips_pln(&e, &s.plane()?, THE_TOLERANCE_ANGULAIRE, THE_TOLERANCE),
-                    SurfaceType::Cylinder => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polygon path")),
-                }
-            }
-            CurveType::Parabola => {
-                let p = c.parabola()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::parab_pln(&p, &s.plane()?, THE_TOLERANCE_ANGULAIRE),
-                    SurfaceType::Cylinder => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            CurveType::Hyperbola => {
-                let h = c.hyperbola()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::hypr_pln(&h, &s.plane()?, THE_TOLERANCE_ANGULAIRE),
-                    SurfaceType::Cylinder => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: curve/quadric exact path")),
-        };
-        // AppendIntAna / ProcessIntAna
-        if !ana.is_done() {
-            return Ok(points);
-        }
-        if ana.is_in_quadric()? || ana.is_parallel()? {
-            return Ok(points);
-        }
-        let mut found = Vec::new();
-        for i in 1..=ana.nb_points()? {
-            let p = *ana.point(i)?;
-            let w = ana.param_on_conic(i)?;
-            let (u, v) = params_on_quadric(s, st, &p)?;
-            if let Some(pt) = compute_append_point(c, w, s, st, u, v)? {
-                found.push(pt);
-            }
-        }
-        for p in found {
-            append(&mut points, p);
-        }
-        Ok(points)
-    }
-
-    /// ComputeParamsOnQuadric
-    fn params_on_quadric(s: &SurfaceAdaptor, st: SurfaceType, p: &Pnt) -> Result<(f64, f64)> {
-        Ok(match st {
-            SurfaceType::Plane => elslib::parameters_pln(&s.plane()?, p),
-            SurfaceType::Cylinder => elslib::parameters_cylinder(&s.cylinder()?, p),
-            SurfaceType::Cone => elslib::parameters_cone(&s.cone()?, p),
-            SurfaceType::Sphere => elslib::parameters_sphere(&s.sphere()?, p),
-            _ => (0.0, 0.0),
-        })
-    }
-
-    /// ComputeAppendPoint
-    fn compute_append_point(c: &CurveOnSurface, lw: f64, s: &SurfaceAdaptor, st: SurfaceType, su: f64, sv: f64) -> Result<Option<CSPoint>> {
-        let w0 = c.first_parameter();
-        let w1 = c.last_parameter();
-        let u0 = s.first_u_parameter();
-        let u1 = s.last_u_parameter();
-        let v0 = s.first_v_parameter();
-        let v1 = s.last_v_parameter();
-        let (mut w, mut u, mut v) = (lw, su, sv);
-        let ct = c.get_type();
-        if c.is_periodic()? || ct == CurveType::Circle || ct == CurveType::Ellipse {
-            w = elclib::in_period(w, w0, w0 + c.period()?);
-        }
-        if (w0 - w) >= THE_TOLTANGENCY || (w - w1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        if s.is_u_periodic()? || st == SurfaceType::Cylinder || st == SurfaceType::Cone || st == SurfaceType::Sphere {
-            u = elclib::in_period(u, u0, u0 + s.u_period()?);
-        }
-        if s.is_v_periodic()? {
-            v = elclib::in_period(v, v0, v0 + s.v_period()?);
-        }
-        if (u0 - u) >= THE_TOLTANGENCY || (u - u1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        if (v0 - v) >= THE_TOLTANGENCY || (v - v1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        let trans = compute_transitions(c, w, s, u, v)?;
-        let p = c.value(w)?;
-        Ok(Some(CSPoint { p, u, v, w, trans }))
-    }
-
-    fn scale_direction(v: &mut Vec3) -> bool {
-        let scale = v.x().abs().max(v.y().abs()).max(v.z().abs());
-        if scale == 0.0 {
-            return false;
-        }
-        *v = Vec3::new(v.x() / scale, v.y() / scale, v.z() / scale);
-        true
-    }
-
-    /// ComputeTransitions
-    fn compute_transitions(c: &CurveOnSurface, w: f64, s: &SurfaceAdaptor, u: f64, v: f64) -> Result<TransitionOnCurve> {
-        let sd = s.d1(u, v)?;
-        let (mut d1u, mut d1v) = (sd.d1u, sd.d1v);
-        if !scale_direction(&mut d1u) || !scale_direction(&mut d1v) {
-            return Ok(TransitionOnCurve::Tangent);
-        }
-        let mut nsurf = d1u.crossed(&d1v);
-        let mut dc = c.d1(w)?.d1;
-        if scale_direction(&mut nsurf) && scale_direction(&mut dc) {
-            let dot = nsurf.dot(&dc);
-            let sq_tol = THE_TOLERANCE_ANGULAIRE * THE_TOLERANCE_ANGULAIRE * nsurf.square_magnitude() * dc.square_magnitude();
-            if dot * dot > sq_tol {
-                Ok(if dot < 0.0 { TransitionOnCurve::In } else { TransitionOnCurve::Out })
-            } else {
-                Ok(TransitionOnCurve::Tangent)
-            }
-        } else {
-            Ok(TransitionOnCurve::Tangent)
-        }
     }
 }

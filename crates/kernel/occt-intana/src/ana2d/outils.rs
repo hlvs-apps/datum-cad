@@ -2,31 +2,12 @@
 //! IntAna2d_Outils (IntAna2d_Outils.hxx/.cxx): the guarded polynomial solver MyDirectPolynomialRoots, removal of
 //! coincident points and the change of frame back to absolute coordinates.
 
+pub(crate) use occt_gp::{cmax, cmin};
 use super::int_point::IntPoint;
 use crate::util::epsilon;
 use occt_gp::precision::{REAL_EPSILON, REAL_LAST};
 use occt_gp::Ax2d;
 use occt_math::poly::DirectPolynomialRoots;
-
-/// std::min (returns the first argument unless the second is smaller; NaN-propagation as in C++).
-#[inline]
-pub(crate) fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-
-/// std::max (returns the first argument unless it is smaller than the second).
-#[inline]
-pub(crate) fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
 
 /// MyDirectPolynomialRoots: math_DirectPolynomialRoots with a safety net. When the roots of the full quartic do not
 /// satisfy it well, the roots of the truncated polynomials (A4..A1, A3..A0, and A3 x^2 + A2 x + A1, as OCCT writes

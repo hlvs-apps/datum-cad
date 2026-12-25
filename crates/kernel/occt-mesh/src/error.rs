@@ -94,6 +94,12 @@ impl From<occt_approx2::Error> for Error {
     }
 }
 
+impl From<occt_extrema::Error> for Error {
+    fn from(e: occt_extrema::Error) -> Self {
+        Error::Extrema2(e.to_string())
+    }
+}
+
 impl From<occt_extrema2::Error> for Error {
     fn from(e: occt_extrema2::Error) -> Self {
         from_below(Error::Extrema2, e)

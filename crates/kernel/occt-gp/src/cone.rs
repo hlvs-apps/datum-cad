@@ -31,6 +31,10 @@ impl Cone {
         }
         Ok(Cone { pos: a3, radius, semi_angle: ang })
     }
+    /// The same without the checks, which a release build of OCCT has not either.
+    pub fn new_no_check(a3: Ax3, ang: f64, radius: f64) -> Cone {
+        Cone { pos: a3, radius, semi_angle: ang }
+    }
     pub fn set_radius(&mut self, r: f64) -> Result<()> {
         if r < 0.0 {
             return Err(Error::Construction("gp_Cone::SetRadius() - radius should be positive number"));
