@@ -81,3 +81,10 @@ fn some_simple_offsets() {
 fn simple_offset_as_occt() {
     compare("offset3d_simple");
 }
+
+/// Random sheets: nets of poles as datum makes them, sewn pairs, sheets with holes, bodies without a face.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sheets_as_occt() {
+    compare("offset3d_sheets");
+}

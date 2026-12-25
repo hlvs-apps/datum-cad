@@ -1,8 +1,8 @@
 // BRepOffset_MakeOffset on random bodies of the kinds that a design has: outlines with arcs, splines and holes drawn out
 // or turned, bodies that are fused and cut, rounded and chamfered edges, lofts, pipes, and the same ones moved. Written
 // like offset3d_make. Arguments: the first and the last number of the bodies; or a folder with .brep files, of which
-// each is a body. The runs are those of datum (hollow with some faces open, larger by a distance, join by arcs), and
-// some of the others.
+// each is a body. The runs are those of datum (hollow with some faces open, larger by a distance, join by arcs), and one
+// of the others; with a third argument those of offset3d_make, with all joins and options.
 #include "offset3d_planar.hxx"
 
 #include <BRepOffsetAPI_MakePipe.hxx>
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
     int seed = 1;
     for (char c : b.first) seed = seed * 31 % 1000003 + c;
     Rng r(seed);
-    out.case_(caseOf(b.first, in, datumRuns(s, r)));
+    out.case_(caseOf(b.first, in, argc > 3 ? runsOf({b.first, in, s}) : datumRuns(s, r)));
     std::fflush(stdout);
   }
   out.end();
