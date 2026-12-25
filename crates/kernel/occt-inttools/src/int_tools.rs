@@ -11,7 +11,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, State};
 
 use crate::error::Result;
-use crate::helpers::gce_make_circ_3p;
+use occt_extrema2::gce::gce_make_circ_3p;
 use crate::root::Root;
 
 /// Returns the length of the edge (`IntTools::Length`).

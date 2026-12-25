@@ -231,7 +231,6 @@ impl BlendFuncChAsym {
         }
         let nsurf1 = d1u1.crossed(&d1v1);
         self.tsurf1 = nsurf1.crossed(&np);
-        //, tempVec;
         let nps1 = Vec3::from_points(&ptgui, &self.pt1);
         let s1s2 = Vec3::from_points(&self.pt1, &self.pt2);
         let p_sca_inv = 1.0 / self.tsurf1.dot(&s1s2);
@@ -530,16 +529,13 @@ impl BlendFuncChAsym {
         let s1s2 = Vec3::from_points(&self.pt1, &self.pt2);
         let p_sca_inv = 1.0 / self.tsurf1.dot(&s1s2);
         let maxpiv = 1.0e-9;
-        let nordu1 = d1u1.magnitude();
-        let nordv1 = d1v1.magnitude();
-        let mut temp = 2.0 * (nordu1 + nordv1) * s1s2.magnitude() + 2.0 * nordu1 * nordv1;
         self.values(&sol, &mut valsol, &mut gradsol)?;
         secmember[1] = normg - dnp.dot(&pguis1);
         secmember[2] = normg - dnp.dot(&pguis2);
         secmember[3] = -2.0 * d1gui.dot(&pguis1);
         let cross_vec = self.tsurf1.crossed(&s1s2);
         let f4 = np.dot(&cross_vec) * p_sca_inv;
-        temp = dnp.dot(&cross_vec) + np.dot(&dwtsurf1.crossed(&s1s2));
+        let mut temp = dnp.dot(&cross_vec) + np.dot(&dwtsurf1.crossed(&s1s2));
         temp -= f4 * dwtsurf1.dot(&s1s2);
         secmember[4] = p_sca_inv * temp;
         let resol = Gauss::new(&gradsol, maxpiv)?;

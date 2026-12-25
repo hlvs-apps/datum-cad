@@ -58,9 +58,8 @@ pub fn compute(
     let wref = 0.0;
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
-
-    let or_face1 = Orientation::Forward;
-    let or_face2 = Orientation::Forward;
+    let of_face = |s: &SurfaceAdaptor| s.brep_face().map_or(Orientation::Forward, |f| f.orientation());
+    let (or_face1, or_face2) = (of_face(s1), of_face(s2));
 
     match sp {
         AnySpine::Fil(spine) => {
@@ -610,13 +609,10 @@ pub fn compute_corner_torus(
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
     if typ1 != SurfaceType::Plane {
-        return Err(Error::ConstructionError(
-            "la face du conge torique doit etre plane",
-        ));
+        return Err(Error::ConstructionError("la face du conge torique doit etre plane"));
     }
 
-    let (cyl, circ, first, last) =
-        corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
+    let (cyl, circ, first, last) = corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
     let (cyl, fu, lu) = if typ2 == SurfaceType::Cylinder {
         (s2.cylinder()?, p1s2.x(), p2s2.x())
     } else {
@@ -675,9 +671,7 @@ pub fn compute_corner_sphere(
     p1s2: Pnt2d,
     p2s2: Pnt2d,
 ) -> Result<bool> {
-    make_sphere(
-        dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2,
-    )
+    make_sphere(dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2)
 }
 
 /// Port of `ChFiKPart_ComputeData::ComputeCorner` (torus joint / rotule between 3 planes).

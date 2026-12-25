@@ -107,6 +107,28 @@ impl Walking {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_Walking::Line"));
+        }
+        Ok(&self.line)
+    }
+
+    /// The surface turns over on the first contact line.
+    pub fn twist_on_s1(&self) -> bool {
+        self.twistflag1
+    }
+
+    /// The surface turns over on the second contact line.
+    pub fn twist_on_s2(&self) -> bool {
+        self.twistflag2
+    }
+
     pub fn set_domains_to_recadre(&mut self, domain1: &HDomain, domain2: &HDomain) -> Result<()> {
         self.recdomain1 = domain1.clone();
         self.recdomain2 = domain2.clone();
@@ -150,8 +172,8 @@ impl Walking {
         self.param = pdep;
         func.set_param(self.param)?;
         if appro {
-            let mut situ1: State;
-            let mut situ2: State;
+            let situ1: State;
+            let situ2: State;
             let mut tolerance = Vector::new(1, 4);
             let mut infbound = Vector::new(1, 4);
             let mut supbound = Vector::new(1, 4);
@@ -188,11 +210,11 @@ impl Walking {
         } else {
             self.sol = par_dep.clone();
         }
-        let mut state = self.test_arret(func, BlendStatus::Ok, false, true, false)?;
+        let state = self.test_arret(func, BlendStatus::Ok, false, true, false)?;
         if state != BlendStatus::Ok {
             return Ok(());
         }
-        // Mettre a jour la ligne.
+        // Update the line.
         // Correct first parameter if needed
         if self.to_correct_on_rst1 || self.to_correct_on_rst2 {
             self.previous_p.set_parameter(self.corrected_param);
@@ -293,8 +315,8 @@ impl Walking {
         } else {
             self.sens = -1.0;
         }
-        // 2%
-        let mut extrapol = (pmax - pdep).abs() / 50.0;
+        // 2 percent
+        let extrapol = (pmax - pdep).abs() / 50.0;
         let mut state: BlendStatus;
         self.param = pdep;
         func.set_param(self.param)?;
@@ -312,7 +334,7 @@ impl Walking {
         let mut isvtx2 = false;
         let mut vtx1: Option<HVertex> = None;
         let mut vtx2: Option<HVertex> = None;
-        let mut p2d: Pnt2d;
+        let p2d: Pnt2d;
         let mut corrected_u = 0.0;
         let mut corrected_v = 0.0;
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
@@ -326,7 +348,7 @@ impl Walking {
         self.sol = rsnld.root()?.clone();
         let mut w2 = pmax;
         let mut w1 = w2;
-        let mut recad1 = rec_on_s1
+        let recad1 = rec_on_s1
             && self.recadre(
                 func_inv,
                 true,
@@ -340,7 +362,7 @@ impl Walking {
         if recad1 {
             w1 = solrst1[2];
         }
-        let mut recad2 = rec_on_s2
+        let recad2 = rec_on_s2
             && self.recadre(
                 func_inv,
                 false,
@@ -360,7 +382,7 @@ impl Walking {
         let mut corrected_pnt = Pnt::default();
         if recad1 && recad2 {
             if (w1 - w2).abs() <= self.tolgui {
-                // sol sur 1 et 2 a la fois
+                // Solution on both restrictions
                 state = BlendStatus::OnRst12;
                 self.param = w1;
                 par_sol[1] = solrst2[3];
@@ -368,8 +390,8 @@ impl Walking {
                 par_sol[3] = solrst1[3];
                 par_sol[4] = solrst1[4];
             } else if self.sens * (w2 - w1) < 0.0 {
-                // on garde le plus grand
-                // sol sur 1
+                // The greater one is kept.
+                // Solution on the first restriction
                 state = BlendStatus::OnRst1;
                 self.param = w1;
                 self.recdomain1.init();
@@ -384,7 +406,7 @@ impl Walking {
                 par_sol[3] = solrst1[3];
                 par_sol[4] = solrst1[4];
             } else {
-                // sol sur 2
+                // Solution on the second restriction
                 state = BlendStatus::OnRst2;
                 self.param = w2;
                 self.recdomain2.init();
@@ -400,7 +422,7 @@ impl Walking {
                 par_sol[4] = p2d.y();
             }
         } else if recad1 {
-            // sol sur 1
+            // Solution on the first restriction
             state = BlendStatus::OnRst1;
             self.param = w1;
             self.recdomain1.init();
@@ -414,7 +436,7 @@ impl Walking {
             par_sol[2] = p2d.y();
             par_sol[3] = solrst1[3];
             par_sol[4] = solrst1[4];
-            let mut the_pnt_on_rst = self.surf1.value(par_sol[1], par_sol[2])?;
+            let the_pnt_on_rst = self.surf1.value(par_sol[1], par_sol[2])?;
             if let Some((u, v, p, w)) =
                 self.correct_extremity_on_one_rst(1, par_sol[3], par_sol[4], self.param, &the_pnt_on_rst)?
             {
@@ -422,8 +444,7 @@ impl Walking {
                 self.to_correct_on_rst1 = true;
             }
         } else {
-            // if (recad2) {
-            // sol sur 2
+            // Solution on the second restriction
             state = BlendStatus::OnRst2;
             self.param = w2;
             self.recdomain2.init();
@@ -437,7 +458,7 @@ impl Walking {
             par_sol[2] = solrst2[4];
             par_sol[3] = p2d.x();
             par_sol[4] = p2d.y();
-            let mut the_pnt_on_rst = self.surf2.value(par_sol[3], par_sol[4])?;
+            let the_pnt_on_rst = self.surf2.value(par_sol[3], par_sol[4])?;
             if let Some((u, v, p, w)) =
                 self.correct_extremity_on_one_rst(2, par_sol[1], par_sol[2], self.param, &the_pnt_on_rst)?
             {
@@ -486,8 +507,8 @@ impl Walking {
         if !self.done {
             return Err(Error::NotDone("BRepBlend_Walking::Continu"));
         }
-        let mut first_bp = *self.line.point(1)?;
-        let mut last_bp = *self.line.point((self.line.nb_points() as i32) as usize)?;
+        let first_bp = *self.line.point(1)?;
+        let last_bp = *self.line.point((self.line.nb_points() as i32) as usize)?;
         if p < first_bp.parameter() {
             self.sens = -1.0;
             self.previous_p = first_bp;
@@ -512,8 +533,8 @@ impl Walking {
         if !self.done {
             return Err(Error::NotDone("BRepBlend_Walking::Continu"));
         }
-        let mut ext1 = Extremity::default();
-        let mut ext2 = Extremity::default();
+        let ext1;
+        let ext2;
         if self.sens < 0.0 {
             ext1 = self.line.start_point_on_first().clone();
             ext2 = self.line.start_point_on_second().clone();
@@ -529,7 +550,7 @@ impl Walking {
             }
             self.previous_p = *self.line.point((self.line.nb_points() as i32) as usize)?;
         }
-        let mut length = self.line.nb_points() as i32;
+        let length = self.line.nb_points() as i32;
         self.param = self.previous_p.parameter();
         (self.sol[1], self.sol[2]) = self.previous_p.parameters_on_s1()?;
         (self.sol[3], self.sol[4]) = self.previous_p.parameters_on_s2()?;
@@ -541,7 +562,7 @@ impl Walking {
         self.internal_perform(func, func_inv, p)?;
         self.clason_s1 = true;
         self.clason_s2 = true;
-        let mut newlength = self.line.nb_points() as i32;
+        let newlength = self.line.nb_points() as i32;
         if self.sens < 0.0 {
             if (on_s1 && self.line.start_point_on_second().nb_point_on_rst() == 0)
                 || (!on_s1 && self.line.start_point_on_first().nb_point_on_rst() == 0)
@@ -616,23 +637,23 @@ impl Walking {
         let mut loctwist2 = false;
         let mut tolsolu = self.tolpoint3d;
         if !test_solu {
-            // Ca doit toujours etre bon
+            // So this always holds.
             tolsolu *= 1000.0;
         }
         if function.is_solution(&self.sol, tolsolu)? {
-            let mut curpointistangent = function.is_tangency_point();
-            let mut pt1 = function.point_on_s1();
-            let mut pt2 = function.point_on_s2();
+            let curpointistangent = function.is_tangency_point();
+            let pt1 = function.point_on_s1();
+            let pt2 = function.point_on_s2();
             let mut v1 = Vec3::default();
             let mut v2 = Vec3::default();
-            let mut curpoint: BlendPoint;
+            let curpoint: BlendPoint;
             if curpointistangent {
                 curpoint = BlendPoint::new_ss(pt1, pt2, self.param, self.sol[1], self.sol[2], self.sol[3], self.sol[4]);
             } else {
                 v1 = function.tangent_on_s1()?;
                 v2 = function.tangent_on_s2()?;
-                let mut v12d = function.tangent_2d_on_s1()?;
-                let mut v22d = function.tangent_2d_on_s2()?;
+                let v12d = function.tangent_2d_on_s1()?;
+                let v22d = function.tangent_2d_on_s2()?;
                 curpoint = BlendPoint::new_ss_with_tg(
                     pt1,
                     pt2,
@@ -656,21 +677,21 @@ impl Walking {
             let mut state1: BlendStatus;
             let mut state2: BlendStatus;
             if test_defl && self.check {
-                // Verification du critere de fleche sur chaque surface
-                // et sur la ligne guide
+                // The deflection is checked on each surface
+                // and on the guide.
                 state1 = self.check_deflection(true, curpoint)?;
                 state2 = self.check_deflection(false, curpoint)?;
             } else {
                 state1 = BlendStatus::Ok;
                 state2 = BlendStatus::Ok;
                 if test_length_step {
-                    // On verifie juste que le pas n'est pas trop grand
-                    // (Cas des prolongements foireux)
+                    // Only that the step is not too large is checked:
+                    // extensions of a surface can be bad.
                     let mut inf = Vector::new(1, 4);
                     let mut sup = Vector::new(1, 4);
                     function.get_bounds(&mut inf, &mut sup)?;
                     sup -= &inf;
-                    // Pas max : 5% du domaine
+                    // At most 5 percent of the domain
                     sup *= 0.05;
                     let (mut curparamu, mut curparamv) = curpoint.parameters_on_s1()?;
                     let (mut prevparamu, mut prevparamv) = self.previous_p.parameters_on_s1()?;
@@ -701,8 +722,8 @@ impl Walking {
             if state1 == BlendStatus::StepTooLarge || state2 == BlendStatus::StepTooLarge {
                 return Ok(BlendStatus::StepTooLarge);
             }
-            // Ici seulement on peut statuer sur le twist
-            // Car les rejet ont ete effectue (BUC60322)
+            // Only here it is known whether the surface turns over:
+            // the rejected sections are gone.
             if loctwist1 {
                 self.twistflag1 = true;
             }
@@ -710,7 +731,7 @@ impl Walking {
                 self.twistflag2 = true;
             }
             if !self.comptra && !curpointistangent {
-                let (mut tgp1, mut tgp2, mut nor1, mut nor2) =
+                let (tgp1, tgp2, mut nor1, mut nor2) =
                     function.tangent(self.sol[1], self.sol[2], self.sol[3], self.sol[4])?;
                 nor1.normalize()?;
                 nor2.normalize()?;
@@ -754,21 +775,21 @@ impl Walking {
     }
 
     pub fn check_deflection(&mut self, on_first: bool, cur_point: BlendPoint) -> Result<BlendStatus> {
-        // regle par tests dans U4 correspond a 11.478 d
-        let mut cos_ref3d = 0.98;
-        // correspond a 25 d
-        let mut cos_ref2d = 0.88;
+        // 11.478 degrees
+        let cos_ref3d = 0.98;
+        // 25 degrees
+        let cos_ref2d = 0.88;
         let mut cosi: f64;
         let mut cosi2: f64;
         let mut prev_norme = 0.0;
-        let mut tolu: f64;
-        let mut tolv: f64;
-        let mut psurf: Pnt;
+        let tolu: f64;
+        let tolv: f64;
+        let psurf: Pnt;
         let mut tgsurf = Vec3::default();
-        let mut curpointistangent = cur_point.is_tangency_point();
-        let mut prev_p: Pnt;
+        let curpointistangent = cur_point.is_tangency_point();
+        let prev_p: Pnt;
         let mut prev_tg = Vec3::default();
-        let mut prevpointistangent = self.previous_p.is_tangency_point();
+        let prevpointistangent = self.previous_p.is_tangency_point();
         if on_first {
             psurf = cur_point.point_on_s1();
             if !curpointistangent {
@@ -792,15 +813,13 @@ impl Walking {
             tolu = self.surf2.u_resolution(self.tolpoint3d)?;
             tolv = self.surf2.v_resolution(self.tolpoint3d)?;
         }
-        let mut corde = Vec3::from_points(&prev_p, &psurf);
-        let mut norme = corde.square_magnitude();
-        //  if(!curpointistangent) curNorme = Tgsurf.SquareMagnitude();
+        let corde = Vec3::from_points(&prev_p, &psurf);
+        let norme = corde.square_magnitude();
         if !prevpointistangent {
             prev_norme = prev_tg.square_magnitude();
         }
-        let mut toler3d = 0.01 * self.tolpoint3d;
+        let toler3d = 0.01 * self.tolpoint3d;
         if norme <= toler3d * toler3d {
-            // il faudra peut etre  forcer meme point
             return Ok(BlendStatus::SamePoints);
         }
         if !prevpointistangent {
@@ -809,7 +828,7 @@ impl Walking {
             }
             cosi = (corde * self.sens).dot(&prev_tg);
             if cosi < 0.0 {
-                // angle 3d>pi/2. --> retour arriere
+                // An angle above 90 degrees: the line goes back.
                 return Ok(BlendStatus::Backward);
             }
             cosi2 = cosi * cosi / prev_norme / norme;
@@ -818,7 +837,6 @@ impl Walking {
             }
         }
         if !curpointistangent {
-            // Voir s il faut faire le controle sur le signe de prevtg*Tgsurf
             cosi = (corde * self.sens).dot(&tgsurf);
             cosi2 = cosi * cosi / tgsurf.square_magnitude() / norme;
             if cosi2 < cos_ref3d || cosi < 0.0 {
@@ -827,11 +845,11 @@ impl Walking {
         }
         if self.check2d {
             let mut tgonsurf = Vec2d::default();
-            let mut curparamu: f64;
-            let mut curparamv: f64;
+            let curparamu: f64;
+            let curparamv: f64;
             let mut previousd2d = Vec2d::default();
-            let mut prevparamu: f64;
-            let mut prevparamv: f64;
+            let prevparamu: f64;
+            let prevparamv: f64;
             if on_first {
                 (curparamu, curparamv) = cur_point.parameters_on_s1()?;
                 if !curpointistangent {
@@ -851,18 +869,16 @@ impl Walking {
                     previousd2d = self.previous_p.tangent_2d_on_s2()?;
                 }
             }
-            let mut du = curparamu - prevparamu;
-            let mut dv = curparamv - prevparamv;
-            let mut duv = du * du + dv * dv;
+            let du = curparamu - prevparamu;
+            let dv = curparamv - prevparamv;
+            let duv = du * du + dv * dv;
             if du.abs() < tolu && dv.abs() < tolv {
-                // il faudra peut etre  forcer meme point
-                // point confondu 2d
+                // The same point in 2D
                 return Ok(BlendStatus::SamePoints);
             }
             if !prevpointistangent {
                 if previousd2d.x().abs() < tolu && previousd2d.y().abs() < tolv {
-                    // il faudra peut etre  forcer meme point
-                    // point confondu 2d
+                    // The same point in 2D
                     return Ok(BlendStatus::SamePoints);
                 }
                 cosi = self.sens * (du * previousd2d.x() + dv * previousd2d.y());
@@ -871,7 +887,6 @@ impl Walking {
                 }
             }
             if !curpointistangent {
-                // Voir s il faut faire le controle sur le signe de Cosi
                 cosi = self.sens * (du * tgonsurf.x() + dv * tgonsurf.y()) / tgonsurf.magnitude();
                 cosi2 = cosi * cosi / duv;
                 if cosi2 < cos_ref2d || cosi < 0.0 {
@@ -880,14 +895,13 @@ impl Walking {
             }
         }
         if !curpointistangent && !prevpointistangent {
-            // Estimation de la fleche courante
-            let mut fleche_courante =
+            // Estimate of the deflection
+            let fleche_courante =
                 (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
             if fleche_courante > self.fleche * self.fleche {
-                // pas trop grand : commentaire interessant
                 return Ok(BlendStatus::StepTooLarge);
             }
         }
@@ -905,15 +919,15 @@ impl Walking {
     ) -> Result<i32> {
         let mut index_sol = 0;
         let mut nbarc = 0;
-        let mut ok = false;
-        let mut byinter = (self.line.nb_points() as i32) != 0;
+        let mut ok;
+        let byinter = (self.line.nb_points() as i32) != 0;
         let mut okinter = false;
         let mut distmin = f64::MAX;
         let mut uprev = 0.0;
         let mut vprev = 0.0;
         let mut prm = 0.0;
         let mut dist = 0.0;
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             if byinter {
                 (uprev, vprev) = self.previous_p.parameters_on_s1()?;
@@ -979,15 +993,15 @@ impl Walking {
     ) -> Result<bool> {
         let mut jalons_trouve = false;
         let mut recadre = true;
-        let mut byinter = (self.line.nb_points() as i32) != 0;
+        let byinter = (self.line.nb_points() as i32) != 0;
         let mut le_jalon = 0;
         let mut dist: f64;
         let mut toler = Vector::new(1, 4);
         let mut infb = Vector::new(1, 4);
         let mut supb = Vector::new(1, 4);
-        let mut valsol = Vector::new(1, 4);
+        let _valsol = Vector::new(1, 4);
         let mut thecur: HArc;
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             iter = self.recdomain1.clone();
         } else {
@@ -1013,19 +1027,19 @@ impl Walking {
         } else {
             thecur = thearc.clone();
         }
-        // Le probleme a resoudre
+        // The problem to solve
         func_inv.set_curve(on_first, thecur.curve())?;
         func_inv.get_bounds(&mut infb, &mut supb)?;
         infb[2] -= extrap;
         supb[2] += extrap;
-        // Il vaut mieux garder un peu de marge
+        // With some margin
         func_inv.get_tolerance(&mut toler, 0.1 * self.tolpoint3d)?;
         let mut rsnld = FunctionSetRoot::with_tolerance(func_inv, &toler, 35);
-        // Mais on fait les tests correctements
+        // But the tests are done with the real tolerance.
         toler *= 10.0;
-        // Calcul d'un point d'init
+        // The start point
         let (mut ufirst, mut ulast) = BlendTool::bounds(&thecur);
-        // Pour aider a trouver les coins singuliers on recadre eventuelement le paramtere
+        // The parameter is moved to an end that is near, which helps to find singular corners.
         if (pmin - ufirst).abs() < (ulast - ufirst).abs() / 1000.0 {
             pmin = ufirst;
         }
@@ -1033,11 +1047,11 @@ impl Walking {
             pmin = ulast;
         }
         if byinter {
-            let mut last_param = self.previous_p.parameter();
-            // Verifie que le recadrage n'est pas un jalons
+            let last_param = self.previous_p.parameter();
+            // Is the solution one of the known sections?
             if (self.jalons.len() as i32) != 0 {
-                let mut t1: f64;
-                let mut t2: f64;
+                let t1: f64;
+                let t2: f64;
                 let mut cherche = true;
                 if last_param < self.param {
                     t1 = last_param;
@@ -1048,25 +1062,23 @@ impl Walking {
                 }
                 let mut ii = 1;
                 while ii <= (self.jalons.len() as i32) && cherche {
-                    let mut t = (self.jalons[(ii - 1) as usize]).parameter();
+                    let t = (self.jalons[(ii - 1) as usize]).parameter();
                     if ((t1 < t) && (t2 > t)) || (t == self.param) {
                         jalons_trouve = true;
                         le_jalon = ii;
-                        // Ne marche que si l'on sort simultanement
+                        // This works only if both ends are reached together.
                         cherche = false;
                     } else {
-                        // On s'arrete si t>=t2;
                         cherche = t < t2;
                     }
                     ii += 1;
                 }
             }
             if !jalons_trouve {
-                // Initialisation par Interpolation
-                let mut u: f64;
-                let mut v: f64;
-                //,  POnC;
-                let mut pnt = thecur.curve().value(pmin)?;
+                // Start by interpolation
+                let u: f64;
+                let v: f64;
+                let pnt = thecur.curve().value(pmin)?;
                 let mut pnt1 = Pnt2d::default();
                 let mut pnt2 = Pnt2d::default();
                 if on_first {
@@ -1090,7 +1102,7 @@ impl Walking {
                 solrst[4] = (1.0 - lambda) * pnt1.y() + lambda * pnt2.y();
             }
         } else {
-            // sinon on initialise par le dernier point calcule
+            // Start at the last point
             solrst[1] = pmin;
             solrst[2] = self.param;
             if on_first {
@@ -1102,11 +1114,11 @@ impl Walking {
             }
         }
         if jalons_trouve {
-            // On recupere le jalon
-            let mut periodic: bool;
-            let mut uperiod = 0.0;
-            let mut vperiod = 0.0;
-            let mut mon_jalon = self.jalons[(le_jalon - 1) as usize];
+            // The known section
+            let periodic: bool;
+            let uperiod;
+            let vperiod;
+            let mon_jalon = self.jalons[(le_jalon - 1) as usize];
             solrst[2] = mon_jalon.parameter();
             if on_first {
                 (solrst[3], solrst[4]) = mon_jalon.parameters_on_s2()?;
@@ -1115,9 +1127,9 @@ impl Walking {
                 (solrst[3], solrst[4]) = mon_jalon.parameters_on_s1()?;
                 periodic = self.surf1.is_u_periodic()? || self.surf1.is_v_periodic()?;
             }
-            // Recadrage eventuelle pour le cas periodique
+            // Moved by a period where the surface is periodic
             if periodic {
-                let mut surf: SurfaceAdaptor;
+                let surf: SurfaceAdaptor;
                 if on_first {
                     surf = self.surf2.clone();
                 } else {
@@ -1143,38 +1155,30 @@ impl Walking {
                     }
                 }
             }
-            // Pour le parametre sur arc il faut projeter...
+            // The parameter on the arc comes from a projection.
             pt2d.set_coord(solrst[3], solrst[4]);
             let mut pnt = thecur.curve().value(ufirst)?;
             dist = pt2d.distance(&pnt);
             solrst[1] = ufirst;
             pnt = thecur.curve().value(ulast)?;
-            let mut distaux = pt2d.distance(&pnt);
+            let distaux = pt2d.distance(&pnt);
             if distaux < dist {
                 solrst[1] = ulast;
                 dist = distaux;
             }
             if dist > precision::p_confusion() {
-                let mut prm = pmin;
-                let mut ok: bool;
-                if on_first {
-                    (prm, distaux) = BlendTool::project(pt2d, &thearc)?;
-                    ok = true;
-                } else {
-                    (prm, distaux) = BlendTool::project(pt2d, &thearc)?;
-                    ok = true;
-                }
-                if ok && (pt2d.distance(&thecur.curve().value(prm)?) < dist) {
+                let (prm, _) = BlendTool::project(pt2d, &thearc)?;
+                if pt2d.distance(&thecur.curve().value(prm)?) < dist {
                     solrst[1] = prm;
                 } else {
                     solrst[1] = pmin;
                 }
             }
-            // On verifie le jalon
+            // Is it a solution?
             jalons_trouve = func_inv.is_solution(solrst, self.tolpoint3d)?;
         }
         if !jalons_trouve {
-            // Resolution...
+            // Solve
             rsnld.perform_bounded(func_inv, solrst, &infb, &supb, false);
             raised(func_inv)?;
             if !rsnld.is_done() {
@@ -1184,8 +1188,8 @@ impl Walking {
                 recadre = func_inv.is_solution(solrst, self.tolpoint3d)?;
             }
         }
-        // En cas d'echecs, on regarde si un autre arc
-        // peut faire l'affaire (cas des sorties a proximite d'un vertex)
+        // After a failure another arc
+        // may do: the line can go out next to a vertex.
         dist = (ulast - ufirst) / 100.0;
         if (!recadre) && (((pmin - ulast).abs() < dist) || ((pmin - ufirst).abs() < dist)) {
             *indexsol = self.arc_to_recadre(on_first, the_sol, *indexsol, &mut lastpt2d, &mut pt2d, &mut pmin)?;
@@ -1205,15 +1209,15 @@ impl Walking {
                 thecur = thearc.clone();
             }
             solrst[1] = pmin;
-            // Le probleme a resoudre
+            // The problem to solve
             func_inv.set_curve(on_first, thecur.curve())?;
             func_inv.get_bounds(&mut infb, &mut supb)?;
-            // Il vaut mieux garder un peu de marge
+            // With some margin
             func_inv.get_tolerance(&mut toler, 0.1 * self.tolpoint3d)?;
             let mut a_rsnld = FunctionSetRoot::with_tolerance(func_inv, &toler, 35);
-            // Mais on fait les tests correctements
+            // But the tests are done with the real tolerance.
             toler *= 10.0;
-            // Resolution...
+            // Solve
             a_rsnld.perform_bounded(func_inv, solrst, &infb, &supb, false);
             raised(func_inv)?;
             if !a_rsnld.is_done() {
@@ -1224,7 +1228,7 @@ impl Walking {
             }
         }
         if recadre {
-            // Classification topologique
+            // Is it a vertex?
             if on_first {
                 thecur = thearc.clone();
             } else {
@@ -1235,16 +1239,16 @@ impl Walking {
             *is_vtx = !iter.more_vertex();
             while !*is_vtx {
                 *vtx = Some(iter.vertex()?);
-                // Un majorant de la tolerance
+                // An upper bound of the tolerance
                 let mut vtol = 0.4 * (ulast - ufirst).abs();
                 if vtol > std_max(BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &thearc)?, toler[1]) {
                     vtol = std_max(BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &thearc)?, toler[1]);
                 }
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &thearc)? - solrst[1]).abs() <= vtol {
-                    // On est dans la boule du vertex ou
+                    // Inside the ball of the vertex, or
                     *is_vtx = true;
                 } else {
-                    // le vertex est dans la "boule" du recadrage
+                    // the vertex is inside the ball of the solution.
                     iter.next_vertex();
                     *is_vtx = !iter.more_vertex();
                 }
@@ -1268,7 +1272,7 @@ impl Walking {
     ) -> Result<()> {
         let mut tline = Transition::default();
         let mut tarc = Transition::default();
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             extrem.set_value(
                 self.previous_p.point_on_s1(),
@@ -1316,7 +1320,7 @@ impl Walking {
     ) -> Result<()> {
         let mut tline = Transition::default();
         let mut tarc = Transition::default();
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             iter = self.recdomain1.clone();
             if !self.previous_p.is_tangency_point() {
@@ -1331,11 +1335,11 @@ impl Walking {
         iter.init();
         extrem.set_vertex(vtx.clone().ok_or(NULL)?);
         while iter.more() {
-            let mut arc = iter.value()?;
+            let arc = iter.value()?;
             iter.init_vertex_iterator(&arc)?;
             while iter.more_vertex() {
                 if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
-                    let mut prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc)?;
+                    let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc)?;
                     self.transition(on_first, &arc, prm, &mut tline, &mut tarc)?;
                     extrem.add_arc(arc.clone(), prm, tline, tarc);
                 }
@@ -1352,12 +1356,12 @@ impl Walking {
         func_inv: &mut dyn BlendFuncInv,
         bound: f64,
     ) -> Result<()> {
-        let mut cosi = 0.0;
-        let mut cosi2 = 0.0;
+        let mut cosi;
+        let mut cosi2;
         let mut stepw = self.pasmax;
-        let mut nbp = self.line.nb_points() as i32;
+        let nbp = self.line.nb_points() as i32;
         if nbp >= 2 {
-            // On reprend le dernier step s'il n est pas trop petit.
+            // The last step is taken again if it is not too small.
             if self.sens < 0.0 {
                 stepw = self.line.point(2)?.parameter() - self.line.point(1)?.parameter();
             } else {
@@ -1388,7 +1392,6 @@ impl Walking {
         let mut vtx2: Option<HVertex> = None;
         let mut ext1 = Extremity::default();
         let mut ext2 = Extremity::default();
-        // IntSurf_Transition Tline,Tarc;
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
         func.get_bounds(&mut infbound, &mut supbound)?;
         let mut rsnld = FunctionSetRoot::with_tolerance(func, &tolerance, 30);
@@ -1412,7 +1415,7 @@ impl Walking {
         while !arrive {
             let r = self.hguide.d1(self.param)?;
             tg_on_guide = r.d1;
-            // Check deflection on guide
+            // The deflection of the guide
             cosi = prev_tg_on_guide.dot(&tg_on_guide);
             if cosi < gp::resolution() {
                 // angle>=pi/2 or null magnitude
@@ -1420,11 +1423,11 @@ impl Walking {
             } else {
                 cosi2 = cosi * cosi / prev_tg_on_guide.square_magnitude() / tg_on_guide.square_magnitude();
             }
-            // angle 3d too great
+            // The angle is too large.
             if cosi2 < COS_REF3D {
                 state = BlendStatus::StepTooLarge;
                 stepw = stepw / 2.0;
-                // on ne risque pas de depasser Bound.
+                // This cannot go beyond the bound.
                 self.param = parprec + self.sens * stepw;
                 if stepw.abs() < self.tolgui {
                     ext1.set_value(
@@ -1450,7 +1453,6 @@ impl Walking {
                 continue;
             }
             prev_tg_on_guide = tg_on_guide;
-            //
             let mut bonpoint = true;
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
@@ -1491,9 +1493,9 @@ impl Walking {
                 let mut echecrecad = false;
                 let mut control = false;
                 if situ1 == State::Out || situ1 == State::On {
-                    // pb inverse sur surf1
-                    // Si le recadrage s'effectue dans le sens de la progression a une tolerance pres,
-                    // on a pris la mauvaise solution.
+                    // Inverse problem on the first surface
+                    // A solution that lies further on than this section
+                    // is the wrong one.
                     recad1 = self.recadre(
                         func_inv,
                         true,
@@ -1505,15 +1507,13 @@ impl Walking {
                         0.0,
                     )?;
                     if recad1 {
-                        let mut wtemp = solrst1[2];
+                        let wtemp = solrst1[2];
                         if (self.param - wtemp) / self.sens >= -10.0 * self.tolgui {
                             w1 = solrst1[2];
                             control = true;
                         } else {
                             echecrecad = true;
                             recad1 = false;
-                            state = BlendStatus::StepTooLarge;
-                            bonpoint = false;
                             stepw = stepw / 2.0;
                         }
                     } else {
@@ -1521,9 +1521,9 @@ impl Walking {
                     }
                 }
                 if situ2 == State::Out || situ2 == State::On {
-                    // pb inverse sur surf2
-                    // Si le recadrage s'effectue dans le sens de la progression a une tolerance pres,
-                    // on a pris la mauvaise solution.
+                    // Inverse problem on the second surface
+                    // A solution that lies further on than this section
+                    // is the wrong one.
                     recad2 = self.recadre(
                         func_inv,
                         false,
@@ -1535,40 +1535,37 @@ impl Walking {
                         0.0,
                     )?;
                     if recad2 {
-                        let mut wtemp = solrst2[2];
+                        let wtemp = solrst2[2];
                         if (self.param - wtemp) / self.sens >= -10.0 * self.tolgui {
                             w2 = solrst2[2];
                             control = true;
                         } else {
                             echecrecad = true;
                             recad2 = false;
-                            state = BlendStatus::StepTooLarge;
-                            bonpoint = false;
                             stepw = stepw / 2.0;
                         }
                     } else {
                         echecrecad = true;
                     }
                 }
-                // Que faut il controler
+                // What has to be checked?
                 if recad1 && recad2 {
                     if (w1 - w2).abs() <= 10.0 * self.tolgui {
-                        // pas besoin de controler les recadrage
-                        // Le control pouvant se planter (cf model blend10)
-                        // La tolerance est choisie grossse afin, de permetre au
-                        // cheminement suivant, de poser quelques sections ...
+                        // Both are near each other: no check, which could fail.
+                        // The tolerance is large so that the next walk
+                        // has room for some sections.
                         control = false;
                     } else if self.sens * (w1 - w2) < 0.0 {
-                        // sol sur 1 ?
+                        // Solution on the first restriction?
                         recad2 = false;
                     } else {
-                        // sol sur 2 ?
+                        // Solution on the second restriction?
                         recad1 = false;
                     }
                 }
-                // Controle effectif des recadrage
+                // The check
                 if control {
-                    let mut situ: State;
+                    let situ: State;
                     if recad1 && self.clason_s2 {
                         situ = self.recdomain2.classify(
                             Pnt2d::new(solrst1[3], solrst1[4]),
@@ -1598,23 +1595,23 @@ impl Walking {
                     let mut nbarc: i32;
                     let mut p2d: Pnt2d;
                     if recad1 && recad2 {
-                        // sol sur 1 et 2 a la fois
-                        //  On passe par les arcs , pour ne pas avoir de probleme
-                        //  avec les surfaces periodiques.
+                        // Solution on both restrictions
+                        // The points come from the arcs, which is safe
+                        // on periodic surfaces.
                         state = BlendStatus::OnRst12;
                         self.param = (w1 + w2) / 2.0;
                         p2d = self.recdomain1.value()?.curve().value(solrst1[1])?;
                         self.sol[1] = p2d.x();
                         self.sol[2] = p2d.y();
-                        let mut pnt1 = self.surf1.value(self.sol[1], self.sol[2])?;
+                        let pnt1 = self.surf1.value(self.sol[1], self.sol[2])?;
                         p2d = self.recdomain2.value()?.curve().value(solrst2[1])?;
                         self.sol[3] = p2d.x();
                         self.sol[4] = p2d.y();
-                        let mut pnt2 = self.surf2.value(self.sol[3], self.sol[4])?;
-                        let mut tol_prod = 1.0e-5;
+                        let pnt2 = self.surf2.value(self.sol[3], self.sol[4])?;
+                        let tol_prod = 1.0e-5;
                         let mut saved_params = [0.0; 2];
                         let mut same_dirs = [false, false];
-                        let mut the_el_spine = self.hguide.clone();
+                        let the_el_spine = self.hguide.clone();
                         saved_params[0] = the_el_spine.get_saved_first_parameter();
                         saved_params[1] = the_el_spine.get_saved_last_parameter();
                         for ind in 0..2 {
@@ -1626,9 +1623,9 @@ impl Walking {
                                 // point on guide curve and points on restrictions of adjacent
                                 // surfaces.
                                 let r = self.hguide.d1(saved_params[ind as usize])?;
-                                let mut pnt0 = r.p;
+                                let pnt0 = r.p;
                                 let mut dir0 = r.d1;
-                                let mut length = dir0.magnitude();
+                                let length = dir0.magnitude();
                                 if length <= gp::resolution() {
                                     continue;
                                 }
@@ -1636,8 +1633,8 @@ impl Walking {
                                 let Some(dir_plane) = plane_normal(&pnt0, &pnt1, &pnt2)? else {
                                     continue;
                                 };
-                                let mut the_prod = dir0.crossed(&Vec3::from_dir(&dir_plane));
-                                let mut prod_mod = the_prod.magnitude();
+                                let the_prod = dir0.crossed(&Vec3::from_dir(&dir_plane));
+                                let prod_mod = the_prod.magnitude();
                                 if prod_mod <= tol_prod {
                                     same_dirs[ind as usize] = true;
                                 }
@@ -1656,7 +1653,7 @@ impl Walking {
                         } else if same_dirs[1] {
                             the_param = saved_params[1];
                         }
-                        if let Some((new_u, new_v, _, new_param)) =
+                        if let Some((_new_u, _new_v, _, new_param)) =
                             self.correct_extremity_on_one_rst(1, self.sol[3], self.sol[4], self.param, &pnt1)?
                         {
                             if (self.param - new_param).abs() < (self.param - the_param).abs() {
@@ -1667,7 +1664,7 @@ impl Walking {
                             self.param = the_param;
                         }
                     } else if recad1 {
-                        // sol sur 1
+                        // Solution on the first restriction
                         state = BlendStatus::OnRst1;
                         self.param = w1;
                         self.recdomain1.init();
@@ -1681,7 +1678,7 @@ impl Walking {
                         self.sol[2] = p2d.y();
                         self.sol[3] = solrst1[3];
                         self.sol[4] = solrst1[4];
-                        let mut the_pnt_on_rst = self.surf1.value(self.sol[1], self.sol[2])?;
+                        let the_pnt_on_rst = self.surf1.value(self.sol[1], self.sol[2])?;
                         if let Some((new_u, new_v, _, new_param)) =
                             self.correct_extremity_on_one_rst(1, self.sol[3], self.sol[4], self.param, &the_pnt_on_rst)?
                         {
@@ -1690,7 +1687,7 @@ impl Walking {
                             self.sol[4] = new_v;
                         }
                     } else if recad2 {
-                        // sol sur 2
+                        // Solution on the second restriction
                         state = BlendStatus::OnRst2;
                         self.param = w2;
                         self.recdomain2.init();
@@ -1704,7 +1701,7 @@ impl Walking {
                         self.sol[2] = solrst2[4];
                         self.sol[3] = p2d.x();
                         self.sol[4] = p2d.y();
-                        let mut the_pnt_on_rst = self.surf2.value(self.sol[3], self.sol[4])?;
+                        let the_pnt_on_rst = self.surf2.value(self.sol[3], self.sol[4])?;
                         if let Some((new_u, new_v, _, new_param)) =
                             self.correct_extremity_on_one_rst(2, self.sol[1], self.sol[2], self.param, &the_pnt_on_rst)?
                         {
@@ -1715,29 +1712,28 @@ impl Walking {
                     } else {
                         state = BlendStatus::Ok;
                     }
-                    let mut testdefl = true;
+                    let testdefl = true;
                     if recad1 || recad2 {
                         func.set_param(self.param)?;
-                        // Il vaut mieux un pas non orthodoxe que pas de recadrage!! PMN
+                        // A step of unusual size is better than no solution on the restriction.
                         state =
                             self.test_arret(func, state, testdefl && (stepw.abs() > 3.0 * self.tolgui), false, true)?;
                     } else {
                         state = self.test_arret(func, state, testdefl, true, false)?;
                     }
                 } else {
-                    // Ou bien le pas max est mal regle. On divise.
-                    //	if(line->NbPoints() == 1) State = Blend_StepTooLarge;
+                    // Or the largest step is too large: it is halved.
                     if stepw > 2.0 * self.tolgui {
                         state = BlendStatus::StepTooLarge;
                     } else {
-                        // Sinon echec recadrage. On sort avec PointsConfondus
+                        // Else there is no solution on a restriction, and the walk ends as if the points were the same.
                         state = BlendStatus::SamePoints;
                     }
                 }
             }
             match state {
                 BlendStatus::Ok => {
-                    // Mettre a jour la ligne.
+                    // Update the line.
                     if self.sens > 0.0 {
                         self.line.append(self.previous_p);
                     } else {
@@ -1765,7 +1761,6 @@ impl Walking {
                             ext2.set_tangent(self.previous_p.tangent_on_s2()?);
                         }
                     } else {
-                        // Indiquer que fin sur Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -1806,11 +1801,7 @@ impl Walking {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // Indiquer qu on s arrete en cours de cheminement
-                        //	  else {
-                        //	    line->Clear();
-                        //	  }
-                        // on ne risque pas de depasser Bound.
+                        // This cannot go beyond the bound.
                         self.param = parprec + self.sens * stepw;
                         evalpinit(
                             &mut parinit,
@@ -1825,7 +1816,7 @@ impl Walking {
                     }
                 }
                 BlendStatus::StepTooSmall => {
-                    // Mettre a jour la ligne.
+                    // Update the line.
                     if self.sens > 0.0 {
                         self.line.append(self.previous_p);
                     } else {
@@ -1854,7 +1845,6 @@ impl Walking {
                             ext2.set_tangent(self.previous_p.tangent_on_s2()?);
                         }
                     } else {
-                        // Indiquer que fin sur Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -1878,7 +1868,7 @@ impl Walking {
                         self.line.prepend(self.previous_p);
                     }
                     self.make_extremity(&mut ext1, true, index1, solrst1[1], isvtx1, &vtx1)?;
-                    // On blinde le cas singulier ou un des recadrage a planter
+                    // The singular case where one of the solutions is missing
                     if self
                         .previous_p
                         .point_on_s1()
@@ -1910,7 +1900,7 @@ impl Walking {
                     } else {
                         self.line.prepend(self.previous_p);
                     }
-                    // On blinde le cas singulier ou un des recadrage a plante
+                    // The singular case where one of the solutions is missing
                     if self
                         .previous_p
                         .point_on_s1()
@@ -1949,8 +1939,8 @@ impl Walking {
                             .point_on_s1()
                             .is_equal(&self.previous_p.point_on_s2(), 2.0 * self.tolpoint3d))
                     {
-                        // On blinde le cas singulier ou un seul recadrage
-                        // est reconnu comme vertex.
+                        // The singular case where only one of the solutions
+                        // is known as a vertex
                         if isvtx1 {
                             isvtx2 = true;
                             vtx2 = vtx1.clone();
@@ -1964,7 +1954,7 @@ impl Walking {
                     arrive = true;
                 }
                 BlendStatus::SamePoints => {
-                    // On arrete
+                    // The walk ends.
                     ext1.set_value(
                         self.previous_p.point_on_s1(),
                         self.sol[1],
@@ -2204,9 +2194,9 @@ fn evalpinit(
         let mut inside = true;
         let (mut u1, mut v1) = previous_p.parameters_on_s1()?;
         let (mut u2, mut v2) = previous_p.parameters_on_s2()?;
-        let (mut du1, mut dv1) = previous_p.tangent_2d_on_s1()?.coord();
-        let (mut du2, mut dv2) = previous_p.tangent_2d_on_s2()?.coord();
-        let mut step = param - parprec;
+        let (du1, dv1) = previous_p.tangent_2d_on_s1()?.coord();
+        let (du2, dv2) = previous_p.tangent_2d_on_s2()?.coord();
+        let step = param - parprec;
         u1 += step * du1;
         v1 += step * dv1;
         if classon_s1 {
@@ -2233,7 +2223,7 @@ fn evalpinit(
             parinit[3] = u2;
             parinit[4] = v2;
         } else {
-            // on ne joue pas au plus malin
+            // No extrapolation out of the bounds
             (parinit[1], parinit[2]) = previous_p.parameters_on_s1()?;
             (parinit[3], parinit[4]) = previous_p.parameters_on_s2()?;
         }

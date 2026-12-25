@@ -141,7 +141,6 @@ impl BlendFuncChAsymInv {
         let nsurf1 = d1u1.crossed(&d1v1);
         let tsurf1 = nsurf1.crossed(&nplan);
         let s1s2 = Vec3::from_points(&pts1, &pts2);
-        // ,F4;
         let p_sca_inv = 1.0 / tsurf1.dot(&s1s2);
         let nordu1 = d1u1.magnitude();
         let nordv1 = d1v1.magnitude();

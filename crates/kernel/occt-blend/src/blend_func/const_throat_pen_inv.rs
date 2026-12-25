@@ -69,19 +69,11 @@ impl BlendFuncConstThroatWithPenetrationInv {
     }
 
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
-        // int i, j;
-        //, df1, df2;
-        // gp_Pnt pts, ptgui;
-        //, d1u, d1v, nplan;
         let temp: Vec3;
-        // x1(1,2), x2(1,2);
         let mut xx = Vector::new(1, 4);
-        // math_Matrix d1(1,2,1,2), d2(1,2,1,2);
         let r = self.base.base.csurf.as_ref().ok_or(NULL)?.d1(x[1])?;
         let p2d = r.p;
         let v2d = r.d1;
-        // corde1.SetParam(X(2));
-        // corde2.SetParam(X(2));
         self.base.param = x[2];
         let r = self.base.base.curv.d2(self.base.param)?;
         self.base.ptgui = r.p;
@@ -102,8 +94,6 @@ impl BlendFuncConstThroatWithPenetrationInv {
         temp2.set_xyz(self.base.pts2.xyz() - self.base.ptgui.xyz());
         let mut temp3 = Vec3::default();
         temp3.set_xyz(self.base.pts2.xyz() - self.base.pts1.xyz());
-        // x1(1) = p2d.X(); x1(2) = p2d.Y();
-        // x2(1) = X(3); x2(2) = X(4);
         if self.base.base.first {
             xx[1] = p2d.x();
             xx[2] = p2d.y();
@@ -124,15 +114,11 @@ impl BlendFuncConstThroatWithPenetrationInv {
         self.base.d1u2 = r.d1u;
         self.base.d1v2 = r.d1v;
         if self.base.base.first {
-            // p2d = pts est sur surf1
-            // ptgui = corde1.PointOnGuide();
-            // nplan = corde1.NPlan();
+            // The curve lies on the first surface.
             temp = linear2(v2d.x(), self.base.d1u1, v2d.y(), self.base.d1v1);
             d[(1, 1)] = self.base.nplan.dot(&temp);
             d[(2, 1)] = 0.0;
-            // D(3,1) = 2*gp_Vec(ptgui,pts1).Dot(temp);
             d[(3, 1)] = 2.0 * temp1.dot(&temp);
-            // D(4,1) = temp.Dot(gp_Vec(pts1,pts2)) - temp.Dot(gp_Vec(ptgui,pts1));
             d[(4, 1)] = temp.dot(&temp3) - temp.dot(&temp1);
             d[(1, 3)] = 0.0;
             d[(1, 4)] = 0.0;
@@ -140,39 +126,27 @@ impl BlendFuncConstThroatWithPenetrationInv {
             d[(2, 4)] = self.base.nplan.dot(&self.base.d1v2);
             d[(3, 3)] = 0.0;
             d[(3, 4)] = 0.0;
-            // D(4,3) = gp_Vec(ptgui,pts1).Dot(d1u2);
             d[(4, 3)] = temp1.dot(&self.base.d1u2);
-            // D(4,4) = gp_Vec(ptgui,pts1).Dot(d1v2);
             d[(4, 4)] = temp1.dot(&self.base.d1v2);
         } else {
-            // surf1->D1(x1(1),x1(2),pts,d1u,d1v);
-            //  p2d = pts est sur surf2
-            // ptgui = corde2.PointOnGuide();
-            // nplan = corde2.NPlan();
+            // The curve lies on the second surface.
             temp = linear2(v2d.x(), self.base.d1u2, v2d.y(), self.base.d1v2);
             d[(1, 1)] = 0.0;
             d[(2, 1)] = self.base.nplan.dot(&temp);
             d[(3, 1)] = 0.0;
-            // D(4,1) = gp_Vec(ptgui,pts1).Dot(temp);
             d[(4, 1)] = temp1.dot(&temp);
             d[(1, 3)] = self.base.nplan.dot(&self.base.d1u1);
             d[(1, 4)] = self.base.nplan.dot(&self.base.d1v1);
             d[(2, 3)] = 0.0;
             d[(2, 4)] = 0.0;
-            // D(3,3) = 2.*gp_Vec(ptgui,pts1).Dot(d1u1);
             d[(3, 3)] = 2.0 * temp1.dot(&self.base.d1u1);
-            // D(3,4) = 2.*gp_Vec(ptgui,pts1).Dot(d1v1);
             d[(3, 4)] = 2.0 * temp1.dot(&self.base.d1v1);
-            // D(4,3) = d1u1.Dot(gp_Vec(pts1,pts2)) - d1u1.Dot(gp_Vec(ptgui,pts1));
             d[(4, 3)] = self.base.d1u1.dot(&temp3) - self.base.d1u1.dot(&temp1);
             d[(4, 4)] = self.base.d1v1.dot(&temp3) - self.base.d1v1.dot(&temp1);
         }
-        // surf2->D1(x1(1),x1(2),pts,d1u,d1v);
         d[(1, 2)] = dnplan.dot(&temp1) - self.base.nplan.dot(&self.base.d1gui);
         d[(2, 2)] = dnplan.dot(&temp2) - self.base.nplan.dot(&self.base.d1gui);
-        // D(3,2) = -2.*gp_Vec(ptgui,pts1).Dot(d1gui);
         d[(3, 2)] = -2.0 * self.base.d1gui.dot(&temp1);
-        // D(4,2) = -(gp_Vec(pts1,pts2).Dot(d1gui));
         d[(4, 2)] = -self.base.d1gui.dot(&temp3);
         Ok(true)
     }

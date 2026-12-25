@@ -6,7 +6,7 @@
 
 //! Port of `BRepBlend_RstRstLineBuilder`. The sections of a blend between two restriction curves.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use occt_blend::blend::{
     raised, BlendCurvPointFuncInv, BlendDecrochStatus, BlendPoint, BlendRstRstFunction, BlendStatus,
@@ -82,6 +82,50 @@ impl RstRstLineBuilder {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_RstRstLineBuilder::Line"));
+        }
+        Ok(&self.line)
+    }
+
+    /// The contact on the first restriction is lost at the start of the line.
+    pub fn decroch1_start(&self) -> bool {
+        matches!(
+            self.decrochdeb,
+            BlendDecrochStatus::DecrochRst1 | BlendDecrochStatus::DecrochBoth
+        )
+    }
+
+    /// The contact on the first restriction is lost at the end of the line.
+    pub fn decroch1_end(&self) -> bool {
+        matches!(
+            self.decrochfin,
+            BlendDecrochStatus::DecrochRst1 | BlendDecrochStatus::DecrochBoth
+        )
+    }
+
+    /// The contact on the second restriction is lost at the start of the line.
+    pub fn decroch2_start(&self) -> bool {
+        matches!(
+            self.decrochdeb,
+            BlendDecrochStatus::DecrochRst2 | BlendDecrochStatus::DecrochBoth
+        )
+    }
+
+    /// The contact on the second restriction is lost at the end of the line.
+    pub fn decroch2_end(&self) -> bool {
+        matches!(
+            self.decrochfin,
+            BlendDecrochStatus::DecrochRst2 | BlendDecrochStatus::DecrochBoth
+        )
+    }
+
     pub fn perform(
         &mut self,
         func: &mut dyn BlendRstRstFunction,
@@ -136,14 +180,14 @@ impl RstRstLineBuilder {
         } else {
             self.sol = par_dep.clone();
         }
-        let mut state = self.test_arret(func, false, BlendStatus::Ok)?;
+        let state = self.test_arret(func, false, BlendStatus::Ok)?;
         if state != BlendStatus::Ok {
             return Ok(());
         }
         // Update the line.
         self.line.append(self.previous_p);
-        let mut u = self.previous_p.parameter_on_c1()?;
-        let mut v = self.previous_p.parameter_on_c2()?;
+        let u = self.previous_p.parameter_on_c1()?;
+        let v = self.previous_p.parameter_on_c2()?;
         let mut ptf1 = Extremity::on_curve(
             self.previous_p.point_on_c1(),
             u,
@@ -217,7 +261,7 @@ impl RstRstLineBuilder {
         let mut vtxp2: Option<HVertex> = None;
         let mut vtxrst1: Option<HVertex> = None;
         let mut vtxrst2: Option<HVertex> = None;
-        let mut vtxc: Option<HVertex> = None;
+        let _vtxc: Option<HVertex> = None;
         let mut is_vtxp1 = false;
         let mut is_vtxp2 = false;
         let mut is_vtxrst1 = false;
@@ -258,18 +302,16 @@ impl RstRstLineBuilder {
         if !recadrst1 && !recadp1 && !recadrst2 && !recadp2 {
             return Ok(false);
         }
-        // it is checked if the contact was lost or domain 1 was left
+        // Was the contact lost or the domain 1 left?
         if recadp1 && recadrst1 {
             if self.sens * (wrst1 - wp1) > self.tolgui {
-                // at first one leaves the domain
+                // The domain is left first.
                 wrst1 = wp1;
                 trst12 = solinvp1[2];
                 trst11 = BlendTool::parameter(vtxp1.as_ref().ok_or(NULL)?, &self.rst1)?;
-                is_vtxrst2 = is_vtxp1;
-                vtxrst2 = vtxp1.clone();
                 recadrst1 = false;
             } else {
-                // the contact is lost
+                // The contact is lost.
                 trst11 = solinvrst1[3];
                 trst12 = solinvrst1[2];
                 recadp1 = false;
@@ -278,21 +320,17 @@ impl RstRstLineBuilder {
             wrst1 = wp1;
             trst12 = solinvp1[2];
             trst11 = BlendTool::parameter(vtxp1.as_ref().ok_or(NULL)?, &self.rst1)?;
-            is_vtxrst1 = is_vtxp1;
-            vtxrst1 = vtxp1.clone();
         } else if recadrst1 {
             trst11 = solinvrst1[3];
             trst12 = solinvrst1[2];
         }
-        // it is checked if the contact was lost or domain 2 was left
+        // Was the contact lost or the domain 2 left?
         if recadp2 && recadrst2 {
             if self.sens * (wrst2 - wp2) > self.tolgui {
-                // at first one leaves the domain
+                // The domain is left first.
                 wrst2 = wp2;
                 trst21 = solinvp2[2];
                 trst22 = BlendTool::parameter(vtxp2.as_ref().ok_or(NULL)?, &self.rst2)?;
-                is_vtxrst2 = is_vtxp2;
-                vtxrst2 = vtxp2.clone();
                 recadrst2 = false;
             } else {
                 trst22 = solinvrst2[3];
@@ -303,13 +341,11 @@ impl RstRstLineBuilder {
             wrst2 = wp2;
             trst21 = solinvp2[2];
             trst22 = BlendTool::parameter(vtxp2.as_ref().ok_or(NULL)?, &self.rst2)?;
-            is_vtxrst2 = is_vtxp2;
-            vtxrst2 = vtxp2.clone();
         } else if recadrst2 {
             trst22 = solinvrst2[3];
             trst21 = solinvrst2[2];
         }
-        // it is checked on which curve the contact is lost earlier
+        // On which curve is the contact lost first?
         if recadrst1 && recadrst2 {
             if (wrst1 - wrst2).abs() < self.tolgui {
                 state = BlendStatus::OnRst12;
@@ -317,13 +353,13 @@ impl RstRstLineBuilder {
                 self.sol[1] = trst11;
                 self.sol[2] = trst22;
             } else if self.sens * (wrst1 - wrst2) < 0.0 {
-                // contact lost on Rst1
+                // Contact lost on the first restriction
                 state = BlendStatus::OnRst1;
                 self.param = wrst1;
                 self.sol[1] = trst11;
                 self.sol[2] = trst12;
             } else {
-                // contact lost on rst2
+                // Contact lost on the second restriction
                 state = BlendStatus::OnRst2;
                 self.param = wrst2;
                 self.sol[1] = trst21;
@@ -331,34 +367,34 @@ impl RstRstLineBuilder {
             }
             func.set_param(self.param)?;
         } else if recadrst1 {
-            // ground on rst1
+            // Solution on the first restriction
             state = BlendStatus::OnRst1;
             self.param = wrst1;
             self.sol[1] = trst11;
             self.sol[2] = trst12;
             func.set_param(self.param)?;
         } else if recadrst2 {
-            // ground on rst2
+            // Solution on the second restriction
             state = BlendStatus::OnRst2;
             self.param = wrst2;
             self.sol[1] = trst21;
             self.sol[2] = trst22;
             func.set_param(self.param)?;
         } else if recadp1 && recadp2 {
-            // it is checked on which curves one leaves first
+            // Which curve is left first?
             if (wrst1 - wrst2).abs() < self.tolgui {
                 state = BlendStatus::OnRst12;
                 self.param = 0.5 * (wrst1 + wrst2);
                 self.sol[1] = trst11;
                 self.sol[2] = trst22;
             } else if self.sens * (wrst1 - wrst2) < 0.0 {
-                // sol on Rst1
+                // Solution on the first restriction
                 state = BlendStatus::OnRst1;
                 self.param = wrst1;
                 self.sol[1] = trst11;
                 self.sol[2] = trst12;
             } else {
-                // ground on rst2
+                // Solution on the second restriction
                 state = BlendStatus::OnRst2;
                 self.param = wrst2;
                 self.sol[1] = trst21;
@@ -366,21 +402,21 @@ impl RstRstLineBuilder {
             }
             func.set_param(self.param)?;
         } else if recadp1 {
-            // ground on rst1
+            // Solution on the first restriction
             state = BlendStatus::OnRst1;
             self.param = wrst1;
             self.sol[1] = trst11;
             self.sol[2] = trst12;
             func.set_param(self.param)?;
         } else if recadp2 {
-            // ground on rst2
+            // Solution on the second restriction
             state = BlendStatus::OnRst2;
             self.param = wrst2;
             self.sol[1] = trst21;
             self.sol[2] = trst22;
             func.set_param(self.param)?;
         }
-        state = self.test_arret(func, false, state)?;
+        self.test_arret(func, false, state)?;
         *psol = self.param;
         *par_sol = self.sol.clone();
         Ok(true)
@@ -425,9 +461,9 @@ impl RstRstLineBuilder {
         bound: f64,
     ) -> Result<()> {
         let mut stepw = self.pasmax;
-        let mut nbp = self.line.nb_points() as i32;
+        let nbp = self.line.nb_points() as i32;
         if nbp >= 2 {
-            // The last step is redone if it is not too small.
+            // The last step is taken again if it is not too small.
             if self.sens < 0.0 {
                 stepw = self.line.point(2)?.parameter() - self.line.point(1)?.parameter();
             } else {
@@ -464,7 +500,6 @@ impl RstRstLineBuilder {
         let mut is_vtxrst2 = false;
         let mut extrst1 = Extremity::default();
         let mut extrst2 = Extremity::default();
-        // IntSurf_Transition Tline, Tarc;
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
         func.get_bounds(&mut infbound, &mut supbound)?;
         let mut rsnld = FunctionSetRoot::with_tolerance(func, &tolerance, 30);
@@ -477,8 +512,6 @@ impl RstRstLineBuilder {
         }
         while !arrive {
             let mut bonpoint = true;
-            // debdebdebdebdebdeb
-            // debdebdebdebdebdeb
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
             raised(func)?;
@@ -505,7 +538,7 @@ impl RstRstLineBuilder {
                 let mut recadp1 = recadp2;
                 let mut echecrecad = false;
                 if situonc1 != State::In {
-                    // pb inversion rst/rst
+                    // Inverse problem between two restrictions
                     recadp1 = self.recadre1_point(finv_p1, &mut solinvp1, &mut is_vtxp1, &mut vtxp1)?;
                     if recadp1 {
                         wp1 = solinvp1[1];
@@ -514,7 +547,7 @@ impl RstRstLineBuilder {
                     }
                 }
                 if situonc2 != State::In {
-                    // pb inversion point/surf
+                    // Inverse problem between a point and a surface
                     recadp2 = self.recadre2_point(finv_p2, &mut solinvp2, &mut is_vtxp2, &mut vtxp2)?;
                     if recadp2 {
                         wp2 = solinvp2[1];
@@ -523,7 +556,7 @@ impl RstRstLineBuilder {
                     }
                 }
                 if decroch == BlendDecrochStatus::DecrochRst1 || decroch == BlendDecrochStatus::DecrochBoth {
-                    // pb inversion rst1/surf1
+                    // Inverse problem between restriction 1 and surface 1
                     recadrst1 = self.recadre1_rst(func, finv1, &mut solinvrst1, &mut is_vtxrst1, &mut vtxrst1)?;
                     if recadrst1 {
                         wrst1 = solinvrst1[1];
@@ -532,7 +565,7 @@ impl RstRstLineBuilder {
                     }
                 }
                 if decroch == BlendDecrochStatus::DecrochRst2 || decroch == BlendDecrochStatus::DecrochBoth {
-                    // pb inverse rst2/surf2
+                    // Inverse problem between restriction 2 and surface 2
                     recadrst2 = self.recadre2_rst(func, finv2, &mut solinvrst2, &mut is_vtxrst2, &mut vtxrst2)?;
                     if recadrst2 {
                         wrst2 = solinvrst2[1];
@@ -545,10 +578,10 @@ impl RstRstLineBuilder {
                     echecrecad = false;
                 }
                 if !echecrecad {
-                    // it is checked if the contact was lost or domain 1 was left
+                    // Was the contact lost or the domain 1 left?
                     if recadp1 && recadrst1 {
                         if self.sens * (wrst1 - wp1) > self.tolgui {
-                            // first one leaves the domain
+                            // The domain is left first.
                             wrst1 = wp1;
                             trst12 = solinvp1[2];
                             trst11 = BlendTool::parameter(vtxp1.as_ref().ok_or(NULL)?, &self.rst1)?;
@@ -556,7 +589,7 @@ impl RstRstLineBuilder {
                             vtxrst2 = vtxp1.clone();
                             recadrst1 = false;
                         } else {
-                            // contact is lost
+                            // The contact is lost.
                             trst11 = solinvrst1[3];
                             trst12 = solinvrst1[2];
                             recadp1 = false;
@@ -571,10 +604,10 @@ impl RstRstLineBuilder {
                         trst11 = solinvrst1[3];
                         trst12 = solinvrst1[2];
                     }
-                    // it is checked if the contact was lost or domain 2 was left
+                    // Was the contact lost or the domain 2 left?
                     if recadp2 && recadrst2 {
                         if self.sens * (wrst2 - wp2) > self.tolgui {
-                            // first one leaves the domain
+                            // The domain is left first.
                             wrst2 = wp2;
                             trst21 = solinvp2[2];
                             trst22 = BlendTool::parameter(vtxp2.as_ref().ok_or(NULL)?, &self.rst2)?;
@@ -596,7 +629,7 @@ impl RstRstLineBuilder {
                         trst22 = solinvrst2[3];
                         trst21 = solinvrst2[2];
                     }
-                    // it is checked on which curve the contact is lost earlier
+                    // On which curve is the contact lost first?
                     if recadrst1 && recadrst2 {
                         if (wrst1 - wrst2).abs() < self.tolgui {
                             state = BlendStatus::OnRst12;
@@ -605,14 +638,14 @@ impl RstRstLineBuilder {
                             self.sol[1] = trst11;
                             self.sol[2] = trst22;
                         } else if self.sens * (wrst1 - wrst2) < 0.0 {
-                            // contact is lost on Rst1
+                            // Contact lost on the first restriction
                             state = BlendStatus::OnRst1;
                             decroch = BlendDecrochStatus::DecrochRst1;
                             self.param = wrst1;
                             self.sol[1] = trst11;
                             self.sol[2] = trst12;
                         } else {
-                            // contact is lost on rst2
+                            // Contact lost on the second restriction
                             state = BlendStatus::OnRst2;
                             decroch = BlendDecrochStatus::DecrochRst2;
                             self.param = wrst2;
@@ -621,7 +654,7 @@ impl RstRstLineBuilder {
                         }
                         func.set_param(self.param)?;
                     } else if recadrst1 {
-                        // ground on rst1
+                        // Solution on the first restriction
                         state = BlendStatus::OnRst1;
                         decroch = BlendDecrochStatus::DecrochRst1;
                         self.param = wrst1;
@@ -629,7 +662,7 @@ impl RstRstLineBuilder {
                         self.sol[2] = trst12;
                         func.set_param(self.param)?;
                     } else if recadrst2 {
-                        // ground on rst2
+                        // Solution on the second restriction
                         state = BlendStatus::OnRst2;
                         decroch = BlendDecrochStatus::DecrochRst2;
                         self.param = wrst2;
@@ -637,20 +670,20 @@ impl RstRstLineBuilder {
                         self.sol[2] = trst22;
                         func.set_param(self.param)?;
                     } else if recadp1 && recadp2 {
-                        //  it is checked on which curve the contact is lost earlier
+                        // On which curve is the contact lost first?
                         if (wrst1 - wrst2).abs() < self.tolgui {
                             state = BlendStatus::OnRst12;
                             self.param = 0.5 * (wrst1 + wrst2);
                             self.sol[1] = trst11;
                             self.sol[2] = trst22;
                         } else if self.sens * (wrst1 - wrst2) < 0.0 {
-                            // ground on Rst1
+                            // Solution on the first restriction
                             state = BlendStatus::OnRst1;
                             self.param = wrst1;
                             self.sol[1] = trst11;
                             self.sol[2] = trst12;
                         } else {
-                            // ground on rst2
+                            // Solution on the second restriction
                             state = BlendStatus::OnRst2;
                             self.param = wrst2;
                             self.sol[1] = trst21;
@@ -658,14 +691,14 @@ impl RstRstLineBuilder {
                         }
                         func.set_param(self.param)?;
                     } else if recadp1 {
-                        // ground on rst1
+                        // Solution on the first restriction
                         state = BlendStatus::OnRst1;
                         self.param = wrst1;
                         self.sol[1] = trst11;
                         self.sol[2] = trst12;
                         func.set_param(self.param)?;
                     } else if recadp2 {
-                        // ground on rst2
+                        // Solution on the second restriction
                         state = BlendStatus::OnRst2;
                         self.param = wrst2;
                         self.sol[1] = trst21;
@@ -676,7 +709,7 @@ impl RstRstLineBuilder {
                     }
                     state = self.test_arret(func, true, state)?;
                 } else {
-                    // reframing failed. Leave with PointsConfondus
+                    // No solution on a restriction: the walk ends as if the points were the same.
                     state = BlendStatus::SamePoints;
                 }
             }
@@ -707,7 +740,6 @@ impl RstRstLineBuilder {
                             &vtxrst2,
                         )?;
                     } else {
-                        // Show that end is on Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -731,8 +763,7 @@ impl RstRstLineBuilder {
                         );
                         arrive = true;
                     } else {
-                        // Show that there is a stop during processing
-                        // there is no risk to exceed Bound.
+                        // This cannot go beyond the bound.
                         self.param = parprec + self.sens * stepw;
                     }
                 }
@@ -763,7 +794,6 @@ impl RstRstLineBuilder {
                             &vtxrst2,
                         )?;
                     } else {
-                        // Indicate that end is on Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -843,7 +873,7 @@ impl RstRstLineBuilder {
                     arrive = true;
                 }
                 BlendStatus::SamePoints => {
-                    // Stop
+                    // The walk ends.
                     extrst1.set_value_on_curve(
                         self.previous_p.point_on_c1(),
                         self.previous_p.parameter_on_c1()?,
@@ -889,7 +919,7 @@ impl RstRstLineBuilder {
         solinv[1] = self.param;
         solinv[2] = self.sol[2];
         solinv[3] = self.sol[1];
-        // The point where contact is not lost is found
+        // The place where the contact is lost is looked for.
         let mut rsnld = FunctionSetRoot::with_tolerance(finv, &toler, 30);
         rsnld.perform_bounded(finv, solinv, &infb, &supb, false);
         raised(finv)?;
@@ -900,11 +930,11 @@ impl RstRstLineBuilder {
         // It is necessary to check if the function value meets the
         // second restriction
         if finv.is_solution(solinv, self.tolpoint3d)? {
-            let mut w = solinv[2];
+            let w = solinv[2];
             if w < self.rst2.curve().first_parameter() - toler[2] || w > self.rst2.curve().last_parameter() + toler[2] {
                 return Ok(false);
             }
-            // it is checked if it is on a Vertex
+            // Is it a vertex?
             self.domain1.init_vertex_iterator(&self.rst1)?;
             *is_vtx = !self.domain1.more_vertex();
             while !*is_vtx {
@@ -921,8 +951,8 @@ impl RstRstLineBuilder {
             if !self.domain1.more_vertex() {
                 *is_vtx = false;
             }
-            // The section is recalculated by direct solution, otherwise return
-            // incoherences between the parameter and the ground caused by yawn.
+            // The section is solved again directly, or the parameters on the restrictions
+            // would not fit each other.
             let mut infbound = Vector::new(1, 2);
             let mut supbound = Vector::new(1, 2);
             let mut parinit = Vector::new(1, 2);
@@ -971,7 +1001,7 @@ impl RstRstLineBuilder {
         *solinv = rsnld.root()?.clone();
         // It is necessary to check the value of the function
         if finv.is_solution(solinv, self.tolpoint3d)? {
-            let mut w = solinv[2];
+            let w = solinv[2];
             if w < self.rst1.curve().first_parameter() - toler[2] || w > self.rst1.curve().last_parameter() + toler[2] {
                 return Ok(false);
             }
@@ -991,8 +1021,8 @@ impl RstRstLineBuilder {
             if !self.domain2.more_vertex() {
                 *is_vtx = false;
             }
-            // The section is recalculated by direct solution, otherwise return
-            // incoherences between the parameter and the ground caused by yawn.
+            // The section is solved again directly, or the parameters on the restrictions
+            // would not fit each other.
             let mut infbound = Vector::new(1, 2);
             let mut supbound = Vector::new(1, 2);
             let mut parinit = Vector::new(1, 2);
@@ -1023,16 +1053,16 @@ impl RstRstLineBuilder {
         is_vtx: &mut bool,
         vtx: &mut Option<HVertex>,
     ) -> Result<bool> {
-        // One is located on the last or the first point, following the
+        // At the last or the first point, by the
         // direction of processing.
-        let mut firstrst1 = self.rst1.curve().first_parameter();
-        let mut lastrst1 = self.rst1.curve().last_parameter();
+        let firstrst1 = self.rst1.curve().first_parameter();
+        let lastrst1 = self.rst1.curve().last_parameter();
         let mut upoint = firstrst1;
         if (self.sol[1] - firstrst1) > (lastrst1 - self.sol[1]) {
             upoint = lastrst1;
         }
-        let mut p2drst1 = self.rst1.curve().value(upoint)?;
-        let mut thepoint = self.surf1.value(p2drst1.x(), p2drst1.y())?;
+        let p2drst1 = self.rst1.curve().value(upoint)?;
+        let thepoint = self.surf1.value(p2drst1.x(), p2drst1.y())?;
         finv_p.set_point(thepoint)?;
         let mut toler = Vector::new(1, 2);
         let mut infb = Vector::new(1, 2);
@@ -1049,8 +1079,8 @@ impl RstRstLineBuilder {
         }
         *solinv = rsnld.root()?.clone();
         if finv_p.is_solution(solinv, self.tolpoint3d)? {
-            let mut p2drst2 = self.rst2.curve().value(solinv[2])?;
-            let mut situ = self.domain2.classify(p2drst2, toler[2], false)?;
+            let p2drst2 = self.rst2.curve().value(solinv[2])?;
+            let situ = self.domain2.classify(p2drst2, toler[2], false)?;
             if (situ != State::In) && (situ != State::On) {
                 return Ok(false);
             }
@@ -1082,16 +1112,16 @@ impl RstRstLineBuilder {
         is_vtx: &mut bool,
         vtx: &mut Option<HVertex>,
     ) -> Result<bool> {
-        // One is located on the last or the first point, following the
+        // At the last or the first point, by the
         // direction of processing.
-        let mut firstrst2 = self.rst2.curve().first_parameter();
-        let mut lastrst2 = self.rst2.curve().last_parameter();
+        let firstrst2 = self.rst2.curve().first_parameter();
+        let lastrst2 = self.rst2.curve().last_parameter();
         let mut vpoint = firstrst2;
         if (self.sol[2] - firstrst2) > (lastrst2 - self.sol[2]) {
             vpoint = lastrst2;
         }
-        let mut p2drst2 = self.rst2.curve().value(vpoint)?;
-        let mut thepoint = self.surf2.value(p2drst2.x(), p2drst2.y())?;
+        let p2drst2 = self.rst2.curve().value(vpoint)?;
+        let thepoint = self.surf2.value(p2drst2.x(), p2drst2.y())?;
         finv_p.set_point(thepoint)?;
         let mut toler = Vector::new(1, 2);
         let mut infb = Vector::new(1, 2);
@@ -1108,8 +1138,8 @@ impl RstRstLineBuilder {
         }
         *solinv = rsnld.root()?.clone();
         if finv_p.is_solution(solinv, self.tolpoint3d)? {
-            let mut p2drst1 = self.rst1.curve().value(solinv[2])?;
-            let mut situ = self.domain1.classify(p2drst1, toler[2], false)?;
+            let p2drst1 = self.rst1.curve().value(solinv[2])?;
+            let situ = self.domain1.classify(p2drst1, toler[2], false)?;
             if (situ != State::In) && (situ != State::On) {
                 return Ok(false);
             }
@@ -1145,7 +1175,7 @@ impl RstRstLineBuilder {
     ) -> Result<()> {
         let mut tline = Transition::default();
         let mut tarc = Transition::default();
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             extrem.set_value_on_curve(
                 self.previous_p.point_on_c1(),
@@ -1176,12 +1206,12 @@ impl RstRstLineBuilder {
         } else {
             extrem.set_vertex(vtx.clone().ok_or(NULL)?);
             while iter.more() {
-                let mut arc_b = iter.value()?;
-                if !Arc::ptr_eq(&arc_b, &arc) {
+                let arc_b = iter.value()?;
+                if !Rc::ptr_eq(&arc_b, &arc) {
                     iter.init_vertex_iterator(&arc_b)?;
                     while iter.more_vertex() {
                         if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
-                            let mut prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
+                            let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
                             self.transition(on_first, &arc_b, prm, &mut tline, &mut tarc)?;
                             extrem.add_arc(arc_b.clone(), prm, tline, tarc);
                         }
@@ -1198,32 +1228,31 @@ impl RstRstLineBuilder {
     }
 
     pub fn check_deflection_on_rst1(&mut self, cur_point: BlendPoint) -> Result<BlendStatus> {
-        // Controls 3d of Blend_CSWalking.
-        // rule by tests in U4 corresponds to 11.478
-        let mut cos_ref3d = 0.98;
+        // Checks in space
+        // 11.478 degrees
+        let cos_ref3d = 0.98;
         let mut cosi: f64;
         let mut cosi2: f64;
-        let mut curpointistangent = cur_point.is_tangency_point();
-        let mut prevpointistangent = self.previous_p.is_tangency_point();
-        let mut psurf = cur_point.point_on_c1();
+        let curpointistangent = cur_point.is_tangency_point();
+        let prevpointistangent = self.previous_p.is_tangency_point();
+        let psurf = cur_point.point_on_c1();
         let mut tgsurf = Vec3::default();
         if !curpointistangent {
             tgsurf = cur_point.tangent_on_c1()?;
         }
-        let mut prev_p = self.previous_p.point_on_c1();
+        let prev_p = self.previous_p.point_on_c1();
         let mut prev_tg = Vec3::default();
         if !prevpointistangent {
             prev_tg = self.previous_p.tangent_on_c1()?;
         }
         let mut prev_norme = 0.0;
-        let mut corde = Vec3::from_points(&prev_p, &psurf);
-        let mut norme = corde.square_magnitude();
+        let corde = Vec3::from_points(&prev_p, &psurf);
+        let norme = corde.square_magnitude();
         if !prevpointistangent {
             prev_norme = prev_tg.square_magnitude();
         }
-        let mut toler3d = 0.01 * self.tolpoint3d;
+        let toler3d = 0.01 * self.tolpoint3d;
         if norme <= toler3d * toler3d {
-            // it can be necessary to force the same point
             return Ok(BlendStatus::SamePoints);
         }
         if !prevpointistangent {
@@ -1232,7 +1261,7 @@ impl RstRstLineBuilder {
             }
             cosi = (corde * self.sens).dot(&prev_tg);
             if cosi < 0.0 {
-                // angle 3d>pi/2. --> return back
+                // An angle above 90 degrees: the line goes back.
                 return Ok(BlendStatus::Backward);
             }
             cosi2 = cosi * cosi / prev_norme / norme;
@@ -1241,7 +1270,6 @@ impl RstRstLineBuilder {
             }
         }
         if !curpointistangent {
-            // Check if it is necessary to control the sign of prevtg*Tgsurf
             cosi = (corde * self.sens).dot(&tgsurf);
             cosi2 = cosi * cosi / tgsurf.square_magnitude() / norme;
             if cosi2 < cos_ref3d || cosi < 0.0 {
@@ -1249,14 +1277,13 @@ impl RstRstLineBuilder {
             }
         }
         if !curpointistangent && !prevpointistangent {
-            // Estimation of the current arrow
-            let mut fleche_courante =
+            // Estimate of the deflection
+            let fleche_courante =
                 (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
             if fleche_courante > self.fleche * self.fleche {
-                // not too great
                 return Ok(BlendStatus::StepTooLarge);
             }
         }
@@ -1264,32 +1291,31 @@ impl RstRstLineBuilder {
     }
 
     pub fn check_deflection_on_rst2(&mut self, cur_point: BlendPoint) -> Result<BlendStatus> {
-        // 3D Controls of Blend_CSWalking.
-        // rule by tests in U4 corresponding to 11.478 d
-        let mut cos_ref3d = 0.98;
+        // Checks in space
+        // 11.478 degrees
+        let cos_ref3d = 0.98;
         let mut cosi: f64;
         let mut cosi2: f64;
-        let mut curpointistangent = cur_point.is_tangency_point();
-        let mut prevpointistangent = self.previous_p.is_tangency_point();
-        let mut psurf = cur_point.point_on_c2();
+        let curpointistangent = cur_point.is_tangency_point();
+        let prevpointistangent = self.previous_p.is_tangency_point();
+        let psurf = cur_point.point_on_c2();
         let mut tgsurf = Vec3::default();
         if !curpointistangent {
             tgsurf = cur_point.tangent_on_c2()?;
         }
-        let mut prev_p = self.previous_p.point_on_c2();
+        let prev_p = self.previous_p.point_on_c2();
         let mut prev_tg = Vec3::default();
         if !prevpointistangent {
             prev_tg = self.previous_p.tangent_on_c2()?;
         }
         let mut prev_norme = 0.0;
-        let mut corde = Vec3::from_points(&prev_p, &psurf);
-        let mut norme = corde.square_magnitude();
+        let corde = Vec3::from_points(&prev_p, &psurf);
+        let norme = corde.square_magnitude();
         if !prevpointistangent {
             prev_norme = prev_tg.square_magnitude();
         }
-        let mut toler3d = 0.01 * self.tolpoint3d;
+        let toler3d = 0.01 * self.tolpoint3d;
         if norme <= toler3d * toler3d {
-            // it can be necessary to force the same point
             return Ok(BlendStatus::SamePoints);
         }
         if !prevpointistangent {
@@ -1298,7 +1324,7 @@ impl RstRstLineBuilder {
             }
             cosi = (corde * self.sens).dot(&prev_tg);
             if cosi < 0.0 {
-                // angle 3d>pi/2. --> return back
+                // An angle above 90 degrees: the line goes back.
                 return Ok(BlendStatus::Backward);
             }
             cosi2 = cosi * cosi / prev_norme / norme;
@@ -1307,7 +1333,6 @@ impl RstRstLineBuilder {
             }
         }
         if !curpointistangent {
-            // Check if it is necessary to control the sign of prevtg*Tgsurf
             cosi = (corde * self.sens).dot(&tgsurf);
             cosi2 = cosi * cosi / tgsurf.square_magnitude() / norme;
             if cosi2 < cos_ref3d || cosi < 0.0 {
@@ -1315,14 +1340,13 @@ impl RstRstLineBuilder {
             }
         }
         if !curpointistangent && !prevpointistangent {
-            // Estimation of the current arrow
-            let mut fleche_courante =
+            // Estimate of the deflection
+            let fleche_courante =
                 (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
             if fleche_courante > self.fleche * self.fleche {
-                // not too great
                 return Ok(BlendStatus::StepTooLarge);
             }
         }
@@ -1338,14 +1362,14 @@ impl RstRstLineBuilder {
         let mut trarst1 = TypeTrans::Undecided;
         let mut trarst2 = TypeTrans::Undecided;
         if func.is_solution(&self.sol, self.tolpoint3d)? {
-            let mut curpointistangent = func.is_tangency_point();
-            let mut ptrst1 = func.point_on_rst1();
-            let mut ptrst2 = func.point_on_rst2();
-            let mut pt2drst1 = func.pnt2d_on_rst1();
-            let mut pt2drst2 = func.pnt2d_on_rst2();
+            let curpointistangent = func.is_tangency_point();
+            let ptrst1 = func.point_on_rst1();
+            let ptrst2 = func.point_on_rst2();
+            let pt2drst1 = func.pnt2d_on_rst1();
+            let pt2drst2 = func.pnt2d_on_rst2();
             let mut tg2drst1 = Vec2d::default();
             let mut tg2drst2 = Vec2d::default();
-            let mut curpoint: BlendPoint;
+            let curpoint: BlendPoint;
             if curpointistangent {
                 curpoint = BlendPoint::new_rst_rst(
                     ptrst1,
@@ -1359,8 +1383,8 @@ impl RstRstLineBuilder {
                     self.sol[2],
                 );
             } else {
-                let mut tgrst1 = func.tangent_on_rst1()?;
-                let mut tgrst2 = func.tangent_on_rst2()?;
+                let tgrst1 = func.tangent_on_rst1()?;
+                let tgrst2 = func.tangent_on_rst2()?;
                 tg2drst1 = func.tangent_2d_on_rst1()?;
                 tg2drst2 = func.tangent_2d_on_rst2()?;
                 curpoint = BlendPoint::new_rst_rst_with_tg(
@@ -1453,7 +1477,6 @@ impl RstRstLineBuilder {
         situ_on_c2: &mut State,
         decroch: &mut BlendDecrochStatus,
     ) -> Result<bool> {
-        //  bool inside = true;
         let mut tolerance = Vector::new(1, 2);
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
         // face pcurve 1.
@@ -1480,7 +1503,7 @@ impl RstRstLineBuilder {
         }
         // lost contact
         let contact = func.decroch(&self.sol)?;
-        let (mut tgrst1, mut norst1, mut tgrst2, mut norst2) = (contact.1, contact.2, contact.3, contact.4);
+        let (_tgrst1, _norst1, _tgrst2, _norst2) = (contact.1, contact.2, contact.3, contact.4);
         *decroch = contact.0;
         Ok(*situ_on_c1 == State::In && *situ_on_c2 == State::In && *decroch == BlendDecrochStatus::NoDecroch)
     }

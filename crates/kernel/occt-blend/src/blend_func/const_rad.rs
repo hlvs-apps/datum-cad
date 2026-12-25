@@ -66,8 +66,6 @@ pub struct BlendFuncConstRad {
     nsurf2: Vec3,
     dnplan: Vec3,
     d2nplan: Vec3,
-    dnsurf1: Vec3,
-    dnsurf2: Vec3,
     dndu1: Vec3,
     dndu2: Vec3,
     dndv1: Vec3,
@@ -156,8 +154,6 @@ impl BlendFuncConstRad {
             nsurf2: Vec3::default(),
             dnplan: Vec3::default(),
             d2nplan: Vec3::default(),
-            dnsurf1: Vec3::default(),
-            dnsurf2: Vec3::default(),
             dndu1: Vec3::default(),
             dndu2: Vec3::default(),
             dndv1: Vec3::default(),
@@ -236,13 +232,12 @@ impl BlendFuncConstRad {
     }
 
     pub fn compute_values(&mut self, x: &Vector, order: i32, by_param: bool, param: f64) -> Result<bool> {
-        // Per-thread scratch, reused across calls via the t_OK / myX_OK guards below.
         let mut t = param;
-        // Case of implicite parameter
+        // Case of the implicit parameter
         if !by_param {
             t = self.param;
         }
-        // Is the work already done ?
+        // Is the work already done?
         let mut my_x_ok = order <= self.my_x_order;
         let mut ii = 1;
         while (ii <= x.length()) && my_x_ok {
@@ -261,7 +256,7 @@ impl BlendFuncConstRad {
             } else {
                 self.my_t_order = 0;
             }
-            //----- Positioning on the curve ----------------
+            // The curve
             match self.my_t_order {
                 0 => {
                     let r = self.tcurv.d1(t)?;
@@ -318,7 +313,7 @@ impl BlendFuncConstRad {
         if !my_x_ok {
             self.xval = x.clone();
             self.my_x_order = order;
-            //-------------- Positioning on surfaces -----------------
+            // The surfaces
             match self.my_x_order {
                 0 => {
                     let r = self.surf1.d1(x[1], x[2])?;
@@ -388,9 +383,8 @@ impl BlendFuncConstRad {
                     return Ok(false);
                 }
             }
-            // Case of degenerated surfaces
+            // Case of degenerate surfaces
             if self.nsurf1.magnitude() < 1.0e-15 {
-                // gp_Vec normal;
                 let p = Pnt2d::new(x[1], x[2]);
                 if order == 0 {
                     compute_normal(&self.surf1, p, &mut self.nsurf1)?;
@@ -399,7 +393,6 @@ impl BlendFuncConstRad {
                 }
             }
             if self.nsurf2.magnitude() < 1.0e-15 {
-                // gp_Vec normal;
                 let p = Pnt2d::new(x[3], x[4]);
                 if order == 0 {
                     compute_normal(&self.surf2, p, &mut self.nsurf2)?;
@@ -408,7 +401,7 @@ impl BlendFuncConstRad {
                 }
             }
         }
-        // -------------------- Positioning of order 0 ---------------------
+        // Values
         let the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         self.e[1] = (self.nplan.x() * (self.pts1.x() + self.pts2.x())
             + self.nplan.y() * (self.pts1.y() + self.pts2.y())
@@ -422,13 +415,13 @@ impl BlendFuncConstRad {
         if invnorm1 > 1.0e-15 {
             invnorm1 = (1.0) / invnorm1;
         } else {
-            // Unsatisfactory, but it is not necessary to crash
+            // Unsatisfactory, but no reason to stop.
             invnorm1 = 1.0;
         }
         if invnorm2 > 1.0e-15 {
             invnorm2 = (1.0) / invnorm2;
         } else {
-            //  Unsatisfactory, but it is not necessary to crash
+            // Unsatisfactory, but no reason to stop.
             invnorm2 = 1.0;
         }
         let ndotns1 = self.nplan.dot(&self.nsurf1);
@@ -442,14 +435,14 @@ impl BlendFuncConstRad {
         self.e[2] = resul.x();
         self.e[3] = resul.y();
         self.e[4] = resul.z();
-        // -------------------- Positioning of order 1 ---------------------
+        // First derivatives
         if order >= 1 {
             self.dedx[(1, 1)] = self.nplan.dot(&self.d1u1) / 2.0;
             self.dedx[(1, 2)] = self.nplan.dot(&self.d1v1) / 2.0;
             self.dedx[(1, 3)] = self.nplan.dot(&self.d1u2) / 2.0;
             self.dedx[(1, 4)] = self.nplan.dot(&self.d1v2) / 2.0;
             let mut cube = invnorm1 * invnorm1 * invnorm1;
-            // Derived in relation to u1
+            // Derivative by u1
             let mut grosterme = -ncrossns1.dot(&self.nplan.crossed(&self.dns1u1)) * cube;
             self.dndu1 = linear3(
                 grosterme * ndotns1 + invnorm1 * self.nplan.dot(&self.dns1u1),
@@ -463,7 +456,7 @@ impl BlendFuncConstRad {
             self.dedx[(2, 1)] = resul.x();
             self.dedx[(3, 1)] = resul.y();
             self.dedx[(4, 1)] = resul.z();
-            // Derived in relation to v1
+            // Derivative by v1
             grosterme = -ncrossns1.dot(&self.nplan.crossed(&self.dns1v1)) * cube;
             self.dndv1 = linear3(
                 grosterme * ndotns1 + invnorm1 * self.nplan.dot(&self.dns1v1),
@@ -478,7 +471,7 @@ impl BlendFuncConstRad {
             self.dedx[(3, 2)] = resul.y();
             self.dedx[(4, 2)] = resul.z();
             cube = invnorm2 * invnorm2 * invnorm2;
-            // Derived in relation to u2
+            // Derivative by u2
             grosterme = -ncrossns2.dot(&self.nplan.crossed(&self.dns1u2)) * cube;
             self.dndu2 = linear3(
                 grosterme * ndotns2 + invnorm2 * self.nplan.dot(&self.dns1u2),
@@ -492,7 +485,7 @@ impl BlendFuncConstRad {
             self.dedx[(2, 3)] = resul.x();
             self.dedx[(3, 3)] = resul.y();
             self.dedx[(4, 3)] = resul.z();
-            // Derived in relation to v2
+            // Derivative by v2
             grosterme = -ncrossns2.dot(&self.nplan.crossed(&self.dns1v2)) * cube;
             self.dndv2 = linear3(
                 grosterme * ndotns2 + invnorm2 * self.nplan.dot(&self.dns1v2),
@@ -508,7 +501,7 @@ impl BlendFuncConstRad {
             self.dedx[(4, 4)] = resul.z();
             if by_param {
                 temp.set_xyz((self.pts1.xyz() + self.pts2.xyz()).divided(2.0) - self.ptgui.xyz());
-                // Derived from n1 in relation to w
+                // Derivative of n1 by w
                 grosterme = ncrossns1.dot(&self.dnplan.crossed(&self.nsurf1)) * invnorm1 * invnorm1;
                 self.dn1w = linear3(
                     (self.dnplan.dot(&self.nsurf1) - grosterme * ndotns1) * invnorm1,
@@ -518,7 +511,7 @@ impl BlendFuncConstRad {
                     grosterme * invnorm1,
                     self.nsurf1,
                 );
-                // Derivee from n2 in relation to w
+                // Derivative of n2 by w
                 grosterme = ncrossns2.dot(&self.dnplan.crossed(&self.nsurf2)) * invnorm2 * invnorm2;
                 self.dn2w = linear3(
                     (self.dnplan.dot(&self.nsurf2) - grosterme * ndotns2) * invnorm2,
@@ -533,9 +526,8 @@ impl BlendFuncConstRad {
                 self.dedt[3] = self.ray1 * self.dn1w.y() - self.ray2 * self.dn2w.y();
                 self.dedt[4] = self.ray1 * self.dn1w.z() - self.ray2 * self.dn2w.z();
             }
-            // ------   Positioning of order 2  -----------------------------
+            // Second derivatives
             if order == 2 {
-                //     gp_Vec d2ndu1,  d2ndu2, d2ndv1, d2ndv2, d2nduv1, d2nduv2;
                 self.d2edx2.init(0.0);
                 self.d2edx2[(1, 1, 1)] = self.nplan.dot(&self.d2u1) / 2.0;
                 self.d2edx2[(1, 1, 2)] = self.nplan.dot(&self.d2uv1) / 2.0;
@@ -545,13 +537,11 @@ impl BlendFuncConstRad {
                 self.d2edx2[(1, 3, 4)] = self.nplan.dot(&self.d2uv2) / 2.0;
                 self.d2edx2[(1, 4, 3)] = self.d2edx2[(1, 3, 4)];
                 self.d2edx2[(1, 4, 4)] = self.nplan.dot(&self.d2v2) / 2.0;
-                // ================
-                // ==  Surface 1 ==
-                // ================
+                // Surface 1
                 let mut carre = invnorm1 * invnorm1;
                 cube = carre * invnorm1;
-                // Derived double compared to u1
-                // Derived from the norm
+                // Second derivative by u1
+                // Derivative of the norm
                 let d2ns1u1 = linear3(
                     1.0,
                     self.d3u1.crossed(&self.d1v1),
@@ -581,8 +571,8 @@ impl BlendFuncConstRad {
                 self.d2edx2[(2, 1, 1)] = resul.x();
                 self.d2edx2[(3, 1, 1)] = resul.y();
                 self.d2edx2[(4, 1, 1)] = resul.z();
-                // Derived double compared to u1, v1
-                // Derived from the norm
+                // Mixed derivative by u1 and v1
+                // Derivative of the norm
                 let d2ns1uv1 = (self.d3uuv1.crossed(&self.d1v1))
                     + (self.d2u1.crossed(&self.d2v1))
                     + (self.d1u1.crossed(&self.d3uvv1));
@@ -591,7 +581,6 @@ impl BlendFuncConstRad {
                 d_secn = self.nplan.crossed(&self.dns1v1).dot(&self.nplan.crossed(&self.dns1u1))
                     + ncrossns1.dot(&self.nplan.crossed(&d2ns1uv1));
                 grosterme = (3.0 * uterm * vterm * carre - d_secn) * cube;
-                // and only now
                 uterm *= -cube;
                 vterm *= -cube;
                 p1 = self.nplan.dot(&self.dns1u1);
@@ -620,8 +609,8 @@ impl BlendFuncConstRad {
                 self.d2edx2[(3, 2, 1)] = self.d2edx2[(3, 1, 2)];
                 self.d2edx2[(4, 1, 2)] = resul.z();
                 self.d2edx2[(4, 2, 1)] = self.d2edx2[(4, 1, 2)];
-                // Derived double compared to v1
-                // Derived from the norm
+                // Second derivative by v1
+                // Derivative of the norm
                 let d2ns1v1 = linear3(
                     1.0,
                     self.d1u1.crossed(&self.d3v1),
@@ -651,13 +640,11 @@ impl BlendFuncConstRad {
                 self.d2edx2[(2, 2, 2)] = resul.x();
                 self.d2edx2[(3, 2, 2)] = resul.y();
                 self.d2edx2[(4, 2, 2)] = resul.z();
-                // ================
-                // ==  Surface 2 ==
-                // ================
+                // Surface 2
                 carre = invnorm2 * invnorm2;
                 cube = carre * invnorm2;
-                // Derived double compared to u2
-                // Derived from the norm
+                // Second derivative by u2
+                // Derivative of the norm
                 let d2ns1u2 = linear3(
                     1.0,
                     self.d3u2.crossed(&self.d1v2),
@@ -687,8 +674,8 @@ impl BlendFuncConstRad {
                 self.d2edx2[(2, 3, 3)] = resul.x();
                 self.d2edx2[(3, 3, 3)] = resul.y();
                 self.d2edx2[(4, 3, 3)] = resul.z();
-                // Derived double compared to u2, v2
-                // Derived from the norm
+                // Mixed derivative by u2 and v2
+                // Derivative of the norm
                 let d2ns1uv2 = (self.d3uuv2.crossed(&self.d1v2))
                     + (self.d2u2.crossed(&self.d2v2))
                     + (self.d1u2.crossed(&self.d3uvv2));
@@ -697,7 +684,6 @@ impl BlendFuncConstRad {
                 d_secn = self.nplan.crossed(&self.dns1v2).dot(&self.nplan.crossed(&self.dns1u2))
                     + ncrossns2.dot(&self.nplan.crossed(&d2ns1uv2));
                 grosterme = (3.0 * uterm * vterm * carre - d_secn) * cube;
-                // and only now
                 uterm *= -cube;
                 vterm *= -cube;
                 p1 = self.nplan.dot(&self.dns1u2);
@@ -726,8 +712,8 @@ impl BlendFuncConstRad {
                 self.d2edx2[(3, 4, 3)] = self.d2edx2[(3, 3, 4)];
                 self.d2edx2[(4, 3, 4)] = resul.z();
                 self.d2edx2[(4, 4, 3)] = self.d2edx2[(4, 3, 4)];
-                // Derived double compared to v2
-                // Derived from the norm
+                // Second derivative by v2
+                // Derivative of the norm
                 let d2ns1v2 = linear3(
                     1.0,
                     self.d1u2.crossed(&self.d3v2),
@@ -758,17 +744,17 @@ impl BlendFuncConstRad {
                 self.d2edx2[(3, 4, 4)] = resul.y();
                 self.d2edx2[(4, 4, 4)] = resul.z();
                 if by_param {
-                    //  ---------- Derivation double in t, X --------------------------
+                    // Mixed derivatives by t and X
                     self.d2edxdt[(1, 1)] = self.dnplan.dot(&self.d1u1) / 2.0;
                     self.d2edxdt[(1, 2)] = self.dnplan.dot(&self.d1v1) / 2.0;
                     self.d2edxdt[(1, 3)] = self.dnplan.dot(&self.d1u2) / 2.0;
                     self.d2edxdt[(1, 4)] = self.dnplan.dot(&self.d1v2) / 2.0;
                     carre = invnorm1 * invnorm1;
                     cube = carre * invnorm1;
-                    //--> Derived compared to u1 and t
+                    // By u1 and t
                     let mut tterm = ncrossns1.dot(&self.dnplan.crossed(&self.nsurf1));
                     smallterm = -tterm * cube;
-                    // Derived from the norm
+                    // Derivative of the norm
                     uterm = ncrossns1.dot(&self.nplan.crossed(&self.dns1u1));
                     d_secn = self.nplan.crossed(&self.dns1u1).dot(&self.dnplan.crossed(&self.nsurf1))
                         + ncrossns1.dot(&self.dnplan.crossed(&self.dns1u1));
@@ -790,8 +776,8 @@ impl BlendFuncConstRad {
                     self.d2edxdt[(2, 1)] = resul.x();
                     self.d2edxdt[(3, 1)] = resul.y();
                     self.d2edxdt[(4, 1)] = resul.z();
-                    //--> Derived compared to v1 and t
-                    // Derived from the norm
+                    // By v1 and t
+                    // Derivative of the norm
                     uterm = ncrossns1.dot(&self.nplan.crossed(&self.dns1v1));
                     d_secn = self.nplan.crossed(&self.dns1v1).dot(&self.dnplan.crossed(&self.nsurf1))
                         + ncrossns1.dot(&self.dnplan.crossed(&self.dns1v1));
@@ -815,10 +801,10 @@ impl BlendFuncConstRad {
                     self.d2edxdt[(4, 2)] = resul.z();
                     carre = invnorm2 * invnorm2;
                     cube = carre * invnorm2;
-                    //--> Derived compared to u2 and t
+                    // By u2 and t
                     tterm = ncrossns2.dot(&self.dnplan.crossed(&self.nsurf2));
                     smallterm = -tterm * cube;
-                    // Derived from the norm
+                    // Derivative of the norm
                     uterm = ncrossns2.dot(&self.nplan.crossed(&self.dns1u2));
                     d_secn = self.nplan.crossed(&self.dns1u2).dot(&self.dnplan.crossed(&self.nsurf2))
                         + ncrossns2.dot(&self.dnplan.crossed(&self.dns1u2));
@@ -840,8 +826,8 @@ impl BlendFuncConstRad {
                     self.d2edxdt[(2, 3)] = resul.x();
                     self.d2edxdt[(3, 3)] = resul.y();
                     self.d2edxdt[(4, 3)] = resul.z();
-                    //--> Derived compared to v2 and t
-                    // Derived from the norm
+                    // By v2 and t
+                    // Derivative of the norm
                     uterm = ncrossns2.dot(&self.nplan.crossed(&self.dns1v2));
                     d_secn = self.nplan.crossed(&self.dns1v2).dot(&self.dnplan.crossed(&self.nsurf2))
                         + ncrossns2.dot(&self.dnplan.crossed(&self.dns1v2));
@@ -863,11 +849,11 @@ impl BlendFuncConstRad {
                     self.d2edxdt[(2, 4)] = resul.x();
                     self.d2edxdt[(3, 4)] = resul.y();
                     self.d2edxdt[(4, 4)] = resul.z();
-                    //  ---------- Derivation double in t -----------------------------
-                    // Derived from n1 compared to w
+                    // Second derivatives by t
+                    // Derivative of n1 by w
                     carre = invnorm1 * invnorm1;
                     cube = carre * invnorm1;
-                    // Derived from the norm
+                    // Derivative of the norm
                     d_prim = ncrossns1.dot(&self.dnplan.crossed(&self.nsurf1));
                     smallterm = -2.0 * d_prim * cube;
                     d_secn = self.dnplan.crossed(&self.nsurf1).square_magnitude()
@@ -885,10 +871,10 @@ impl BlendFuncConstRad {
                         self.d2nplan,
                     );
                     self.d2n1w += temp;
-                    // Derived from n2 compared to w
+                    // Derivative of n2 by w
                     carre = invnorm2 * invnorm2;
                     cube = carre * invnorm2;
-                    // Derived from the norm
+                    // Derivative of the norm
                     d_prim = ncrossns2.dot(&self.dnplan.crossed(&self.nsurf2));
                     smallterm = -2.0 * d_prim * cube;
                     d_secn = self.dnplan.crossed(&self.nsurf2).square_magnitude()
@@ -956,28 +942,27 @@ impl BlendFuncConstRad {
     }
 
     pub fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool> {
-        let mut ok = true;
-        ok = self.compute_values(sol, 1, true, self.param)?;
+        let ok = self.compute_values(sol, 1, true, self.param)?;
         if self.e[1].abs() <= tol && self.e[2] * self.e[2] + self.e[3] * self.e[3] + self.e[4] * self.e[4] <= tol * tol
         {
-            // ns1, ns2 and  np are copied locally to avoid crushing the fields !
+            // Copies: the fields have to stay as they are.
             let mut ns1 = self.nsurf1;
             let mut ns2 = self.nsurf2;
             let np = self.nplan;
             let mut norm = self.nplan.crossed(&ns1).magnitude();
             if norm < 1.0e-15 {
-                // Unsatisfactory, but it is not necessary to stop
+                // Unsatisfactory, but no reason to stop.
                 norm = 1.0;
             }
             ns1 = linear2(self.nplan.dot(&ns1) / norm, self.nplan, -1.0 / norm, ns1);
             norm = self.nplan.crossed(&ns2).magnitude();
             if norm < 1.0e-15 {
-                // Unsatisfactory, but it is not necessary to stop
+                // Unsatisfactory, but no reason to stop.
                 norm = 1.0;
             }
             ns2 = linear2(self.nplan.dot(&ns2) / norm, self.nplan, -1.0 / norm, ns2);
             let maxpiv = 1.0e-9;
-            let mut controle = Vector::new(1, 4);
+            let mut controle;
             let mut solution = Vector::new(1, 4);
             let mut tolerances = Vector::new(1, 4);
             self.get_tolerance(&mut tolerances, tol)?;
@@ -1016,7 +1001,7 @@ impl BlendFuncConstRad {
                 self.tg12d.set_coord(solution[1], solution[2]);
                 self.tg22d.set_coord(solution[3], solution[4]);
             }
-            // update of maxang
+            // Update of the greatest angle
             if self.ray1 > 0.0 {
                 ns1.reverse();
             }
@@ -1026,7 +1011,7 @@ impl BlendFuncConstRad {
             let mut cosa = ns1.dot(&ns2);
             let mut sina = np.dot(&ns1.crossed(&ns2));
             if self.choix % 2 != 0 {
-                // nplan is changed in -nplan
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             if cosa > 1.0 {
@@ -1034,7 +1019,7 @@ impl BlendFuncConstRad {
                 sina = 0.0;
             }
             let mut angle = cosa.acos();
-            // Reframing on  ]-pi/2, 3pi/2]
+            // Moved into ]-pi/2, 3pi/2]
             if sina < 0.0 {
                 if cosa > 0.0 {
                     angle = -angle;
@@ -1042,10 +1027,6 @@ impl BlendFuncConstRad {
                     angle = 2.0 * PI - angle;
                 }
             }
-            //    std::cout << "Angle : " <<Angle << std::endl;
-            //    if ((Angle < 0) || (Angle > M_PI)) {
-            //      std::cout << "t = " << param << std::endl;
-            //    }
             if angle.abs() > self.maxang {
                 self.maxang = angle.abs();
             }
@@ -1185,13 +1166,13 @@ impl BlendFuncConstRad {
         let mut np = self.nplan;
         let mut norm1 = self.nplan.crossed(&ns1).magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         ns1 = linear2(self.nplan.dot(&ns1) / norm1, self.nplan, -1.0 / norm1, ns1);
         let mut center = Pnt::default();
         center.set_xyz(self.pts1.xyz() + (ns1.xyz() * self.ray1));
-        // ns1 is oriented from the center to pts1,
+        // ns1 goes from the center to pts1.
         if self.ray1 > 0.0 {
             ns1.reverse();
         }
@@ -1203,7 +1184,7 @@ impl BlendFuncConstRad {
         c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns1)?)?);
         let pdeb = 0.0;
         let mut pfin = elclib::circle_parameter(c.position(), &self.pts2);
-        // Test negative and almost null angles : Singular Case
+        // Negative and almost null angles
         if pfin > 1.5 * PI {
             np.reverse();
             c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns1)?)?);
@@ -1256,8 +1237,7 @@ impl BlendFuncConstRad {
     ) -> Result<()> {
         let low = tol3d.lower();
         let up = tol3d.upper();
-        let tol =
-            geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray1.abs(), angle_tol, surf_tol)?;
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray1.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
         tol3d[up - 1] = std_min(tol, surf_tol);
@@ -1292,7 +1272,7 @@ impl BlendFuncConstRad {
         (x[3], x[4]) = p.parameters_on_s2()?;
         self.compute_values(&x, 0, true, prm)?;
         self.distmin = std_min(self.distmin, self.pts1.distance(&self.pts2));
-        // ns1, ns2, np are copied locally to avoid crushing the fields !
+        // Copies: the fields have to stay as they are.
         let mut ns1 = self.nsurf1;
         let mut ns2 = self.nsurf2;
         let mut np = self.nplan;
@@ -1308,19 +1288,19 @@ impl BlendFuncConstRad {
         let mut norm1 = self.nplan.crossed(&ns1).magnitude();
         let mut norm2 = self.nplan.crossed(&ns2).magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         ns1 = linear2(self.nplan.dot(&ns1) / norm1, self.nplan, -1.0 / norm1, ns1);
         ns2 = linear2(self.nplan.dot(&ns2) / norm2, self.nplan, -1.0 / norm2, ns2);
         let mut center = Pnt::default();
         center.set_xyz(self.pts1.xyz() + (ns1.xyz() * self.ray1));
-        // ns1 (resp. ns2) is oriented from center to pts1 (resp. pts2),
-        // and the triedron ns1,ns2,nplan is made direct.
+        // ns1 and ns2 go from the center to pts1 and pts2,
+        // and ns1, ns2, nplan are made right-handed.
         if self.ray1 > 0.0 {
             ns1.reverse();
         }
@@ -1366,16 +1346,16 @@ impl BlendFuncConstRad {
         let mut istgt = true;
         (sol[1], sol[2]) = p.parameters_on_s1()?;
         (sol[3], sol[4]) = p.parameters_on_s2()?;
-        // Calculation of equations
+        // Equations
         self.compute_values(&sol, 1, true, prm)?;
         self.distmin = std_min(self.distmin, self.pts1.distance(&self.pts2));
-        // ns1, ns2, np are copied locally to avoid crushing the fields !
+        // Copies: the fields have to stay as they are.
         let mut ns1 = self.nsurf1;
         let mut ns2 = self.nsurf2;
         let mut np = self.nplan;
         let mut dnp = self.dnplan;
         if !self.pts1.is_equal(&self.pts2, 1.0e-4) {
-            // Calculation of derivates Processing Normal
+            // Derivatives
             let resol = Gauss::new(&self.dedx, 1.0e-9)?;
             if resol.is_done() {
                 resol.solve(&(-&self.dedt), &mut secmember)?;
@@ -1395,14 +1375,14 @@ impl BlendFuncConstRad {
             dnorm1w = linear2_plus(secmember[1], self.dndu1, secmember[2], self.dndv1, self.dn1w);
             dnorm2w = linear2_plus(secmember[3], self.dndu2, secmember[4], self.dndv2, self.dn2w);
         }
-        // Tops 2d
+        // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);
         poles2d[poles2d.len() - 1].set_coord(sol[3], sol[4]);
         if !istgt {
             d_poles2d[0].set_coord(secmember[1], secmember[2]);
             d_poles2d[poles2d.len() - 1].set_coord(secmember[3], secmember[4]);
         }
-        // the linear case is processed...
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts1;
             poles[upp] = self.pts2;
@@ -1420,11 +1400,11 @@ impl BlendFuncConstRad {
         let mut norm1 = self.nplan.crossed(&ns1).magnitude();
         let mut norm2 = self.nplan.crossed(&ns2).magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         ns1 = linear2(self.nplan.dot(&ns1) / norm1, self.nplan, -1.0 / norm1, ns1);
@@ -1432,11 +1412,10 @@ impl BlendFuncConstRad {
         let mut center = Pnt::default();
         center.set_xyz(self.pts1.xyz() + (ns1.xyz() * self.ray1));
         if !istgt {
-            //  = tg1.Added(ray1*dn1w);
             tgc = linear1_plus(self.ray1, dnorm1w, self.tg1);
         }
-        // ns1 is oriented from the center to pts1, and ns2 from the center to pts2
-        // and the trihedron ns1,ns2,nplan is made direct
+        // ns1 and ns2 go from the center to pts1 and pts2,
+        // and ns1, ns2, nplan are made right-handed.
         if self.ray1 > 0.0 {
             ns1.reverse();
             if !istgt {
@@ -1523,20 +1502,19 @@ impl BlendFuncConstRad {
         let mut istgt = true;
         (x[1], x[2]) = p.parameters_on_s1()?;
         (x[3], x[4]) = p.parameters_on_s2()?;
-        // Calculation of equations
+        // Equations
         self.compute_values(&x, 2, true, prm)?;
         self.distmin = std_min(self.distmin, self.pts1.distance(&self.pts2));
-        // ns1, ns2, np are copied locally to avois crushing the fields !
+        // Copies: the fields have to stay as they are.
         let mut ns1 = self.nsurf1;
         let mut ns2 = self.nsurf2;
         let mut np = self.nplan;
         let mut dnp = self.dnplan;
         let mut d2np = self.d2nplan;
-        // Calculation of derivatives
+        // Derivatives
         if !self.pts1.is_equal(&self.pts2, 1.0e-4) {
-            // Precise tolerance !!!!!
             let resol = Gauss::new(&self.dedx, 1.0e-9)?;
-            // Calculation of derivatives Processing Normal
+            // Derivatives
             if resol.is_done() {
                 resol.solve(&(-&self.dedt), &mut sol)?;
                 self.d2edx2.multiply(&sol, &mut d2d_xd_sdt);
@@ -1547,11 +1525,10 @@ impl BlendFuncConstRad {
         }
         if istgt {
             let mut sing_rs = Svd::new(&self.dedx);
-            let mut vbis = Vector::new(1, 4);
             if sing_rs.is_done() {
                 sing_rs.solve(&(-&self.dedt), &mut sol, 1.0e-6)?;
                 self.d2edx2.multiply(&sol, &mut d2d_xd_sdt);
-                vbis = -&(&self.d2edt2 + &(&(&(&self.d2edxdt * 2.0) + &d2d_xd_sdt) * &sol));
+                let vbis = -&(&self.d2edt2 + &(&(&(&self.d2edxdt * 2.0) + &d2d_xd_sdt) * &sol));
                 sing_rs.solve(&vbis, &mut secmember, 1.0e-6)?;
                 istgt = false;
             }
@@ -1602,7 +1579,7 @@ impl BlendFuncConstRad {
             temp += tempbis;
             d2norm2w = linear2_plus(secmember[3], self.dndu2, secmember[4], self.dndv2, temp);
         }
-        // Tops 2d
+        // 2D poles
         poles2d[0].set_coord(x[1], x[2]);
         poles2d[poles2d.len() - 1].set_coord(x[3], x[4]);
         if !istgt {
@@ -1611,7 +1588,7 @@ impl BlendFuncConstRad {
             d2poles2d[0].set_coord(secmember[1], secmember[2]);
             d2poles2d[poles2d.len() - 1].set_coord(secmember[3], secmember[4]);
         }
-        // linear case is processed...
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts1;
             poles[upp] = self.pts2;
@@ -1629,15 +1606,15 @@ impl BlendFuncConstRad {
             }
             return Ok(!istgt);
         }
-        // Case of circle
+        // Case of the circle
         let mut norm1 = self.nplan.crossed(&ns1).magnitude();
         let mut norm2 = self.nplan.crossed(&ns2).magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         ns1 = linear2(self.nplan.dot(&ns1) / norm1, self.nplan, -1.0 / norm1, ns1);
@@ -1648,8 +1625,8 @@ impl BlendFuncConstRad {
             tgc = linear1_plus(self.ray1, dnorm1w, self.tg1);
             dtgc = linear1_plus(self.ray1, d2norm1w, dtg1);
         }
-        // ns1 is oriented from the center to pts1 and ns2 from the center to pts2
-        // trihedron ns1,ns2,nplan is made direct
+        // ns1 and ns2 go from the center to pts1 and pts2,
+        // and ns1, ns2, nplan are made right-handed.
         if self.ray1 > 0.0 {
             ns1.reverse();
             if !istgt {
@@ -1730,7 +1707,7 @@ impl BlendFuncConstRad {
         if dirax.magnitude() >= gp::resolution() {
             axrot.set_direction(Dir::from_vec(dirax)?);
         } else {
-            // To avoid stop
+            // Unsatisfactory, but no reason to stop.
             axrot.set_direction(Dir::from_vec(np)?);
         }
         let mut oriax = Pnt::default();

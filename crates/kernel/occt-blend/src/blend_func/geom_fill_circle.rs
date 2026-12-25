@@ -25,10 +25,7 @@ const NULL_ANGLE: f64 = 1.0e-6;
 
 /// `GeomFill::GetShape(MaxAng, NbPoles, NbKnots, Degree, TConv)`.
 #[allow(dead_code)]
-pub fn get_shape(
-    max_ang: f64,
-    t_conv: &mut ParameterisationType,
-) -> (i32, i32, i32) {
+pub fn get_shape(max_ang: f64, t_conv: &mut ParameterisationType) -> (i32, i32, i32) {
     match *t_conv {
         ParameterisationType::QuasiAngular => (7, 2, 6),
         ParameterisationType::Polynomial => (8, 2, 7),
@@ -96,9 +93,13 @@ pub fn get_tolerance(
     let pop_ax2 = Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DZ);
     let c = occt_gp::Circ::new(pop_ax2, radius)?;
     let pop_circle = Curve::Circle(Circle::from_circ(&c));
-    let sect = Curve::Trimmed(
-        TrimmedCurve::new(std::sync::Arc::new(pop_circle), 0.0, angle_min.max(0.02), true, true)?,
-    );
+    let sect = Curve::Trimmed(TrimmedCurve::new(
+        std::sync::Arc::new(pop_circle),
+        0.0,
+        angle_min.max(0.02),
+        true,
+        true,
+    )?);
     let c_to_bspl = curve_to_bspline_curve(&sect, t_conv)?;
     let p1 = c_to_bspl.pole(1)?;
     let p2 = c_to_bspl.pole(2)?;
@@ -203,11 +204,7 @@ fn mat_mul_vec(m: &Matrix, v: &Vector) -> Vector {
 
 #[inline]
 fn mat_from_cols2(v1: Vec3, v2: Vec3) -> Mat {
-    Mat::new(
-        v1.x(), v2.x(), 0.0,
-        v1.y(), v2.y(), 0.0,
-        v1.z(), v2.z(), 0.0,
-    )
+    Mat::new(v1.x(), v2.x(), 0.0, v1.y(), v2.y(), 0.0, v1.z(), v2.z(), 0.0)
 }
 
 #[inline]
@@ -219,15 +216,9 @@ fn xyz_mul_mat(x: XYZ, m: &Mat) -> XYZ {
 fn mat_mul_xyz(m: &Mat, x: XYZ) -> XYZ {
     // OCCT: M * P (column vector)
     XYZ::new(
-        m.value(1, 1).unwrap() * x.x()
-            + m.value(1, 2).unwrap() * x.y()
-            + m.value(1, 3).unwrap() * x.z(),
-        m.value(2, 1).unwrap() * x.x()
-            + m.value(2, 2).unwrap() * x.y()
-            + m.value(2, 3).unwrap() * x.z(),
-        m.value(3, 1).unwrap() * x.x()
-            + m.value(3, 2).unwrap() * x.y()
-            + m.value(3, 3).unwrap() * x.z(),
+        m.value(1, 1).unwrap() * x.x() + m.value(1, 2).unwrap() * x.y() + m.value(1, 3).unwrap() * x.z(),
+        m.value(2, 1).unwrap() * x.x() + m.value(2, 2).unwrap() * x.y() + m.value(2, 3).unwrap() * x.z(),
+        m.value(3, 1).unwrap() * x.x() + m.value(3, 2).unwrap() * x.y() + m.value(3, 3).unwrap() * x.z(),
     )
 }
 
@@ -249,13 +240,7 @@ fn linform_xyz_3(a1: f64, v1: XYZ, a2: f64, v2: XYZ, a3: f64, v3: XYZ, v4: XYZ) 
     )
 }
 
-fn poly_section_d0(
-    first_pnt: &Pnt,
-    center: &Pnt,
-    dir: &Vec3,
-    angle: f64,
-    poles: &mut [Pnt],
-) {
+fn poly_section_d0(first_pnt: &Pnt, center: &Pnt, dir: &Vec3, angle: f64, poles: &mut [Pnt]) {
     let bh = poly_bh_matrix();
     let (sin_b, cos_b) = occt_gp::sin_cos(angle);
     let v1 = Vec3::from_points(center, first_pnt);
@@ -325,22 +310,35 @@ fn poly_section_d1(
     let mut vy = Vector::new(1, 8);
     let mut dvx = Vector::new(1, 8);
     let mut dvy = Vector::new(1, 8);
-    *vx.value_mut(1) = 1.0; *vy.value_mut(1) = 0.0;
-    *vx.value_mut(2) = 0.0; *vy.value_mut(2) = beta;
-    *vx.value_mut(3) = -beta2; *vy.value_mut(3) = 0.0;
-    *vx.value_mut(4) = 0.0; *vy.value_mut(4) = -beta3;
-    *vx.value_mut(5) = cos_b; *vy.value_mut(5) = sin_b;
-    *vx.value_mut(6) = -beta * sin_b; *vy.value_mut(6) = beta * cos_b;
-    *vx.value_mut(7) = -beta2 * cos_b; *vy.value_mut(7) = -beta2 * sin_b;
-    *vx.value_mut(8) = beta3 * sin_b; *vy.value_mut(8) = -beta3 * cos_b;
+    *vx.value_mut(1) = 1.0;
+    *vy.value_mut(1) = 0.0;
+    *vx.value_mut(2) = 0.0;
+    *vy.value_mut(2) = beta;
+    *vx.value_mut(3) = -beta2;
+    *vy.value_mut(3) = 0.0;
+    *vx.value_mut(4) = 0.0;
+    *vy.value_mut(4) = -beta3;
+    *vx.value_mut(5) = cos_b;
+    *vy.value_mut(5) = sin_b;
+    *vx.value_mut(6) = -beta * sin_b;
+    *vy.value_mut(6) = beta * cos_b;
+    *vx.value_mut(7) = -beta2 * cos_b;
+    *vy.value_mut(7) = -beta2 * sin_b;
+    *vx.value_mut(8) = beta3 * sin_b;
+    *vy.value_mut(8) = -beta3 * cos_b;
 
     let b_bprim = bprim * beta;
     let b2_bprim = bprim * beta2;
-    *dvx.value_mut(1) = 0.0; *dvy.value_mut(1) = 0.0;
-    *dvx.value_mut(2) = 0.0; *dvy.value_mut(2) = bprim;
-    *dvx.value_mut(3) = -2.0 * b_bprim; *dvy.value_mut(3) = 0.0;
-    *dvx.value_mut(4) = 0.0; *dvy.value_mut(4) = -3.0 * b2_bprim;
-    *dvx.value_mut(5) = -2.0 * bprim * sin_b; *dvy.value_mut(5) = 2.0 * bprim * cos_b;
+    *dvx.value_mut(1) = 0.0;
+    *dvy.value_mut(1) = 0.0;
+    *dvx.value_mut(2) = 0.0;
+    *dvy.value_mut(2) = bprim;
+    *dvx.value_mut(3) = -2.0 * b_bprim;
+    *dvy.value_mut(3) = 0.0;
+    *dvx.value_mut(4) = 0.0;
+    *dvy.value_mut(4) = -3.0 * b2_bprim;
+    *dvx.value_mut(5) = -2.0 * bprim * sin_b;
+    *dvy.value_mut(5) = 2.0 * bprim * cos_b;
     *dvx.value_mut(6) = -bprim * sin_b - 2.0 * b_bprim * cos_b;
     *dvy.value_mut(6) = bprim * cos_b - 2.0 * b_bprim * sin_b;
     *dvx.value_mut(7) = 2.0 * b_bprim * (-cos_b + beta * sin_b);
@@ -408,23 +406,36 @@ fn poly_section_d2(
     let mut d2vx = Vector::new(1, 8);
     let mut d2vy = Vector::new(1, 8);
 
-    *vx.value_mut(1) = 1.0; *vy.value_mut(1) = 0.0;
-    *vx.value_mut(2) = 0.0; *vy.value_mut(2) = beta;
-    *vx.value_mut(3) = -beta2; *vy.value_mut(3) = 0.0;
-    *vx.value_mut(4) = 0.0; *vy.value_mut(4) = -beta3;
-    *vx.value_mut(5) = cos_b; *vy.value_mut(5) = sin_b;
-    *vx.value_mut(6) = -beta * sin_b; *vy.value_mut(6) = beta * cos_b;
-    *vx.value_mut(7) = -beta2 * cos_b; *vy.value_mut(7) = -beta2 * sin_b;
-    *vx.value_mut(8) = beta3 * sin_b; *vy.value_mut(8) = -beta3 * cos_b;
+    *vx.value_mut(1) = 1.0;
+    *vy.value_mut(1) = 0.0;
+    *vx.value_mut(2) = 0.0;
+    *vy.value_mut(2) = beta;
+    *vx.value_mut(3) = -beta2;
+    *vy.value_mut(3) = 0.0;
+    *vx.value_mut(4) = 0.0;
+    *vy.value_mut(4) = -beta3;
+    *vx.value_mut(5) = cos_b;
+    *vy.value_mut(5) = sin_b;
+    *vx.value_mut(6) = -beta * sin_b;
+    *vy.value_mut(6) = beta * cos_b;
+    *vx.value_mut(7) = -beta2 * cos_b;
+    *vy.value_mut(7) = -beta2 * sin_b;
+    *vx.value_mut(8) = beta3 * sin_b;
+    *vy.value_mut(8) = -beta3 * cos_b;
 
     let b_bprim = bprim * beta;
     let b2_bprim = bprim * beta2;
     let b_bsecn = bsecn * beta;
-    *dvx.value_mut(1) = 0.0; *dvy.value_mut(1) = 0.0;
-    *dvx.value_mut(2) = 0.0; *dvy.value_mut(2) = bprim;
-    *dvx.value_mut(3) = -2.0 * b_bprim; *dvy.value_mut(3) = 0.0;
-    *dvx.value_mut(4) = 0.0; *dvy.value_mut(4) = -3.0 * b2_bprim;
-    *dvx.value_mut(5) = -2.0 * bprim * sin_b; *dvy.value_mut(5) = 2.0 * bprim * cos_b;
+    *dvx.value_mut(1) = 0.0;
+    *dvy.value_mut(1) = 0.0;
+    *dvx.value_mut(2) = 0.0;
+    *dvy.value_mut(2) = bprim;
+    *dvx.value_mut(3) = -2.0 * b_bprim;
+    *dvy.value_mut(3) = 0.0;
+    *dvx.value_mut(4) = 0.0;
+    *dvy.value_mut(4) = -3.0 * b2_bprim;
+    *dvx.value_mut(5) = -2.0 * bprim * sin_b;
+    *dvy.value_mut(5) = 2.0 * bprim * cos_b;
     *dvx.value_mut(6) = -bprim * sin_b - 2.0 * b_bprim * cos_b;
     *dvy.value_mut(6) = bprim * cos_b - 2.0 * b_bprim * sin_b;
     *dvx.value_mut(7) = 2.0 * b_bprim * (-cos_b + beta * sin_b);
@@ -432,10 +443,14 @@ fn poly_section_d2(
     *dvx.value_mut(8) = b2_bprim * (3.0 * sin_b + 2.0 * beta * cos_b);
     *dvy.value_mut(8) = b2_bprim * (2.0 * beta * sin_b - 3.0 * cos_b);
 
-    *d2vx.value_mut(1) = 0.0; *d2vy.value_mut(1) = 0.0;
-    *d2vx.value_mut(2) = 0.0; *d2vy.value_mut(2) = bsecn;
-    *d2vx.value_mut(3) = -2.0 * (bprim2 + b_bsecn); *d2vy.value_mut(3) = 0.0;
-    *d2vx.value_mut(4) = 0.0; *d2vy.value_mut(4) = -3.0 * beta * (2.0 * bprim2 + b_bsecn);
+    *d2vx.value_mut(1) = 0.0;
+    *d2vy.value_mut(1) = 0.0;
+    *d2vx.value_mut(2) = 0.0;
+    *d2vy.value_mut(2) = bsecn;
+    *d2vx.value_mut(3) = -2.0 * (bprim2 + b_bsecn);
+    *d2vy.value_mut(3) = 0.0;
+    *d2vx.value_mut(4) = 0.0;
+    *d2vy.value_mut(4) = -3.0 * beta * (2.0 * bprim2 + b_bsecn);
     *d2vx.value_mut(5) = -2.0 * (bsecn * sin_b + 2.0 * bprim2 * cos_b);
     *d2vy.value_mut(5) = 2.0 * (bsecn * cos_b - 2.0 * bprim2 * sin_b);
     *d2vx.value_mut(6) = (4.0 * beta * bprim2 - bsecn) * sin_b - 2.0 * (2.0 * bprim2 + b_bsecn) * cos_b;
@@ -473,14 +488,7 @@ fn poly_section_d2(
     }
 }
 
-fn quasi_section_d0(
-    first_pnt: &Pnt,
-    center: &Pnt,
-    dir: &Vec3,
-    angle: f64,
-    poles: &mut [Pnt],
-    weights: &mut [f64],
-) {
+fn quasi_section_d0(first_pnt: &Pnt, center: &Pnt, dir: &Vec3, angle: f64, poles: &mut [Pnt], weights: &mut [f64]) {
     let bmat = quasi_b_matrix();
     let mut v1 = Vec3::from_points(center, first_pnt);
     let mut rot = Mat::default();
@@ -571,10 +579,14 @@ fn quasi_section_d1(
     rot_prim.add_mat(&d.multiplied_scalar(cosa));
     rot_prim.multiply_scalar(d_angle / 2.0);
     rot_prim.add_mat(&d_prim.multiplied_scalar(sina));
-    rot_prim.add_mat(&d_prim.multiplied(&d).added(&d.multiplied(&d_prim)).multiplied_scalar(1.0 - cosa));
+    rot_prim.add_mat(
+        &d_prim
+            .multiplied(&d)
+            .added(&d.multiplied(&d_prim))
+            .multiplied_scalar(1.0 - cosa),
+    );
 
-    let aux = xyz_mul_mat(d_first_pnt.subtracted(d_center).xyz(), &rot)
-        .added(xyz_mul_mat(v1.xyz(), &rot_prim));
+    let aux = xyz_mul_mat(d_first_pnt.subtracted(d_center).xyz(), &rot).added(xyz_mul_mat(v1.xyz(), &rot_prim));
     let v1_prim = Vec3::from_xyz(aux);
     v1 = Vec3::from_xyz(xyz_mul_mat(v1.xyz(), &rot));
     let v2 = dir.crossed(&v1);
@@ -726,9 +738,7 @@ fn quasi_section_d2(
         .added(xyz_mul_mat(v1_prim_0.xyz(), &rot_prim).multiplied(2.0))
         .added(xyz_mul_mat(v1.xyz(), &rot_secn));
     let v1_secn = Vec3::from_xyz(aux_secn);
-    let v1_prim = Vec3::from_xyz(
-        xyz_mul_mat(v1_prim_0.xyz(), &rot).added(xyz_mul_mat(v1.xyz(), &rot_prim)),
-    );
+    let v1_prim = Vec3::from_xyz(xyz_mul_mat(v1_prim_0.xyz(), &rot).added(xyz_mul_mat(v1.xyz(), &rot_prim)));
     v1 = Vec3::from_xyz(xyz_mul_mat(v1.xyz(), &rot));
     let v2 = dir.crossed(&v1);
     let m = mat_from_cols2(v1, v2);
@@ -799,9 +809,14 @@ fn quasi_section_d2(
     *dvx.value_mut(3) = 2.0 * (beta * betaprim * (2.0 * b - 1.0) + bpr * beta2);
     *dvx.value_mut(5) = 4.0 * beta3 * betaprim * (b2 - 2.0 * c) + 2.0 * beta4 * bpr * (b - 1.0);
     *dvx.value_mut(7) = -6.0 * beta5 * betaprim * c2 - 2.0 * beta6 * bpr * c;
-    *d2vx.value_mut(3) = 2.0 * ((betaprim2 + beta * betasecn) * (2.0 * b - 1.0) + 8.0 * beta * betaprim * bpr + bsc * beta2);
-    *d2vx.value_mut(5) = 4.0 * (b2 - 2.0 * c) * (3.0 * beta2 * betaprim2 + beta3 * betasecn) + 16.0 * beta3 * betaprim * bpr * (b - 1.0) + 2.0 * beta4 * (bsc * (b - 1.0) + bpr2);
-    *d2vx.value_mut(7) = -6.0 * c2 * (5.0 * beta4 * betaprim2 + beta5 * betasecn) - 24.0 * beta5 * betaprim * bpr * c - 2.0 * beta6 * (bsc * c + bpr2);
+    *d2vx.value_mut(3) =
+        2.0 * ((betaprim2 + beta * betasecn) * (2.0 * b - 1.0) + 8.0 * beta * betaprim * bpr + bsc * beta2);
+    *d2vx.value_mut(5) = 4.0 * (b2 - 2.0 * c) * (3.0 * beta2 * betaprim2 + beta3 * betasecn)
+        + 16.0 * beta3 * betaprim * bpr * (b - 1.0)
+        + 2.0 * beta4 * (bsc * (b - 1.0) + bpr2);
+    *d2vx.value_mut(7) = -6.0 * c2 * (5.0 * beta4 * betaprim2 + beta5 * betasecn)
+        - 24.0 * beta5 * betaprim * bpr * c
+        - 2.0 * beta6 * (bsc * c + bpr2);
 
     *vy.value_mut(2) = 2.0 * beta;
     *vy.value_mut(4) = beta3 * 2.0 * (c + b);
@@ -810,8 +825,12 @@ fn quasi_section_d2(
     *dvy.value_mut(4) = 6.0 * beta2 * betaprim * (b + c) + 4.0 * beta3 * bpr;
     *dvy.value_mut(6) = 10.0 * beta4 * betaprim * b * c + 2.0 * beta5 * bpr * (b + c);
     *d2vy.value_mut(2) = 2.0 * betasecn;
-    *d2vy.value_mut(4) = 6.0 * (b + c) * (2.0 * beta * betaprim2 + beta2 * betasecn) + 24.0 * beta2 * betaprim * bpr * (b + c) + 4.0 * beta3 * bsc;
-    *d2vy.value_mut(6) = 10.0 * b * c * (4.0 * beta3 * betaprim2 + beta4 * betasecn) + 40.0 * beta4 * betaprim * bpr * (b + c) + 2.0 * beta5 * (bsc * (b + c) + 2.0 * bpr2);
+    *d2vy.value_mut(4) = 6.0 * (b + c) * (2.0 * beta * betaprim2 + beta2 * betasecn)
+        + 24.0 * beta2 * betaprim * bpr * (b + c)
+        + 4.0 * beta3 * bsc;
+    *d2vy.value_mut(6) = 10.0 * b * c * (4.0 * beta3 * betaprim2 + beta4 * betasecn)
+        + 40.0 * beta4 * betaprim * bpr * (b + c)
+        + 2.0 * beta5 * (bsc * (b + c) + 2.0 * bpr2);
 
     *vw.value_mut(1) = 1.0;
     *vw.value_mut(3) = beta2 * (1.0 + 2.0 * b);
@@ -820,10 +839,15 @@ fn quasi_section_d2(
     *dvw.value_mut(3) = 2.0 * (beta * betaprim * (1.0 + 2.0 * b) + beta2 * bpr);
     *dvw.value_mut(5) = 4.0 * beta3 * betaprim * (2.0 * c + b2) + 2.0 * beta4 * bpr * (b + 1.0);
     *dvw.value_mut(7) = 6.0 * beta5 * betaprim * c2 + 2.0 * beta6 * bpr * c;
-    *d2vw.value_mut(3) = 2.0 * ((betaprim2 + beta * betasecn) * (2.0 * b + 1.0) + 8.0 * beta * betaprim * bpr + bsc * beta2);
+    *d2vw.value_mut(3) =
+        2.0 * ((betaprim2 + beta * betasecn) * (2.0 * b + 1.0) + 8.0 * beta * betaprim * bpr + bsc * beta2);
     // Faithful OCCT quirk: `(b + 11)` instead of `(b + 1)` in GeomFill_QuasiAngularConvertor.cxx.
-    *d2vw.value_mut(5) = 4.0 * (b2 + 2.0 * c) * (3.0 * beta2 * betaprim2 + beta3 * betasecn) + 16.0 * beta3 * betaprim * bpr * (b + 11.0) + 2.0 * beta4 * (bsc * (b + 1.0) + bpr2);
-    *d2vw.value_mut(7) = 6.0 * c2 * (5.0 * beta4 * betaprim2 + beta5 * betasecn) + 24.0 * beta5 * betaprim * bpr * c + 2.0 * beta6 * (bsc * c + bpr2);
+    *d2vw.value_mut(5) = 4.0 * (b2 + 2.0 * c) * (3.0 * beta2 * betaprim2 + beta3 * betasecn)
+        + 16.0 * beta3 * betaprim * bpr * (b + 11.0)
+        + 2.0 * beta4 * (bsc * (b + 1.0) + bpr2);
+    *d2vw.value_mut(7) = 6.0 * c2 * (5.0 * beta4 * betaprim2 + beta5 * betasecn)
+        + 24.0 * beta5 * betaprim * bpr * c
+        + 2.0 * beta6 * (bsc * c + bpr2);
 
     let px = mat_mul_vec(bmat, &vx);
     let py = mat_mul_vec(bmat, &vy);
@@ -973,9 +997,7 @@ pub fn get_circle_d1(
     let d_angle = if sina.abs() > cosa.abs() {
         -(dn1w.dot(ns2) + ns1.dot(dn2w)) / sina
     } else {
-        (dnplan.dot(&ns1.crossed(ns2))
-            + nplan.dot(&dn1w.crossed(ns2).added(&ns1.crossed(dn2w))))
-            / cosa
+        (dnplan.dot(&ns1.crossed(ns2)) + nplan.dot(&dn1w.crossed(ns2).added(&ns1.crossed(dn2w)))) / cosa
     };
 
     poles[0] = *pts1;
@@ -990,8 +1012,7 @@ pub fn get_circle_d1(
     match t_conv {
         ParameterisationType::QuasiAngular => {
             quasi_section_d1(
-                pts1, tang1, center, d_center, nplan, dnplan, angle, d_angle, poles, d_poles,
-                weights, d_weights,
+                pts1, tang1, center, d_center, nplan, dnplan, angle, d_angle, poles, d_poles, weights, d_weights,
             );
             Ok(true)
         }
@@ -1095,9 +1116,7 @@ pub fn get_circle_d2(
         let aux = dn1w.dot(ns2) + ns1.dot(dn2w);
         let da = -aux / sina;
         let d2a = -(d2n1w.dot(ns2) + 2.0 * dn1w.dot(dn2w) + ns1.dot(d2n2w)) / sina
-            + aux
-                * (dnplan.dot(&ns1.crossed(ns2))
-                    + nplan.dot(&dn1w.crossed(ns2).added(&ns1.crossed(dn2w))))
+            + aux * (dnplan.dot(&ns1.crossed(ns2)) + nplan.dot(&dn1w.crossed(ns2).added(&ns1.crossed(dn2w))))
                 / (sina * sina);
         (da, d2a)
     } else {
@@ -1112,9 +1131,7 @@ pub fn get_circle_d2(
                     .added(&ns1.crossed(d2n2w)),
             ))
             / cosa
-            - (dn1w.dot(ns2) + ns1.dot(dn2w))
-                * (dnplan.dot(&ns1.crossed(ns2)) + nplan.dot(&temp))
-                / (cosa * cosa);
+            - (dn1w.dot(ns2) + ns1.dot(dn2w)) * (dnplan.dot(&ns1.crossed(ns2)) + nplan.dot(&temp)) / (cosa * cosa);
         (da, d2a)
     };
 
@@ -1134,15 +1151,15 @@ pub fn get_circle_d2(
     match t_conv {
         ParameterisationType::QuasiAngular => {
             quasi_section_d2(
-                pts1, tang1, d_tang1, center, d_center, d2_center, nplan, dnplan, d2nplan, angle,
-                d_angle, d2_angle, poles, d_poles, d2_poles, weights, d_weights, d2_weights,
+                pts1, tang1, d_tang1, center, d_center, d2_center, nplan, dnplan, d2nplan, angle, d_angle, d2_angle,
+                poles, d_poles, d2_poles, weights, d_weights, d2_weights,
             );
             Ok(true)
         }
         ParameterisationType::Polynomial => {
             poly_section_d2(
-                pts1, tang1, d_tang1, center, d_center, d2_center, nplan, dnplan, d2nplan, angle,
-                d_angle, d2_angle, poles, d_poles, d2_poles,
+                pts1, tang1, d_tang1, center, d_center, d2_center, nplan, dnplan, d2nplan, angle, d_angle, d2_angle,
+                poles, d_poles, d2_poles,
             );
             weights.fill(1.0);
             d_weights.fill(0.0);
@@ -1216,13 +1233,7 @@ pub fn get_circle_d2(
                     .xyz()
                     .added(d_poles[jj + 2].xyz())
                     .subtracted(d_center.xyz().multiplied(2.0));
-                d_poles[jj + 1] = Vec3::from_xyz(linform_xyz(
-                    d_lambda,
-                    temp,
-                    lambda,
-                    dtemp,
-                    d_center.xyz(),
-                ));
+                d_poles[jj + 1] = Vec3::from_xyz(linform_xyz(d_lambda, temp, lambda, dtemp, d_center.xyz()));
                 let mut d2p = Vec3::from_xyz(linform_xyz_3(
                     d2_lambda,
                     temp,
@@ -1236,8 +1247,8 @@ pub fn get_circle_d2(
                 d2_poles[jj + 1] = d2p;
             }
             let d_lambda_w = -sinas2 * d_angle / (2.0 * (nb_span as f64));
-            let d2_lambda_w = -sinas2 * d2_angle / (2.0 * (nb_span as f64))
-                - cosas2 * (d_angle / (2.0 * (nb_span as f64))).powi(2);
+            let d2_lambda_w =
+                -sinas2 * d2_angle / (2.0 * (nb_span as f64)) - cosas2 * (d_angle / (2.0 * (nb_span as f64))).powi(2);
             let mut i = 0;
             while i < upp {
                 weights[i] = 1.0;

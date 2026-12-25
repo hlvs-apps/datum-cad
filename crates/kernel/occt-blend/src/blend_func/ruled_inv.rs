@@ -245,7 +245,7 @@ impl BlendFuncRuledInv {
             d[(4, 3)] = -(d1u1.dot(&nor2));
             d[(4, 4)] = -(d1v1.dot(&nor2));
         }
-        // Derivee de nor1 par rapport a u1
+        // Derivative of nor1 by u1
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul1 = linear3(
@@ -256,7 +256,7 @@ impl BlendFuncRuledInv {
             -1.0 / norm1,
             temp,
         );
-        // Derivee par rapport a v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul2 = linear3(
@@ -274,7 +274,7 @@ impl BlendFuncRuledInv {
             d[(3, 3)] = -(d1u1.dot(&nor1)) + p1p2.dot(&resul1);
             d[(3, 4)] = -(d1v1.dot(&nor1)) + p1p2.dot(&resul2);
         }
-        // Derivee de nor2 par rapport a u2
+        // Derivative of nor2 by u2
         temp = d2u2.crossed(&d1v2).added(&d1u2.crossed(&d2uv2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul1 = linear3(
@@ -285,7 +285,7 @@ impl BlendFuncRuledInv {
             -1.0 / norm2,
             temp,
         );
-        // Derivee par rapport a v2
+        // Derivative by v2
         temp = d2uv2.crossed(&d1v2).added(&d1u2.crossed(&d2v2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul2 = linear3(
@@ -303,7 +303,7 @@ impl BlendFuncRuledInv {
             resul1 = linear2(v2d.x(), resul1, v2d.y(), resul2);
             d[(4, 1)] = p1p2.dot(&resul1) + dpdt.dot(&nor2);
         }
-        // derivee par rapport a w (parametre sur ligne guide)
+        // Derivative by w, the parameter of the guide
         grosterme = ncrossns1.dot(&dnplan.crossed(&ns1)) / norm1 / norm1;
         resul1 = linear3(
             -(grosterme * ndotns1 - dnplan.dot(&ns1)) / norm1,
@@ -428,7 +428,7 @@ impl BlendFuncRuledInv {
             d[(4, 3)] = -(d1u1.dot(&nor2));
             d[(4, 4)] = -(d1v1.dot(&nor2));
         }
-        // Derivee de nor1 par rapport a u1
+        // Derivative of nor1 by u1
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul1 = linear3(
@@ -439,7 +439,7 @@ impl BlendFuncRuledInv {
             -1.0 / norm1,
             temp,
         );
-        // Derivee par rapport a v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul2 = linear3(
@@ -457,7 +457,7 @@ impl BlendFuncRuledInv {
             d[(3, 3)] = -(d1u1.dot(&nor1)) + p1p2.dot(&resul1);
             d[(3, 4)] = -(d1v1.dot(&nor1)) + p1p2.dot(&resul2);
         }
-        // Derivee de nor2 par rapport a u2
+        // Derivative of nor2 by u2
         temp = d2u2.crossed(&d1v2).added(&d1u2.crossed(&d2uv2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul1 = linear3(
@@ -468,7 +468,7 @@ impl BlendFuncRuledInv {
             -1.0 / norm2,
             temp,
         );
-        // Derivee par rapport a v2
+        // Derivative by v2
         temp = d2uv2.crossed(&d1v2).added(&d1u2.crossed(&d2v2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul2 = linear3(
@@ -486,7 +486,7 @@ impl BlendFuncRuledInv {
             resul1 = linear2(v2d.x(), resul1, v2d.y(), resul2);
             d[(4, 1)] = p1p2.dot(&resul1) + dpdt.dot(&nor2);
         }
-        // derivee par rapport a w (parametre sur ligne guide)
+        // Derivative by w, the parameter of the guide
         grosterme = ncrossns1.dot(&dnplan.crossed(&ns1)) / norm1 / norm1;
         resul1 = linear3(
             -(grosterme * ndotns1 - dnplan.dot(&ns1)) / norm1,

@@ -29,6 +29,7 @@ pub mod locate_ext_pc;
 pub mod ext_ps;
 pub mod ext_ss;
 pub mod func_ps;
+pub mod gce;
 pub mod gcpnts;
 #[doc(hidden)]
 pub mod gcpnts_td;

@@ -138,7 +138,7 @@ impl BlendFuncCSConstRad {
         let mut gradsol = Matrix::new(1, 3, 1, 3);
         self.values(sol, &mut valsol, &mut gradsol)?;
         if valsol[1].abs() <= tol && valsol[2].abs() <= tol && valsol[3].abs() <= tol * tol {
-            // Calcul des tangentes
+            // Tangents
             self.pt2d = Pnt2d::new(sol[1], sol[2]);
             self.prmc = sol[3];
             let r = self.surf.d1(sol[1], sol[2])?;
@@ -185,12 +185,12 @@ impl BlendFuncCSConstRad {
             } else {
                 self.istangent = true;
             }
-            // mise a jour de maxang
+            // Update of the greatest angle
             let ns2 = -resul.normalized()?;
             let cosa = ns.dot(&ns2);
             let mut sina = self.nplan.dot(&ns.crossed(&ns2));
             if self.choix % 2 != 0 {
-                // nplan est change en -nplan
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             let mut angle = cosa.acos();
@@ -250,7 +250,7 @@ impl BlendFuncCSConstRad {
         let mut vref = linear2(ndotns, self.nplan, -1.0, ns);
         vref.divide(norm);
         vref = linear1_plus(self.ray, vref, Vec3::from_points(&self.ptc, &self.pts));
-        // Derivee par rapport a u1
+        // Derivative by u1
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         let mut resul = linear3_plus(
@@ -263,7 +263,7 @@ impl BlendFuncCSConstRad {
             d1u1,
         );
         d[(3, 1)] = 2.0 * (resul.dot(&vref));
-        // Derivee par rapport a v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         resul = linear3_plus(
@@ -308,7 +308,7 @@ impl BlendFuncCSConstRad {
         vref.divide(norm);
         vref = linear1_plus(self.ray, vref, Vec3::from_points(&self.ptc, &self.pts));
         f[3] = vref.square_magnitude() - self.ray * self.ray;
-        // Derivee par rapport a u1
+        // Derivative by u1
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         let mut resul = linear3_plus(
@@ -321,7 +321,7 @@ impl BlendFuncCSConstRad {
             d1u1,
         );
         d[(3, 1)] = 2.0 * (resul.dot(&vref));
-        // Derivee par rapport a v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         resul = linear3_plus(
@@ -459,7 +459,6 @@ impl BlendFuncCSConstRad {
         }
         let lowp = 1;
         let lowv = 1;
-        //,d1u2,d1v2;
         let mut angle = 0.0;
         let mut dangle = 0.0;
         let mut sol = Vector::new(1, 3);
@@ -501,7 +500,7 @@ impl BlendFuncCSConstRad {
         let ncrossns = self.nplan.crossed(&ns);
         let ndotns = self.nplan.dot(&ns);
         let mut norm = ncrossns.magnitude();
-        // Derivee de n1 par rapport a w
+        // Derivative of n1 by w
         let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
         let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
@@ -513,14 +512,13 @@ impl BlendFuncCSConstRad {
         );
         temp = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
         let resul = linear1_plus(self.ray, temp, Vec3::from_points(&self.ptc, &self.pts));
-        // jag 950105 il manquait ray
         secmember[3] = -2.0 * self.ray * (dnw.dot(&resul));
         let resol = Gauss::new(&gradsol, 1.0e-20)?;
         if resol.is_done() {
             resol.solve_in_place(&mut secmember)?;
             self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
             self.tgc = d1 * secmember[3];
-            // Derivee de n1 par rapport a u1
+            // Derivative of n1 by u1
             temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulu = linear3(
@@ -531,7 +529,7 @@ impl BlendFuncCSConstRad {
                 -1.0 / norm,
                 temp,
             );
-            // Derivee de n1 par rapport a v1
+            // Derivative of n1 by v1
             temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulv = linear3(
@@ -632,8 +630,7 @@ impl BlendFuncCSConstRad {
     ) -> Result<()> {
         let low = tol3d.lower();
         let up = tol3d.upper();
-        let tol =
-            geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
         tol3d[up - 1] = std_min(tol, surf_tol);
@@ -660,8 +657,6 @@ impl BlendFuncCSConstRad {
         poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        //,d1;
-        //,temp,np2;
         let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
@@ -677,7 +672,7 @@ impl BlendFuncCSConstRad {
         let d1v1 = r.d1v;
         self.ptc = self.curv.value(w)?;
         poles2d[0].set_coord(u1, v1);
-        // Cas Linear
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts;
             poles[upp] = self.ptc;
@@ -719,7 +714,6 @@ impl BlendFuncCSConstRad {
         weights: &mut [f64],
         d_weights: &mut [f64],
     ) -> Result<bool> {
-        //,np2,dnp2;
         let ns2: Vec3;
         let mut dn2w = Vec3::default();
         let mut tgct = Vec3::default();
@@ -765,7 +759,7 @@ impl BlendFuncCSConstRad {
         let ncrossns = self.nplan.crossed(&ns);
         let ndotns = self.nplan.dot(&ns);
         let mut norm = ncrossns.magnitude();
-        // Derivee de n1 par rapport a w
+        // Derivative of n1 by w
         let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
         let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
@@ -777,14 +771,13 @@ impl BlendFuncCSConstRad {
         );
         temp = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
         let resul = linear1_plus(self.ray, temp, Vec3::from_points(&self.ptc, &self.pts));
-        // jag 950105 il manquait ray
         secmember[3] = -2.0 * self.ray * (dnw.dot(&resul));
         let resol = Gauss::new(&gradsol, 1.0e-20)?;
         if resol.is_done() {
             resol.solve_in_place(&mut secmember)?;
             self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
             self.tgc = d1 * secmember[3];
-            // Derivee de n1 par rapport a u1
+            // Derivative of n1 by u1
             temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulu = linear3(
@@ -795,7 +788,7 @@ impl BlendFuncCSConstRad {
                 -1.0 / norm,
                 temp,
             );
-            // Derivee de n1 par rapport a v1
+            // Derivative of n1 by v1
             temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulv = linear3(
@@ -819,12 +812,12 @@ impl BlendFuncCSConstRad {
             ns2 = -resul.normalized()?;
             istgt = true;
         }
-        // Les poles 2d
+        // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);
         if !istgt {
             d_poles2d[0].set_coord(secmember[1], secmember[2]);
         }
-        // Cas Linear
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts;
             poles[upp] = self.ptc;
@@ -838,7 +831,7 @@ impl BlendFuncCSConstRad {
             }
             return Ok(!istgt);
         }
-        // Cas du cercle
+        // Case of the circle
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
         if !istgt {

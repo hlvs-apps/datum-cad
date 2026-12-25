@@ -38,8 +38,8 @@ pub struct DomainArc {
     edge: Option<(Edge, Face)>,
 }
 
-/// The handle of an arc. The C++ compares arcs by handle: `Arc::ptr_eq`.
-pub type HArc = Arc<DomainArc>;
+/// The handle of an arc. The C++ compares arcs by handle: `Rc::ptr_eq`.
+pub type HArc = Rc<DomainArc>;
 
 impl DomainArc {
     /// `BRepAdaptor_Curve2d(E, F)`.
@@ -55,7 +55,11 @@ impl DomainArc {
     /// An arc that is no edge of a face.
     pub fn from_curve(curve: Curve2dAdaptor) -> Result<DomainArc> {
         let geom = as_geom2d(&curve)?;
-        Ok(DomainArc { curve, geom, edge: None })
+        Ok(DomainArc {
+            curve,
+            geom,
+            edge: None,
+        })
     }
 
     pub fn curve(&self) -> &Curve2dAdaptor {
@@ -243,7 +247,7 @@ impl Domain {
         let mut ex = Explorer::find(&face, ShapeEnum::Edge);
         while ex.more() {
             let e = Edge::try_from(ex.current().clone())?;
-            arcs.push(Arc::new(DomainArc::from_edge(&e, &face)?));
+            arcs.push(Rc::new(DomainArc::from_edge(&e, &face)?));
             ex.next();
         }
         Ok(Domain::new(Kind::Face(face, OnceCell::new()), arcs))
@@ -255,7 +259,7 @@ impl Domain {
             let tool = TopolTool::new(&s).map_err(ext)?;
             let mut arcs = Vec::new();
             for a in tool.arcs() {
-                arcs.push(Arc::new(DomainArc::from_curve((**a).clone())?));
+                arcs.push(Rc::new(DomainArc::from_curve((**a).clone())?));
             }
             arcs
         };
@@ -282,7 +286,10 @@ impl Domain {
 
     /// `Value`: the arc the iterator is on.
     pub fn value(&self) -> Result<HArc> {
-        self.arcs.get(self.at.get()).cloned().ok_or(Error::DomainError("Adaptor3d_TopolTool::Value"))
+        self.arcs
+            .get(self.at.get())
+            .cloned()
+            .ok_or(Error::DomainError("Adaptor3d_TopolTool::Value"))
     }
 
     /// `Initialize(arc)` and `InitVertexIterator`.
@@ -299,6 +306,7 @@ impl Domain {
             }
             Kind::Natural(s) => {
                 let mut tool = TopolTool::new(s).map_err(ext)?;
+                #[allow(clippy::arc_with_non_send_sync)]
                 tool.initialize_arc(&Arc::new(arc.curve.clone())).map_err(ext)?;
                 tool.init_vertex_iterator();
                 while tool.more_vertex() {
@@ -345,9 +353,9 @@ impl Domain {
     /// `Classify(P, Tol, RecadreOnPeriodic)`.
     pub fn classify(&self, p: Pnt2d, tol: f64, recadre_on_periodic: bool) -> Result<State> {
         match &self.kind {
-            Kind::Face(face, class) => {
-                Self::face_classifier(face, class, tol)?.perform(&p, recadre_on_periodic).map_err(ext)
-            }
+            Kind::Face(face, class) => Self::face_classifier(face, class, tol)?
+                .perform(&p, recadre_on_periodic)
+                .map_err(ext),
             Kind::Natural(s) => Ok(TopolTool::new(s).map_err(ext)?.classify(&p, tol, recadre_on_periodic)),
         }
     }
@@ -359,7 +367,9 @@ impl Domain {
                 let class = Self::face_classifier(face, class, tol)?;
                 Ok(class.test_on_restriction(&p, tol, recadre_on_periodic).map_err(ext)? == State::On)
             }
-            Kind::Natural(s) => Ok(TopolTool::new(s).map_err(ext)?.is_the_point_on(&p, tol, recadre_on_periodic)),
+            Kind::Natural(s) => Ok(TopolTool::new(s)
+                .map_err(ext)?
+                .is_the_point_on(&p, tol, recadre_on_periodic)),
         }
     }
 

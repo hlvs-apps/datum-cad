@@ -133,7 +133,7 @@ impl BlendFuncChamfInv {
         x2[1] = x[3];
         x2[2] = x[4];
         if self.base.first {
-            // p2d = pts est sur surf1
+            // The curve lies on the first surface.
             ptgui = self.corde1.point_on_guide()?;
             nplan = self.corde1.n_plan()?;
             self.corde2.derivatives(&x2, &mut d2)?;
@@ -144,7 +144,7 @@ impl BlendFuncChamfInv {
             d1u = r.d1u;
             d1v = r.d1v;
         } else {
-            //  p2d = pts est sur surf2
+            // The curve lies on the second surface.
             ptgui = self.corde2.point_on_guide()?;
             nplan = self.corde2.n_plan()?;
             self.corde1.derivatives(&x2, &mut d1)?;
@@ -155,7 +155,7 @@ impl BlendFuncChamfInv {
             d1u = r.d1u;
             d1v = r.d1v;
         }
-        // derivees par rapport a T
+        // Derivatives by the parameter of the curve.
         let temp = linear2(v2d.x(), d1u, v2d.y(), d1v);
         if self.base.first {
             d[(1, 1)] = nplan.dot(&temp);
@@ -168,12 +168,12 @@ impl BlendFuncChamfInv {
             d[(3, 1)] = nplan.dot(&temp);
             d[(4, 1)] = 2.0 * (Vec3::from_points(&ptgui, &pts).dot(&temp));
         }
-        // derivees par rapport a W
+        // Derivatives by the parameter of the guide.
         d[(1, 2)] = df1.x();
         d[(2, 2)] = df1.y();
         d[(3, 2)] = df2.x();
         d[(4, 2)] = df2.y();
-        // derivees par rapport a U et V
+        // Derivatives by U and V.
         if self.base.first {
             for i in 1..3 {
                 for j in 3..5 {

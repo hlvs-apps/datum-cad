@@ -8,12 +8,13 @@
 
 use std::ops::{Deref, DerefMut};
 
-use occt_geomfill::law::{HLawFunction, LawComposite, LawConstant, LawFunc, LawFunction, LawS};
-use occt_gp::{gp, precision, XY};
+use occt_geomfill::law::{HLawFunction, LawComposite, LawConstant, LawFunc, LawFunction, LawInterpol, LawS};
+use occt_gp::{elclib, gp, precision, Pnt2d, XY};
 use occt_topo::{Edge, Vertex};
 
 use super::{ChFiDSElSpine, ChFiDSSpine, HElSpine};
 use crate::error::{Error, Result};
+use crate::linear::std_min;
 use crate::Handle;
 
 /// The guideline of a fillet, with its radii: pairs of a parameter and a radius, and a law for each elementary spine.
@@ -239,6 +240,12 @@ impl ChFiDSFilSpine {
         self.laws.get(i)
     }
 
+    /// `Law(Els)` to evaluate: its bounds are known only after an evaluation.
+    pub fn law_mut(&mut self, els: &HElSpine) -> Option<&mut LawComposite> {
+        let i = self.spine.el_spines().iter().position(|x| Handle::is_same(x, els))?;
+        self.laws.get_mut(i)
+    }
+
     /// `ChangeLaw(E)`: the elementary law on an edge where the radius is not constant.
     pub fn change_law(&mut self, e: &Edge) -> Result<&mut LawFunc> {
         if !self.spine.split_done() {
@@ -255,51 +262,338 @@ impl ChFiDSFilSpine {
         Ok(lc.change_elementary_law(w)?)
     }
 
-    /// `ComputeLaw(Els)`. Not a port yet: it joins the radii without `mklaw`, periodic contours and the neighbours of
-    /// edges without a radius.
+    /// `ComputeLaw(Els)`: the radius along an elementary spine. Edges of constant radius give a constant; what lies between
+    /// them is interpolated through the radii that are set, and joins the constants without a kink.
     pub fn compute_law(&self, els: &ChFiDSElSpine) -> Result<LawComposite> {
-        let mut comp =
-            LawComposite::with_bounds(els.first_parameter(), els.last_parameter(), occt_gp::precision::confusion());
-        if self.parandrad.is_empty() {
-            return Ok(comp);
+        let tol3d = precision::confusion();
+        let mut deb = els.first_parameter();
+        let mut fin = els.last_parameter();
+        let (mut curdeb, mut curfin) = (deb, fin);
+        let ideb = self.spine.index(deb, true)?;
+        let ifin = self.spine.index(fin, false)?;
+        let len = self.spine.nb_edges();
+        let periodic = self.spine.is_periodic();
+
+        // On a periodic spine the indices and the parameters go round.
+        let mut spinedeb = self.spine.first_parameter();
+        let mut spinefin = self.spine.last_parameter()?;
+        let mut bidfin = ifin;
+        if periodic && ideb > ifin && (deb < 0.0 || fin > self.spine.last_parameter_of(len)?) {
+            bidfin += len;
         }
-        let udeb = els.first_parameter();
-        let ufin = els.last_parameter();
-        let mut funcs: Vec<LawFunc> = Vec::new();
-        for w in self.parandrad.windows(2) {
-            let (p0, r0) = (w[0].x(), w[0].y());
-            let (p1, r1) = (w[1].x(), w[1].y());
-            if p1 <= udeb || p0 >= ufin {
-                continue;
+        // The edges below the elementary spine, from 1.
+        let mut ind: Vec<i32> = (ideb..=bidfin).map(|i| (i - 1) % len + 1).collect();
+        if ind.is_empty() {
+            return Err(Error::OutOfRange("ChFiDS_FilSpine::ComputeLaw"));
+        }
+
+        let mut loi = LawComposite::new();
+        let (mut rdeb, rfin);
+        let mut icur = 1;
+        let mut lawencours = false;
+        let constant = |r: f64, a: f64, b: f64| LawFunc::from_constant(LawConstant::with_values(r, a, b));
+
+        if els.is_periodic() {
+            // The composite may start elsewhere than the spine, so that no single point lies at its origin.
+            loi.set_periodic();
+            let mut constant_edge = None;
+            for k in 1..=len {
+                if self.is_constant_on_index(k)? {
+                    constant_edge = Some(k);
+                    break;
+                }
             }
-            let a = p0.max(udeb);
-            let b = p1.min(ufin);
-            if (r0 - r1).abs() <= occt_gp::precision::confusion() {
-                funcs.push(LawFunc::from_constant(LawConstant::with_values(r0, a, b)));
+            let Some(k) = constant_edge else {
+                // No edge is constant.
+                if self.parandrad.is_empty() {
+                    return Err(Error::DomainError("Radius not defined"));
+                }
+                let mut nbp = self.parandrad.len();
+                if nbp > 1 {
+                    deb = self.parandrad[0].x();
+                    fin = deb + self.spine.period()?;
+                    if self.parandrad[nbp - 1].x() - fin < -tol3d {
+                        nbp += 1;
+                    }
+                } else {
+                    nbp += 1;
+                }
+                let mut pr: Vec<Pnt2d> = self.parandrad[..nbp - 1].iter().map(|p| Pnt2d::from_xy(*p)).collect();
+                pr.push(Pnt2d::new(fin, pr[0].y()));
+                loi.laws_mut()
+                    .push(LawFunc::from_bspfunc(LawInterpol::build(&pr, true)?));
+                return Ok(loi);
+            };
+            deb = self.spine.first_parameter_of(k)?;
+            curdeb = deb;
+            spinedeb = deb;
+            fin = deb + self.spine.period()?;
+            spinefin = fin;
+            for l in 1..=len {
+                *ind.get_mut(l as usize - 1)
+                    .ok_or(Error::OutOfRange("ChFiDS_FilSpine::ComputeLaw"))? = (k + l - 2) % len + 1;
+            }
+            rdeb = self.radius_on_index(k)?;
+            rfin = rdeb;
+            icur += 1;
+            curfin = self.spine.last_parameter_of(k)?;
+            // One edge alone would come out of InPeriod at 0.
+            if len != 1 {
+                curfin = elclib::in_period(curfin, spinedeb, spinefin);
+            }
+            loi.laws_mut().push(constant(rdeb, curdeb, curfin));
+            curdeb = curfin;
+        } else {
+            let last = ind[ind.len() - 1];
+            let missing = |p: &'static str, q: &'static str| Error::DomainError(if periodic { p } else { q });
+            // The radius at the start.
+            if self.is_constant_on_index(ind[0])? {
+                rdeb = self.radius_on_index(ind[0])?;
+                curfin = self.spine.last_parameter_of(ind[0])?;
+                if periodic {
+                    curfin = elclib::in_period(curfin, spinedeb + tol3d, spinefin + tol3d);
+                }
+                curfin = std_min(fin, curfin);
+                loi.laws_mut().push(constant(rdeb, curdeb, curfin));
+                curdeb = curfin;
+                icur += 1;
             } else {
-                funcs.push(LawFunc::from_bspfunc(LawS::build(a, r0, b, r1)?));
+                // The edge before has to be constant.
+                if periodic || ind[0] > 1 {
+                    let iprec = if ind[0] == 1 { len } else { ind[0] - 1 };
+                    if !self.is_constant_on_index(iprec)? {
+                        return Err(missing(
+                            "AppendLaw : previous constant is missing!",
+                            "AppendLaw : previous constant is missing",
+                        ));
+                    }
+                    rdeb = self.radius_on_index(iprec)?;
+                } else if self.parandrad.is_empty() {
+                    return Err(Error::DomainError("AppendLaw : no radius on vertex"));
+                } else {
+                    rdeb = -1.0;
+                }
+                lawencours = true;
+            }
+            // The radius at the end.
+            if self.is_constant_on_index(last)? {
+                rfin = self.radius_on_index(last)?;
+            } else if periodic || last < len {
+                let isuiv = if last == len { 1 } else { last + 1 };
+                if !self.is_constant_on_index(isuiv)? {
+                    return Err(missing(
+                        "AppendLaw : next constant is missing!",
+                        "AppendLaw : next constant is missing",
+                    ));
+                }
+                rfin = self.radius_on_index(isuiv)?;
+            } else if self.parandrad.is_empty() {
+                return Err(Error::DomainError("AppendLaw : no radius on vertex"));
+            } else {
+                rfin = -1.0;
             }
         }
-        for f in funcs {
-            comp.laws_mut().push(f);
+
+        // The ends are known, now all edges.
+        let last = ind[ind.len() - 1];
+        let into_period = |w: f64| elclib::in_period(w, spinedeb + tol3d, spinefin + tol3d);
+        for &cur in ind.iter().skip(icur - 1) {
+            if self.is_constant_on_index(cur)? {
+                let rcur = self.radius_on_index(cur)?;
+                if lawencours {
+                    let ends = LawEnds {
+                        curdeb,
+                        curfin,
+                        rdeb,
+                        rfin: rcur,
+                    };
+                    let period = periodic.then_some((spinedeb, spinefin));
+                    mklaw(loi.laws_mut(), &self.parandrad, &ends, period, tol3d)?;
+                    lawencours = false;
+                    curdeb = curfin;
+                }
+                curfin = self.spine.last_parameter_of(cur)?;
+                if periodic {
+                    curfin = into_period(curfin);
+                    // The end is wrong when the last edge goes over the origin of the periodic spine.
+                    let over = cur == last && into_period(self.spine.first_parameter_of(cur)?) >= curfin;
+                    curfin = if over { fin } else { std_min(fin, curfin) };
+                }
+                if curfin - curdeb > tol3d {
+                    rdeb = rcur;
+                    loi.laws_mut().push(constant(rdeb, curdeb, curfin));
+                    curdeb = curfin;
+                }
+            } else {
+                curfin = self.spine.last_parameter_of(cur)?;
+                if periodic {
+                    curfin = into_period(curfin);
+                }
+                curfin = std_min(fin, curfin);
+                lawencours = true;
+                if cur == last {
+                    if periodic {
+                        let biddeb = into_period(self.spine.first_parameter_of(cur)?);
+                        curfin = into_period(self.spine.last_parameter_of(cur)?);
+                        curfin = if biddeb >= curfin { fin } else { std_min(fin, curfin) };
+                    } else if cur == len {
+                        // The end of the spine with its extension.
+                        curfin = fin;
+                    }
+                    let ends = LawEnds {
+                        curdeb,
+                        curfin,
+                        rdeb,
+                        rfin,
+                    };
+                    let period = periodic.then_some((spinedeb, spinefin));
+                    mklaw(loi.laws_mut(), &self.parandrad, &ends, period, tol3d)?;
+                }
+            }
         }
-        Ok(comp)
+        Ok(loi)
     }
 
-    /// `MaxRadFromSeqAndLaws()`: the largest of the radii given and of six on each law.
+    /// `MaxRadFromSeqAndLaws`: the greatest radius that is set, or found at six places of each law. A law that was never
+    /// evaluated has no bounds yet and gives a value far outside, as in the C++.
     pub fn max_rad_from_seq_and_laws(&self) -> Result<f64> {
-        let mut max_rad = self.parandrad.iter().fold(0.0_f64, |m, p| if p.y() > m { p.y() } else { m });
-        for law in &self.laws {
+        let mut max_rad = 0.0;
+        for p in &self.parandrad {
+            if p.y() > max_rad {
+                max_rad = p.y();
+            }
+        }
+        for (law, els) in self.laws.iter().zip(self.spine.el_spines()) {
             let mut law = law.clone();
+            if law.is_periodic() && law.bounds()?.0 <= -1.0e100 {
+                // The C++ would move the parameter -1e100 into the period step by step, for ever.
+                law.value(els.get().first_parameter())?;
+            }
             let (fpar, lpar) = law.bounds()?;
             let delta = (lpar - fpar) * 0.2;
-            for i in 0..=5 {
-                let rad = law.value(if i == 5 { lpar } else { fpar + f64::from(i) * delta })?;
+            for i in 0..=4 {
+                let rad = law.value(fpar + f64::from(i) * delta)?;
                 if rad > max_rad {
                     max_rad = rad;
                 }
             }
+            let rad = law.value(lpar)?;
+            if rad > max_rad {
+                max_rad = rad;
+            }
         }
         Ok(max_rad)
     }
+
+    /// The laws of the elementary spines, in their order.
+    pub fn laws(&self) -> &[LawComposite] {
+        &self.laws
+    }
+
+    /// The radii that are set, sorted by parameter.
+    pub fn par_and_rad(&self) -> &[XY] {
+        &self.parandrad
+    }
+}
+
+/// A piece of a law: its bounds and the radii at them. A negative radius is one that nobody gives.
+struct LawEnds {
+    curdeb: f64,
+    curfin: f64,
+    rdeb: f64,
+    rfin: f64,
+}
+
+/// `mklaw`: the law between two places, through the radii `pr` that lie between them. With a period the parameters of the
+/// radii are moved into it.
+fn mklaw(res: &mut Vec<LawFunc>, pr: &[XY], ends: &LawEnds, period: Option<(f64, f64)>, tol3d: f64) -> Result<()> {
+    let LawEnds {
+        curdeb,
+        curfin,
+        rdeb,
+        rfin,
+    } = *ends;
+    let mut npr: Vec<XY> = Vec::new();
+    let (mut rad, mut raf) = (rdeb, rfin);
+    let mut point_at_start = false;
+    let mut point_at_end = false;
+    for cur in pr {
+        let mut wcur = cur.x();
+        if let Some((deb, fin)) = period {
+            wcur = elclib::in_period(wcur, deb, fin);
+        }
+        if curdeb - tol3d <= wcur && wcur <= curfin + tol3d {
+            if wcur - curdeb < tol3d {
+                point_at_start = true;
+                if rdeb < 0.0 {
+                    rad = cur.y();
+                }
+                npr.push(XY::new(curdeb, rad));
+            } else if curfin - wcur < tol3d {
+                point_at_end = true;
+                if rfin < 0.0 {
+                    raf = cur.y();
+                }
+                npr.push(XY::new(curfin, raf));
+            } else {
+                npr.push(XY::new(wcur, cur.y()));
+            }
+        }
+    }
+    if npr.is_empty() {
+        if rdeb < 0.0 && rfin < 0.0 {
+            return Err(Error::DomainError("Impossible to create the law"));
+        } else if rdeb < 0.0 || rfin < 0.0 {
+            let r = if rfin < 0.0 { rdeb } else { rfin };
+            res.push(LawFunc::from_constant(LawConstant::with_values(r, curdeb, curfin)));
+        } else {
+            res.push(LawFunc::from_bspfunc(LawS::build(curdeb, rdeb, curfin, rfin)?));
+        }
+        return Ok(());
+    }
+    if !point_at_start && rdeb >= 0.0 {
+        npr.push(XY::new(curdeb, rdeb));
+    }
+    if !point_at_end && rfin >= 0.0 {
+        npr.push(XY::new(curfin, rfin));
+    }
+    // Sorted by the exchanges of the C++, which decide the order of equal parameters.
+    for i in 0..npr.len() {
+        for j in i + 1..npr.len() {
+            if npr[i].x() > npr[j].x() {
+                npr.swap(i, j);
+            }
+        }
+    }
+    // Of two points at one place the second stays.
+    let mut i = 0;
+    while i + 1 < npr.len() {
+        if (npr[i].x() - npr[i + 1].x()).abs() < tol3d {
+            npr.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    let (first, last) = (npr[0], npr[npr.len() - 1]);
+    if rad < 0.0 {
+        res.push(LawFunc::from_constant(LawConstant::with_values(
+            first.y(),
+            curdeb,
+            first.x(),
+        )));
+    }
+    if npr.len() > 1 {
+        let tpr: Vec<Pnt2d> = npr.iter().map(|p| Pnt2d::from_xy(*p)).collect();
+        res.push(LawFunc::from_bspfunc(LawInterpol::build_with_slopes(
+            &tpr, 0.0, 0.0, false,
+        )?));
+    }
+    if raf < 0.0 {
+        res.push(LawFunc::from_constant(LawConstant::with_values(
+            last.y(),
+            last.x(),
+            curfin,
+        )));
+    }
+    Ok(())
 }
