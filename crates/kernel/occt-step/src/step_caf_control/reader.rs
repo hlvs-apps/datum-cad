@@ -374,7 +374,7 @@ impl Reader {
                 if solids.len() > 1 {
                     self.settle_shape_data(Some(solid.into()), product, doc);
                 }
-                self.expand_shell(model[solid].outer.map(Into::into), product, doc);
+                self.expand_shell(model[solid].outer, product, doc);
             }
             for surfaces in items.iter().filter_map(|&i| model.get::<ShellBasedSurfaceModel>(i)) {
                 for &shell in &surfaces.sbsm_boundary {

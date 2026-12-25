@@ -46,7 +46,7 @@ fn solid_of_shells(
     let b = Builder;
     let mut nm_tool = NmTool::default();
     let outer = match model[solid].outer {
-        Some(outer) => translate_shell(model, outer.into(), tool, &mut nm_tool, tp, preci, factors)?,
+        Some(outer) => translate_shell(model, outer, tool, &mut nm_tool, tp, preci, factors)?,
         None => None,
     };
     let Some(shell) = outer else {

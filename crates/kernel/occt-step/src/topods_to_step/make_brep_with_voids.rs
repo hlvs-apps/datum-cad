@@ -66,7 +66,7 @@ pub fn make_brep_with_voids(
     }
 
     let brep = (!voids.is_empty()).then(|| {
-        let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer };
+        let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer: outer.map(Into::into) };
         model.make(ss::BrepWithVoids { base, voids })
     });
     let solid = (!shells.is_empty()).then(|| tessellated_solid(model, &shells, brep.map(Into::into)));

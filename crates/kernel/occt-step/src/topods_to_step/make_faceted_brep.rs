@@ -28,7 +28,7 @@ fn make(model: &mut StepModel, s: &Shell, fp: &mut FinderProcess, factors: &Step
         return Ok((None, None));
     };
     let outer = model.cast::<ss::ClosedShell>(built.item);
-    let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer };
+    let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer: outer.map(Into::into) };
     Ok((Some(model.make(ss::FacetedBrep { base })), built.tessellated))
 }
 
