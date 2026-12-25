@@ -8,7 +8,7 @@ use occt_bnd::bnd_box2d::BndBox2d;
 use occt_bnd::geom_bnd_lib2d::{add_curve2d, add_curve2d_range};
 use occt_geom::geom2d::{HCurve2d, TrimmedCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve};
-use occt_gp::{elclib, Dir2d, Pnt2d};
+use occt_gp::{elclib, precision, Dir2d, Pnt2d};
 use occt_mat2d::mat2d::Geometry;
 use occt_topo::{topods, Explorer, Face, Shape, ShapeEnum};
 
@@ -16,6 +16,7 @@ use crate::offset_wire::curve_on_face;
 use crate::trim_edge_tool::distance_to;
 use crate::{Error, Result};
 
+const CONF: f64 = precision::confusion();
 const NO_BOX: Error = Error::Failure("BndLib_Add2dCurve");
 
 /// An edge of a planar face as a curve in the plane.
@@ -110,16 +111,17 @@ impl SpineDistance {
     }
 
     /// Whether the point at the distance `d` from the point `p` of the spine along `n` belongs to the parallel: no other
-    /// point of the spine is nearer to it, nor to a point a little farther. Where parallels lie on each other the second
-    /// does not hold, and nothing is left between them.
-    pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64, tolerance: f64) -> Result<bool> {
-        for at in [d, d + 4. * tolerance] {
-            let q = Pnt2d::new(p.x() + at * n.x(), p.y() + at * n.y());
-            if self.is_nearer(&q, at - tolerance)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    /// point of the spine is nearer to it, also not one behind a thin wall, and something is left behind it.
+    pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
+        let q = Pnt2d::new(p.x() + d * n.x(), p.y() + d * n.y());
+        Ok(!self.is_nearer(&q, d - 2. * CONF)? && self.is_left(&q, n, d)?)
+    }
+
+    /// Whether something is left beside a point of the parallel at the distance `d`, in the direction `n`: where two
+    /// parallels lie on each other, a step farther is nearer to the other side.
+    pub fn is_left(&self, q: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
+        const STEP: f64 = 2. * CONF;
+        Ok(!self.is_nearer(&Pnt2d::new(q.x() + STEP * n.x(), q.y() + STEP * n.y()), d + 0.5 * CONF)?)
     }
 
     /// Whether a point of an edge is nearer than the distance.

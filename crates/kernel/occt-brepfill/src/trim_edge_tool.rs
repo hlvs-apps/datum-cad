@@ -82,8 +82,8 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
     Ok(params)
 }
 
-/// The curve of a parallel edge with its range.
-fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
+/// The curve of a parallel edge, which is its only pcurve, with its range.
+pub(crate) fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
     let (c, _, _, f, l) = bt::curve_on_surface_first(e);
     Ok((c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, f, l))
 }

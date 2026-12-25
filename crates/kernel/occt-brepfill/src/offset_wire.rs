@@ -31,7 +31,7 @@ use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
 use crate::spine_distance::SpineDistance;
-use crate::trim_edge_tool::{extends, Crossing, Ends, TrimEdgeTool};
+use crate::trim_edge_tool::{extends, pcurve, Crossing, Ends, TrimEdgeTool};
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -115,11 +115,6 @@ fn bind(m: &mut IndexedDataMapOfShape<Shape>, k: &Shape, v: &Shape) {
 pub(crate) fn curve_on_face(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, first, last, _) = bt::curve_on_surface(e, f);
     Ok((c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, first, last))
-}
-
-/// The pcurve of an edge that has only one.
-fn parallel_curve(e: &Edge) -> Result<HCurve2d> {
-    bt::curve_on_surface_first(e).0.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))
 }
 
 /// The surface of the face, which has to be a plane.
@@ -624,20 +619,23 @@ impl OffsetWire {
     }
 
     /// Whether the pieces in the map are the parallel of a spine at the offset, all of it, as far as points on every
-    /// edge can tell: a point of a piece has no point of the spine nearer than the offset, and a point at the offset
-    /// from an edge that has none nearer lies on a piece. Without `whole` the second is not asked for.
+    /// edge can tell: a point of a piece has no point of the spine nearer than the offset, something is left on one side
+    /// of each piece, and a point at the offset from an edge that has none nearer lies on a piece. Without `whole` only
+    /// the first is asked for.
     fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
         let spine = SpineDistance::new(spine)?;
         let mut pieces = Vec::new();
         for x in self.map.values.iter().flatten() {
-            let (c, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
-            let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+            let (c, f, l) = pcurve(&topods::edge(x)?)?;
             pieces.push((x.clone(), c.clone(), f, l));
             let c = Geom2dAdaptorCurve::with_bounds(&c, f, l)?;
             for u in spine.stations(&c, f, l, offset)? {
                 if spine.is_nearer(&c.value(u)?, offset - tolerance)? {
                     return Ok(false);
                 }
+            }
+            if whole && is_flat(&spine, &c, offset)? {
+                return Ok(false);
             }
         }
         if !whole {
@@ -647,7 +645,7 @@ impl OffsetWire {
         for e in &spine.edges {
             let mut ranges = Vec::new();
             for piece in self.map.get(&e.edge).into_iter().flatten() {
-                let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(piece)?);
+                let (_, f, l) = pcurve(&topods::edge(piece)?)?;
                 ranges.push((f, l));
             }
             let c = e.curve.curve()?;
@@ -675,7 +673,7 @@ impl OffsetWire {
                     }
                 }
                 // Parallels that meet at a small angle may be cut beside their crossing and are near all the same.
-                if spine.is_free(&d.p, &n, offset, tolerance)? && !pieces.is_nearer(&q, 2. * tolerance)? {
+                if spine.is_free(&d.p, &n, offset)? && !pieces.is_nearer(&q, 2. * tolerance)? {
                     return Ok(false);
                 }
             }
@@ -884,7 +882,7 @@ impl OffsetWire {
                 // Crossings that were found with a wide tolerance may be apart.
                 let mut is_touch = true;
                 for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
-                    let q = parallel_curve(e)?.d0(u)?;
+                    let q = pcurve(e)?.0.d0(u)?;
                     is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
                 }
                 // Curves that touch may give two crossings beside each other.
@@ -1048,8 +1046,7 @@ impl OffsetWire {
         if spine.shape_type() != ShapeEnum::Edge || !bt::is_closed(spine) {
             return Ok(Circle::None);
         }
-        let (c, _, _, f, l) = bt::curve_on_surface_first(parallel);
-        let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+        let (c, f, l) = pcurve(parallel)?;
         let circle = match &*c {
             Curve2d::Circle(circle) if (l - f - TURN).abs() <= P_CONF => circle.circ2d(),
             _ => return Ok(Circle::None),
@@ -1076,7 +1073,7 @@ impl OffsetWire {
                     let at = u + share * (next - u);
                     let p = on_spine.d0(at)?;
                     let n = Dir2d::from_vec(&Vec2d::from_points(&p, &c.d0(at)?))?;
-                    is_free = is_free || distance.is_free(&p, &n, offset, TOL)?;
+                    is_free = is_free || distance.is_free(&p, &n, offset)?;
                 }
                 is_piece = is_free;
             }
@@ -1305,10 +1302,10 @@ impl OffsetWire {
         let mut found = Vec::new();
         for (spine, u) in &t.sides {
             for (k, x) in self.map.get(spine).into_iter().flatten().enumerate() {
-                let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
+                let (c, f, l) = pcurve(&topods::edge(x)?)?;
                 // The piece of a circle may run over its start.
-                let inside = [*u, *u + 2. * PI].into_iter().find(|u| *u > f + PAR_TOL && *u < l - PAR_TOL);
-                if let (Some(u), true) = (inside, l - f < 2. * PI - PAR_TOL) {
+                let turn = if Geom2dAdaptorCurve::with_bounds(&c, f, l)?.get_type() == CurveType::Circle { 2. * PI } else { 0. };
+                if let Some(u) = [*u, *u + turn].into_iter().find(|u| *u > f + PAR_TOL && *u < l - PAR_TOL) {
                     found.push((spine, k, x.clone(), u, f, l));
                 }
             }
@@ -1524,11 +1521,29 @@ impl OffsetWire {
     }
 }
 
+/// Whether a piece of a parallel lies on another one, so that nothing is left on either side of it. At its ends a piece may
+/// leave another one at any small angle.
+fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Result<bool> {
+    const N: i32 = 8;
+    let (f, l) = (piece.first_parameter(), piece.last_parameter());
+    let mut nb = 0;
+    for i in 0..N {
+        let d = piece.d1(f + (l - f) * (f64::from(i) + 0.5) / f64::from(N))?;
+        let n = Dir2d::new(-d.d1.y(), d.d1.x())?;
+        let is_on_other = !spine.is_left(&d.p, &n, offset)? && !spine.is_left(&d.p, &n.reversed(), offset)?;
+        nb = if is_on_other { nb + 1 } else { 0 };
+        if nb == 2 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The vertex of a whole circle is in its place already. All others are made in the plane z = 0 and go to their places at
 /// the end. OCCT moves this one a second time, and the way back becomes its tolerance.
 fn vertex_to_z0(circle: &Edge) -> Result<()> {
-    let (c, _, _, f, _) = bt::curve_on_surface_first(circle);
-    let p = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?.d0(f)?;
+    let (c, f, _) = pcurve(circle)?;
+    let p = c.d0(f)?;
     Ok(Builder.update_vertex(&vertices(circle, false).0, &Pnt::new(p.x(), p.y(), 0.), CONF)?)
 }
 
@@ -1869,11 +1884,10 @@ fn trim_edge(
     // An end of an open result: from the vertex to the end of the parallel.
     let new_edge = e.empty_copied();
     let (mut v1, mut v2) = vertices(e, false);
-    let (pcurve, _, _, mut fpar, mut lpar) = bt::curve_on_surface_first(e);
-    let pcurve = pcurve.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+    let (curve, mut fpar, mut lpar) = pcurve(e)?;
     let inner = is_inner_edge(pro_e, all_spine)?;
     let end_vertex = |u: f64| -> Result<Vertex> {
-        let p = pcurve.d0(u)?;
+        let p = curve.d0(u)?;
         Ok(MakeVertex::new(&Pnt::new(p.x(), p.y(), 0.)))
     };
     let (v, par) = on_edge.first().ok_or(NOT_FOUND)?;
