@@ -6,11 +6,12 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use occt_geom::geom2d::{Curve2d, Line2d};
 use occt_geom::{
-    BSplineCurve, Curve, GeomCurve, Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
+    BSplineCurve, Curve, GeomCurve, OffsetSurface, Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
     ToroidalSurface,
 };
-use occt_gp::{Ax1, Ax3, Dir, Pnt};
+use occt_gp::{Ax1, Ax3, Dir, Dir2d, Pnt, Pnt2d, Vec2d};
 use occt_gprop::{
     surface_properties, surface_properties_eps, volume_properties, volume_properties_eps,
 };
@@ -208,4 +209,54 @@ fn occt_issue_1675_extruded_wavy_bspline_u_direction_refinement() {
         "fixed-order extruded B-spline area {} vs exact {exact_area}",
         sp_fixed.mass()
     );
+}
+
+/// A wall of the thickness of a shell: the parallel of a curve of 24 spans, drawn up, with a border of four edges. Its
+/// area and its share of the volume come from the curve alone.
+#[test]
+fn the_parallel_of_a_drawn_up_spline_gets_as_many_points_as_the_spline() {
+    const SPANS: usize = 24;
+    let pole = |i: usize| {
+        let a = 0.2 * i as f64;
+        let r = 9.0 + if i % 3 == 0 { 1.5 } else { 0.0 };
+        Pnt::new(r * a.cos(), r * a.sin(), 0.0)
+    };
+    let knots: Vec<f64> = (0..=SPANS).map(|k| k as f64).collect();
+    let mults: Vec<i32> = (0..=SPANS).map(|k| if k == 0 || k == SPANS { 4 } else { 1 }).collect();
+    let curve = BSplineCurve::new((0..SPANS + 3).map(pole).collect(), knots, mults, 3, false).unwrap();
+    let (height, off) = (7.0, -0.4);
+    let (mut length, mut turned) = (0.0, 0.0);
+    for k in 0..SPANS {
+        // The curve and its derivative, moved aside by `off` along the normal of the wall, which is the tangent x Z.
+        let moved = |t: f64| {
+            let d = curve.d2(t).unwrap();
+            let (x, y, l) = (d.d1.x(), d.d1.y(), d.d1.x().hypot(d.d1.y()));
+            let bend = 1.0 + off * (x * d.d2.y() - y * d.d2.x()) / l.powi(3);
+            ((d.p.x() + off * y / l, d.p.y() - off * x / l), (x * bend, y * bend))
+        };
+        for part in 0..8 {
+            let (a, b) = (k as f64 + part as f64 / 8.0, k as f64 + (part + 1) as f64 / 8.0);
+            length += integrate_1d(a, b, 16, |t| moved(t).1 .0.hypot(moved(t).1 .1));
+            turned += integrate_1d(a, b, 16, |t| moved(t).0 .0 * moved(t).1 .1 - moved(t).0 .1 * moved(t).1 .0);
+        }
+    }
+    let wall = Surface::LinearExtrusion(SurfaceOfLinearExtrusion::new(Arc::new(Curve::BSpline(curve)), Dir::DZ));
+    let parallel = Surface::Offset(OffsetSurface::new(Arc::new(wall), off, false).unwrap());
+    let b = Builder;
+    let face = b.make_face(Some(Arc::new(parallel)), 1e-7);
+    let wire = b.make_wire();
+    let last = SPANS as f64;
+    let corners = [(0.0, 0.0), (last, 0.0), (last, height), (0.0, height), (0.0, 0.0)];
+    for w in corners.windows(2) {
+        let (p, q) = (Pnt2d::new(w[0].0, w[0].1), Pnt2d::new(w[1].0, w[1].1));
+        let line = Line2d::from_pnt_dir(p, Dir2d::from_vec(&Vec2d::from_points(&p, &q)).unwrap());
+        let e = b.make_edge_empty();
+        b.update_edge_pcurve_face(&e, Some(Arc::new(Curve2d::Line(line))), &face, 1e-7).unwrap();
+        b.range(&e, 0.0, p.distance(&q), false).unwrap();
+        b.add(&wire, &e).unwrap();
+    }
+    b.add(&face, &wire).unwrap();
+    let near = |x: f64, right: f64, what: &str| assert!((x / right - 1.0).abs() < 1e-7, "{what} {x}, right {right}");
+    near(surface_properties(&face, false).unwrap().mass(), length * height, "area");
+    near(volume_properties(&face, false, false).unwrap().mass(), turned * height / 3.0, "volume");
 }

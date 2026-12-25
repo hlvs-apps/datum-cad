@@ -14,6 +14,7 @@ use occt_bopds::boptools::{AlgoTools2D, AlgoTools3D, ShapeSet};
 use occt_bopds::{GlueEnum, PaveFiller, DS};
 use occt_approx2::geomlib::is_closed;
 use occt_brepbuilder2::brep_lib::build_pcurve_for_edge_on_plane;
+use occt_gp::precision;
 use occt_inttools::Context;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Explorer, Face, Orientation, Shape, ShapeEnum, State};
@@ -62,7 +63,7 @@ impl Builder {
         Self {
             report: BopReport::new(),
             run_parallel: occt_bopds::bopalgo::Options::get_parallel_mode(),
-            fuzzy_value: 0.0,
+            fuzzy_value: precision::confusion(),
             use_obb: false,
             shape_state: BuilderShapeState::new(),
             arguments: Vec::new(),
@@ -138,7 +139,7 @@ impl Builder {
     }
 
     pub fn set_fuzzy_value(&mut self, fuzz: f64) {
-        self.fuzzy_value = fuzz.max(0.0);
+        self.fuzzy_value = fuzz.max(precision::confusion());
     }
 
     pub fn fuzzy_value(&self) -> f64 {
@@ -243,6 +244,7 @@ impl Builder {
         self.non_destructive = pf.non_destructive();
         self.fuzzy_value = pf.fuzzy_value();
         self.glue = pf.glue();
+        self.use_obb = pf.use_obb();
         self.pave_filler = Some(pf);
         self.perform_internal_1();
     }
