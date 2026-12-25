@@ -22,6 +22,7 @@ pub(crate) mod plib_jacobi_data;
 
 pub use error::{Error, Result};
 pub mod adv_approx;
+pub mod advapp2var;
 pub mod plib_jacobi;
 pub mod geomlib;
 pub mod extrema_pc;
