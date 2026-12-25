@@ -1,0 +1,149 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! Round bodies that only touch, share a border or fill each other, in crooked places: the volumes of the fuse, the cut
+//! and the common part are known by formula.
+use occt_bop::{BooleanOperation, Operation};
+use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf, Vec3};
+use occt_prim::api::{MakeBox, MakeOneAxis};
+use occt_topo::{Location, Shape};
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+fn part(i: u32, k: u32) -> f64 {
+    (u64::from(i) * 7919 + u64::from(k) * 104_729).rem_euclid(10_007) as f64 / 10_007.0
+}
+
+/// A place that differs with `i`.
+fn place(i: u32) -> Trsf {
+    let mut turn = Trsf::new();
+    let axis = Dir::new(part(i, 1) - 0.5, part(i, 2) - 0.5, part(i, 3) - 0.5).unwrap();
+    turn.set_rotation(&Ax1::new(Pnt::new(0., 0., 0.), axis), 3.0 * part(i, 4));
+    let mut t = Trsf::translation(&Vec3::new(100. * part(i, 5) - 50., 100. * part(i, 6) - 50., 100. * part(i, 7) - 50.));
+    t.multiply(&turn);
+    t
+}
+
+fn block(a: [f64; 3], b: [f64; 3]) -> (Shape, f64) {
+    let s = MakeBox::from_corners(&Pnt::new(a[0], a[1], a[2]), &Pnt::new(b[0], b[1], b[2])).solid().unwrap();
+    (s.as_shape().clone(), (0..3).map(|k| b[k] - a[k]).product())
+}
+fn axes(p: [f64; 3], d: [f64; 3]) -> Ax2 {
+    Ax2::from_pnt_dir(Pnt::new(p[0], p[1], p[2]), Dir::new(d[0], d[1], d[2]).unwrap())
+}
+fn ball(p: [f64; 3], r: f64) -> (Shape, f64) {
+    (MakeOneAxis::sphere_axes(axes(p, [0., 0., 1.]), r).solid().unwrap().as_shape().clone(), 4. / 3. * PI * r * r * r)
+}
+fn drum(p: [f64; 3], d: [f64; 3], r: f64, h: f64) -> (Shape, f64) {
+    (MakeOneAxis::cylinder_axes(axes(p, d), r, h).solid().unwrap().as_shape().clone(), PI * r * r * h)
+}
+fn cone(p: [f64; 3], d: [f64; 3], r: f64, q: f64, h: f64) -> (Shape, f64) {
+    let s = MakeOneAxis::cone_axes(axes(p, d), r, q, h).unwrap().solid().unwrap();
+    (s.as_shape().clone(), PI * h * (r * r + r * q + q * q) / 3.)
+}
+fn ring(p: [f64; 3], d: [f64; 3], r: f64, q: f64) -> (Shape, f64) {
+    (MakeOneAxis::torus_axes(axes(p, d), r, q).solid().unwrap().as_shape().clone(), 2. * PI * PI * r * q * q)
+}
+
+/// The same body turned about the axis Z.
+fn turned(b: &Body, angle: f64) -> Body {
+    let mut t = Trsf::new();
+    t.set_rotation(&Ax1::new(Pnt::new(0., 0., 0.), Dir::new(0., 0., 1.).unwrap()), angle);
+    (b.0.moved(&Location::new(&t)), b.1)
+}
+
+const Z: [f64; 3] = [0., 0., 1.];
+const X: [f64; 3] = [1., 0., 0.];
+
+type Body = (Shape, f64);
+
+/// The name, the two bodies and the volume of what they have in common.
+fn contacts(r: f64) -> Vec<(&'static str, Body, Body, f64)> {
+    let plate = || block([-20., -20., -4.], [20., 20., 0.]);
+    let half = 2. / 3. * PI * r * r * r;
+    let twice = |name, b: Body| { let c = turned(&b, 0.7 * r); let v = b.1; (name, b, c, v) };
+    vec![
+        twice("the same ball turned", ball([0., 0., 0.], r)),
+        twice("the same drum turned", drum([0., 0., 0.], Z, r, 6.)),
+        twice("the same cone turned", cone([0., 0., 0.], Z, r, 1.5 * r, 6.)),
+        twice("the same ring turned", ring([0., 0., 0.], Z, r + 2., 1.)),
+        ("a ring in a ring that touch", ring([0., 0., 0.], Z, r + 2., 1.), ring([0., 0., 0.5], Z, r + 2., 0.5), PI * PI * (r + 2.) / 2.),
+        ("a ball on a block", plate(), ball([0., 0., r], r), 0.),
+        ("a drum that lies on a block", plate(), drum([-3., 0., r], X, r, 6.), 0.),
+        ("a drum that stands on a block", plate(), drum([0., 0., 0.], Z, r, 6.), 0.),
+        ("a ring on a block", plate(), ring([0., 0., 1.], Z, r + 2., 1.), 0.),
+        ("a ring that stands on a block", plate(), ring([0., 0., r + 3.], X, r + 2., 1.), 0.),
+        ("a cone on its tip", plate(), cone([0., 0., 0.], Z, 0., r, 5.), 0.),
+        ("a ball beside a ball", ball([0., 0., 0.], r), ball([r + 2., 0., 0.], 2.), 0.),
+        ("a ball above a ball", ball([0., 0., 0.], r), ball([0., 0., r + 2.], 2.), 0.),
+        ("a ball in a ball that touch", ball([0., 0., 0.], r + 1.), ball([1., 0., 0.], r), 2. * half),
+        ("a ball beside a drum", drum([0., 0., -5.], Z, r, 10.), ball([r + 2., 0., 0.], 2.), 0.),
+        ("a ball on a drum", drum([0., 0., -5.], Z, r, 5.), ball([0., 0., 2.], 2.), 0.),
+        ("a ball in a drum", drum([0., 0., -9.], Z, r, 18.), ball([0., 0., 0.], r), 2. * half),
+        ("a ball at the end of a drum", drum([0., 0., 0.], Z, r, 9.), ball([0., 0., 9.], r), half),
+        ("a ring round a drum", drum([0., 0., -5.], Z, r, 10.), ring([0., 0., 0.], Z, r + 1., 1.), 0.),
+        ("drums side by side", drum([0., 0., 0.], Z, r, 6.), drum([r + 2., 0., 1.], Z, 2., 6.), 0.),
+        ("drums across each other that touch", drum([0., 0., -9.], Z, r, 18.), drum([-9., r + 2., 0.], X, 2., 18.), 0.),
+        ("drums in line", drum([0., 0., 0.], Z, r, 6.), drum([0., 0., 6.], Z, r, 3.), 0.),
+        ("a drum in a drum that touch", drum([0., 0., 0.], Z, r + 1., 6.), drum([1., 0., 0.], Z, r, 6.), PI * r * r * 6.),
+        ("a cone on a drum", drum([0., 0., 0.], Z, r, 6.), cone([0., 0., 6.], Z, r, 0., 4.), 0.),
+        ("a cone on a cone", cone([0., 0., 0.], Z, 0., r, 4.), cone([0., 0., 0.], [0., 0., -1.], 0., r, 4.), 0.),
+        ("a ball in a corner", block([-9., -9., -9.], [9., 9., 9.]), ball([9. - r, 9. - r, 9. - r], r), 2. * half),
+        ("a drum in a corner", block([-9., -9., -9.], [9., 9., 9.]), drum([9. - r, 9. - r, -9.], Z, r, 18.), PI * r * r * 18.),
+        ("a ball half in a block", plate(), ball([0., 0., 0.], r.min(4.)), 2. / 3. * PI * r.min(4.).powi(3)),
+        ("a ring half in a block", plate(), ring([0., 0., 0.], Z, r + 2., 1.), PI * PI * (r + 2.)),
+    ]
+}
+
+/// What came out, but for the right volume: how often, and for which places.
+fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<String, Vec<u32>> {
+    let mut bad = BTreeMap::<String, Vec<u32>>::new();
+    for i in places {
+        let r = [1.0, 2.0, 2.5, 5.0][(i % 4) as usize];
+        let (_, a, b, common) = contacts(r).into_iter().find(|c| c.0 == name).unwrap();
+        let mut t = place(i);
+        t.set_scale_factor(size).unwrap();
+        let moved = |s: &Shape, copy: bool| match copy {
+            true => occt_brepbuilder2::modifier::Transform::new(s, &t, true).unwrap().shape().unwrap().clone(),
+            false => s.moved(&Location::new(&t)),
+        };
+        let (sa, sb) = (moved(&a.0, size != 1. || i & 8 > 0), moved(&b.0, size != 1. || i & 16 > 0));
+        for (op, right) in [(Operation::Fuse, a.1 + b.1 - common), (Operation::Cut, a.1 - common), (Operation::Common, common)] {
+            let done = std::panic::catch_unwind(|| {
+                let mut x = BooleanOperation::with_shapes(sa.clone(), sb.clone(), op);
+                x.set_run_parallel(false);
+                x.build();
+                if x.has_errors() {
+                    return "refused";
+                }
+                let volume = occt_gprop::volume_properties(x.shape(), false, false).unwrap().mass();
+                if (volume / size.powi(3) - right).abs() < 1e-4 * (a.1 + b.1) { "" } else { "a wrong volume" }
+            });
+            let how = done.unwrap_or("a panic");
+            if !how.is_empty() {
+                bad.entry(format!("{how} of {op:?}")).or_default().push(i);
+            }
+        }
+    }
+    bad
+}
+
+/// The planes and the balls miss each other's pole by the last digit and cross in a circle of 1e-8 mm there. Its curve
+/// on the ball has no numbers, and OCCT goes on without it.
+#[test]
+#[ignore = "fault: math_NewtonMinimum panics (minimum_nd.rs, values[values.min()]) where the eigenvalue is not a number"]
+fn balls_that_touch_at_their_poles_do_not_stop_the_program() {
+    let bad = [faults("a ball above a ball", 0..12, 1.), faults("a ball on a block", 412..413, 1.), faults("the same cone turned", 23..24, 200.)];
+    assert!(bad.iter().all(|b| b.is_empty()), "{bad:?}");
+}
+
+#[test]
+#[ignore = "takes long, and wrong in OCCT too: a ball in a corner"]
+fn bodies_that_touch_everywhere() {
+    let many = std::env::var("PLACES").ok().and_then(|x| x.parse().ok()).unwrap_or(200);
+    let size = std::env::var("SIZE").ok().and_then(|x| x.parse().ok()).unwrap_or(1.);
+    let names: Vec<&str> = contacts(1.).iter().map(|c| c.0).collect();
+    let bad: Vec<String> = names.iter().filter_map(|n| {
+        let f = faults(n, 0..many, size);
+        (!f.is_empty()).then(|| format!("{n}: {}", f.iter().map(|(k, l)| format!("{k} {} times: {:?}", l.len(), &l[..l.len().min(6)])).collect::<Vec<_>>().join("; ")))
+    }).collect();
+    assert!(bad.is_empty(), "of {many} places:\n{}", bad.join("\n"));
+}
