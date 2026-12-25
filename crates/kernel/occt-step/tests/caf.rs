@@ -232,7 +232,12 @@ fn write(case: &Value, doc: &Document, labels: &[Label]) -> Result<(String, BTre
         write_surface_curve_mode: case["pcurves"].as_bool().unwrap(),
         ..Parameters::from_static()
     };
+    let without = case["without"].as_u64().unwrap_or(0);
     let mut writer = Writer::default();
+    writer.color_mode = without & 1 == 0;
+    writer.name_mode = without & 2 == 0;
+    writer.layer_mode = without & 4 == 0;
+    writer.shuo_mode = without & 8 == 0;
     let time = "2026-12-25T12:00:00";
     writer.writer.time_stamp = time.into();
     let multi = case["multi"].as_bool().unwrap().then_some("of_");
@@ -253,8 +258,20 @@ fn write(case: &Value, doc: &Document, labels: &[Label]) -> Result<(String, BTre
 
 /// `only_last`: the last root of the file only.
 fn read(name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value> {
-    let mut reader = Reader { shuo_mode: true, ..Reader::default() };
-    reader.read(name, text, Parameters { read_subshape_names: names, ..Parameters::from_static() })?;
+    read_without(0, name, text, names, only_last)
+}
+
+/// `without`: 1 colours, 2 names, 4 layers, 8 styles of components, and their sums.
+fn read_without(without: u64, name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value> {
+    let mut reader = Reader { shuo_mode: without & 8 == 0, ..Reader::default() };
+    let parameters = Parameters {
+        read_subshape_names: names,
+        read_color: without & 1 == 0,
+        read_name: without & 2 == 0,
+        read_layer: without & 4 == 0,
+        ..Parameters::from_static()
+    };
+    reader.read(name, text, parameters)?;
     let mut doc = Document::default();
     if only_last {
         let last = reader.reader.roots_for_transfer()?.len();
@@ -343,7 +360,8 @@ fn compare(name: &str) {
             }
             Err(e) => wrong.add("text", &case, Some(e.to_string())),
         }
-        let tree = read("main.stp", case["text"].as_str().unwrap().into(), case["names"].as_bool().unwrap(), some);
+        let without = case["without"].as_u64().unwrap_or(0);
+        let tree = read_without(without, "main.stp", case["text"].as_str().unwrap().into(), case["names"].as_bool().unwrap(), some);
         // OCCT throws at the style of a component whose assembly it did not read.
         if some && tree.is_ok() && case["tree"] == "A null Label has no attribute." {
             continue;
@@ -418,6 +436,13 @@ fn same_as_occt_for_many_trees() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_as_occt_for_odd_trees() {
     compare("step_caf_odd");
+}
+
+/// Without colours, names, layers or styles of components, in writing and in reading.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn same_as_occt_with_modes_off() {
+    compare("step_caf_modes");
 }
 
 /// Only some products and components are written, and only the last root is read.
