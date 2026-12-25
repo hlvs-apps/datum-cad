@@ -236,7 +236,7 @@ impl Report {
     /// The `n` largest differences (structural ones first).
     pub fn largest(&self, n: usize) -> Vec<&Difference> {
         let mut v: Vec<&Difference> = self.differences.iter().collect();
-        v.sort_by(|x, y| y.abs.partial_cmp(&x.abs).unwrap_or(std::cmp::Ordering::Equal));
+        v.sort_by(|x, y| y.abs.total_cmp(&x.abs));
         v.truncate(n);
         v
     }
