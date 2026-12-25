@@ -23,6 +23,7 @@ pub mod extrema;
 pub mod find_surface;
 pub mod gcpnts;
 pub mod local_analysis;
+pub mod local_analysis_curve;
 pub mod make_edge;
 pub mod make_edge2d;
 pub mod make_shell;

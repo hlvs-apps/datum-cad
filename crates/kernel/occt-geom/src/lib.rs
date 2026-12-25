@@ -19,6 +19,7 @@ mod util;
 pub mod curve;
 pub mod surface;
 pub mod line;
+pub mod lprop;
 pub mod conic;
 pub mod trimmed_curve;
 pub mod elementary;
