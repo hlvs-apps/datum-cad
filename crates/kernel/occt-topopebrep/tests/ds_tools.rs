@@ -348,10 +348,16 @@ fn answers(hds: &Rc<HDataStructure>, shapes: &Shapes, esp: &DataMapOfShapeListOf
     json!({"connex": connex, "samdom": samdom, "shareg": shareg, "esd": esd, "tr": tr, "check": check})
 }
 
-fn compare(name: &str) {
+/// The lists of interferences of a data structure: a tool that does something changes them.
+fn lists(v: &Value) -> [&Value; 3] {
+    [&v["shapes"], &v["curves"], &v["interferences"]]
+}
+
+/// `skip`: the numbers of the cases that are not compared.
+fn compare(name: &str, skip: &[usize]) {
     let mut wrong = Vec::new();
     let mut changed = std::collections::BTreeMap::new();
-    for (n, c) in golden(name).iter().enumerate() {
+    for (n, c) in golden(name).iter().enumerate().filter(|(n, _)| !skip.contains(n)) {
         let shapes = Shapes::read(&c["text"]);
         let esp = splits(&c["esp"], &shapes);
         let stages = list(&c["stages"]);
@@ -375,15 +381,25 @@ fn compare(name: &str) {
                 _ => panic!("the stage {stage}"),
             };
             let what = format!("case {n} ({}) {stage}", c["name"].as_str().unwrap());
+            if s["out"] == "error" {
+                *changed.entry("error".to_string()).or_insert(0) += 1;
+                if r.is_ok() {
+                    wrong.push(format!("{what}: no error, but OCCT throws"));
+                }
+                continue;
+            }
             if let Err(e) = r {
                 wrong.push(format!("{what}: {e}"));
                 continue;
             }
             // Does the tool do anything here? The first column of an interference is its number before.
-            *changed.entry(stage.to_string()).or_insert(0) += i32::from(s["in"]["shapes"] != s["out"]["shapes"]);
+            *changed.entry(stage.to_string()).or_insert(0) += i32::from(lists(&s["in"]) != lists(&s["out"]));
             if let Some(d) = difference("", &dump(&hds, &shapes, &old), &s["out"]) {
                 wrong.push(format!("{what}: {d}"));
             }
+        }
+        if c["ask"].is_null() {
+            continue;
         }
         let last = &stages.last().expect("a stage")["out"];
         if let Some(d) = difference("", &answers(&load(last, &shapes).0, &shapes, &esp), &c["ask"]) {
@@ -397,11 +413,21 @@ fn compare(name: &str) {
 
 #[test]
 fn tools_make_what_occt_makes() {
-    compare("topopebrepds_tools_small");
+    compare("topopebrepds_tools_small", &[]);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn tools_make_what_occt_makes_on_all_pairs() {
-    compare("topopebrepds_tools");
+    compare("topopebrepds_tools", &[]);
+}
+
+/// Where `FUN_select3dI` of OCCT removes from a list with an iterator of another one: what is left then is chance.
+const LISTS_BROKEN: [usize; 20] =
+    [30, 193, 201, 223, 390, 571, 577, 583, 598, 600, 606, 611, 771, 799, 946, 950, 952, 963, 984, 1320];
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn tools_make_what_occt_makes_of_changed_data_structures() {
+    compare("topopebrepds_fuzz", &LISTS_BROKEN);
 }
