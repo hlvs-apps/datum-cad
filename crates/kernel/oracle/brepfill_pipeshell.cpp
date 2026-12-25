@@ -8,6 +8,7 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <Law_BSpFunc.hxx>
 #include <Law_Interpol.hxx>
 #include <Law_Linear.hxx>
@@ -500,6 +501,27 @@ static void modes() {
     c.sections = {{moved(rect(2, 2), seat({10, 0, 0}, {0, 1, 0}, {1, 0, 0}))}};
     for (int eq = 0; eq < 2; ++eq) { c.equivalence = eq; c.name = string("guide-closed") + (eq ? "-ac" : "-plan"); run(c); }
   }
+  for (int k = 0; k < 2; ++k)  // twisted along a straight line by a curve on a cylinder (a blade) or on a cone
+    for (int eq = 0; eq < 2; ++eq) {
+      const double h = k ? 40 : 60, a = k ? 15 : 20, b = k ? 15 : 0.2, slope = k ? std::atan((5 - 15) * std::sqrt(2.0) / h) : 0;
+      Handle(Geom_Surface) on;
+      if (k) on = new Geom_ConicalSurface(gp_Ax3(gp::XOY()), slope, 15 * std::sqrt(2.0));
+      else on = new Geom_CylindricalSurface(gp_Ax3(gp::XOY()), std::hypot(a, b));
+      const double du = (k ? M_PI : 2 * M_PI) / h, dv = 1 / std::cos(slope);
+      TopoDS_Edge e = BRepBuilderAPI_MakeEdge(new Geom2d_Line(gp_Pnt2d(std::atan2(b, a), 0), gp_Dir2d(du, dv)), on, 0, h * std::hypot(du, dv)).Edge();
+      BRepLib::BuildCurves3d(e, 1e-9, GeomAbs_C2, 14, 0);
+      Pipe c;
+      c.name = string(k ? "taper" : "blade") + (eq ? "-ac" : "-plan");
+      c.spine = wire_of({seg({0, 0, 0}, {0, 0, h})});
+      c.other = wire_of({e});
+      c.mode = "aux";
+      c.equivalence = eq;
+      c.contact = k ? 1 : 0;
+      c.degree = 14;
+      c.tol = {1e-7, 1e-7, 1e-6};
+      c.sections = {{rect(2 * a, 2 * b)}};
+      run(c);
+    }
   {  // approximation settings
     const TopoDS_Wire helix2 = wire_of({helix_edge(10, 6, 0, 2 * std::sqrt(4 * M_PI * M_PI + 36))});
     for (int k = 0; k < 4; ++k) {
