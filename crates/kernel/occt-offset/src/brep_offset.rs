@@ -9,7 +9,7 @@ use occt_geom::{
     ConicalSurface, CylindricalSurface, GeomSurface, HSurface, OffsetSurface, Plane,
     RectangularTrimmedSurface, SphericalSurface, Surface, ToroidalSurface,
 };
-use occt_gp::{precision, Ax1, Pnt, Vec3, XYZ};
+use occt_gp::{precision, sin_cos, Ax1, Pnt, Vec3, XYZ};
 use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, Edge, Explorer, Face, ShapeEnum};
 
@@ -29,9 +29,8 @@ pub fn surface(surf: &HSurface, offset: f64, allow_c0: bool) -> Result<(HSurface
 
     match surf.as_ref() {
         Surface::Plane(p) => {
-            let x = Vec3::from_dir(p.position().x_direction());
-            let y = Vec3::from_dir(p.position().y_direction());
-            let mut t = x.crossed(&y);
+            // A product of directions is a direction again: it is brought to length 1.
+            let mut t = Vec3::from_dir(&p.position().x_direction().crossed(p.position().y_direction())?);
             t.multiply(offset);
             let mut ax = *p.position();
             let loc = ax.location().translated(&t);
@@ -64,16 +63,17 @@ pub fn surface(surf: &HSurface, offset: f64, allow_c0: bool) -> Result<(HSurface
         }
         Surface::Cone(c) => {
             let mut alpha = c.semi_angle();
-            let mut radius = c.ref_radius() + offset * alpha.cos();
+            let (sin_alpha, cos_alpha) = sin_cos(alpha);
+            let mut radius = c.ref_radius() + offset * cos_alpha;
             let mut axis = *c.position();
             if radius >= 0.0 {
                 let mut z = Vec3::from_dir(axis.direction());
-                z.multiply(-offset * alpha.sin());
+                z.multiply(-offset * sin_alpha);
                 axis.translate(&z);
             } else {
                 radius = -radius;
                 let mut z = Vec3::from_dir(axis.direction());
-                z.multiply(-offset * alpha.sin());
+                z.multiply(-offset * sin_alpha);
                 axis.translate(&z);
                 let ax1 = Ax1::new(*axis.location(), *axis.direction());
                 axis.rotate(&ax1, std::f64::consts::PI);
