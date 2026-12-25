@@ -235,10 +235,6 @@ fn lofts() {
     for (pn, profiles) in sections() {
         for (qn, more) in sections() {
             for kind in 0..12 {
-                // Smoothing from 100 km to 1 mm takes more than 10 GB, in OCCT too.
-                if kind / 4 == 1 && (pn == "huge" || qn == "huge") {
-                    continue;
-                }
                 n += 1;
                 let run = || -> Result<()> {
                     let mut mk = ThruSections::new(kind & 1 > 0, kind & 2 > 0, if kind == 11 { 0. } else { 1e-6 });

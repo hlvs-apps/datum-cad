@@ -149,6 +149,19 @@ fn random_pipe_shells() {
     stored("pipeshell");
 }
 
+/// Single and double bends with right and round corners. The surfaces go on beyond the corner and are cut there.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn random_corners() {
+    stored("corner");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn closed_paths_with_an_open_guide() {
+    assert_eq!(compare(&occt_testkit::golden("check_sweeps_closed_guide"), "pipeshell"), 0);
+}
+
 // ---- what was wrong once, one test for each kind ---------------------------------------------------------------------
 
 fn faults(kind: &str) -> Vec<Value> {
@@ -228,5 +241,19 @@ fn evolved_shapes_along_splines() {
         let yes = |k: &str| c[k].as_bool().unwrap();
         let options = EvolvedOptions { axe_prof: yes("axe"), solid: yes("solid"), ..Default::default() };
         MakeEvolved::new(&common::shape(&c["spine"]), &common::wire(&c["profile"]), &options).map(|_| ()).map_err(|e| e.to_string())
+    });
+}
+
+/// A smooth closed path of one edge whose open guide leaves the sections turned at its end: no corner is cut there.
+#[test]
+fn closed_paths_with_a_step_at_the_end() {
+    use occt_topo::top_abs::ShapeEnum::{Edge, Face};
+    told("closed", |c| {
+        let i = pipeshell::inputs(c);
+        let mut mk = pipeshell::set_up(c, &i).map_err(|e| e.to_string())?;
+        mk.build().map_err(|e| e.to_string())?;
+        let got = [(mk.shape(), Face), (mk.first_shape(), Edge)].map(|(s, k)| if s.is_null() { 0 } else { pipeshell::common::count(s, k) as u64 });
+        let want = ["faces", "edges_of_first"].map(|k| c[k].as_u64().unwrap());
+        if got == want { Ok(()) } else { Err(format!("faces and edges at the start: {got:?}, OCCT {want:?}")) }
     });
 }
