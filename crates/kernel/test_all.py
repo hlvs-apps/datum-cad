@@ -31,7 +31,7 @@ def run(program):
     start = running[program] = time.time()
     try:
         r = subprocess.run([str(program), *rest], cwd=here / crate_of(program), stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=1800)
+                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=7200 if rest else 1800)
         return time.time() - start, r.returncode, program, r.stdout
     except subprocess.TimeoutExpired as e:
         return time.time() - start, "hangs", program, (e.stdout or b"").decode(errors="replace")

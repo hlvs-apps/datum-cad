@@ -196,7 +196,7 @@ fn sides() {
 }
 
 /// Pairs of random faces. In the pairs 220 and 395 a line ends at a seam, and the port follows it on the other side
-/// (`close_seam_gaps` in DEPARTURES.md).
+/// (`close_seam_gaps` in DEPARTURES.md): one more piece, between the ends of two that OCCT has.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_pairs() {

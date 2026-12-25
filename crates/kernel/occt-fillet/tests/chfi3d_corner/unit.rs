@@ -295,18 +295,22 @@ fn corners(
 /// periodic surface, and the port projects it: `has_seam` in DEPARTURES.md.
 const PROJECTED: [(&str, i64); 2] = [("round_100", 121), ("round_210", 95)];
 
-fn run(name: &str) {
+/// What the runs of one body or of all of them give.
+#[derive(Default)]
+struct Counts {
+    t: Tally,
+    before: Tally,
+    not_ported: std::collections::BTreeMap<String, Vec<String>>,
+    crashes: usize,
+    raised: usize,
+}
+
+fn run_body(c: &Value) -> Counts {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<i64>().unwrap());
-    let (mut t, mut before) = (Tally::default(), Tally::default());
-    let mut not_ported = std::collections::BTreeMap::<String, Vec<String>>::new();
-    let mut crashes = 0;
-    let mut raised = 0;
-    for c in occt_testkit::golden(name) {
-        let body = c["name"].as_str().unwrap();
-        if !only.is_empty() && body != only {
-            continue;
-        }
+    let Counts { mut t, mut before, mut not_ported, mut crashes, mut raised } = Counts::default();
+    let body = c["name"].as_str().unwrap();
+    if only.is_empty() || body == only {
         let prepare = c["prepare"] == true;
         for r in c["runs"].as_array().unwrap() {
             if number.is_some_and(|n| r[0] != n) {
@@ -353,6 +357,20 @@ fn run(name: &str) {
                 t.check(|| what.clone(), &port, &r[3]);
             }
         }
+    }
+    Counts { t, before, not_ported, crashes, raised }
+}
+
+fn run(name: &str) {
+    let Counts { mut t, mut before, mut not_ported, mut crashes, mut raised } = Counts::default();
+    for c in common::side_by_side(&occt_testkit::golden(name), run_body) {
+        t.add(c.t);
+        before.add(c.before);
+        for (f, whats) in c.not_ported {
+            not_ported.entry(f).or_default().extend(whats);
+        }
+        crashes += c.crashes;
+        raised += c.raised;
     }
     for (f, whats) in &not_ported {
         println!("not ported: {f} in {} runs, {}", whats.len(), whats[0]);
