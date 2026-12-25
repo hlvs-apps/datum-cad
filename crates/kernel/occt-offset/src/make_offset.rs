@@ -2552,7 +2552,8 @@ pub fn update_history(the_lf: &[Shape], the_gf: &BopBuilder, the_image: &mut Ima
 }
 
 /// `TrimEdges`: links the edges of the initial shape to the new edges, and shortens each new edge to its outermost
-/// crossings with others. False when an edge cannot be shortened.
+/// crossings with others. False when an edge cannot be shortened. C++ asks `if (theNewEdges.Add(NE))` before
+/// `TrimEdge`; that is the index of the edge and never 0, so an edge is shortened again for each of its faces.
 pub fn trim_edges(
     the_shape: &Shape,
     the_offset: f64,
