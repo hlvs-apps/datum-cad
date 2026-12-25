@@ -7,26 +7,6 @@ use occt_topo::Shape;
 
 use crate::{Error, Result};
 
-/// Deferred port of `BRepFill_AdvancedEvolved` (depends on BOP).
-#[derive(Debug, Default)]
-pub struct AdvancedEvolved;
-
-impl AdvancedEvolved {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented(
-            "BRepFill_AdvancedEvolved (deferred: depends on BOP)",
-        ))
-    }
-    pub fn shape(&self) -> Result<Shape> {
-        Err(Error::NotImplemented(
-            "BRepFill_AdvancedEvolved (deferred: depends on BOP)",
-        ))
-    }
-}
-
 /// Deferred port of `BRepFill_Filling` (depends on `GeomPlate`).
 #[derive(Debug, Default)]
 pub struct Filling;
@@ -43,26 +23,6 @@ impl Filling {
     pub fn face(&self) -> Result<Shape> {
         Err(Error::NotImplemented(
             "BRepFill_Filling (deferred: depends on GeomPlate)",
-        ))
-    }
-}
-
-/// Deferred port of `BRepFill_Evolved` (depends on BOP / `OffsetWire`).
-#[derive(Debug, Default)]
-pub struct Evolved;
-
-impl Evolved {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented(
-            "BRepFill_Evolved (deferred: depends on OffsetWire/BOP)",
-        ))
-    }
-    pub fn shape(&self) -> Result<Shape> {
-        Err(Error::NotImplemented(
-            "BRepFill_Evolved (deferred: depends on OffsetWire/BOP)",
         ))
     }
 }

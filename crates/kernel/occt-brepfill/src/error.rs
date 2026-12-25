@@ -63,6 +63,7 @@ pub enum Error {
     Bnd(occt_bnd::Error),
     Sewing(occt_sewing::Error),
     BRepAlgo(occt_brepalgo::Error),
+    Bop(occt_bop::Error),
     Prim(occt_prim::Error),
     /// `Geom2dInt` error
     Int2d(occt_int2d::Error),
@@ -102,6 +103,7 @@ impl fmt::Display for Error {
             Error::Bnd(e) => write!(f, "bnd: {e}"),
             Error::Sewing(e) => write!(f, "sewing: {e}"),
             Error::BRepAlgo(e) => write!(f, "brepalgo: {e}"),
+            Error::Bop(e) => write!(f, "bop: {e}"),
             Error::Prim(e) => write!(f, "prim: {e}"),
             Error::Int2d(e) => write!(f, "int2d: {e}"),
             Error::Mat2d(e) => write!(f, "mat2d: {e}"),
@@ -141,6 +143,7 @@ impl_from_err!(occt_gprop::Error, GProp);
 impl_from_err!(occt_bnd::Error, Bnd);
 impl_from_err!(occt_sewing::Error, Sewing);
 impl_from_err!(occt_brepalgo::Error, BRepAlgo);
+impl_from_err!(occt_bop::Error, Bop);
 impl_from_err!(occt_prim::Error, Prim);
 impl_from_err!(occt_int2d::Error, Int2d);
 impl_from_err!(occt_mat2d::Error, Mat2d);

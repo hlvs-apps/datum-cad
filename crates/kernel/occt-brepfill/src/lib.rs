@@ -19,6 +19,7 @@
     clippy::neg_cmp_op_on_partial_ord
 )]
 
+pub mod advanced_evolved;
 pub mod api;
 pub mod arcs_segments;
 pub mod brep_fill;
