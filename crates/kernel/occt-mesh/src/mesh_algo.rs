@@ -461,6 +461,7 @@ impl Mesher<'_> {
         {
             self.optimize_mesh(face, mesher)?;
         }
+        self.insert_nodes(&face.extra_nodes, mesher)?;
         Ok(())
     }
     /// insertNodes: those that lie in the face. False where there are none.

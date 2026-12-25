@@ -7,7 +7,7 @@ use crate::shapes::{boolean, distinct, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
-use occt_brepextrema::nearest::{self, nearest};
+use occt_brepextrema::nearest::{self, nearest, within};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::inter::Inter;
 use occt_gp::{Dir, Lin, Pln, Pnt, Trsf};
@@ -41,6 +41,15 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
                 measure_mesh(&s, number(2)?, formula.as_ref())?;
             }
         }
+        "whole" => {
+            let s = shape(1)?;
+            let formula = known(1).ok();
+            measure(&s, "", formula.as_ref().map(|b| b.test_points(TEST_POINTS)).as_deref());
+            if let Some(v) = formula.map(|b| b.volume(400)) {
+                say!("right_volume {} {:.1e}", v.value, v.error);
+            }
+            crate::whole::check(&s, number(2)?, number(3).unwrap_or(200.0) as usize)?;
+        }
         "pair" => {
             let (a, b) = (shape(2)?, shape(3)?);
             say!("built {:.2}", start.elapsed().as_secs_f64());
@@ -66,8 +75,23 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
         }
         "gap" => {
-            let place = nearest(&nearest::Body::new(&shape(1)?)?, &nearest::Body::new(&shape(2)?)?, &Trsf::default())?;
-            say!("gap {:.9}", place.ok_or("there is nothing to measure from")?.distance);
+            let (a, b) = (shape(1)?, shape(2)?);
+            let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);
+            let start = Instant::now();
+            let place = nearest(&x, &y, &Trsf::default())?.ok_or("there is nothing to measure from")?;
+            say!("gap {:.9}", place.distance);
+            if arguments.len() > 3 {
+                // Against the triangles of both, and whether they are nearer than a little less and a little more.
+                let off = number(3)?;
+                say!("gap_ms {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                say!("gap_triangles {:.9}", crate::apart::between(&a, &b, off)?);
+                for part in [0.98, 1.02] {
+                    let start = Instant::now();
+                    let found = within(&x, &y, &Trsf::default(), part * place.distance);
+                    let found = found.map_or("unknown".into(), |p| p.is_some().to_string());
+                    say!("within_{part} {found} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                }
+            }
         }
         "read" => {
             let s = read_step(text(1)?)?;

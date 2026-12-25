@@ -2,6 +2,7 @@
 //! Runs one small case through the kernel and says what came out, a line for each value: `<name> <value>`.
 //!
 //! ```text
+//! whole <shape> <deflection> [points]
 //! body <shape> [box]       step <shape> <file>      mesh <shape> <deflection>    pair common|fuse|cut <shape> <shape> [points]
 //! gap <shape> <shape>      section <shape> <x>      ray <shape> <point> <dir>    classify <shape> <point> ...
 //! read <step file>         readmesh <file> <defl>   stl <shape> <file>           breptext <shape> <file>
@@ -14,6 +15,7 @@
 //! `refused <why>` stands for an error of the kernel, exit code 101 for a panic. `bench/run.py` runs many cases.
 
 mod agree;
+mod apart;
 mod commands;
 mod drawing;
 mod ds;
@@ -21,6 +23,7 @@ mod measure;
 mod shape_text;
 mod shapes;
 mod truth;
+mod whole;
 
 /// The kernel's errors, and texts of our own.
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;

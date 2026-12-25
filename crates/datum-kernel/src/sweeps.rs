@@ -123,6 +123,8 @@ impl OcctCtx {
             // Flat patches between copies about 7 degrees apart, and not more than 64 of them.
             let steps = ((twist.abs() / 0.12).ceil() as usize).clamp(2, 64);
             let mut loft = ThruSections::new(true, true, 1e-6);
+            // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
+            loft.check_compatibility(false);
             for k in 0..=steps {
                 let part = k as f64 / steps as f64;
                 let rise = Trsf::translation(&Vec3::new(0.0, 0.0, height * part));

@@ -887,3 +887,127 @@ pub(crate) fn volume_properties(s: &Shape) -> Answer<MassProperties> {
 pub(crate) fn area_properties(s: &Shape) -> Answer<MassProperties> {
     properties(s, false)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+    use std::sync::Arc;
+
+    use occt_brepbuilder::MakeFace;
+    use occt_geom::{BSplineCurve, Curve, HSurface, Surface, SurfaceOfLinearExtrusion};
+    use occt_gp::{Dir, Pnt};
+
+    use super::*;
+    use crate::context::{empty_ctx, OcctCtx};
+
+    /// #162: the kernel took a spline of degree 5 for one polynomial and said 600 mm², without an error.
+    #[test]
+    fn a_wall_on_a_spline_of_degree_five_has_the_area_of_its_outline() {
+        let (degree, poles) = (5, 300);
+        let spans = poles - degree;
+        let knots = (0..=spans)
+            .map(|k| f64::from(k) / f64::from(spans))
+            .collect();
+        let mut mults = vec![1; spans as usize + 1];
+        mults[0] = degree + 1;
+        mults[spans as usize] = degree + 1;
+        let pole = |k: i32| {
+            Pnt::new(
+                60.0 * f64::from(k) / f64::from(poles - 1),
+                if k == 80 { 2.0 } else { 0.0 },
+                0.0,
+            )
+        };
+        let curve =
+            BSplineCurve::new((0..poles).map(pole).collect(), knots, mults, degree, false).unwrap();
+        let curve = Arc::new(Curve::from(curve));
+        // Chords are too short: by a quarter as much with twice as many.
+        let long = |n: i32| {
+            let at =
+                |k: i32| occt_geom::GeomCurve::d0(&*curve, f64::from(k) / f64::from(n)).unwrap();
+            (0..n).map(|k| at(k).distance(&at(k + 1))).sum::<f64>()
+        };
+        let (coarse, fine) = (long(200_000), long(400_000));
+        let area = 10.0 * (fine + (fine - coarse) / 3.0);
+        let wall = SurfaceOfLinearExtrusion::new(curve.clone(), Dir::new(0.0, 0.0, 1.0).unwrap());
+        let wall: HSurface = Arc::new(Surface::from(wall));
+        let face = MakeFace::surface_bounds(&wall, 0.0, 1.0, 0.0, 10.0, 1e-7).unwrap();
+        let measured = area_integral(face.face_result().unwrap().as_shape()).unwrap();
+        assert!(
+            (measured.value - area).abs() < 1e-6,
+            "{measured:?} for {area}"
+        );
+        assert!(measured.error < 1e-6, "{measured:?}");
+    }
+
+    /// Bodies with their volumes.
+    fn known(ctx: &mut OcctCtx) -> Vec<(&'static str, usize, f64)> {
+        let ball = ctx.sphere(20.0).unwrap();
+        let block = ctx.box3(30.0, 30.0, 30.0).unwrap();
+        let block = ctx.translate(block, -15.0, -15.0, 4.0).unwrap();
+        let pin = ctx.cylinder(10.0, 40.0).unwrap();
+        let pin = ctx.translate(pin, 0.0, 0.0, -20.0).unwrap();
+        let across = ctx.rotate(pin, 1.0, 0.0, 0.0, PI / 2.0).unwrap();
+        vec![
+            ("a ball", ball, 4000.0 * PI / 3.0),
+            // h = 6 of r = 10.
+            (
+                "the cap of a ball",
+                ctx.intersect(ball, block).unwrap(),
+                PI * 36.0 * 24.0 / 3.0,
+            ),
+            (
+                "the rest of it",
+                ctx.cut(ball, block).unwrap(),
+                PI * (4000.0 - 864.0) / 3.0,
+            ),
+            (
+                "a cone",
+                ctx.cone(6.0, 2.0, 9.0).unwrap(),
+                PI * 9.0 * (36.0 + 12.0 + 4.0) / 3.0,
+            ),
+            (
+                "two pins in common",
+                ctx.intersect(pin, across).unwrap(),
+                16.0 / 3.0 * 125.0,
+            ),
+            (
+                "two pins",
+                ctx.fuse(pin, across).unwrap(),
+                2.0 * PI * 25.0 * 40.0 - 16.0 / 3.0 * 125.0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_volume_lies_within_its_error_wherever_the_body_stands() {
+        let mut ctx = empty_ctx();
+        let ctx = &mut *ctx.pin_mut();
+        for (what, h, volume) in known(ctx) {
+            let turned = ctx.rotate(h, 1.0, 0.3, -0.5, 0.6).unwrap();
+            let far = ctx.translate(turned, 900.0, -700.0, 500.0).unwrap();
+            for h in [h, turned, far] {
+                let s = ctx.at(h).unwrap();
+                let measured = volume_integral(s).unwrap();
+                // (Rounding is not in the error. The boolean's edges are good to 1e-7.)
+                let room = measured.error + 1e-9 * volume;
+                assert!(
+                    (measured.value - volume).abs() <= room,
+                    "{what}: {measured:?} for {volume}"
+                );
+                assert!(measured.error < 1e-6 * volume, "{what}: {measured:?}");
+                assert_eq!(
+                    volume_integral(s).unwrap(),
+                    measured,
+                    "{what}: another time"
+                );
+                let all = volume_properties(s).unwrap();
+                assert!(
+                    (all.mass.value - measured.value).abs() <= room,
+                    "{what}: {all:?}"
+                );
+                assert!(all.centre_error < 1e-6, "{what}: {all:?}");
+            }
+        }
+    }
+}

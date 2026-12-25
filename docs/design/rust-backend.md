@@ -47,7 +47,7 @@ Still there, for another reason than in C++:
 | `lost_lines.cpp`, `crossings.cpp`, `sheet.cpp`, `carriers.cpp`, `hulls.cpp` | 3097 | Not translated. The kernel has to find every crossing line and every nearest place itself. |
 | `shim.cpp` 1865-3160: witnesses, volume checks, imprinted lines | 1300 | Not translated. |
 | `shim.cpp` 8620-9380: the gap engine | 760 | Not translated. The kernel's `DistShapeShape`; what is slow is made fast there. |
-| `overlap.cpp`, `triangle_bodies.cpp`, `doubts.cpp`, `shared_box.cpp` | 2193 | Not translated as checks of a boolean. `overlap.cpp` is kept only if the kernel's boolean cannot take bodies of many triangles: that is measured first. |
+| `overlap.cpp`, `triangle_bodies.cpp`, `doubts.cpp`, `shared_box.cpp` | 2193 | Not translated as checks of a boolean. `overlap.cpp` is not needed for bodies of many triangles: once the triangles of a flat wall are one face (`facets::without_seams`), two discs of 4000 long triangles take 5 s instead of 140. More than 5 million pairs of faces are an error. |
 | `nested.cpp`, `facets.cpp`, `mesh_part.cpp`, `step_solids.cpp` | 1276 | Translated: which bodies a heap of triangles bounds is not asked of a kernel. |
 | `rays.cpp` | 1167 | Not translated. The kernel's `curves_face::Intersector`, repaired where it loses a crossing (#53). |
 | `bounds.cpp`, `shape_box.cpp`, `boxes.h`, `chords.cpp` | 1425 | Only what proves a box or a chord: for `loose_geometry` and the bands of the collision mesh. The kernel's boxes were repaired, but nothing proves them. |
@@ -123,14 +123,14 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | - | `MakeFillet` / `MakeChamfer` are written anew on `kernel/fillet`; what is here now refuses many corners. |
-| `round_in` | own | - | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
-| `offset_shape` | call | - | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
-| `shell` | call | - | `MakeThickSolid::make_thick_solid_by_join` |
-| `edges_in_region` | own | - | Crossings of an edge with the faces of a region: `occt_classify::inter` |
-| `classify_points`, `faces_in_region` | own | - | `SolidClassifier`. The C++ side asks rays too in bodies with free faces; here the classifier has to be right. |
-| `region_overlap` | call | - | A common of a compound of faces with a solid, and its area. |
-| `surface_curvature_near` | own | - | `SLProps`, projections on edges and faces |
+| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. |
+| `round_in` | own | done | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
+| `offset_shape` | call | done | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
+| `shell` | call | done | `MakeThickSolid::make_thick_solid_by_join` |
+| `edges_in_region` | own | done | Crossings of an edge with the faces of a region: `occt_classify::inter` |
+| `classify_points`, `faces_in_region` | own | done | `SolidClassifier` alone. |
+| `region_overlap` | call | done | A common of a compound of faces with a solid, and its area. |
+| `surface_curvature_near` | own | done | `SLProps`, projections on edges and faces |
 
 ### Sweeps, lofts, threads, gears: `sweeps.rs`, `sweeps/`
 
@@ -157,39 +157,41 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | `centroid` | bound | done | From the same integral as the volume; refused when it may be off by more than 1e-4 mm. |
 | `survey` | bound | done | Moments with their errors; `skins.rs` for a mesh that runs through itself. |
 | `measure_bbox`, `measure_bbox_tight`, `bounding_extent` | call | done | `brep_bnd_lib::add`, `add_optimal` |
-| `loose_geometry` | bound | - | Boxes that are proven to hold an edge or a face (`bounds.cpp`). |
+| `loose_geometry` | bound | done | A curve or a surface is turned into a spline, exactly, and lies within the box of its poles. No box for the parallel of a curve or a surface. |
 | `measure_mate` | own | done | The largest cylinder or plane, and which of equal ones. |
 
-### Pairs: `pairs.rs`
+### Pairs: `pairs.rs`, `operands.rs`, `skins.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `distance` | call | - | `DistShapeShape`. Its search between two free faces starts from a coarse grid: it can miss a crossing and the nearest place. |
-| `separation`, `separation_exceeds` | own | - | The distance, and whether one lies in the other. |
-| `common_volume` | own | - | A common for every two solids whose boxes meet, and what counts twice. |
-| `pair_query`, `exact_pairs` | own | part | Written, on top of the three above. |
-| `interference_within`, `volume_overlaps` | own | - | Every pair within a shape, with its place and box. |
-| `least_shared` | bound | - | From the triangles of both: `shared_bounds` in `overlap.cpp`. |
-| `new_solid_facts` | own | done | Empty. |
+| `distance`, `separation`, `separation_exceeds` | call | done | `occt_brepextrema::nearest`: `nearest`, `within`. Not `DistShapeShape`, which starts from a coarse grid (#180). One in the other: a corner of each piece, `Body::holds`. |
+| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though the faces cross (`crossing`). |
+| `pair_query`, `exact_pairs` | own | done | On top of these. |
+| `interference_within`, `volume_overlaps` | own | done | Every pair within a shape, with its centre and box. The bodies of a mesh come from `skins.rs`, as solids with their cavities: the C++ side refuses a mesh with a cavity. |
+| `least_shared` | bound | done | The common itself. |
+| `new_solid_facts` | own | done | Empty. What is known of a shape is kept by the context (`operands.rs`), without its place. |
 
 ### Bearings and rays: `contacts.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `planar_bearing`, `planar_bearing_measure` | own | - | Thin prisms of both flat faces and their common. |
-| `cylindrical_spans`, `conical_spans` | own | - | |
-| `ray_hits` | call | - | `curves_face::Intersector`. On a free face it looks at 40 x 40 points and loses narrow openings. An `Err` where it cannot tell, never a hit left out. |
+| `planar_bearing`, `planar_bearing_measure` | own | done | Thin prisms of both flat faces and their common. |
+| `cylindrical_spans`, `conical_spans` | own | done | |
+| `ray_hits` | call | done | `CurvesFaceIntersector`. A free face is crossed by bounds on its pieces (`occt_classify::pieces`), and a line that touches one is asked again beside it. |
 
-### Meshes: `meshes.rs`
+### Meshes: `meshes.rs`, `meshed.rs`, `mesh_bounds.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `triangulate`, `write_stl` | call | - | `IncrementalMesh`, `occt_io::stl`; finer where the mesh leaves the surface (`mesh_for_export`), an error for a hole (`meshed.cpp`). |
-| `collision_mesh`, `solids_collision_mesh` | bound | - | A proven band for each face. |
-| `collision_face_bounds` | hook | - | Holds those bands against samples: stays as long as they do. |
+| `triangulate`, `write_stl` | own | done | `IncrementalMesh`, then every triangle that is measured to be off is split (`MeshedFace::split_to`). The shape is meshed again, finer, only where the lines of the edges are off or a face has no triangles. An error for a deflection that is not reached and for a hole. The slot of the shape keeps the last triangles. |
+| `collision_mesh`, `solids_collision_mesh` | bound | done | A proven band for each plane face. A curved face that the mesher says is off by more than 0.0125 mm is split until that is proven (`Curved`); a face without a proof keeps what the mesher says. |
+| `collision_face_bounds` | hook | done | `mesh_samples.rs` holds those bounds against samples. |
 | `face_counts` | own | done | |
-| `mesh_triangles`, `all_solid` | own | - | `mesh_part.cpp` |
-| `missing_without_small_faces` | hook | - | For `meshed.cpp`: stays with it. |
+| `mesh_triangles`, `all_solid` | own | done | |
+| `missing_without_small_faces` | hook | done | For `faces_missing` in `meshed.rs`. |
+
+What the C++ side does besides, and is not needed here: finer rounds of the mesher before triangles are split, the geometric bound
+beside the parametric one (the latter is looked at in smaller pieces instead), settings of the mesher for sweeps alone.
 
 ### Exact bytes and descriptions: `brep.rs`, `describe.rs`
 
@@ -205,7 +207,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | function | kind | state | |
 |---|---|---|---|
 | `write_step`, `write_step_named`, `write_step_assembly`, `step_contents` | call | done | `occt_step::for_datum` has them under the same names. |
-| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | done | The same. `facets.rs` makes surfaces for bodies of triangles, with `nested.rs`. A product or all bodies are read together with the files that the file names; a whole file or its members are not, and a product that is in another file is an error there. |
+| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | done | The same. `facets.rs` makes surfaces for bodies of triangles, with `nested.rs`. A product or all bodies are read together with the files that the file names; a whole file or its members are not, and a product that is in another file is an error there. What cannot be read of a body (a number, a face, a whole body) is an error that names the entity and its product; OpenCASCADE leaves it out without a word. |
 | `import_stl` | own | done | `stl.rs` reads the triangles, `make_shape_on_mesh` makes a face of each. The reader of `occt-io` passes over what it cannot read; here that is an error. |
 | `xcaf_open_documents` | hook | done | Always 0. |
 
@@ -213,21 +215,21 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 
 | function | kind | state | |
 |---|---|---|---|
-| `project_hlr`, `project_hlr_bodies` | call | - | `occt_hlr`, being repaired on `kernel/hlr` |
-| `swept_outline` | own | - | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel, a prism. |
-| `section` | own | - | A common with a half space, and the outlines of the new faces. |
-| `section_plane_on_face` | call | - | `add_optimal` |
-| `section_curves` | call | - | `SectionApi` |
-| `laser_profile` | own | - | `UnifySameDomain`, and that the part is a plate. |
+| `project_hlr`, `project_hlr_bodies` | call | done | `occt_hlr`: the edges of the seen and hidden outlines |
+| `swept_outline` | own | done | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel (`OffsetWire`), a prism. |
+| `section` | own | done | A common with a half space, and the outlines of the new faces. |
+| `section_plane_on_face` | call | done | `add_optimal` |
+| `section_curves` | call | done | `SectionApi` |
+| `laser_profile` | own | done | `UnifySameDomain`, and that the part is a plate. |
 
 ### The viewer: `viewer/`
 
 | function | kind | state | |
 |---|---|---|---|
-| `own_frame`, `turned_face_boxes` | call | - | |
-| `new_display_model`, `face_keys`, `face_part`, `display_body` | own | - | The steps of the mesher one by one: `edge_discret::discretize_edges`, then each face for itself. |
-| `closest_points` | own | - | First the kernel's distance between two sub-shapes. `viewer_closest.cpp` (1360 lines) only if the kernel cannot be made to find the nearest place. |
-| `point_on` | own | - | |
+| `own_frame`, `turned_face_boxes` | call | done | |
+| `new_display_model`, `face_keys`, `face_part`, `display_body` | own | done | The steps of the mesher one by one: `discretize_edges`, `heal_model`, `pre_process_model`, then `MeshAlgo` for each face by itself. |
+| `closest_points` | own | done | `occt_brepextrema::nearest`; `viewer_closest.cpp` is not translated. |
+| `point_on` | own | done | |
 
 ### Hooks for tests: `test_hooks.rs`
 
@@ -239,8 +241,8 @@ These look into the C++ side. A switch does nothing here and a counter is 0.
 
 These are errors, and go: `check_boolean_volume`, `boolean_volume_allowed`, `overlap`, `face_crossings`, `nearer_than`.
 
-These are declared, and stay if what they look at is translated: `spline_outside` (`bounds.cpp`), `beside_chord` (`chords.cpp`),
-`spline_counts` (how many splines there are; none has anything left to write).
+`spline_outside` (`bounds.cpp`) and `beside_chord` (`chords.cpp`) are errors too: neither file is translated. `spline_counts` (how many
+splines there are; none has anything left to write) is only declared.
 
 ## What the tests show of the kernel
 

@@ -776,8 +776,8 @@ fn edit_block_top_moved_up_unify_same_domain() {
     let vol_after = shape_vol(&unified);
     let area_after = shape_area(&unified);
 
-    // OCCT keeps the two halves of the hole apart.
-    assert_eq!(count_sub(&unified, ShapeEnum::Face), 8);
+    // A block of six faces and one hole. OCCT leaves the hole in two.
+    assert_eq!(count_sub(&unified, ShapeEnum::Face), 7);
     assert!(
         (vol_before - expected_vol).abs() < 1e-2,
         "before USD vol {vol_before} vs {expected_vol}"

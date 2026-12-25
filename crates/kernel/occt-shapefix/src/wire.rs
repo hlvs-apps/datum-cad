@@ -109,12 +109,8 @@ pub struct ShapeFixWire {
     /// The wire that was given, for the messages. None when a list of edges was given.
     pub(crate) shape: Option<Wire>,
     removed_segment: bool,
-    /// The edges whose curve on the surface was made here, and does not say on which side of a pole the face is.
-    projected: MapOfShape,
-    /// The curves on the surface say nothing at all about that: a tool has cut and moved them.
-    pub(crate) is_cut: bool,
-    /// What `turn_at_poles` leaves for the edges without length.
-    pub(crate) long_at_pole: Vec<(Edge, Edge)>,
+    /// The face lies to the left of the wire for certain. `ShapeFixFace` says so; a wire alone may come from a reversed face.
+    pub(crate) side_is_known: bool,
     pub(crate) max_tail_angle_sine: f64,
     pub(crate) max_tail_width: f64,
 }
@@ -129,9 +125,7 @@ impl Default for ShapeFixWire {
             analyzer: ShapeAnalysisWire::new(),
             shape: None,
             removed_segment: false,
-            projected: MapOfShape::new(),
-            is_cut: false,
-            long_at_pole: Vec::new(),
+            side_is_known: false,
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
         }
@@ -175,19 +169,12 @@ impl ShapeFixWire {
 
     pub fn load(&mut self, wire: &Wire) {
         self.statuses = WireStatuses::default();
-        self.projected.clear();
-        self.long_at_pole.clear();
         let w = match self.root.context() {
             Some(c) => as_w(&c.apply(wire)),
             None => wire.clone(),
         };
         self.analyzer.load_wire(&w);
         self.shape = Some(wire.clone());
-    }
-
-    /// Whether an edge had one curve on the surface from the beginning. Which one of a seam is on which side is not known.
-    pub(crate) fn has_own_pcurve(&self, e: &Edge, face: &Face) -> bool {
-        !self.is_cut && !self.projected.contains(e) && !bt::is_closed_on_face(e, face)
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
@@ -627,12 +614,8 @@ impl ShapeFixWire {
             let mut i = 1;
             while i <= nb {
                 let is_seam = self.wire_data().is_seam(i);
-                let e = self.analyzer.edge(i);
-                self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
+                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision())?;
                 edge_status!(Done3, Fail3);
-                if self.fix_edge.status(Status::Done) {
-                    self.projected.add(&e);
-                }
                 if !is_seam && self.fix_edge.status(Status::Done2) {
                     if self.split_over_singularity(i, &face, &surf)? {
                         nb = self.nb_edges();

@@ -7,11 +7,14 @@
 //! [`Crosser`] finds where a line crosses a face. `occt_brepextrema::nearest` finds the nearest place of two shapes.
 
 mod body;
+mod carrier;
 mod geometry;
 mod line;
 mod trim;
 pub mod vec3;
 
 pub use body::{point_of, Body, Node, Part, Piece, Sheet, What};
+pub use carrier::{Seen, Side};
 pub use geometry::{At, Bend, Geometry, Jet, Range};
 pub use line::{Crosser, Crossing, Line, Met};
+pub use trim::{Stretch, Trim};

@@ -202,9 +202,15 @@ fn shape(s: &Shape) -> R<()> {
     }
     Ok(())
 }
-/// A file, or a shape as `pair` takes it.
+/// A file, or a shape as `pair` takes it. `name#2` is the second solid of a file.
 pub fn operand(a: &str) -> R<Shape> {
+    if let Some((file, number)) = a.rsplit_once('#') {
+        let number: usize = number.parse().map_err(|_| format!("not the number of a solid: {number}"))?;
+        let solid = crate::shapes::each(&operand(file)?, ShapeEnum::Solid).into_iter().nth(number.wrapping_sub(1));
+        return solid.ok_or(format!("{file} has no solid {number}"));
+    }
     match a {
+        a if a.ends_with(".step") => t(crate::commands::read_step(a)),
         a if a.starts_with('(') => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
         a if a.ends_with(".bin") => t(std::fs::read(a)).and_then(|bytes| t(occt_topo::bin_tools::read(&bytes))),
         a => Ok(occt_shapediff::read_file(a.as_ref())?),

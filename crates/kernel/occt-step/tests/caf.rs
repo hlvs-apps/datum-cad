@@ -263,7 +263,8 @@ fn read(name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value
 
 /// `without`: 1 colours, 2 names, 4 layers, 8 styles of components, and their sums.
 fn read_without(without: u64, name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value> {
-    let mut reader = Reader { shuo_mode: without & 8 == 0, ..Reader::default() };
+    let mut reader = Reader::default();
+    reader.shuo_mode = without & 8 == 0;
     let parameters = Parameters {
         read_subshape_names: names,
         read_color: without & 1 == 0,

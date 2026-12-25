@@ -3,21 +3,27 @@
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
+use std::f64::consts::PI;
 use std::slice::from_ref;
 
+use occt_bndbase::BndBox;
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within};
-use occt_topo::{Explorer, Shape, ShapeEnum};
+use occt_topo::brep::tool::{degenerated, tolerance_edge};
+use occt_topo::top_exp::map_shapes;
+use occt_topo::{Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
 use crate::batch::side_by_side;
 use crate::booleans::boolean_of_groups;
 use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
+use crate::integral::Integral;
 use crate::operands::{Operands, Piece, Placed};
+use crate::skins::remedy_for;
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
-use crate::volumes::{area_of, centre_of, volume_of};
+use crate::volumes::{area_of, centre_of, measured_volume_of};
 
 /// What the queries of one batch learn about the operands they share. (Nothing: the context keeps that in its
 /// [`Operands`], for all queries.)
@@ -44,7 +50,7 @@ fn gap_of(a: &Placed, b: &Placed) -> Answer<f64> {
 }
 
 /// Whether the surfaces of `a` and `b` are farther apart than `reach` (mm).
-fn apart(a: &Placed, b: &Placed, reach: f64) -> Answer<bool> {
+pub(crate) fn apart(a: &Placed, b: &Placed, reach: f64) -> Answer<bool> {
     Ok(within(&a.known.body, &b.known.body, &a.towards(b), reach)?.is_none())
 }
 
@@ -83,8 +89,44 @@ fn separation_exceeds_of(kept: &Operands, a: &Placed, b: &Placed, eps: f64) -> A
 
 /// What two bodies share: its volume (mm³), and itself if there is anything.
 struct Shared {
-    volume: f64,
+    volume: Integral,
     body: Option<Shape>,
+}
+
+/// So many pairs of faces a boolean may cross. A million takes seconds and hundreds of megabytes. (The long triangles of
+/// a round end face all meet in one corner: each meets every other.)
+const MOST_FACE_PAIRS: usize = 5_000_000;
+
+/// An error where a boolean of the two would take forever.
+fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
+    let faces = |s: &Placed| -> Answer<Vec<BndBox>> {
+        let faces = Explorer::find(&s.shape, ShapeEnum::Face);
+        faces.map(|f| wide_box(&f)).collect()
+    };
+    let count = |s: &Placed| Explorer::find(&s.shape, ShapeEnum::Face).count();
+    let (n, m) = (count(a), count(b));
+    if (n + m) * (n + m) / 2 < MOST_FACE_PAIRS {
+        return Ok(());
+    }
+    // All faces near the other body with one another: those of one side share edges.
+    let (around_a, around_b) = (wide_box(&a.shape)?, wide_box(&b.shape)?);
+    let mut near = faces(a)?;
+    near.retain(|f| !f.is_out(&around_b));
+    let mut others = faces(b)?;
+    others.retain(|f| !f.is_out(&around_a));
+    near.append(&mut others);
+    let start = |b: &BndBox| b.get().map_or(f64::INFINITY, |b| b.0);
+    near.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    let mut pairs = 0;
+    for (k, one) in near.iter().enumerate() {
+        let end = one.get().map_or(f64::INFINITY, |b| b.3);
+        let beside = near[k + 1..].iter().take_while(|other| start(other) <= end);
+        pairs += beside.filter(|other| !other.is_out(one)).count();
+        if pairs > MOST_FACE_PAIRS {
+            fail!("too many faces (or long triangles of a mesh) lie where the two meet to intersect them");
+        }
+    }
+    Ok(())
 }
 
 /// What lies in one of `xs` and in one of `ys`. All go into one boolean, which crosses those of one side with
@@ -93,14 +135,15 @@ fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
     let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
     Ok(Shared {
-        volume: volume_of(made.shape())?,
+        volume: measured_volume_of(made.shape())?,
         body: Some(made.shape().clone()),
     })
 }
 
 /// What two solids share.
 fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
-    if apart(a, b, TOUCHING)? {
+    // (Where that cannot be told the boolean has to say it.)
+    if apart(a, b, TOUCHING).unwrap_or(false) {
         // One of them is wholly in the other or has all of the other around it. (Where each holds a part of
         // the surface of the other, one lies around a hollow of the other.)
         let whole = |s: &Placed| -> Answer<Shared> {
@@ -113,7 +156,7 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
         match (a.holds(b)?, b.holds(a)?) {
             (false, false) => {
                 return Ok(Shared {
-                    volume: 0.0,
+                    volume: Integral::default(),
                     body: None,
                 })
             }
@@ -122,23 +165,84 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
             (true, true) => {}
         }
     }
+    require_few_faces(a, b)?;
     let shared = in_both(from_ref(a), from_ref(b))?;
-    let most = a.known.volume()?.min(b.known.volume()?);
-    if shared.volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
+    let volume = shared.volume.value;
+    let remedy = || remedy_for(&[&a.shape, &b.shape]);
+    let most = f64::min(a.known.volume()?.value, b.known.volume()?.value);
+    if volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
         fail!(
-            "the boolean says that they share {} mm3, and one has only {most}",
-            shared.volume
+            "the boolean says that they share {volume} mm3, and one of them has only {most}{}",
+            remedy()
         );
     }
-    if shared.volume <= NOTHING_SHARED {
-        // (Then a collision would pass for none.)
-        if let Some(place) = crossing(&a.known.body, &b.known.body, &a.towards(b))? {
-            let p = place.points[0].transformed(a.place().transformation());
-            let (x, y, z) = (p.x(), p.y(), p.z());
-            fail!("the boolean says that they share nothing, but their faces cross at ({x:.4}, {y:.4}, {z:.4})");
+    let least = shared_at_least(a, b, volume)?;
+    if volume < 0.99 * least {
+        fail!(
+            "the boolean says that they share {volume} mm3, and it is more than {least:.3}{}",
+            remedy()
+        );
+    }
+    // (Else a collision would pass for none.)
+    if volume <= NOTHING_SHARED {
+        if let Some([x, y, z]) = where_they_cross(a, b)? {
+            fail!(
+                "the boolean says that they share nothing, but their faces cross at \
+                 ({x:.4}, {y:.4}, {z:.4}){}",
+                remedy()
+            );
         }
     }
     Ok(shared)
+}
+
+/// A volume (mm³) that two solids share for certain and that is cheap to see: the largest ball in both around the middle
+/// of one of them. A boolean that takes one for apart from the other says far less. 0 where `volume`, what a boolean
+/// says, is most of one of them: then nobody has to look.
+fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
+    if volume >= 0.5 * f64::min(a.known.volume()?.value, b.known.volume()?.value) {
+        return Ok(0.0);
+    }
+    let mut least = 0.0f64;
+    for (solid, other) in [(a, b), (b, a)] {
+        let there = other.towards(solid);
+        for p in solid.known.middles()? {
+            let room = other.known.room_around(&p.transformed(&there))?;
+            if room > 0.0 {
+                let room = room.min(solid.known.room_around(&p)?);
+                least = least.max(4.0 / 3.0 * PI * room.powi(3));
+            }
+        }
+    }
+    Ok(least)
+}
+
+/// A place where a face of the one goes through the other.
+fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
+    let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
+    let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
+    Ok(point.map(|p| [p.x(), p.y(), p.z()]))
+}
+
+/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and where
+/// their faces cross if it says that they share nothing. (Nothing is said of other shapes than solids.)
+pub(crate) fn seen_shared(
+    kept: &Operands,
+    a: &Shape,
+    b: &Shape,
+    volume: f64,
+) -> Answer<(f64, Option<[f64; 3]>)> {
+    if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
+        return Ok((0.0, None));
+    }
+    let (a, b) = (kept.of(a)?, kept.of(b)?);
+    let least = shared_at_least(&a, &b, volume)?;
+    let cross = if volume > NOTHING_SHARED {
+        None
+    } else {
+        where_they_cross(&a, &b)?
+    };
+    Ok((least, cross))
 }
 
 /// What two bodies share. An error of `what` where one is no body and may meet the other.
@@ -147,7 +251,7 @@ fn share(x: &Piece, y: &Piece, what: &str) -> Answer<Shared> {
         let around = |p: &Piece| wide_box(&p.shape().shape);
         if around(x)?.is_out(&around(y)?) {
             return Ok(Shared {
-                volume: 0.0,
+                volume: Integral::default(),
                 body: None,
             });
         }
@@ -164,7 +268,7 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
     let (mut of_x, mut of_y) = (vec![Vec::new(); xs.len()], vec![Vec::new(); ys.len()]);
     for (i, x) in xs.iter().enumerate() {
         for (j, y) in ys.iter().enumerate() {
-            let shared = share(x, y, "common_volume")?.volume;
+            let shared = share(x, y, "common_volume")?.volume.value;
             total += shared;
             if shared > NOTHING_SHARED {
                 of_x[i].push(j);
@@ -198,7 +302,7 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
                 let solid = |&k: &usize| Ok(pieces[k].solid("common_volume")?.clone());
                 group.iter().map(solid).collect()
             };
-            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?.volume;
+            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?.volume.value;
         }
     }
     Ok(total)
@@ -217,7 +321,8 @@ fn overlapping(pieces: &[Piece], partners: &[Vec<usize>]) -> Answer<(Vec<Vec<usi
                 let together = |of: &Vec<usize>| of.contains(&i) && of.contains(&j);
                 if first[i] == first[j]
                     || partners[..n].iter().any(together)
-                    || share(&pieces[i], &pieces[j], "common_volume")?.volume <= NOTHING_SHARED
+                    || share(&pieces[i], &pieces[j], "common_volume")?.volume.value
+                        <= NOTHING_SHARED
                 {
                     continue;
                 }
@@ -238,7 +343,7 @@ fn overlapping(pieces: &[Piece], partners: &[Vec<usize>]) -> Answer<(Vec<Vec<usi
 }
 
 impl OcctCtx {
-    fn operand(&self, h: usize) -> Answer<Placed> {
+    pub(crate) fn operand(&self, h: usize) -> Answer<Placed> {
         self.operands.of(self.shape(h)?)
     }
 
@@ -287,25 +392,45 @@ impl OcctCtx {
         _facts: &SolidFacts,
     ) -> PairAnswerRaw {
         let mut out = PairAnswerRaw::default();
-        let operands = message("locate", || {
-            let ([at_a, at_b], []) = place.as_chunks::<8>() else {
-                fail!("a malformed query");
-            };
-            let moved = |h: usize, at: &[f64; 8]| -> Answer<Shape> {
-                let &[moves, ax, ay, az, angle, dx, dy, dz] = at;
+        let ([at_a, at_b], []) = place.as_chunks::<8>() else {
+            out.first_error = "pair_query: a malformed query".to_string();
+            return out;
+        };
+        let moves = |at: &[f64; 8]| at[0] != 0.0;
+        let operand = |h: usize, at: &[f64; 8]| {
+            message("locate", || {
+                let &[_, ax, ay, az, angle, dx, dy, dz] = at;
                 let s = self.shape(h)?;
-                if moves == 0.0 {
+                if !moves(at) {
                     return Ok(s.clone());
                 }
                 Ok(placed(s, &placement([ax, ay, az], angle, [dx, dy, dz])?))
-            };
-            Ok((moved(a, at_a)?, moved(b, at_b)?))
-        });
-        let (a, b) = match operands {
-            Ok(operands) => operands,
-            Err(why) => {
-                out.first_error = why;
-                return out;
+            })
+        };
+        // (Told as if each was asked for on its own: a move that fails ends it all, and a shape that is not there is told by
+        // each measurement.)
+        let (a, b) = match (operand(a, at_a), operand(b, at_b)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(why), _) if moves(at_a) => {
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                }
+            }
+            (_, Err(why)) if moves(at_b) => {
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                }
+            }
+            (Err(why), _) | (_, Err(why)) => {
+                if measure == 3 {
+                    (out.then_state, out.then_error) = (2, why.clone());
+                }
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                };
             }
         };
         let kept = &self.operands;
@@ -396,7 +521,7 @@ impl OcctCtx {
             let mut told = Vec::new();
             for (x, y) in pairs_of(&pieces).filter(|(x, y)| x.path != y.path) {
                 let shared = share(x, y, "interference")?;
-                if shared.volume > NOTHING_SHARED {
+                if shared.volume.value > NOTHING_SHARED {
                     let overlap = Overlap {
                         error: 0.0,
                         ..Overlap::of(&shared)?
@@ -425,13 +550,14 @@ impl OcctCtx {
                 };
                 let measured = message("volume", || {
                     let shared = shared_by(a, b)?;
-                    Ok(if shared.volume > 0.0 {
+                    Ok(if shared.volume.value > 0.0 {
                         Some(Overlap::of(&shared)?)
                     } else {
                         None
                     })
                 });
-                let volumes = || Ok::<_, Failure>([a.known.volume()?, b.known.volume()?]);
+                let volumes =
+                    || Ok::<_, Failure>([a.known.volume()?.value, b.known.volume()?.value]);
                 let (overlap, why) = match measured {
                     Ok(None) => continue,
                     Ok(Some(overlap)) => (overlap, String::new()),
@@ -468,17 +594,41 @@ struct Overlap {
 /// A body that is thinner than this (mm) may be what is left between two faces in one place, and nothing at all.
 const SLIVER: f64 = 1e-3;
 
+/// No more than this part of a volume was ever seen to hide in the tolerances of the edges.
+const MOST_IN_TOLERANCES: f64 = 1.0 / 2000.0;
+
+/// The volume (mm³) of the tubes around the edges of `s` in which its faces need not meet.
+fn in_tolerances(s: &Shape) -> Answer<f64> {
+    let mut edges = IndexedMapOfShape::new();
+    map_shapes(s, ShapeEnum::Edge, &mut edges);
+    let mut hidden = 0.0;
+    for k in 1..=edges.extent() {
+        let edge = Edge::from_shape_unchecked(edges.find_key(k).clone());
+        if !degenerated(&edge) {
+            let length = occt_gprop::linear_properties(&edge, false)?.mass();
+            hidden += PI * tolerance_edge(&edge).powi(2) * length;
+        }
+    }
+    Ok(hidden)
+}
+
 impl Overlap {
     fn of(shared: &Shared) -> Answer<Overlap> {
         let Some(body) = &shared.body else {
-            return Ok(Overlap::unknown(shared.volume));
+            return Ok(Overlap::unknown(shared.volume.value));
         };
         let centre = centre_of(body)?;
         let (x0, y0, z0, x1, y1, z1) = wide_box(body)?.get()?;
-        let thin = shared.volume <= 0.5 * SLIVER * area_of(body)?;
+        let Integral { value, error } = shared.volume;
+        let thin = value <= 0.5 * SLIVER * area_of(body)?;
         Ok(Overlap {
-            volume: shared.volume,
-            error: if thin { shared.volume } else { 0.0 },
+            volume: value,
+            // (An edge that a boolean made may be no better than its tolerance.)
+            error: if thin {
+                value
+            } else {
+                error + f64::min(in_tolerances(body)?, MOST_IN_TOLERANCES * value)
+            },
             centre: [centre.x(), centre.y(), centre.z()],
             around: [x0, y0, z0, x1, y1, z1],
         })

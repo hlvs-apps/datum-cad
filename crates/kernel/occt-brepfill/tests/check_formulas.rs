@@ -476,6 +476,64 @@ fn smooth_lofts_of_growing_sections() {
     v.end("smooth lofts");
 }
 
+/// A closed line about the z axis that starts turned by `angle` (degrees): an ellipse of the half axes `a` and `b`.
+fn turned_ellipse(z: f64, angle: f64, a: f64, b: f64) -> Wire {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let seat = Seat { o: Vec3::new(0., 0., z), x: Vec3::new(cos, sin, 0.), y: Vec3::new(-sin, cos, 0.) };
+    let line: HCurve = Arc::new(Curve::Ellipse(Ellipse::new(seat.ax(), a, b).unwrap()));
+    MakeWire::from_edges(&[MakeEdge::curve(&line).unwrap().edge().unwrap().clone()]).unwrap().wire().unwrap().clone()
+}
+
+/// Circles that start at other angles. Up to 36 degrees (a tenth of the circle) their starts belong together and the wall is
+/// twisted: every level is a circle whose radius the law of cosines tells. Beyond that each start gets a corner of its own.
+#[test]
+fn lofts_of_turned_circles() {
+    let (mut r, mut v) = (Rng(8), Verdict::new());
+    for i in 0..120 {
+        let (p, q, height) = (r.u(1., 10.), r.u(1., 10.), r.u(1., 20.));
+        let (from, by) = (r.u(-180., 180.), r.u(-60., 60.));
+        if (by.abs() - 36.).abs() < 1. {
+            continue;
+        }
+        let cos = if by.abs() < 36. { by.to_radians().cos() } else { 1. };
+        let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
+        mk.add_wire(&turned_ellipse(0., from, p, p));
+        mk.add_wire(&turned_ellipse(height, from + by, q, q));
+        mk.build().unwrap();
+        let points: Vec<_> = (0..6)
+            .filter_map(|_| {
+                let (x, y, f) = (r.u(-1., 1.) * p.max(q), r.u(-1., 1.) * p.max(q), r.u(0.03, 0.97));
+                let radius = ((1. - f) * (1. - f) * p * p + f * f * q * q + 2. * f * (1. - f) * p * q * cos).sqrt();
+                let beside = x.hypot(y) - radius;
+                (beside.abs() > 0.02 * radius).then(|| (Pnt::new(x, y, f * height), beside < 0.))
+            })
+            .collect();
+        let volume = PI * height / 3. * (p * p + q * q + p * q * cos);
+        v.judge(&format!("{i} circles {p} {q} height {height} turned by {by}"), mk.shape(), volume, 1e-5, &points);
+    }
+    v.end("lofts of turned circles");
+}
+
+/// The corners of several ellipses that start at other angles stay in their order. In OCCT each of these is valid, and from
+/// some height on inside out. The volumes are integrals of the splines made outside of the kernel; the level lines of these
+/// bodies cross nowhere.
+#[test]
+fn lofts_of_turned_ellipses() {
+    let mut v = Verdict::new();
+    let first = [(0., -20.3034, 0.7801, 0.4352), (0.9305, 20.2602, 0.825, 0.6323), (5.1551, -11.3844, 1.3379, 0.9684), (8.5469, 1.713, 1.0079, 0.6134)];
+    let second = [(0., -11.6739, 6.7026, 5.5197), (22.7574, 23.1204, 5.3573, 2.883), (46.877, 7.7178, 5.2252, 4.6035), (70.9965, -12.4539, 8.5288, 4.4322)];
+    let third = [(0., 18.3113, 4.0173, 2.9217), (8.1368, 23.4026, 4.1262, 3.0804), (15.9051, 1.7658, 2.955, 1.319), (22.3518, -13.1618, 3.9547, 1.7252)];
+    for (sections, volume) in [(first, 25.594514980), (second, 5382.859904246), (third, 647.614330221)] {
+        let mut mk = ThruSections::new(true, false, 1e-6);
+        for (z, angle, a, b) in sections {
+            mk.add_wire(&turned_ellipse(z, angle, a, b));
+        }
+        mk.build().unwrap();
+        v.judge(&format!("ellipses {sections:?}"), mk.shape(), volume, 1e-8, &[]);
+    }
+    v.end("lofts of turned ellipses");
+}
+
 /// The order of the wire, its direction and the place it starts from do not change a loft.
 #[test]
 fn lofts_of_turned_wires() {

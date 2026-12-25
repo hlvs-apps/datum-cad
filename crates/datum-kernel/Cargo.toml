@@ -44,7 +44,6 @@ kernel = [
     "dep:occt-intana",
     "dep:occt-intss",
     "dep:occt-inttools",
-    "dep:occt-io",
     "dep:occt-mat2d",
     "dep:occt-math",
     "dep:occt-mesh",
@@ -98,7 +97,6 @@ occt-int2d = { path = "../kernel/occt-int2d", optional = true }
 occt-intana = { path = "../kernel/occt-intana", optional = true }
 occt-intss = { path = "../kernel/occt-intss", optional = true }
 occt-inttools = { path = "../kernel/occt-inttools", optional = true }
-occt-io = { path = "../kernel/occt-io", optional = true }
 occt-mat2d = { path = "../kernel/occt-mat2d", optional = true }
 occt-math = { path = "../kernel/occt-math", optional = true }
 occt-mesh = { path = "../kernel/occt-mesh", optional = true }

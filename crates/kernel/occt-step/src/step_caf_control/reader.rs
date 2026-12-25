@@ -75,17 +75,16 @@ impl Reader {
 
     /// `Transfer(doc)`: translates all roots of the file. `false`: there was nothing.
     pub fn transfer(&mut self, doc: &mut Document) -> Result<bool> {
-        Ok(self.transfer_root(None, doc)?.is_some())
+        Ok(self.transfer_root(None, doc, false)?.is_some())
     }
 
     /// `TransferOneRoot`: `num` from 1 on.
     pub fn transfer_one_root(&mut self, num: usize, doc: &mut Document) -> Result<bool> {
-        Ok(self.transfer_root(Some(num), doc)?.is_some())
+        Ok(self.transfer_root(Some(num), doc, false)?.is_some())
     }
 
-    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT has all shapes as one for other files that
-    /// this one names; they are not opened here.
-    fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document) -> Result<Option<Vec<Label>>> {
+    /// The protected `Transfer`: one root or all. The labels of what was added. `as_one`: all shapes as one.
+    pub fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document, as_one: bool) -> Result<Option<Vec<Label>>> {
         self.reader.clear_shapes();
         let mut factors = StepFactors::default();
         self.prepare_units(doc, &mut factors);
@@ -140,25 +139,24 @@ impl Reader {
                 continue;
             }
             // Drawings and lists of parts are documents of a product, too.
-            if !says_step && !names_step(&name) && !exists(&name) {
-                continue;
-            }
+            let is_document = !says_step && !names_step(&name) && !exists(&name);
             let path = path_beside(&main, &name);
             let is_main = path.eq_ignore_ascii_case(&main);
             if let Some(file) = refs.doc_file(i).filter(|_| is_main) {
                 self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
             }
             let Some(pd) = refs.prod_def(i).filter(|pd| files.contains_key(pd)) else { continue };
-            if is_main {
-                let why = Some("that is the file itself".to_string());
-                self.files.entry(path.clone()).or_insert_with(|| ExternFile { name, why, ..ExternFile::default() });
+            if is_main || is_document {
+                let why = Some("that is the file itself".to_string()).filter(|_| is_main);
+                let file = ExternFile { name, why, is_document, ..ExternFile::default() };
+                self.files.entry(path.clone()).or_insert(file);
             } else {
                 self.read_extern_file(&name, &path, doc)?;
             }
             files.insert(pd, Some(path));
         }
 
-        let shapes = self.reader.shapes().to_vec();
+        let shapes = if as_one { vec![self.reader.one_shape()?] } else { self.reader.shapes().to_vec() };
         let mut labels = Vec::new();
         for shape in &shapes {
             labels.extend(self.add_shape(shape, doc, &new_shapes, &products, &files)?);
@@ -227,7 +225,7 @@ impl Reader {
         // A shape of its own counts for more than one in another file.
         if let Some(product) = file.as_ref().filter(|_| parts.is_empty()).and_then(|path| self.files.get(path)?.product) {
             let label = Some(Label::Product(product));
-            doc.products[product].extern_file = file;
+            doc.products[product].extern_file = file.and_then(|path| Some(self.files.get(&path)?.name.clone()));
             note(&mut self.shape_labels, shape, label);
             return Ok(label);
         }
@@ -246,7 +244,7 @@ impl Reader {
             doc.add_shape(shape)
         };
         if let (Some(Label::Product(p)), Some(file)) = (label, file) {
-            doc.products[p].extern_file = Some(file);
+            doc.products[p].extern_file = self.files.get(&file).map(|f| f.name.clone());
         }
         note(&mut self.shape_labels, shape, label);
         Ok(label)
@@ -282,7 +280,7 @@ impl Reader {
         reader.reading = std::mem::take(&mut self.reading);
         reader.reading.push(path.into());
         let parameters = self.reader.ws.model.parameters.clone();
-        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc));
+        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc, true));
         reader.reading.pop();
         self.files = std::mem::take(&mut reader.files);
         self.reading = std::mem::take(&mut reader.reading);

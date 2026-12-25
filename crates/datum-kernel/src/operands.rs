@@ -7,10 +7,11 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use occt_bndbase::BndBox;
-use occt_brepextrema::nearest::Body;
+use occt_brepbuilder::MakeVertex;
+use occt_brepextrema::nearest::{nearest, Body};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::curves_face::CurvesFaceIntersector;
-use occt_gp::{precision, Ax2, Lin, Pnt, Trsf};
+use occt_gp::{precision, Ax2, Dir, Lin, Pnt, Trsf};
 use occt_topo::brep::tool::pnt;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
@@ -18,8 +19,9 @@ use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
 use crate::booleans::compound_of;
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
+use crate::integral::Integral;
 use crate::skins::{bodies_of, Why, OPEN};
-use crate::volumes::volume_of;
+use crate::volumes::{centre_of, measured_volume_of};
 
 /// A shape where it was made: without the place it is moved to.
 pub(crate) struct Operand {
@@ -32,7 +34,8 @@ pub(crate) struct Operand {
     pieces: OnceLock<Arc<Vec<Piece>>>,
     /// Which points lie in it, if it is a solid.
     side: Mutex<Option<SolidClassifier>>,
-    volume: OnceLock<f64>,
+    volume: OnceLock<Integral>,
+    middles: OnceLock<Vec<Pnt>>,
     /// Its faces, to cross them with rays, once one was asked for.
     faces: Mutex<Vec<RayFace>>,
 }
@@ -103,17 +106,18 @@ impl Operand {
             side: Mutex::new(None),
             corners,
             volume: OnceLock::new(),
+            middles: OnceLock::new(),
             faces: Mutex::new(Vec::new()),
             shape,
         })
     }
 
     /// Its volume (mm³).
-    pub fn volume(&self) -> Answer<f64> {
+    pub fn volume(&self) -> Answer<Integral> {
         if let Some(volume) = self.volume.get() {
             return Ok(*volume);
         }
-        let volume = volume_of(&self.shape)?;
+        let volume = measured_volume_of(&self.shape)?;
         Ok(*self.volume.get_or_init(|| volume))
     }
 
@@ -173,15 +177,65 @@ impl Operand {
         fail!("a ray runs along a free-form face, and where it crosses it cannot be told");
     }
 
-    /// Whether `p` lies in this solid.
+    /// Points deep in this solid: its centre of mass, or where that is not inside the middle of a stretch of a line
+    /// through it.
+    pub fn middles(&self) -> Answer<Vec<Pnt>> {
+        if let Some(middles) = self.middles.get() {
+            return Ok(middles.clone());
+        }
+        let centre = Pnt::from_xyz(centre_of(&self.shape)?);
+        let mut middles = vec![centre];
+        if self.room_around(&centre)? <= 0.0 {
+            middles.clear();
+            for way in [(1.0, 0.3, 0.2), (-0.2, 1.0, 0.3), (0.3, -0.2, 1.0)] {
+                let far = 1e4;
+                let way = Dir::new(way.0, way.1, way.2)?;
+                let from = Pnt::new(
+                    centre.x() - far * way.x(),
+                    centre.y() - far * way.y(),
+                    centre.z() - far * way.z(),
+                );
+                let hits = self
+                    .crossings(&Lin::from_pnt_dir(from, way))
+                    .unwrap_or_default();
+                for between in hits.windows(2) {
+                    let at = 0.5 * (between[0] + between[1]);
+                    let (x, y, z) = (way.x(), way.y(), way.z());
+                    middles.push(Pnt::new(
+                        from.x() + at * x,
+                        from.y() + at * y,
+                        from.z() + at * z,
+                    ));
+                }
+            }
+        }
+        Ok(self.middles.get_or_init(|| middles).clone())
+    }
+
+    /// The radius (mm) of the largest ball around `p` in this solid: 0 when `p` is outside.
+    pub fn room_around(&self, p: &Pnt) -> Answer<f64> {
+        if !self.has(p)? {
+            return Ok(0.0);
+        }
+        let point = Body::new(&MakeVertex::new(p).into_shape())?;
+        let place = nearest(&self.body, &point, &Trsf::default())?;
+        Ok(place.map_or(0.0, |place| place.distance))
+    }
+
+    /// Whether `p` lies in this solid, and not on its surface.
     fn has(&self, p: &Pnt) -> Answer<bool> {
+        if self.shape.shape_type() == ShapeEnum::Solid {
+            if let Some(inside) = self.body.holds([p.x(), p.y(), p.z()])? {
+                return Ok(inside);
+            }
+        }
         let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
         let side = match &mut *side {
             Some(side) => side,
             none => none.insert(SolidClassifier::new(&self.shape)?),
         };
         side.perform(p, ON_A_FACE)?;
-        Ok(side.state() != State::Out)
+        Ok(side.state() == State::In)
     }
 }
 

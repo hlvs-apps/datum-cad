@@ -1,7 +1,7 @@
 //! Booleans and compounds.
 
 use occt_bndbase::uv_bounds::uv_bounds;
-use occt_bop::{BooleanOperation, Operation};
+use occt_bop::{BooleanOperation, BopAlertKind, Operation};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
@@ -25,7 +25,9 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
+use crate::pairs::seen_shared;
 use crate::primitives::{finite, valid_positive_solid};
+use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
@@ -50,15 +52,43 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
     }
 }
 
+/// Two faces that are nowhere farther apart than this (mm) cannot be told from one. A track and the parts that are made to fit
+/// it often are: their curves come from the same points, by other ways. Which of the two lies outside may change along them,
+/// and where it does the lines in which they cross are not certain.
+const AS_ONE: f64 = 1e-5;
+
 /// The boolean of all `objects` with all `tools`, at once.
 pub(crate) fn boolean_of_groups(
     kind: Operation,
     objects: Vec<Shape>,
     tools: Vec<Shape>,
 ) -> Answer<BooleanOperation> {
-    let mut op = BooleanOperation::with_multi(objects, tools, kind);
-    op.set_non_destructive(true);
-    op.build();
+    let build = |objects, tools, as_one: Option<f64>| {
+        let mut op = BooleanOperation::with_multi(objects, tools, kind);
+        op.set_non_destructive(true);
+        if let Some(near) = as_one {
+            op.set_fuzzy_value(near);
+        }
+        op.build();
+        op
+    };
+    let wrong = |op: &BooleanOperation| {
+        let errors = op.report().errors();
+        errors.iter().any(|e| e.kind == BopAlertKind::WrongPieces)
+    };
+    let mut op = build(objects.clone(), tools.clone(), None);
+    if wrong(&op) {
+        let again = build(objects, tools, Some(AS_ONE));
+        if again.is_done() {
+            op = again;
+        }
+    }
+    if wrong(&op) {
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: the pieces of its faces do not fit together"
+        );
+    }
     if !op.is_done() {
         let why: Vec<&str> = op
             .report()
@@ -88,6 +118,57 @@ fn allowed(kind: Operation, volumes: &[f64]) -> (f64, f64) {
         Operation::Fuse => (largest, sum),
         _ => (0.0, smallest),
     }
+}
+
+/// An error when a `result` of this volume is outside of the `range` that the operands, of the volume `sum` together,
+/// allow. `unsure` is how far all the volumes may be off together. `remedy` ends the message.
+fn require_within(
+    (low, high): (f64, f64),
+    sum: f64,
+    unsure: f64,
+    result: f64,
+    remedy: impl FnOnce() -> &'static str,
+) -> Answer<()> {
+    let outside = f64::max(low - result, result - high);
+    // (An error nobody knows is infinite, and allows everything.)
+    if outside > VOLUME_OFF * sum + unsure {
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: its volume is {result:.3} mm^3, and the operands allow \
+             only {low:.3} to {high:.3} mm^3{}",
+            remedy()
+        );
+    }
+    Ok(())
+}
+
+/// [`require_within`] for a boolean of shapes that are in no slot of the arena. An operand whose volume is none of
+/// its material allows everything.
+pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Shape) -> Answer<()> {
+    let Ok(result) = measured_volume_of(result) else {
+        return Ok(());
+    };
+    let mut volumes = Vec::with_capacity(operands.len());
+    let mut unsure = result.error;
+    for s in operands {
+        if has_open_surface(s) || may_overlap_itself(s)? {
+            return Ok(());
+        }
+        match measured_volume_of(s) {
+            Ok(volume) if volume.value > 0.0 => {
+                volumes.push(volume.value);
+                unsure += volume.error;
+            }
+            _ => return Ok(()),
+        }
+    }
+    require_within(
+        allowed(kind, &volumes),
+        volumes.iter().sum(),
+        unsure,
+        result.value,
+        || "",
+    )
 }
 
 /// The result of a boolean on its way into the arena.
@@ -160,18 +241,31 @@ impl OcctCtx {
             }
         }
         let sum: f64 = volumes.iter().sum();
-        let (low, high) = allowed(kind, &volumes);
-        let outside = f64::max(low - result.value, result.value - high);
-        // (An error nobody knows is infinite, and allows everything.)
-        if outside > VOLUME_OFF * sum + unsure {
-            fail!(
-                code "E0417",
-                "the geometry kernel returned a wrong solid: its volume is {:.3} mm^3, and the operands allow \
-                 only {low:.3} to {high:.3} mm^3",
-                result.value
-            );
+        let mut range = allowed(kind, &volumes);
+        if let [a, b] = shapes {
+            // What it says that the two share, and what they do share.
+            let said = match kind {
+                Operation::Cut => volumes[0] - result.value,
+                Operation::Fuse => sum - result.value,
+                _ => result.value,
+            };
+            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
+            match kind {
+                Operation::Common => range.0 = 0.99 * least,
+                _ => range.1 -= 0.99 * least,
+            }
+            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+                fail!(
+                    code "E0417",
+                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                     cross at ({x:.4}, {y:.4}, {z:.4}){}",
+                    remedy_for(&[a, b])
+                );
+            }
         }
-        Ok(())
+        require_within(range, sum, unsure, result.value, || {
+            remedy_for(&shapes.iter().collect::<Vec<_>>())
+        })
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {

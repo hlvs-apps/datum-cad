@@ -1,8 +1,6 @@
 //! Assemblies whose parts are in files of their own. The assembly is one that OCCT 7.9 wrote, with a part at x = 1; the part is
 //! a box, so everything about the result is known.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::io;
 use std::rc::Rc;
@@ -154,7 +152,15 @@ fn a_part_is_read_out_of_its_own_file() {
     let one = vec![("asm/1".to_string(), 1000, 60)];
     for (written, path) in [
         ("extpart.stp", "/a/b/extpart.stp"),
-        ("./teile\\\\Geh\\X\\E4use.stp", "/a/b/./teile/Geh\u{e4}use.stp"),
+        // The ways to write a letter that is not in ASCII, and an apostrophe.
+        ("./teile/Geh\\X2\\00E4\\X0\\use.stp", "/a/b/./teile/Geh\u{e4}use.stp"),
+        ("teile\\Geh\\X\\E4use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile\\\\Geh\\X4\\000000E4\\X0\\use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile//Geh\\S\\duse.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile/Geh\u{e4}use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("\\PB\\\\S\\c.stp", "/a/b/\u{103}.stp"),
+        ("it''s.stp", "/a/b/it's.stp"),
+        ("../../pa\nrt", "/part"),
         ("../../part", "/part"),
         ("/else/where.stp", "/else/where.stp"),
     ] {
@@ -189,7 +195,8 @@ fn other_documents_are_no_shapes() {
     let text = String::from_utf8(assembly("drawing.pdf")).unwrap();
     let text = text.replace("'STEP AP214'", "'PDF'").into_bytes();
     let tree = StepTree::new("/main.stp", text.clone(), None).unwrap();
-    assert!(tree.reader.files.is_empty());
+    assert!(tree.reader.files.values().all(|f| f.is_document));
+    assert_eq!(tree.bodies(&mut as_it_is).unwrap_err().to_string(), "the STEP file holds no solid and no face");
     assert_eq!(import_step("/main.stp", text, &mut as_it_is).unwrap_err().to_string(), "the STEP file holds no solid and no face");
 }
 

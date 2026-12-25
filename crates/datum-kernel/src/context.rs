@@ -11,7 +11,7 @@
 
 use std::ops::Deref;
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use occt_brepbuilder2::modifier::Copy;
 use occt_topo::Shape;
@@ -19,6 +19,7 @@ use occt_topo::Shape;
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
 use crate::integral::Integral;
+use crate::meshed::Triangles;
 use crate::operands::Operands;
 
 const SLOT_BITS: u32 = 32;
@@ -72,6 +73,9 @@ impl<T> Deref for UniquePtr<T> {
     }
 }
 
+/// The triangles of a shape, and the deflection (mm) they keep.
+pub(crate) type Kept = (f64, Arc<Triangles>);
+
 /// A shape of the arena.
 pub(crate) struct Slot {
     shape: Shape,
@@ -80,6 +84,8 @@ pub(crate) struct Slot {
     hist: FaceHist,
     /// Its volume, once measured. Whoever has a boolean checked asks for it again.
     volume: OnceLock<Integral>,
+    /// Its triangles, once they were made for a file, and the deflection they keep.
+    triangles: Mutex<Option<Kept>>,
 }
 
 /// The arena, and what is kept outside of it.
@@ -88,8 +94,6 @@ pub struct OcctCtx {
     epoch: u32,
     /// The shapes kept for the memo. No truncation releases one.
     kept: Vec<Shape>,
-    // (Read by `mesh_keys` and the viewer's `face_keys`, once they are written.)
-    #[allow(dead_code)]
     pub(crate) digests: Digests,
     /// What is known of the shapes whose distances and overlaps were asked for.
     pub(crate) operands: Operands,
@@ -115,6 +119,15 @@ pub fn new_ctx(digests: Digests) -> UniquePtr<OcctCtx> {
         kept: Vec::new(),
         digests,
         operands: Operands::default(),
+    })
+}
+
+/// A context for the tests inside of this crate, without caches.
+#[cfg(test)]
+pub(crate) fn empty_ctx() -> UniquePtr<OcctCtx> {
+    new_ctx(Digests {
+        mesh_key: |_, _| false,
+        face_key: |_| [0; 32],
     })
 }
 
@@ -144,6 +157,7 @@ impl OcctCtx {
             generation: self.epoch,
             hist,
             volume: OnceLock::new(),
+            triangles: Mutex::new(None),
         });
         Ok(self.handle(self.slots.len() - 1, self.epoch))
     }
@@ -156,8 +170,12 @@ impl OcctCtx {
         let (at, generation) = (h & SLOT_MASK, h >> SLOT_BITS);
         match self.slots.get(at) {
             Some(slot) if slot.generation as usize == generation => Ok(slot),
-            None if generation >= self.epoch as usize => fail!("geometry handle out of range"),
-            _ => fail!("geometry handle is stale: its shape was released by an arena truncate"),
+            None if generation >= self.epoch as usize => {
+                fail!(whole "geometry handle out of range")
+            }
+            _ => {
+                fail!(whole "geometry handle is stale: its shape was released by an arena truncate")
+            }
         }
     }
 
@@ -181,6 +199,9 @@ impl OcctCtx {
     }
     pub(crate) fn volume_of_slot(&self, h: usize) -> Answer<&OnceLock<Integral>> {
         Ok(&self.slot(h)?.volume)
+    }
+    pub(crate) fn triangles_of_slot(&self, h: usize) -> Answer<&Mutex<Option<Kept>>> {
+        Ok(&self.slot(h)?.triangles)
     }
 
     // ---- marks -------------------------------------------------------------------------------------

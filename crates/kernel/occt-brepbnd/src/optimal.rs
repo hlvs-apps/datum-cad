@@ -137,7 +137,7 @@ fn add_edges(f: &Face, given: &impl Fn(f64) -> f64, b: &mut BndBox) -> Result<()
 /// CanUseEdges: whether a face on this surface sticks out no farther than its edges. It does not where a straight line in
 /// the surface goes through every point. OCCT takes an offset surface for one if its basis is one; but only the offset of
 /// a plane, a cylinder, a cone or a drawn curve has such lines again.
-fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
+pub(crate) fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
     Ok(match s.get_type()? {
         SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::SurfaceOfExtrusion => true,
         SurfaceType::SurfaceOfRevolution => s.basis_curve()?.get_type() == CurveType::Line,
