@@ -198,5 +198,5 @@ fn hlr_algo_differential() {
     ag_mm.assert_within("hlr_algo/minmax", 0);
     ag_intrv.assert_within("hlr_algo/intrv", 0);
     ag_es.assert_within("hlr_algo/edge_status", 0);
-    ag_proj.assert_within("hlr_algo/projector", 4);
+    ag_proj.assert_within("hlr_algo/projector", 0);
 }

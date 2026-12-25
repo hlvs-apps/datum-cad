@@ -11,7 +11,9 @@
 //! - [`hlralgo`]: `HLRAlgo` (projection, hiding data structures, edge status/visibility intervals,
 //!   polygonal hiding algorithm).
 //! - [`contap`]: `Contap` (analytic and parametric contour/silhouette/outline finder).
-//! - [`hlrbrep`]: `HLRBRep` (exact and polygonal B-Rep hidden-line removal pipeline and shape builders).
+//! - [`hlrtopobrep`]: `HLRTopoBRep` (a shape with its outlines and iso lines as edges).
+//! - [`hlrbrep`]: `HLRBRep` (exact and polygonal hidden line removal, and its results as shapes).
+//! - [`hlrappli`]: `HLRAppli` (outlines as edges in space).
 
 #![allow(
     clippy::neg_cmp_op_on_partial_ord,
@@ -27,6 +29,7 @@ pub mod brep_top_adaptor;
 pub mod contap;
 pub mod error;
 pub mod hlralgo;
+pub mod hlrappli;
 pub mod hlrbrep;
 pub mod hlrtopobrep;
 

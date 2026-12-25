@@ -55,9 +55,18 @@ fn compare_shapes(a: &PolyAlgo, c: &Value, first: &Shape) -> Option<String> {
 }
 
 #[test]
+fn a_few_segments() {
+    compare("hlr_polygons_few");
+}
+
+#[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn segments() {
-    let (bodies, cases) = bodies_and_cases("hlr_polygons");
+    compare("hlr_polygons");
+}
+
+fn compare(golden: &str) {
+    let (bodies, cases) = bodies_and_cases(golden);
     let mut wrong = Vec::new();
     let mut nb = 0;
     for c in &cases {

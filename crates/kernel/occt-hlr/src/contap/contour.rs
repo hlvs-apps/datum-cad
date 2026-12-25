@@ -1080,7 +1080,8 @@ fn compute_internal_points(line: &mut ContapLine, sfunc: &mut SurfFunction, ures
                 if null(&vinf) {
                     paramp = indexinf as f64;
                 } else {
-                    for index in indexinf + 1..=indexsup {
+                    let last = indexsup;
+                    for index in indexinf + 1..=last {
                         let vsup = to(line.point(index)?);
                         if null(&vsup) {
                             paramp = index as f64;

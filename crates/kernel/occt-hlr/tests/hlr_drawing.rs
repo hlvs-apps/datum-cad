@@ -40,9 +40,18 @@ fn parts(a: &Algo) -> Vec<Vec<f64>> {
 }
 
 #[test]
+fn a_few_drawings() {
+    compare("hlr_drawing_few");
+}
+
+#[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn drawings() {
-    let (bodies, cases) = bodies_and_cases("hlr_drawing");
+    compare("hlr_drawing");
+}
+
+fn compare(golden: &str) {
+    let (bodies, cases) = bodies_and_cases(golden);
     let mut wrong = Vec::new();
     let mut edges = 0;
     for c in &cases {

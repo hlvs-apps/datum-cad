@@ -51,31 +51,35 @@ static TopoDS_Shape loose_faces(const TopoDS_Shape& s) {
   for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next()) b.Add(c, f.Current());
   return c;
 }
-// With an argument: only the processor time of a drawing of each group in ms.
-int main(int argc, char**) {
-  const bool timed = argc > 1;
+// With `time`: only the processor time of a drawing of each group in ms. With `few`: a few bodies from a few views.
+int main(int argc, char** argv) {
+  const std::string arg = argc > 1 ? argv[1] : "";
+  const bool timed = arg == "time", few = arg == "few";
+  const std::vector<hlr::View> views = few ? hlr::few_views() : hlr::views();
   Out o;
   o.begin("hlr_polygons");
   std::vector<hlr::Body> bodies;
   std::vector<std::vector<int>> groups;
   auto at = [&](const std::string& n) { for (size_t i = 0; i < bodies.size(); i++) if (bodies[i].name == n) return int(i); throw n; };
-  for (const hlr::Body& b : hlr::bodies()) bodies.push_back(meshed(b, 0.3, 0.5, b.name == "stack" || b.name == "torus-turned"));
-  for (const char* n : {"torus", "sphere", "spline-turned", "rounded-box", "cross-bored", "pipe", "bolt"}) {
+  for (const hlr::Body& b : few ? hlr::few_bodies() : hlr::bodies()) bodies.push_back(meshed(b, few ? 1.0 : 0.3, few ? 1.2 : 0.5, b.name == "stack" || b.name == "torus-turned" || (few && b.name == "torus")));
+  if (!few) for (const char* n : {"torus", "sphere", "spline-turned", "rounded-box", "cross-bored", "pipe", "bolt"}) {
     // hlr::body leaves the mesh out.
     bodies.push_back(meshed(hlr::body(std::string(n) + "-fine", bodies[at(n)].shape), 0.02, 0.15, false));
   }
-  bodies.push_back(meshed(hlr::body("wires", wires()), 0.1, 0.3, false));
-  bodies.push_back(meshed(hlr::body("loose-faces", loose_faces(bodies[at("dished-box")].shape)), 0.2, 0.4, false));
+  bodies.push_back(meshed(hlr::body("wires", wires()), few ? 1.0 : 0.1, few ? 1.2 : 0.3, false));
+  if (!few) bodies.push_back(meshed(hlr::body("loose-faces", loose_faces(bodies[at("dished-box")].shape)), 0.2, 0.4, false));
   for (size_t i = 0; i < bodies.size(); i++) {
     o.case_("{\"body\":" + str(bodies[i].name) + ",\"text\":" + hlr::quoted(bodies[i].text) + "}");
     groups.push_back({int(i)});
   }
-  groups.push_back({at("box"), at("cylinder-turned"), at("wires")});
-  groups.push_back({at("stack"), at("torus")});
-  groups.push_back({at("bolt"), at("one-round-face"), at("sphere")});
+  groups.push_back({at(few ? "bored-box" : "box"), at("cylinder-turned"), at("wires")});
+  if (!few) {
+    groups.push_back({at("stack"), at("torus")});
+    groups.push_back({at("bolt"), at("one-round-face"), at("sphere")});
+  }
   for (const std::vector<int>& g : groups) {
     double ms = 0;
-    for (const hlr::View& w : hlr::views()) {
+    for (const hlr::View& w : views) {
       std::string names;
       for (int i : g) names += (names.empty() ? "" : ",") + str(bodies[i].name);
       std::string s = "{\"on\":[" + names + "],\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"focus\":" + num(w.focus);
@@ -109,7 +113,7 @@ int main(int argc, char**) {
           }
         }
         s += ",\"segments\":" + arr(n);
-        if (w.name == "corner" || w.name == "eye") {
+        if (w.name == "corner" || (w.name == "eye" && !(few && g.size() == 1))) {
           HLRBRep_PolyHLRToShape t;
           t.Update(a);
           s += ",\"lines\":[" + text(t.OutLineVCompound()) + "," + text(t.OutLineHCompound()) + "," + text(t.Rg1LineVCompound()) + "," + text(t.Rg1LineHCompound())
@@ -125,7 +129,7 @@ int main(int argc, char**) {
     }
     if (timed) {
       for (int i : g) std::cerr << bodies[i].name << " ";
-      std::cerr << ms / hlr::views().size() << "\n";
+      std::cerr << ms / views.size() << "\n";
     }
   }
   o.end();

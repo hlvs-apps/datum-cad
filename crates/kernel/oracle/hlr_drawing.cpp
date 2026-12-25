@@ -23,26 +23,33 @@ static std::string lines(HLRBRep_HLRToShape& d, const TopoDS_Shape& s) {
       }
   return r + "]";
 }
-int main() {
+// With an argument: a few bodies from a few views only.
+int main(int argc, char**) {
+  const bool few = argc > 1;
   Out o;
   o.begin("hlr_drawing");
-  const std::vector<hlr::Body> bodies = hlr::bodies();
+  const std::vector<hlr::Body> bodies = few ? hlr::few_bodies() : hlr::bodies();
+  const std::vector<hlr::View> views = few ? hlr::few_views() : hlr::views();
   std::vector<std::vector<int>> groups;
   auto at = [&](const std::string& n) { for (size_t i = 0; i < bodies.size(); i++) if (bodies[i].name == n) return int(i); throw n; };
   for (size_t i = 0; i < bodies.size(); i++) {
     o.case_("{\"body\":" + str(bodies[i].name) + ",\"text\":" + hlr::quoted(bodies[i].text) + "}");
     groups.push_back({int(i)});
   }
-  groups.push_back({at("box"), at("cylinder-turned")});
-  groups.push_back({at("stack"), at("torus")});
-  groups.push_back({at("bolt"), at("bored-box"), at("sphere")});
-  groups.push_back({at("rounded-box"), at("cone"), at("pipe")});
-  groups.push_back({at("dished-box"), at("two-apart"), at("loft"), at("frustum-turned")});
-  groups.push_back({at("cross-bored"), at("one-round-face"), at("wedge")});
+  if (few) {
+    groups.push_back({at("bored-box"), at("cylinder-turned")});
+  } else {
+    groups.push_back({at("box"), at("cylinder-turned")});
+    groups.push_back({at("stack"), at("torus")});
+    groups.push_back({at("bolt"), at("bored-box"), at("sphere")});
+    groups.push_back({at("rounded-box"), at("cone"), at("pipe")});
+    groups.push_back({at("dished-box"), at("two-apart"), at("loft"), at("frustum-turned")});
+    groups.push_back({at("cross-bored"), at("one-round-face"), at("wedge")});
+  }
   for (int iso : {0, 3})
   for (const std::vector<int>& g : groups)
-    for (const hlr::View& w : hlr::views()) {
-      if (iso && w.name != "corner" && w.name != "low" && w.name != "eye") continue;
+    for (const hlr::View& w : views) {
+      if (iso && (few ? w.name != "low" || bodies[g.back()].name != "bored-box" : w.name != "corner" && w.name != "low" && w.name != "eye")) continue;
       std::string names;
       for (int i : g) names += (names.empty() ? "" : ",") + str(bodies[i].name);
       std::string s = "{\"on\":[" + names + "],\"iso\":" + num(iso) + ",\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"focus\":" + num(w.focus)

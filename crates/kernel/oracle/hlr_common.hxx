@@ -163,6 +163,14 @@ inline std::vector<Body> bodies() {
   v.push_back(body("one-round-face", TopExp_Explorer(BRepPrimAPI_MakeCylinder(5, 10).Shape(), TopAbs_FACE).Current()));
   return v;
 }
+// Some of them, for the goldens that lie beside the kernel.
+inline std::vector<Body> few_bodies() {
+  std::vector<Body> v;
+  for (const Body& b : bodies())
+    for (const char* n : {"cylinder-turned", "bored-box", "torus"})
+      if (b.name == n) v.push_back(b);
+  return v;
+}
 
 struct View { std::string name; gp_Ax2 ax; bool persp; double focus; };
 inline std::vector<View> views() {
@@ -173,6 +181,12 @@ inline std::vector<View> views() {
           {"corner", ax(1, 1, 1), false, 0},    {"iso", up(gp_Dir(1, -1, sqrt(2.0)), gp_Dir(1, 1, 0)), false, 0},
           {"skew", ax(1, 2, 3), false, 0},      {"low", ax(0.9, -0.4, 0.1), false, 0},
           {"under", ax(-0.3, 0.7, -0.6), false, 0}, {"eye", ax(1, 2, 3), true, 120}};
+}
+inline std::vector<View> few_views() {
+  std::vector<View> v;
+  for (const View& w : views())
+    if (w.name == "low" || w.name == "eye") v.push_back(w);
+  return v;
 }
 inline HLRAlgo_Projector projector(const View& w) { return w.persp ? HLRAlgo_Projector(w.ax, w.focus) : HLRAlgo_Projector(w.ax); }
 }  // namespace hlr
