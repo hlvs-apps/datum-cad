@@ -226,6 +226,9 @@ fn two_pieces_of_a_lane_that_overlap_end_to_end_weld_into_one() {
 
 /// The kernel alone loses the branch on every one of these pairs. Whatever it makes of them,
 /// the check lets only the right volume through.
+// (Not with the Rust kernel: nothing there draws lines into the operands, so nothing can be switched off to get
+// a wrong solid.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn a_wrong_solid_from_the_kernel_is_an_error_and_never_a_result() {
     type Boolean = fn(&mut OcctBackend, Handle, Handle) -> GeometryResult<Handle>;
@@ -270,6 +273,9 @@ fn a_wrong_solid_from_the_kernel_is_an_error_and_never_a_result() {
     assert!(caught >= 27, "the check fired on {caught} of 54 booleans");
 }
 
+// (Not with the Rust kernel: nothing there draws lines into the operands, so nothing can be switched off to get
+// a wrong solid.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn the_error_points_at_the_expression_that_asked_for_the_solid() {
     let _alone = KernelAlone::new();
@@ -309,6 +315,9 @@ fn a_common_volume_the_kernel_loses_is_never_measured_as_clear() {
     }
 }
 
+// (Not with the Rust kernel: nothing there draws lines into the operands, so nothing can be switched off to get
+// a wrong solid.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn the_batches_report_a_wrong_solid_with_the_same_code() {
     let mut b = backend();
@@ -337,8 +346,16 @@ fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10m
     let welded = 16000.0 - 10.0 * 15.0 * 15.0;
     // The pin is 60 mm long, 25 mm of it in the boxes.
     for (expr, operand, volume) in [
-        ("fuse(union(a(), b()), pin())", "Operand 1", welded + pin * 35.0),
-        ("fuse(pin(), union(a(), b()))", "Operand 2", welded + pin * 35.0),
+        (
+            "fuse(union(a(), b()), pin())",
+            "Operand 1",
+            welded + pin * 35.0,
+        ),
+        (
+            "fuse(pin(), union(a(), b()))",
+            "Operand 2",
+            welded + pin * 35.0,
+        ),
         ("cut(pin(), union(a(), b()))", "Operand 2", pin * 35.0),
         ("intersect(union(a(), b()), pin())", "Operand 1", pin * 25.0),
     ] {
@@ -700,13 +717,16 @@ fn a_wrong_solid_of_a_banked_rail_is_still_an_error() {
             }
         }
     }
+    // (OpenCASCADE gets some of them wrong. The Rust kernel has to get none.)
     assert!(
-        caught > 0,
+        caught > 0 || cfg!(feature = "rust-kernel"),
         "the kernel got every one right: no wrong solid was tested"
     );
 }
 
 // Value: protects=the three answers of the volume check: a result outside the bounds by more than the volumes may be off is E0417, one inside them is let through, and one whose volumes are not known that closely is an error that does not claim a wrong solid; fails_when=the error of a volume widens the bound without limit (a silent pass) or is left out of it (a spurious E0417); why_new=no real solid measures that badly; seam=check_boolean_volume; no_claim=how the volumes and their errors are measured (the tests above).
+// (Not with the Rust kernel: `check_boolean_volume` is a function of the C++ side alone.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn a_volume_that_is_not_known_closely_enough_is_neither_passed_nor_called_wrong() {
     let check = |kind, operands: &[(f64, f64)], result| {

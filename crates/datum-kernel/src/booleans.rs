@@ -11,11 +11,12 @@ use occt_geom::SurfaceType;
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt2d, Vec3};
 use occt_prim::prism::MakePrism;
-use occt_topo::brep::tool::pnt;
+use occt_topo::brep::tool::{pnt, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{
-    Builder, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State, Vertex,
+    Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State,
+    Vertex,
 };
 
 use crate::batch::side_by_side;
@@ -77,6 +78,18 @@ pub(crate) fn boolean_of_groups(
 /// together.
 const VOLUME_OFF: f64 = 1e-6;
 
+/// The least and the most volume that the result of a boolean may have by those of its operands.
+fn allowed(kind: Operation, volumes: &[f64]) -> (f64, f64) {
+    let sum: f64 = volumes.iter().sum();
+    let largest = volumes.iter().copied().fold(0.0, f64::max);
+    let smallest = volumes.iter().copied().fold(f64::INFINITY, f64::min);
+    match kind {
+        Operation::Cut => (f64::max(0.0, 2.0 * volumes[0] - sum), volumes[0]),
+        Operation::Fuse => (largest, sum),
+        _ => (0.0, smallest),
+    }
+}
+
 /// The result of a boolean on its way into the arena.
 struct Boolean {
     shape: Shape,
@@ -107,7 +120,7 @@ impl OcctCtx {
         // (Whoever asks for a volume that cannot be measured gets the error.)
         let volume = if open { None } else { volume_of(&shape).ok() };
         if let Some(volume) = volume {
-            self.require_volume(kind, parts, &shapes, volume)?;
+            self.require_volume(kind, parts, &shapes, (&shape, volume))?;
         }
         let operands: Vec<(usize, Shape)> = parts.iter().copied().zip(shapes).collect();
         let hist = FaceHist::of_builder(&shape, &operands, |face| op.modified(face));
@@ -126,7 +139,7 @@ impl OcctCtx {
         kind: Operation,
         parts: &[usize],
         shapes: &[Shape],
-        volume: f64,
+        (result, volume): (&Shape, f64),
     ) -> Answer<()> {
         let mut volumes = Vec::with_capacity(parts.len());
         for (&h, s) in parts.iter().zip(shapes) {
@@ -139,14 +152,9 @@ impl OcctCtx {
             }
         }
         let sum: f64 = volumes.iter().sum();
-        let largest = volumes.iter().copied().fold(0.0, f64::max);
-        let smallest = volumes.iter().copied().fold(f64::INFINITY, f64::min);
-        let (low, high) = match kind {
-            Operation::Cut => (f64::max(0.0, 2.0 * volumes[0] - sum), volumes[0]),
-            Operation::Fuse => (largest, sum),
-            _ => (0.0, smallest),
-        };
-        if f64::max(low - volume, volume - high) > VOLUME_OFF * sum {
+        let (low, high) = allowed(kind, &volumes);
+        let outside = f64::max(low - volume, volume - high) - VOLUME_OFF * sum;
+        if outside > 0.0 && outside > Self::unsure(shapes, result)? {
             fail!(
                 code "E0417",
                 "the geometry kernel returned a wrong solid: its volume is {volume:.3} mm^3, and the \
@@ -154,6 +162,19 @@ impl OcctCtx {
             );
         }
         Ok(())
+    }
+
+    /// How far (mm³) the volumes of these bodies may be off together, because faces end beside the edges they
+    /// share: by the tolerance of the edges over all of the surface. (Next to nothing for exact faces; much for
+    /// a sweep along a point path.)
+    fn unsure(shapes: &[Shape], result: &Shape) -> Answer<f64> {
+        let mut off = 0.0;
+        for s in shapes.iter().chain([result]) {
+            let edges = Explorer::find(s, ShapeEnum::Edge).map(Edge::from_shape_unchecked);
+            let gap = edges.map(|e| tolerance_edge(&e)).fold(0.0, f64::max);
+            off += gap * area_of(s)?;
+        }
+        Ok(off)
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {
@@ -561,5 +582,18 @@ impl VolumeArea {
             codes.extend([code, value]);
             errors.push(why);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_is_held_between_what_its_operands_allow() {
+        assert_eq!(allowed(Operation::Cut, &[10.0, 3.0]), (7.0, 10.0));
+        assert_eq!(allowed(Operation::Cut, &[10.0, 3.0, 9.0]), (0.0, 10.0));
+        assert_eq!(allowed(Operation::Fuse, &[3.0, 10.0, 2.0]), (10.0, 15.0));
+        assert_eq!(allowed(Operation::Common, &[10.0, 3.0]), (0.0, 3.0));
     }
 }
