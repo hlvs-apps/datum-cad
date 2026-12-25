@@ -156,8 +156,6 @@ impl BuilderAlgo {
 
     pub(crate) fn set_options_of_features(&self, rf: &mut RemoveFeatures) {
         rf.set_run_parallel(self.run_parallel);
-        rf.set_fuzzy_value(self.fuzzy_value);
-        rf.set_use_obb(self.use_obb);
         rf.set_to_fill_history(self.fill_history);
     }
 

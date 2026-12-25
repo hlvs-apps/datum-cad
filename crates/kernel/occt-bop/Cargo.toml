@@ -30,6 +30,7 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 occt-prim = { path = "../occt-prim" }
 
 [dev-dependencies]

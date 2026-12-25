@@ -16,6 +16,8 @@ pub enum Error {
     Geom(occt_geom::Error),
     BRepAdaptor(occt_brepadaptor::Error),
     BRepBuilder(occt_brepbuilder::Error),
+    BRepBuilder2(occt_brepbuilder2::Error),
+    ShapeUpgrade(occt_shapeupgrade::Error),
     Extrema(occt_extrema::Error),
     Gp(occt_gp::Error),
     InvalidInput(&'static str),
@@ -34,6 +36,8 @@ impl std::fmt::Display for Error {
             Error::Geom(e) => write!(f, "geom: {e}"),
             Error::BRepAdaptor(e) => write!(f, "brepadaptor: {e}"),
             Error::BRepBuilder(e) => write!(f, "brepbuilder: {e}"),
+            Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
+            Error::ShapeUpgrade(e) => write!(f, "shapeupgrade: {e}"),
             Error::Extrema(e) => write!(f, "extrema: {e}"),
             Error::Gp(e) => write!(f, "gp: {e}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
@@ -78,6 +82,16 @@ impl From<occt_brepadaptor::Error> for Error {
 impl From<occt_brepbuilder::Error> for Error {
     fn from(e: occt_brepbuilder::Error) -> Self {
         Error::BRepBuilder(e)
+    }
+}
+impl From<occt_brepbuilder2::Error> for Error {
+    fn from(e: occt_brepbuilder2::Error) -> Self {
+        Error::BRepBuilder2(e)
+    }
+}
+impl From<occt_shapeupgrade::Error> for Error {
+    fn from(e: occt_shapeupgrade::Error) -> Self {
+        Error::ShapeUpgrade(e)
     }
 }
 impl From<occt_gp::Error> for Error {
