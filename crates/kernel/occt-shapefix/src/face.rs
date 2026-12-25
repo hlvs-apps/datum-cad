@@ -247,6 +247,22 @@ fn check_wire(wire: &Shape, face: &Face, du: f64, dv: f64) -> Result<Option<(i32
     Ok((u != 0 || v != 0).then_some((u, v, is_deg)))
 }
 
+/// A wire that goes round a surface and through its pole has the place where it does not close at the pole. It is made to begin
+/// there, since it is cut from its beginning to its end.
+fn begin_beside_gap(data: &mut WireData, face: &Face, period: f64) -> Result<()> {
+    let sae = ShapeAnalysisEdge::new();
+    let mut before: Option<Pnt2d> = None;
+    for i in 1..=data.nb_edges() {
+        let (Some(c), first, last) = sae.pcurve_face(&data.edge(i), face, true) else { return Ok(()) };
+        if before.is_some_and(|p| c.value(first).is_ok_and(|q| p.distance(&q) > 0.5 * period)) {
+            data.set_last(i - 1);
+            break;
+        }
+        before = Some(c.value(last)?);
+    }
+    Ok(())
+}
+
 /// SplitWire: the closed parts of a wire.
 fn split_wire(face: &Face, wire: &Shape, res: &mut Vec<Shape>) -> Result<()> {
     let sae = ShapeAnalysisEdge::new();
@@ -1279,7 +1295,11 @@ impl ShapeFixFace {
         let mut ordered = |w: &Shape| -> Result<WireData> {
             sfw.load_wire_data(WireData::from_wire(&as_w(w), true, true).0);
             sfw.fix_reorder(false)?;
-            Ok(sfw.wire_data().clone())
+            let mut data = sfw.wire_data().clone();
+            if self.fix_wire.goes_by_sectors() {
+                begin_beside_gap(&mut data, &self.face, period)?;
+            }
+            Ok(data)
         };
         let (wd1, wd2) = (ordered(&w1)?, ordered(&w2)?);
         let (w11, w21) = (wd1.wire().into_shape(), wd2.wire().into_shape());

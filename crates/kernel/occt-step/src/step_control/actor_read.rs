@@ -37,9 +37,12 @@ use occt_topo::{
 /// How many products and representations may lie in each other. OCCT follows a file until it has no stack left.
 const DEEPEST: usize = 200;
 
-/// How many instances of shapes a file may have beside its own entities. A representation that holds the next one twice, 40
-/// deep, is 2^40 of them, and OCCT visits each.
-const MOST_INSTANCES: usize = 100_000;
+/// How many instances of shapes the items of a representation may be, beside the entities of the file. A representation that
+/// holds the next one twice, 40 deep, is 2^40 of them, and OCCT visits each.
+const MOST_IN_ITEMS: usize = 100_000;
+
+/// How many those of a product may be. They are not visited here, but whoever asks for the faces of the shape visits them.
+const MOST_IN_PRODUCTS: usize = 10_000_000;
 
 pub struct ActorRead {
     nm_tool: NmTool,
@@ -186,7 +189,7 @@ impl ActorRead {
     }
 
     /// Counts what a shape expands to; an error if that is far more than what the file holds.
-    fn count_instances(&mut self, model: &StepModel, shape: &Shape) -> Result<usize> {
+    fn count_instances(&mut self, model: &StepModel, shape: &Shape, most: usize) -> Result<usize> {
         if shape.is_null() || shape.shape_type() != ShapeEnum::Compound {
             return Ok(1);
         }
@@ -196,9 +199,9 @@ impl ActorRead {
         }
         let mut nb = 1;
         for sub in TIter::of(shape) {
-            nb += self.count_instances(model, &sub)?;
-            if nb > MOST_INSTANCES + model.nb_entities() as usize {
-                return Err(StepError::Limit(format!("more than {MOST_INSTANCES} instances of the shapes in the file")));
+            nb += self.count_instances(model, &sub, most)?;
+            if nb > most + model.nb_entities() as usize {
+                return Err(StepError::Limit(format!("more than {most} instances of the shapes in the file")));
             }
         }
         self.nb_instances.add(&key, nb);
@@ -423,7 +426,7 @@ impl ActorRead {
         for nauo in nauos {
             let binder = if tp.is_bound(nauo) { tp.find(nauo).cloned() } else { self.transfer_nauo(model, nauo, tp, factors)? };
             if let Some(shape) = shape_of(binder.as_ref()) {
-                self.count_instances(model, &shape)?;
+                self.count_instances(model, &shape, MOST_IN_PRODUCTS)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
                 nb_components += 1;
@@ -442,7 +445,7 @@ impl ActorRead {
                 continue;
             }
             if let Some(shape) = shape_of(binder.as_ref()) {
-                self.count_instances(model, &shape)?;
+                self.count_instances(model, &shape, MOST_IN_PRODUCTS)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
             }
@@ -596,7 +599,7 @@ impl ActorRead {
                 self.transfer_shape(model, item.any(), tp, &local, is_manifold, false)?
             };
             let Some(shape) = shape_of(binder.as_ref()) else { continue };
-            self.count_instances(model, &shape)?;
+            self.count_instances(model, &shape, MOST_IN_ITEMS)?;
             if !in_compound.contains(&shape) {
                 in_compound.add(&shape);
                 top_exp::map_shapes_all(&shape, &mut in_compound, false, false);
@@ -877,27 +880,25 @@ impl ActorRead {
         let others = judged.others(model, &tp.sides);
         let (mut best, mut last) = (Sides::default(), Sides::default());
         let (mut least, mut result) = (judged.cost(), shape);
-        for (sides, nb_turned) in others {
+        for sides in others {
             tp.process.forget_after(first);
             tp.sides.clone_from(&sides);
             let made = self.healed_item(model, item, tp, factors, is_manifold);
             last.clone_from(&sides);
             let Ok((Some(shape), Some(judged))) = made else { continue };
-            let (is_bad, nb_wrong) = judged.cost();
-            let cost = (is_bad, nb_wrong + nb_turned);
-            if cost < least {
-                (least, best, result) = (cost, sides, Some(shape));
+            if judged.cost() < least {
+                (least, best, result) = (judged.cost(), sides, Some(shape));
             }
             if least == (false, 0) {
                 break;
             }
         }
-        if (&best.turned, &best.by_sectors) != (&last.turned, &last.by_sectors) {
+        if !best.is_same(&last) {
             tp.process.forget_after(first);
             tp.sides.clone_from(&best);
             result = self.healed_item(model, item, tp, factors, is_manifold)?.0;
         }
-        if !best.turned.is_empty() {
+        if !(best.turned.is_empty() && best.with_turned_border.is_empty()) {
             tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
         }
         Ok(result)
@@ -920,7 +921,7 @@ impl ActorRead {
             Some((shape, has_geom)) if is_manifold && has_geom => shape,
             made => return Ok((made.map(|m| m.0), None)),
         };
-        let told = if tp.sides.faces.is_empty() { Vec::new() } else { other_side::shells_of(&shape) };
+        let told = if tp.sides.faces.is_empty() { Vec::new() } else { other_side::shells_of(&shape, self.precision) };
         let (healed, healing) = self.heal(&shape, item, tp, first)?;
         let judged = other_side::Judged::new(&healed, &told, healing.modified(), &tp.sides, self.precision);
         Ok((Some(healed), judged))

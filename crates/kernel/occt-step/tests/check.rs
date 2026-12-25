@@ -287,7 +287,8 @@ fn a_unit_without_length_is_no_panic() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// A number that is too large for a double. OCCT reads infinity and walks along the line for ever.
+/// The length of a vector that is too large for a double, or for its square. OCCT reads infinity and walks along the line for
+/// ever. Only the direction counts, so the body is as it was.
 #[test]
 fn an_endless_number_comes_to_an_end() {
     let text = text_of(MakeOneAxis::cone(3., 0., 2.).unwrap().solid().unwrap().as_shape());
@@ -295,9 +296,14 @@ fn an_endless_number_comes_to_an_end() {
     assert!(!vectors.is_empty());
     let mut wrong = Vec::new();
     for vector in vectors {
-        let far = format!("{},1.E400);", vector.rsplit_once(',').unwrap().0);
-        if let Err(e) = ends(records(&text).join("\n").replace(&vector, &far)) {
-            wrong.push((far, e));
+        for length in ["1.E400", "1.E300"] {
+            let far = format!("{},{length});", vector.rsplit_once(',').unwrap().0);
+            let file = records(&text).join("\n").replace(&vector, &far);
+            if let Err(e) = ends(file.clone()) {
+                wrong.push((far, e));
+            } else if read(&file).is_none_or(|s| (volume(&s) - 6. * PI).abs() > 1e-6) {
+                wrong.push((far, "another body"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

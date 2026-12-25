@@ -5,7 +5,7 @@ use super::translate_curve_bounded_surface::face_surface;
 use super::translate_edge_loop::translate_edge_loop;
 use super::translate_poly_loop::translate_poly_loop;
 use super::translate_vertex_loop::translate_vertex_loop;
-use super::turned_conic::is_cut_by_reader;
+use super::turned_conic::{is_cut_by_reader, part_between_poles};
 use super::{NmTool, Tool};
 use crate::entities::step_geom as sg;
 use crate::entities::step_shape as ss;
@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::is_valid_point;
 use crate::transfer::{CurvedFace, TransientProcess};
-use occt_brepbuilder2::brep_lib::make_face;
+use occt_brepbuilder2::brep_lib::{make_face, make_face_bounds};
 use occt_geom::{GeomSurface, Surface};
 use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_shapeanalysis::prelude::as_e;
@@ -56,20 +56,28 @@ pub fn translate_face_surface(
         return Ok(None);
     };
     // A torus with a negative radius is seen from the other side.
-    let face_sense = f.same_sense != tp.sides.turned.contains(&face.any());
+    let face_sense = f.same_sense != tp.sides.turned.contains(&face);
     let same_sense = face_sense != is_reversed(model, step_surface);
     tool.surfaces.add(surface.continuity());
     let b = Builder;
     let mut made = b.make_face(Some(surface.clone()), precision::confusion());
     let orientation = |forward: bool| if forward { Orientation::Forward } else { Orientation::Reversed };
 
+    let mut is_whole = false;
     for bound in f.bounds.iter().copied().flatten() {
         let Some(lp) = model[bound].bound else { continue };
         if let Some(vertex_loop) = model.cast::<ss::VertexLoop>(lp) {
             // A single vertex as the only bound: the whole surface.
-            let is_whole = matches!(*surface, Surface::Sphere(_) | Surface::BSpline(_) | Surface::Revolution(_));
-            if is_whole && f.bounds.len() == 1 {
-                let natural = make_face(&surface, preci)?;
+            is_whole = f.bounds.len() == 1 && matches!(*surface, Surface::Sphere(_) | Surface::BSpline(_) | Surface::Revolution(_));
+            if is_whole {
+                let part = if tp.sides.by_sectors.contains(&face) { part_between_poles(&surface, face_sense, preci) } else { None };
+                let natural = match part {
+                    Some((v1, v2)) => {
+                        let (u1, u2, _, _) = surface.bounds();
+                        make_face_bounds(&surface, u1, u2, v1, v2, preci)?
+                    }
+                    None => make_face(&surface, preci)?,
+                };
                 for wire in TIter::of(natural.face_result()?) {
                     b.add(&made, &wire)?;
                 }
@@ -96,7 +104,7 @@ pub fn translate_face_surface(
             let wire = translate_edge_loop(
                 model, bound, &made, &surface, step_surface, same_sense, tool, nm_tool, tp, preci, factors,
             )?;
-            let bound_sense = model[bound].orientation != tp.sides.turned.contains(&bound.any());
+            let bound_sense = model[bound].orientation != tp.sides.with_turned_border.contains(&face);
             match wire {
                 // In the file the wire goes round the surface, here round the face.
                 Some(wire) => b.add(&made, &wire.oriented(orientation(bound_sense == same_sense)))?,
@@ -114,7 +122,7 @@ pub fn translate_face_surface(
     made.set_orientation(orientation(face_sense));
     if !matches!(*surface, Surface::Plane(_) | Surface::Cylinder(_)) {
         let is_half_unknown = is_cut_by_reader(model, step_surface, &surface) && !has_curves_on_surface(&made);
-        tp.sides.faces.push(CurvedFace { entity: face, face: made.clone(), is_half_unknown });
+        tp.sides.faces.push(CurvedFace { entity: face, face: made.clone(), is_half_unknown, is_whole });
     }
     tool.bind(face, &made, tp)?;
     if nm_tool.active {
