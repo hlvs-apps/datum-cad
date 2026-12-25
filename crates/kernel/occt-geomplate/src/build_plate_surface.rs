@@ -539,8 +539,8 @@ impl BuildPlateSurface {
     pub fn g2_error(&self) -> f64 {
         self.g2_error
     }
-    /// G0Error(Index), G1Error(Index) and G2Error(Index) for one curve of the contour, counted from 1. OCCT goes over a
-    /// table of NbPtsOnCur numbers of which it may have set only some.
+    /// G0Error(Index), G1Error(Index) and G2Error(Index) for one curve of the contour, counted from 1. OCCT keeps the
+    /// numbers in a table for NbPtsOnCur points, reads what it has not set there and writes past its end.
     pub fn errors_of(&mut self, index: usize) -> Result<[f64; 3]> {
         if index < 1 || index > self.par_cont.len() {
             return Err(Error::OutOfRange("GeomPlate_BuildPlateSurface::G0Error"));

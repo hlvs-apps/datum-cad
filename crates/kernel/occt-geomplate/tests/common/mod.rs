@@ -1,5 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Reads the contours of oracle/geomplate_common.hxx and compares surfaces.
+#![allow(dead_code)]
 
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::geom2d::HCurve2d;
