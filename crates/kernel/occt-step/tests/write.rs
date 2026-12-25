@@ -134,7 +134,8 @@ fn firsts(part: &str) -> Vec<&str> {
     all
 }
 
-fn compare(name: &str) {
+/// `strict`: a shape has to have become entities of the same classes, not only no other ones.
+fn compare(name: &str, strict: bool) {
     let only = std::env::var("ONLY").ok();
     let (mut nb, mut wrong, mut crashed) = (0, Vec::new(), 0);
     for case in golden(name) {
@@ -163,19 +164,24 @@ fn compare(name: &str) {
         let line = line.map(|(i, (a, b))| format!("line {}:\n  Rust {a}\n  OCCT {b}", i + 1));
         let status: Vec<i64> = case["status"].as_array().unwrap().iter().map(|s| s.as_i64().unwrap()).collect();
         let parts = case["parts"].as_array().unwrap();
-        let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| firsts(a) != firsts(b.as_str().unwrap()));
+        let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| {
+            let (a, b) = (firsts(a), firsts(b.as_str().unwrap()));
+            if strict { a != b } else { a.iter().any(|a| !b.contains(a)) }
+        });
         let part = part.map(|(i, (a, b))| format!("part {}:\n  Rust {a}\n  OCCT {}", i + 1, b.as_str().unwrap()));
         if rust_text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
             wrong.push(title.clone());
             println!("{title}: status {:?} {status:?}, {} and {} letters", rust.status, rust.text.len(), occt.len());
             [line, part].iter().flatten().for_each(|l| println!("  {l}"));
             rust.messages.iter().for_each(|m| println!("  {m}"));
+            case["messages"].as_array().into_iter().flatten().for_each(|m| println!("  OCCT {m}"));
             if let Ok(folder) = std::env::var("KEEP") {
-                std::fs::write(format!("{folder}/rust.step"), &rust.text).unwrap();
-                std::fs::write(format!("{folder}/occt.step"), occt).unwrap();
-                std::fs::write(format!("{folder}/rust.parts"), rust.parts.join("\n")).unwrap();
-                let parts: Vec<_> = parts.iter().map(|p| p.as_str().unwrap()).collect();
-                std::fs::write(format!("{folder}/occt.parts"), parts.join("\n")).unwrap();
+                let name = case["name"].as_str().unwrap().trim_end_matches(".brep");
+                let keep = |what: &str, text: &str| std::fs::write(format!("{folder}/{name}.{what}"), text).unwrap();
+                keep("rust.step", &rust.text);
+                keep("occt.step", case["output"].as_str().unwrap());
+                keep("rust.parts", &rust.parts.join("\n"));
+                keep("occt.parts", &parts.iter().map(|p| p.as_str().unwrap()).collect::<Vec<_>>().join("\n"));
             }
         }
     }
@@ -214,25 +220,34 @@ fn no_shape_gives_no_file() {
 
 #[test]
 fn same_files_as_occt() {
-    compare("step_write");
+    compare("step_write", true);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_all() {
-    compare("step_write_own");
+    compare("step_write_own", true);
 }
 
 /// Sound and broken bodies (`oracle/heal_corpus.cpp`).
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_of_a_corpus() {
-    compare("step_write_corpus");
+    compare("step_write_corpus", true);
 }
 
 /// What booleans left behind.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_of_booleans() {
-    compare("step_write_booleans");
+    compare("step_write_booleans", true);
+}
+
+/// The answers of `oracle/step_corpus.py` for a folder of shapes, named in `STEP_WRITE_GOLDEN`.
+#[test]
+#[ignore = "needs STEP_WRITE_GOLDEN"]
+fn files_of_a_folder() {
+    if let Ok(path) = std::env::var("STEP_WRITE_GOLDEN") {
+        compare(path.trim_end_matches(".json"), false);
+    }
 }

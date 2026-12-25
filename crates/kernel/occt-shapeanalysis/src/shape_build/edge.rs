@@ -337,8 +337,8 @@ impl ShapeBuildEdge {
         edgerev.reverse();
         let mut f = face.clone();
         f.set_orientation(Orientation::Forward);
-        let (pcurve0, _, _, _) = bt::curve_on_surface(edge, &f);
-        let (c2d, first, last, _) = bt::curve_on_surface(&edgerev, &f);
+        let (pcurve0, _, _, _) = crate::prelude::curve_on_surface(edge, &f);
+        let (c2d, first, last, _) = crate::prelude::curve_on_surface(&edgerev, &f);
         let same_pc = match (&pcurve0, &c2d) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -356,7 +356,7 @@ impl ShapeBuildEdge {
 
     pub fn reassign_pcurve(&self, edge: &Edge, old: &Face, sub: &Face) -> bool {
         let mut npcurves = count_pcurves(edge, old);
-        let (pc, f, l, _) = bt::curve_on_surface(edge, old);
+        let (pc, f, l, _) = crate::prelude::curve_on_surface(edge, old);
         let Some(pc) = pc else { return false };
         if npcurves == 0 {
             npcurves = 1;
@@ -367,7 +367,7 @@ impl ShapeBuildEdge {
         if npcurves > 1 {
             let mut erev = edge.clone();
             erev.reverse();
-            let (pc2, f2, l2, _) = bt::curve_on_surface(&erev, old);
+            let (pc2, f2, l2, _) = crate::prelude::curve_on_surface(&erev, old);
             f_out = f2;
             l_out = l2;
             let _ = b.update_edge_pcurve_face(edge, pc2, old, 0.0);
@@ -382,7 +382,7 @@ impl ShapeBuildEdge {
         } else {
             let mut erev = edge.clone();
             erev.reverse();
-            let (pcs, _, _, _) = bt::curve_on_surface(&erev, sub);
+            let (pcs, _, _, _) = crate::prelude::curve_on_surface(&erev, sub);
             if edge.as_shape().orientation() == Orientation::Reversed {
                 let _ = b.update_edge_pcurves_face(edge, pcs, Some(pc), sub, 0.0);
             } else {

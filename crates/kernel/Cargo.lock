@@ -704,20 +704,14 @@ dependencies = [
 name = "occt-io"
 version = "0.1.0"
 dependencies = [
- "occt-bnd",
- "occt-bop",
  "occt-brepbuilder",
- "occt-bspl",
  "occt-check",
- "occt-extrema",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
  "occt-mesh",
  "occt-prim",
  "occt-sewing",
- "occt-shapeanalysis",
- "occt-shapefix",
  "occt-topo",
 ]
 
@@ -1075,11 +1069,16 @@ dependencies = [
  "occt-check",
  "occt-classify",
  "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-geomfill",
  "occt-gp",
  "occt-gprop",
+ "occt-io",
  "occt-prim",
+ "occt-projapprox",
+ "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapediff",
  "occt-shapefix",
