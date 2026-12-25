@@ -543,11 +543,11 @@ impl AlgoTools {
     }
 }
 
-/// Extracts `(first_vertex, last_vertex)` from an edge (like `TopExp::Vertices(E, V1, V2)`).
+/// `TopExp::Vertices(E, V1, V2)`: the first and last vertex, whatever the orientation of the edge.
 pub fn edge_vertices(e: &Edge) -> Option<(Vertex, Vertex)> {
     let mut v1: Option<Vertex> = None;
     let mut v2: Option<Vertex> = None;
-    for sub in e.as_shape().children(true, true) {
+    for sub in e.as_shape().children(false, true) {
         if let Some(v) = sub.as_vertex() {
             match v.orientation() {
                 Orientation::Forward => v1 = Some(v.clone()),
