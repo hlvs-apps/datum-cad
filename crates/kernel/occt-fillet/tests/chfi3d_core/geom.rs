@@ -13,7 +13,7 @@ use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, ChFiDSSurfData, HSurfData
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_fillet::chfi3d::{builder_0 as b0, SearchSing};
-use occt_fillet::geom_fill::{BoundaryCurve, HBoundary};
+use occt_fillet::geom_fill::HBoundary;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
     Circle, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Line, SurfaceType,
@@ -29,15 +29,11 @@ use crate::common::{a_box, map, read, Rng, Tally, L};
 
 fn boundary(o: &mut L, b: &HBoundary) {
     let b = b.get();
-    let (c, with_surf): (CurveAdaptor, bool) = match &b.curve {
-        BoundaryCurve::Simple(c) => (c.clone(), false),
-        BoundaryCurve::WithSurf(c) => ((**c).clone().into(), true),
-    };
-    let (f, l) = (c.first_parameter(), c.last_parameter());
-    o.b(with_surf).n(b.tol3d).n(b.tolang).n(f).n(l);
+    let (f, l) = b.bounds().unwrap();
+    o.b(b.has_normals()).n(b.tol3d()).n(b.tolang()).n(f).n(l);
     for k in 0..=4 {
-        let d = c.d1(f + (l - f) * f64::from(k) / 4.0).unwrap();
-        o.p(&d.p).v(&d.d1);
+        let (p, d1) = b.d1(f + (l - f) * f64::from(k) / 4.0).unwrap();
+        o.p(&p).v(&d1);
     }
 }
 
@@ -380,7 +376,7 @@ fn border(l: &mut L, face: &Face, s0: &HSurface, e: &Edge, e2: &Edge, typ: Surfa
         l.t(|o| {
             let mut c = (k == 6).then(|| c3.clone());
             let (mut p, mut x, mut y, mut tol) = (None, f, t, -1.0);
-            let mut arete = |c: &mut Option<HCurve>, p: &mut Option<HCurve2d>, x: &mut f64, y: &mut f64, tol: &mut f64, flag| {
+            let arete = |c: &mut Option<HCurve>, p: &mut Option<HCurve2d>, x: &mut f64, y: &mut f64, tol: &mut f64, flag| {
                 b0::compute_arete(&p1, &a, &p2, &b, s0, c, p, x, y, 1e-4, 1e-5, tol, flag)
             };
             arete(&mut c, &mut p, &mut x, &mut y, &mut tol, if k == 6 { 2 } else { 0 })?;

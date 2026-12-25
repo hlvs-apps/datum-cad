@@ -7,7 +7,7 @@
 //! `ChFi3d.cxx` and the functions of `ChFi3d_Builder_0.cxx` that look at edges, faces and vertices, on every edge, face
 //! and vertex of many bodies (`oracle/chfi3d_topo.cpp`).
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use occt_blend::chfids::{
     AnySpine, ChFiDSCommonPoint, ChFiDSFilSpine, ChFiDSMap, ChFiDSStripe, ChFiDSSurfData, HSpine, HStripe, HSurfData,
@@ -71,10 +71,10 @@ fn ends(l: &mut L, f: &Face, ix: &Index) {
             };
             let q = pc.value(w).unwrap();
             let p = s.value(q.x(), q.y()).unwrap();
-            let on_edge = Arc::new(DomainArc::from_edge(&e, f).unwrap());
+            let on_edge = Rc::new(DomainArc::from_edge(&e, f).unwrap());
             let arc = if k == 5 {
                 let c = Geom2dAdaptorCurve::with_bounds(&pc, a, b).unwrap();
-                Arc::new(DomainArc::from_curve(c.into()).unwrap())
+                Rc::new(DomainArc::from_curve(c.into()).unwrap())
             } else {
                 on_edge.clone()
             };
@@ -83,7 +83,7 @@ fn ends(l: &mut L, f: &Face, ix: &Index) {
                 end.set_vertex(HVertex::BRep(top_exp::first_vertex(&e, false), on_edge));
             }
             if k != 4 {
-                let of = |t| Transition::new(false, t);
+                let of = |t| Transition::new_type(false, t);
                 end.add_arc(arc, w, of(TypeTrans::In), of(TypeTrans::Out));
             }
             if k != 2 {

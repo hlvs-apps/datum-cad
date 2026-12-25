@@ -19,7 +19,7 @@ use occt_geom::geom2d::{BSplineCurve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{
     BSplineCurve, BSplineSurface, CylindricalSurface, GeomSurface, HCurve, HSurface, Plane, Shape as Cont, ToroidalSurface,
 };
-use occt_gp::{Ax3, Dir, Pnt, Pnt2d, Vec3, XY, XYZ};
+use occt_gp::{Ax3, Dir, Pnt, Pnt2d, Vec3, XY};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
     top_exp, topods, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State as TopState,
