@@ -40,7 +40,7 @@ pub fn transform(trsf: &Trsf, shape: &mut Shape) -> bool {
     if trsf.form() == TrsfForm::Identity {
         return false;
     }
-    shape.move_(&Location::from_trsf(trsf));
+    shape.move_(&Location::new(trsf));
     true
 }
 

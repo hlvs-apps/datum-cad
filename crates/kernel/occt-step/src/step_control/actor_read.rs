@@ -29,7 +29,7 @@ use occt_geom::{Plane, Surface};
 use occt_gp::{precision, Ax3, Dir, Pnt, Trsf, TrsfForm};
 use occt_shapeanalysis::prelude::{as_shell, TIter};
 use occt_topo::{
-    top_exp, Builder, Compound, Explorer, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, Location,
+    top_exp, Builder, Compound, Explorer, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape,
     Shape, ShapeEnum, Shell,
 };
 
@@ -83,6 +83,12 @@ fn keep<T>(tp: &mut TransientProcess, start: Ref<T>, shape: Option<Shape>) -> Re
 }
 
 impl ActorRead {
+    /// Begins with another file. How shapes are healed stays.
+    pub fn forget(&mut self) {
+        let healing = std::mem::take(&mut self.healing);
+        *self = Self { healing, operations: self.operations, ..Self::default() };
+    }
+
     /// `STEPControl_ActorRead::Recognize`: whether this actor translates an entity.
     pub fn recognize(model: &StepModel, start: impl ToAny) -> bool {
         let Some(start) = start.to_any() else { return false };
@@ -286,7 +292,11 @@ impl ActorRead {
         if old != targ_context {
             self.prepare_units(model, old, tp, &mut local);
         }
-        let (from, to) = (from?.or_null("the placement of a component")?, to?.or_null("the placement in an assembly")?);
+        let (Some(from), Some(to)) = (from?, to?) else {
+            // OCCT does not survive this.
+            tp.add_warning(org, "Axis placement cannot be read, transformation ignored");
+            return Ok(None);
+        };
         let mut trsf = Trsf::new();
         trsf.set_transformation(&Ax3::from_ax2(&to), &Ax3::from_ax2(&from));
         Ok(Some(trsf).filter(|t| t.form() != TrsfForm::Identity))
@@ -975,7 +985,7 @@ impl ActorRead {
         let closings = self.compute_ideas_closings(comp);
         let closed = Builder.make_compound();
         for (shell, with) in closings.iter() {
-            Builder.add(&closed, &self.close_ideas_shell(&as_shell(shell), with)?)?;
+            Builder.add(&closed, self.close_ideas_shell(&as_shell(shell), with)?.as_shape())?;
         }
         for shell in Explorer::find(comp, ShapeEnum::Shell) {
             if !self.nm_tool.is_pure_nm_shell(&shell) && !closings.contains(&shell) {

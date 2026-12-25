@@ -128,7 +128,7 @@ fn translate(
                 let (first, last) = (c.first_parameter(), c.last_parameter());
                 if let Some(edge) = &edge {
                     let (b, l) = (Builder, Location::default());
-                    b.update_edge_pcurve(edge, Some(c), Some(surface.clone()), &l, 0.)?;
+                    b.update_edge_pcurve(edge, Some(c), Some(surface), &l, 0.)?;
                     b.range_on_surface(edge, Some(surface), &l, first, last)?;
                     b.same_range(edge, false)?;
                     b.same_parameter(edge, false)?;
