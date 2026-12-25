@@ -186,6 +186,12 @@ impl<'a> Before<'a> {
     fn as_des(&self, n: &str) -> HAsDes {
         let d = AsDes::new();
         let mut down = self.rel(&format!("{n}.down"));
+        for (s, _) in down.iter().filter(|(_, l)| l.is_empty()) {
+            // A list from which all was taken.
+            let x = compound(&[]);
+            d.add(s, &x);
+            d.remove(&x).unwrap();
+        }
         let mut up: DataMapOfShapeListOfShape = self.list_map(&format!("{n}.up"));
         loop {
             let (mut left, mut moved) = (false, false);

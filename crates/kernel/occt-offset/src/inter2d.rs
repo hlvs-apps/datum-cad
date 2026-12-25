@@ -59,7 +59,7 @@ pub fn define_closedness(the_face: &Face) -> Result<i32> {
     for x in Explorer::find(the_face, ShapeEnum::Edge) {
         let an_edge = topods::edge(&x)?;
         if is_really_closed(&an_edge, the_face) {
-            let (c, fpar, _, _) = bt::curve_on_surface(&an_edge, the_face);
+            let (c, fpar, _) = tool::curve_on_surface(&an_edge, the_face)?;
             let a_tangent = c.ok_or(Error::NullObject("DefineClosedness"))?.dn(fpar, 1)?;
             let a_cross_prod1 = a_tangent.crossed(&Vec2d::new(1.0, 0.0));
             let a_cross_prod2 = a_tangent.crossed(&Vec2d::new(0.0, 1.0));
@@ -285,11 +285,11 @@ impl EdgePair<'_> {
     }
 
     /// The pcurves of both edges and sets the ranges to theirs. Nothing when one is missing.
-    fn pcurves(&mut self) -> Option<[HCurve2d; 2]> {
-        let (c1, f1, l1, _) = bt::curve_on_surface(self.e[0], self.f);
-        let (c2, f2, l2, _) = bt::curve_on_surface(self.e[1], self.f);
+    fn pcurves(&mut self) -> Result<Option<[HCurve2d; 2]>> {
+        let (c1, f1, l1) = tool::curve_on_surface(self.e[0], self.f)?;
+        let (c2, f2, l2) = tool::curve_on_surface(self.e[1], self.f)?;
         self.range = [(f1, l1), (f2, l2)];
-        Some([c1?, c2?])
+        Ok(c1.zip(c2).map(|(c1, c2)| [c1, c2]))
     }
 
     /// Makes a vertex of each crossing point of the pcurves. `or1`, `or2`: the orientations to give them; EXTERNAL: as
@@ -427,7 +427,7 @@ pub fn edge_inter(
     if top_exp::common_vertex(e1, e2).is_none() {
         build_curve3d(e1, 1.0e-5, Cont::C1, 14, 0)?;
         build_curve3d(e2, 1.0e-5, Cont::C1, 14, 0)?;
-        let [c1, c2] = pair.pcurves().ok_or(Error::NullObject("EdgeInter"))?;
+        let [c1, c2] = pair.pcurves()?.ok_or(Error::NullObject("EdgeInter"))?;
         let gac1 = Geom2dAdaptorCurve::with_bounds(&c1, pair.range[0].0, pair.range[0].1)?;
         let gac2 = Geom2dAdaptorCurve::with_bounds(&c2, pair.range[1].0, pair.range[1].1)?;
         let mut inter2d = GInter::new();
@@ -464,7 +464,7 @@ pub fn ref_edge_inter(
         return Ok(false);
     }
     let mut pair = EdgePair { f, b_asurf: ba_surf, e: [e1, e2], range: Default::default(), tol, lv: Default::default() };
-    let Some([c1, c2]) = pair.pcurves() else {
+    let Some([c1, c2]) = pair.pcurves()? else {
         return Ok(false);
     };
     build_curve3d(e1, 1.0e-5, Cont::C1, 14, 0)?;
