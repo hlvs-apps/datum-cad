@@ -7,7 +7,7 @@
 //! order.
 
 pub use occt_gp::{cmax, cmin};
-use occt_approx::app_par_curves::{Constraint, MultiCurve, MultiPoint};
+use crate::app_par_curves::{Constraint, MultiCurve, MultiPoint};
 use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{integration, Matrix, Vector};
 
@@ -17,14 +17,16 @@ use crate::{Error, Result};
 ///
 /// `value` and `d1` get slices of length `max(n, 1)` (OCCT's arrays), and may raise (curve evaluation errors).
 pub trait AppContFunction {
+    /// What an evaluation can raise.
+    type Error: From<Error>;
     /// myNbPnt
     fn nb_pnt(&self) -> i32;
     /// myNbPnt2d
     fn nb_pnt2d(&self) -> i32;
     fn first_parameter(&self) -> f64;
     fn last_parameter(&self) -> f64;
-    fn value(&self, t: f64, p2d: &mut [Pnt2d], p: &mut [Pnt]) -> Result<bool>;
-    fn d1(&self, t: f64, v2d: &mut [Vec2d], v: &mut [Vec3]) -> Result<bool>;
+    fn value(&self, t: f64, p2d: &mut [Pnt2d], p: &mut [Pnt]) -> std::result::Result<bool, Self::Error>;
+    fn d1(&self, t: f64, v2d: &mut [Vec2d], v: &mut [Vec3]) -> std::result::Result<bool, Self::Error>;
     /// PeriodInformation(theDimIdx): (IsPeriodic, Period); the default is not periodic.
     fn period_information(&self, _dim_idx: i32) -> (bool, f64) {
         (false, 0.0)
@@ -141,7 +143,7 @@ fn fix_single_border_point<F: AppContFunction + ?Sized>(
     the_u1: f64,
     out_p2d: &mut [Pnt2d],
     out_p: &mut [Pnt],
-) -> Result<()> {
+) -> std::result::Result<(), F::Error> {
     let max_iter = 15;
     let n3 = nb_p.max(1) as usize;
     let n2 = nb_p2d.max(1) as usize;
@@ -205,7 +207,7 @@ impl LeastSquare {
         last_cons: Constraint,
         deg: i32,
         my_nb_points: i32,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, F::Error> {
         let nb_p = ssp.nb_pnt();
         let nb_p2d = ssp.nb_pnt2d();
         let nbcol = (3 * nb_p + 2 * nb_p2d) as usize;
@@ -519,7 +521,7 @@ impl LeastSquare {
                         }
                     }
                     let ibp1 = mp.transposed().multiplied_mat(&mp);
-                    let inv = ibp1.inverse()?;
+                    let inv = ibp1.inverse().map_err(Error::Math)?;
                     let mut v = vec![0.0; nr * nr];
                     for i in 0..nr {
                         for j in 0..nr {

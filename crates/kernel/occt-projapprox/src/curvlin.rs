@@ -17,7 +17,7 @@ use crate::app_cont::cmax;
 use crate::{Error, Result};
 
 /// Newtype implementing `GcCurve` for `occt_brepadaptor::CurveOnSurface` (kept private here because
-/// `occt-brepbuilder2` does not implement `GcCurve` for `CurveOnSurface`).
+/// `gcpnts` does not implement `GcCurve` for `CurveOnSurface`).
 struct CosGc<'a>(&'a CurveOnSurface);
 
 impl GcCurve for CosGc<'_> {

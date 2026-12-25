@@ -336,6 +336,7 @@ dependencies = [
 name = "occt-extrema"
 version = "0.1.0"
 dependencies = [
+ "occt-approx",
  "occt-bspl",
  "occt-geom",
  "occt-gp",

@@ -80,9 +80,19 @@ pub(crate) fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
     let (s, l) = bt::surface(f);
     Ok((s.ok_or(NullObject("BRep_Tool::Surface"))?, l))
 }
-/// BRep_Tool::CurveOnSurface(E, F, First, Last), where the pcurve has to be there.
-pub(crate) fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+/// BRep_Tool::CurveOnSurface(E, F, First, Last). `occt-topo` gives none where the projection onto a plane fails; here
+/// that is an error.
+pub(crate) fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f64)> {
     let (c, first, last, _) = bt::curve_on_surface(e, f);
+    if c.is_some() {
+        return Ok((c, first, last));
+    }
+    let (s, l) = bt::surface(f);
+    Ok(bt::curve_on_plane(e, s.as_ref(), &l)?)
+}
+/// `curve_on_surface`, where the pcurve has to be there.
+pub(crate) fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+    let (c, first, last) = curve_on_surface(e, f)?;
     Ok((c.ok_or(NullObject("BRep_Tool::CurveOnSurface"))?, first, last))
 }
 /// BRep_Tool::Curve(E, First, Last), where the curve has to be there.
