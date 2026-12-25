@@ -101,7 +101,7 @@ impl Tally {
     pub fn finish(&self, name: &str) {
         let all = self.same + self.near + self.other.len();
         println!("{name}: {} of {all} agree, {} up to the last digits", self.same, self.near);
-        for d in self.other.iter().take(20) {
+        for d in self.other.iter().take(60) {
             println!("  {d}");
         }
         assert!(self.other.is_empty(), "{name}: {} differ", self.other.len());
