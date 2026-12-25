@@ -3,6 +3,7 @@
 //! with occt_topo::brep_tools::write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.
 #![allow(dead_code)]
 
+use occt_shapediff::Verdict;
 use occt_brepbuilder::Result;
 use occt_gp::Pnt;
 pub use occt_testkit::{fs, golden};
@@ -89,6 +90,14 @@ impl Tally {
                 let want = op["s"].as_str().unwrap();
                 if code != want_code {
                     self.fail(format!("case {ci} op {name} {:?}: error {code}, OCCT {want_code}", op["a"]));
+                } else if name == "utol" && text != want && occt_testkit::has_ring(want) {
+                    // UpdateTolerances asks the box of a face how far it may be off; that of a ring departs from OCCT's
+                    // (DEPARTURES.md).
+                    let near = occt_shapediff::Options { tolerance: 1e-6, ..Default::default() };
+                    let r = occt_shapediff::compare_texts(want, &text, &near).expect("both are read");
+                    if r.verdict != Verdict::Equivalent {
+                        self.fail(format!("case {ci} op {name} {:?}: more than the tolerances differs\n{}", op["a"], r.text()));
+                    }
                 } else if text != want {
                     let detail = match occt_shapediff::compare_texts(want, &text, &occt_shapediff::Options::default()) {
                         Ok(r) => r.text(),
@@ -140,7 +149,7 @@ pub fn is_gap(e: &occt_brepbuilder::Error) -> bool {
     use occt_brepbuilder::Error as E;
     match e {
         E::Extrema(occt_extrema::Error::NotImplemented(_)) | E::NotImplemented(_) => true,
-        E::Bnd(occt_bnd::Error::Failure(m)) => m.contains("not ported"),
+        E::Bnd(occt_bnd::Error::NotImplemented(_)) => true,
         _ => false,
     }
 }

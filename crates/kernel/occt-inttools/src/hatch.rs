@@ -885,3 +885,21 @@ fn domains_between(
     }
     (true, status)
 }
+
+impl PointOnHatching {
+    /// The points of the elements that meet the hatching here.
+    pub fn points(&self) -> &[PointOnElement] {
+        &self.points
+    }
+}
+
+impl PointOnElement {
+    /// The number of the element.
+    pub fn index(&self) -> i32 {
+        self.p.index
+    }
+    /// The parameter on the element.
+    pub fn parameter(&self) -> f64 {
+        self.p.param
+    }
+}

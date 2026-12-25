@@ -4,8 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Runs one small case for bench.py: builds a body from a short text and measures it"
-
+description = "Runs one small case of the bench: builds a body from a short text and measures it"
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
@@ -25,6 +24,7 @@ occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-brepextrema = { path = "../occt-brepextrema" }
 occt-fillet = { path = "../occt-fillet" }
+occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
 occt-mesh = { path = "../occt-mesh" }
@@ -35,7 +35,6 @@ occt-sewing = { path = "../occt-sewing" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-parallel = { path = "../occt-parallel" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
-
 
 [lints]
 workspace = true

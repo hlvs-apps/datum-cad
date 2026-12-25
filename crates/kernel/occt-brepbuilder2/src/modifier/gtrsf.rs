@@ -1,19 +1,19 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_GTrsfModification (TKBRep/BRepTools/BRepTools_GTrsfModification.cxx): a general affine map applied to
 //! the poles of B-spline and Bezier geometry (other surface and curve types raise Standard_NoSuchObject: the shape
-//! must go through NurbsConvert first, as BRepBuilderAPI_GTransform does). Meshes are not ported (see
-//! modification.rs).
+//! must go through NurbsConvert first, as BRepBuilderAPI_GTransform does).
 
 use std::sync::Arc;
 
 use occt_geom::geom2d::{Curve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{Curve, HCurve, HSurface, Surface, TrimmedCurve};
-use occt_gp::{GTrsf, Mat, Pnt};
+use occt_gp::{Dir, GTrsf, Mat, Pnt, XYZ};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::Continuity;
+use occt_topo::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation};
 use occt_topo::{Edge, Face, Location, Vertex};
 
-use super::modification::{Modification, NewSurface};
+use super::modification::{normal_dir, polygon_of, reverse_triangles, Modification, NewSurface};
 use occt_gp::cmax;
 use crate::{Error, Result};
 
@@ -42,9 +42,10 @@ fn max_abs_coefficient(m: &Mat) -> Result<f64> {
     Ok(best)
 }
 
-fn normalized_determinant(m: &Mat, scale: f64) -> Result<f64> {
+/// normalizedMatrix
+fn normalized(m: &Mat, scale: f64) -> Result<Mat> {
     if scale == 0.0 {
-        return Ok(m.determinant());
+        return Ok(*m);
     }
     let mut n = Mat::default();
     for r in 1..=3 {
@@ -52,7 +53,35 @@ fn normalized_determinant(m: &Mat, scale: f64) -> Result<f64> {
             n.set_value(r, c, m.value(r, c)? / scale)?;
         }
     }
-    Ok(n.determinant())
+    Ok(n)
+}
+
+/// normalTransformation
+fn normal_transformation(m: &Mat, is_negative: bool) -> Result<Mat> {
+    let (c1, c2, c3) = (m.column(1)?, m.column(2)?, m.column(3)?);
+    let mut n = Mat::from_cols(c2.crossed(c3), c3.crossed(c1), c1.crossed(c2));
+    if is_negative {
+        n.multiply_scalar(-1.0);
+    }
+    Ok(n)
+}
+
+/// gp_GTrsf(M, V)
+fn gtrsf_of(m: &Mat, v: &XYZ) -> GTrsf {
+    let mut t = GTrsf::new();
+    t.set_vectorial_part(m);
+    t.set_translation_part(v);
+    t
+}
+
+/// representationTransformation: from the frame of the source to the world, the transformation, to the target's frame.
+fn representation(t: &GTrsf, source: &Location, target: &Location) -> Result<GTrsf> {
+    let inverse = target.transformation().inverted()?;
+    let source = source.transformation();
+    let mut local = gtrsf_of(&inverse.vectorial_part(), inverse.translation_part());
+    local.multiply(&gtrsf_of(&vectorial_part(t)?, t.translation_part()));
+    local.multiply(&gtrsf_of(&source.vectorial_part(), source.translation_part()));
+    Ok(local)
 }
 
 fn transformed_pole(t: &GTrsf, p: Pnt) -> Pnt {
@@ -81,7 +110,7 @@ impl Modification for GTrsfModification {
         let linear = vectorial_part(&self.gtrsf)?;
         let scale = max_abs_coefficient(&linear)?;
         let tol = bt::tolerance_face(f) * scale;
-        let rev_face = normalized_determinant(&linear, scale)? < 0.0;
+        let rev_face = normalized(&linear, scale)?.determinant() < 0.0;
         let mut s: Surface = s.transformed(l.transformation())?;
         match &mut s {
             Surface::BSpline(b) => {
@@ -158,5 +187,46 @@ impl Modification for GTrsfModification {
 
     fn continuity(&self, e: &Edge, f1: &Face, f2: &Face, _: &Edge, _: &Face, _: &Face) -> Result<Continuity> {
         Ok(bt::continuity_faces(e, f1, f2))
+    }
+
+    fn new_triangulation(&self, f: &Face) -> Result<Option<HTriangulation>> {
+        let (Some(t), loc) = bt::triangulation(f) else { return Ok(None) };
+        let gtrsf = representation(&self.gtrsf, &loc, f.location())?;
+        let linear = gtrsf.vectorial_part();
+        let normalized = normalized(linear, max_abs_coefficient(linear)?)?;
+        let is_negative = normalized.determinant() < 0.0;
+        let new = t.copy();
+        {
+            let mut t = new.write();
+            t.cached_min_max = None;
+            t.deflection *= self.scale()?;
+            t.nodes.iter_mut().for_each(|p| *p = transformed_pole(&gtrsf, *p));
+            if is_negative {
+                reverse_triangles(&mut t);
+            }
+            let to_normal = normal_transformation(&normalized, is_negative)?;
+            for i in 1..=t.normals.len() {
+                let n = normal_dir(t.normals[i - 1])?.xyz().multiplied_mat(&to_normal);
+                let scale = cmax(cmax(n.x().abs(), n.y().abs()), n.z().abs());
+                // A tangent plane that has collapsed has no normal: the old one stays.
+                if scale != 0.0 {
+                    t.set_normal(i, &Dir::new(n.x() / scale, n.y() / scale, n.z() / scale)?)?;
+                }
+            }
+        }
+        Ok(Some(new))
+    }
+
+    fn new_polygon(&self, e: &Edge) -> Result<Option<Arc<Polygon3D>>> {
+        let (Some(p), loc) = bt::polygon3d(e) else { return Ok(None) };
+        let gtrsf = representation(&self.gtrsf, &loc, e.location())?;
+        let mut p = (*p).clone();
+        p.deflection *= self.scale()?;
+        p.nodes.iter_mut().for_each(|n| *n = transformed_pole(&gtrsf, *n));
+        Ok(Some(Arc::new(p)))
+    }
+
+    fn new_polygon_on_triangulation(&self, e: &Edge, f: &Face) -> Result<Option<Arc<PolygonOnTriangulation>>> {
+        Ok(polygon_of(e, f).map(|p| Arc::new((*p).clone())))
     }
 }

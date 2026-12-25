@@ -113,3 +113,96 @@ fn a_bar_pressed_into_a_curved_wall_reports_its_common_volume() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=two parts whose curved faces cross in lines that meet no edge collide, in every way
+// the check decides a pair; fails_when=the kernel's empty common is believed: it loses both lines in which
+// the rings cross, and the report says "common volume 0mm³ … no collision"; why_new=issue #66;
+// seam=none; no_claim=the volume itself (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn two_rings_one_a_little_tilted_collide() {
+    let dir = scratch();
+    let path = dir.join("rings.datum");
+    std::fs::write(
+        &path,
+        "fn ring() -> Solid { return revolve(circle_profile(6mm), 360deg, 8mm); }\n\
+         fn main() {\n    let a = ring();\n    \
+         let b = move(rotate(ring(), 1.0, 0.0, 0.0, 1deg), 0mm, 0mm, 4mm);\n    \
+         let demo = assembly(a, b);\n    emit demo;\n}\n",
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!((v - 311.646).abs() < 0.1, "meshes {meshes}: {v} mm³\n{out}");
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a rounded pin that stands askew and dips into a plate collides, also where the boxes of
+// the two decide whether they are looked at at all; fails_when=the box of the round ends 0.96 mm too soon:
+// "bounding boxes 0.958mm apart … no collision", and interference(machine) <= 0 passes on 16.3 mm³;
+// why_new=issue #66; the rings above lie within their boxes; seam=none; no_claim=other shapes
+// (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn a_rounded_pin_that_stands_askew_collides() {
+    let dir = scratch();
+    let path = dir.join("pin.datum");
+    let parts = "    let pin = rotate(fillet(cylinder(20mm, 30mm, datum_z()), 6mm), 0.0, 1.0, 0.0, 45deg);\n    \
+                 let plate = move(box(40mm, 40mm, 10mm), -3mm, -20mm, 25mm);\n";
+    std::fs::write(
+        &path,
+        format!("fn main() {{\n{parts}    let demo = assembly(pin, plate);\n    emit demo;\n}}\n"),
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!((v - 16.279).abs() < 0.01, "meshes {meshes}: {v} mm³\n{out}");
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    std::fs::write(
+        &path,
+        format!(
+            "fn main() {{\n    process fdm;\n{parts}    let machine = union(pin, plate);\n    \
+             obligation(interference(machine) <= 0.0, fdm);\n    emit machine;\n}}\n"
+        ),
+    )
+    .expect("write the design");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .expect("run datum");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("measured interference 16.279"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=two curved parts in one place collide, in every way the check decides a pair; fails_when=an
+// empty common is believed because no two of their faces cross: "common volume 0mm³ … no collision" for two
+// bars that share all of the 424 mm³ they have; why_new=issue #66; the parts above cross; seam=none;
+// no_claim=other shapes (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn two_equal_parts_in_one_place_collide() {
+    let dir = scratch();
+    let path = dir.join("bars.datum");
+    std::fs::write(
+        &path,
+        "fn bar() -> Solid { return extrude(ellipse_profile(6mm, 9mm), 10mm, datum_z()); }\n\
+         fn main() {\n    let a = bar();\n    let b = bar();\n    \
+         let demo = assembly(a, b);\n    emit demo;\n}\n",
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!(
+            (v - 424.115).abs() < 0.01,
+            "meshes {meshes}: {v} mm³\n{out}"
+        );
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,12 +1,20 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What the pave filler and the boolean after it know, step by step, in the same lines as `oracle/gaps_ds.cpp`:
 //! `occt-probe ds <common|fuse|cut|tuc|section|filler> <a.brep> <b.brep> [steps|last] [fuzzy value]`.
-use crate::{d, t, R};
 use occt_bop::{BooleanOperation, Operation};
 use occt_bopds::{PaveBlock, PaveBlockHandle, PaveFiller, SectionAttribute, DS};
 use occt_inttools::CommonPrt;
 use occt_topo::{brep::tool as bt, top_exp, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 use std::fmt::Write;
+
+/// Errors as text: these are for reading.
+type R<T> = Result<T, String>;
+fn t<T, E: std::fmt::Display>(r: Result<T, E>) -> R<T> {
+    r.map_err(|e| e.to_string())
+}
+fn d<T, E: std::fmt::Debug>(r: Result<T, E>) -> R<T> {
+    r.map_err(|e| format!("{e:?}"))
+}
 
 fn list<'a>(o: &mut String, k: &str, v: impl IntoIterator<Item = &'a i32>) {
     let v: Vec<String> = v.into_iter().map(|i| i.to_string()).collect();
@@ -182,7 +190,7 @@ fn shape(s: &Shape) -> R<()> {
     Ok(())
 }
 pub fn run(a: &[String]) -> R<()> {
-    let [_, _, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
+    let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
     let (s, q) = (occt_shapediff::read_file(a.as_ref())?, occt_shapediff::read_file(b.as_ref())?);
     // "+": every sub-shape of the second file is a tool.
     let (op, tools) = match op.strip_suffix('+') {

@@ -1,27 +1,26 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 1992-1999 Matra Datavision
-// Copyright (c) 1999-2014 OPEN CASCADE SAS
-//
-// Port of OCCT 8.0.2 TKHLR/HLRBRep.
+//! Port of `HLRBRep`: which parts of the edges of shapes a projector sees.
 
-pub mod algo;
-pub mod curve;
-pub mod edge_builder;
-pub mod edge_data;
-pub mod poly_algo;
-pub mod surface;
-pub mod types;
+mod algo;
+mod curve;
+mod data;
+mod edge_builder;
+mod edge_data;
+mod hider;
+mod hlr_to_shape;
+mod intersector;
+mod make_edge;
+mod poly_algo;
+mod poly_hlr_to_shape;
+mod shape_to_hlr;
+mod surface;
 
-pub use algo::{
-    make_edge, make_edge3d, poly_hlr_angle_and_deflection, HlrAlgo, HlrData, HlrToShape, Hider,
-    InternalAlgo, ShapeToHLR,
-};
+pub use algo::{Algo, ShapeBounds};
 pub use curve::HlrCurve;
-pub use edge_builder::{EdgeBuilder, EdgeFaceTransition, EdgeIList, EdgeInterferenceTool, VertexList};
+pub use data::HlrData;
 pub use edge_data::{EdgeData, FaceData, FaceIterator};
-pub use poly_algo::{HlrPolyAlgo, PolyHlrToShape, RawFacePoly, RawFreeEdge, RawPolyEdge, RawPolyShape};
+pub use hlr_to_shape::{compound_of_edges, TypeOfResultingEdge};
+pub use make_edge::{make_edge, make_edge_3d, poly_hlr_angle_and_deflection};
+pub use poly_algo::PolyAlgo;
+pub use poly_hlr_to_shape::PolyHlrToShape;
 pub use surface::HlrSurface;
-pub use types::{
-    AreaLimit, BiPnt2D, BiPoint, EdgeFaceTool, HlrEdge2d, HlrEdge2dKind, HlrResult, ShapeBounds,
-    TypeOfResultingEdge,
-};

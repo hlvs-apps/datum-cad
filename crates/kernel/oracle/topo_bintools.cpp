@@ -1,8 +1,12 @@
 // Golden generator for occt_topo::bin_tools and brep_tools::write. A shape with a curve or a surface of every kind,
-// and the .brep texts given as arguments, are written with BinTools without triangles in every version of the format.
+// and the .brep texts given as arguments, are written with BinTools in every version of the format: without a mesh, and
+// the texts a second time with one.
 // The bytes are given as their number and their hash (FNV-1a, 64 bit); so is the text of what BinTools reads again.
 //   topo_bintools a.brep ... > goldens/topo_bintools.json
-#include "oracle.hxx"
+//   topo_bintools bodies > $OCCT_GOLDENS/topo_bintools_bodies.json   the bodies of classify_common.hxx
+#include "classify_common.hxx"
+#include <BRepLib.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BinTools.hxx>
@@ -169,9 +173,9 @@ std::string hash(const std::string& s) {
   return std::to_string(h);
 }
 
-std::string text_of(const TopoDS_Shape& s) {
+std::string text_of(const TopoDS_Shape& s, bool mesh) {
   std::ostringstream o;
-  BRepTools::Write(s, o, false, false, TopTools_FormatVersion_VERSION_3);
+  BRepTools::Write(s, o, mesh, mesh, TopTools_FormatVersion_VERSION_3);
   return o.str();
 }
 
@@ -180,35 +184,52 @@ std::string escaped(const std::string& s) {
   for (const char c : s) o += c == '\n' ? std::string("\\n") : std::string(1, c);
   return o;
 }
+TopoDS_Shape shape_of(const std::string& brep) {
+  TopoDS_Shape s;
+  std::istringstream is(brep);
+  BRepTools::Read(s, is, BRep_Builder());
+  return s;
+}
+
+std::string answers(const std::string& name, const std::string& brep, bool mesh) {
+  const TopoDS_Shape s = shape_of(brep);
+  std::string c = "{\"name\":" + oracle::str(name) + ",\"mesh\":" + (mesh ? "true" : "false") + ",\"brep\":\"" + escaped(brep) +
+                  "\",\"text\":\"" + hash(text_of(s, mesh)) + "\",\"versions\":[";
+  for (int v = 1; v <= 4; ++v) {
+    std::ostringstream o(std::ios::out | std::ios::binary);
+    BinTools::Write(s, o, mesh, mesh, static_cast<BinTools_FormatVersion>(v));
+    std::istringstream in(o.str(), std::ios::in | std::ios::binary);
+    TopoDS_Shape r;
+    BinTools::Read(r, in);
+    c += std::string(v > 1 ? "," : "") + "[" + std::to_string(o.str().size()) + ",\"" + hash(o.str()) + "\",\"" +
+         hash(text_of(r, mesh)) + "\"]";
+  }
+  return c + "]}";
+}
 }  // namespace
 
 int main(int n, char** a) {
   oracle::Out out;
   out.begin("topo_bintools");
-  for (int i = 0; i < n; ++i) {
-    std::string name = "zoo", brep;
-    if (i == 0) {
-      brep = text_of(zoo());
-    } else {
+  out.case_(answers("zoo", text_of(zoo(), false), false));
+  std::vector<std::pair<std::string, std::string>> texts;  // name, .brep
+  if (n == 2 && a[1] == std::string("bodies")) {
+    oracle::Rng r(20261225);
+    for (const cls::Named& b : cls::solids(r, 24)) texts.emplace_back(b.name, b.text);
+  } else {
+    for (int i = 1; i < n; ++i) {
       std::stringstream f;
       f << std::ifstream(a[i]).rdbuf();
-      brep = f.str();
-      name = a[i];
-      name = name.substr(name.rfind('/') + 1);
+      const std::string name = a[i];
+      texts.emplace_back(name.substr(name.rfind('/') + 1), f.str());
     }
-    TopoDS_Shape s;
-    std::istringstream is(brep);
-    BRepTools::Read(s, is, BRep_Builder());
-    std::string c = "{\"name\":" + oracle::str(name) + ",\"brep\":\"" + escaped(brep) + "\",\"text\":\"" + hash(text_of(s)) + "\",\"versions\":[";
-    for (int v = 1; v <= 4; ++v) {
-      std::ostringstream o(std::ios::out | std::ios::binary);
-      BinTools::Write(s, o, false, false, static_cast<BinTools_FormatVersion>(v));
-      std::istringstream in(o.str(), std::ios::in | std::ios::binary);
-      TopoDS_Shape r;
-      BinTools::Read(r, in);
-      c += std::string(v > 1 ? "," : "") + "[" + std::to_string(o.str().size()) + ",\"" + hash(o.str()) + "\",\"" + hash(text_of(r)) + "\"]";
-    }
-    out.case_(c + "]}");
+  }
+  for (const auto& [name, text] : texts) {
+    out.case_(answers(name, text, false));
+    TopoDS_Shape s = shape_of(text);
+    BRepMesh_IncrementalMesh(s, 0.1);
+    BRepLib::EnsureNormalConsistency(s, 0.001, true);
+    out.case_(answers(name, text_of(s, true), true));
   }
   out.end();
 }

@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The binary `.brep` format and the text writer against goldens/topo_bintools.json (oracle/topo_bintools.cpp): a
-//! shape with every kind of geometry and some solids, in every version of the format. The bytes must be OCCT's.
+//! shape with every kind of geometry and some solids with and without a mesh, in every version of the format. The bytes
+//! must be OCCT's.
 use occt_testkit::golden;
 use occt_topo::bin_tools::{self, FormatVersion};
 use occt_topo::brep_tools;
@@ -16,16 +17,18 @@ fn compare(name: &str) {
     for c in &golden(name) {
         let what = c["name"].as_str().unwrap();
         let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
-        assert_eq!(hash(brep_tools::write(&s).as_bytes()), c["text"].as_str().unwrap(), "{what}: the text");
+        let mesh = c["mesh"].as_bool().unwrap();
+        let text = |s: &occt_topo::Shape| hash(brep_tools::write_with(s, mesh, mesh).as_bytes());
+        assert_eq!(text(&s), c["text"].as_str().unwrap(), "{what}: the text, mesh {mesh}");
         let versions = [FormatVersion::V1, FormatVersion::V2, FormatVersion::V3, FormatVersion::V4];
         for (v, g) in versions.into_iter().zip(c["versions"].as_array().unwrap()) {
-            let b = bin_tools::write(&s, v);
+            let b = bin_tools::write(&s, mesh, mesh, v);
             assert_eq!(b.len() as u64, g[0].as_u64().unwrap(), "{what} {v:?}: the number of bytes");
             assert_eq!(hash(&b), g[1].as_str().unwrap(), "{what} {v:?}: the bytes");
             // What is read is what OCCT reads. The faces of the first version need BRepTools::Update.
             match bin_tools::read(&b) {
                 Err(occt_topo::Error::NotImplemented(_)) if v == FormatVersion::V1 => {}
-                r => assert_eq!(hash(brep_tools::write(&r.unwrap()).as_bytes()), g[2].as_str().unwrap(), "{what} {v:?}: read"),
+                r => assert_eq!(text(&r.unwrap()), g[2].as_str().unwrap(), "{what} {v:?}: read"),
             }
             // A file that ends too early is an error, wherever it ends.
             for end in (0..b.len()).step_by(b.len() / 40 + 1) {
@@ -42,9 +45,9 @@ fn topo_bintools() {
     compare("topo_bintools");
 }
 
-/// The bodies of the bench. Made by `topo_bintools <every body>.brep`.
+/// Primitives, parts of them, and prisms and revolutions of plates with holes.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
-fn topo_bintools_bench() {
-    compare("topo_bintools_bench");
+fn topo_bintools_bodies() {
+    compare("topo_bintools_bodies");
 }

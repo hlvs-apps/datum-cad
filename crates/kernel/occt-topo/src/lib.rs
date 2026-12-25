@@ -10,6 +10,7 @@ pub mod brep_tools;
 pub mod error;
 pub mod nc_map;
 mod shape_set;
+pub mod poly;
 pub mod top_abs;
 pub mod top_exp;
 pub mod top_loc;

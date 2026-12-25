@@ -14,13 +14,13 @@
 //   a plane (the four corners), a cylinder or cone (BndLib: the two boundary arcs, the surface
 //   being linear in v between them), a sphere (BndLib: the axis extremes inside the patch and
 //   the boundary arcs), a torus (`torus_box`), a B-spline or Bezier surface (`spline_box`), a surface
-//   of linear extrusion (its basis curve's box swept over the v range) or of revolution (`ring_box`
-//   round its basis curve's box);
+//   of linear extrusion (its basis curve's box swept over the v range) or of revolution (`turned_box`:
+//   the poles of its basis curve, turned);
 // each grown by the tolerance.
 //
 // One box around the wall of a long curved track also holds everything that stands on the track. So a
 // curve or face is halved into `Pieces` where it matters, each with a box by the same rules, until all
-// of them are clear of the other shape.
+// of them are clear of the other shape, or until the box round them is no larger than it has to be.
 
 #include "src/bounds.h"
 
@@ -140,12 +140,13 @@ struct PoleBox {
     wlo = std::min(wlo, w);
     whi = std::max(whi, w);
   }
-  // Into `out`, grown by `g`; `false` when the weights leave no positive bound.
-  bool put(double g, Bnd_Box& out) const {
+  // How much more its half-widths hold when grown by `g`; `false` when the weights leave no positive
+  // bound.
+  bool factor_of(double g, double& factor) const {
     if (!(wlo > 0.0) || !(whi >= wlo) || !(g >= 1.0) || !std::isfinite(g)) {
       return false;
     }
-    double factor = 1.0;
+    factor = 1.0;
     if (g > 1.0) {
       const double wmid = 0.5 * (wlo + whi), whalf = 0.5 * (whi - wlo);
       const double denominator = wmid - whalf * g;
@@ -153,6 +154,14 @@ struct PoleBox {
         return false;
       }
       factor = whi * g / denominator;
+    }
+    return true;
+  }
+  // Into `out`, grown by `g`.
+  bool put(double g, Bnd_Box& out) const {
+    double factor = 1.0;
+    if (!factor_of(g, factor)) {
+      return false;
     }
     double b[6];
     for (int k = 0; k < 3; ++k) {
@@ -229,12 +238,12 @@ static void part_poles(const Reach& r, Pole* poles, int stride) {
   }
 }
 
-// The box of a spline over the ranges of `u` and `v` (a curve: the one pole of a `Reach()`) added to
-// `out`: a span lies in the hull of its poles, `at(i, j)` with their weights (none may be negative).
+// The poles of a spline over the ranges of `u` and `v` (a curve: the one pole of a `Reach()`), whose hull
+// holds it there, but for what it grows by (`growth`): `at(i, j)` with their weights. `false` when one is
+// not positive.
 template <class At>
-static bool spline_box(const Reach& u, const Reach& v, const At& at, Bnd_Box& out) {
+static bool spline_poles(const Reach& u, const Reach& v, const At& at, std::vector<Pole>& poles) {
   const int rows = u.last - u.first + 1, columns = v.last - v.first + 1;
-  std::vector<Pole> poles;
   poles.reserve(static_cast<std::size_t>(rows) * static_cast<std::size_t>(columns));
   for (int i = u.first; i <= u.last; ++i) {
     for (int j = v.first; j <= v.last; ++j) {
@@ -253,15 +262,33 @@ static bool spline_box(const Reach& u, const Reach& v, const At& at, Bnd_Box& ou
       part_poles(v, poles.data() + i * columns, 1);
     }
   }
-  PoleBox box;
-  for (const Pole& q : poles) {
+  for (Pole& q : poles) {
     if (!(q[3] > 0.0)) {
       return false;
     }
-    box.add(gp_Pnt(q[0] / q[3], q[1] / q[3], q[2] / q[3]), q[3]);
+    q = {q[0] / q[3], q[1] / q[3], q[2] / q[3], q[3]};
   }
-  // (An extension in u, for each v inside, grows the bound by one factor, then in v by the other.)
-  return box.put((u.one_span ? 1.0 : u.grow) * (v.one_span ? 1.0 : v.grow), out);
+  return true;
+}
+
+// (An extension in u, for each v inside, grows the bound by one factor, then in v by the other.)
+static double growth(const Reach& u, const Reach& v) {
+  return (u.one_span ? 1.0 : u.grow) * (v.one_span ? 1.0 : v.grow);
+}
+
+static PoleBox box_of(const std::vector<Pole>& poles) {
+  PoleBox box;
+  for (const Pole& q : poles) {
+    box.add(gp_Pnt(q[0], q[1], q[2]), q[3]);
+  }
+  return box;
+}
+
+// The box of a spline over the ranges of `u` and `v` added to `out`.
+template <class At>
+static bool spline_box(const Reach& u, const Reach& v, const At& at, Bnd_Box& out) {
+  std::vector<Pole> poles;
+  return spline_poles(u, v, at, poles) && box_of(poles).put(growth(u, v), out);
 }
 
 // The flat knots of a Bezier curve or surface of degree `p` over [from, to].
@@ -274,13 +301,43 @@ static TColStd_Array1OfReal bezier_knots(int p, double from, double to) {
   return flat;
 }
 
+// The poles of the spline curve `c` over `[u1, u2]`, and what it grows by outside their hull. `false` for
+// any other curve or range.
+static bool curve_poles(const Adaptor3d_Curve& c, double u1, double u2, std::vector<Pole>& poles,
+                        double& grow) {
+  Reach u;
+  bool read = false;
+  if (c.GetType() == GeomAbs_BSplineCurve) {
+    const Handle(Geom_BSplineCurve) bs = c.BSpline();
+    read = !bs.IsNull() &&
+           reach_of(bs->KnotSequence(), bs->IsPeriodic(), bs->Degree(), bs->NbPoles(), u1, u2, u) &&
+           spline_poles(u, Reach(),
+                        [&](int i, int) { return std::make_pair(bs->Pole(i), bs->Weight(i)); }, poles);
+  } else if (c.GetType() == GeomAbs_BezierCurve) {
+    const Handle(Geom_BezierCurve) bz = c.Bezier();
+    if (bz.IsNull()) {
+      return false;
+    }
+    const TColStd_Array1OfReal flat =
+        bezier_knots(bz->Degree(), bz->FirstParameter(), bz->LastParameter());
+    read = reach_of(flat, false, bz->Degree(), bz->NbPoles(), u1, u2, u) &&
+           spline_poles(u, Reach(),
+                        [&](int i, int) { return std::make_pair(bz->Pole(i), bz->Weight(i)); }, poles);
+  }
+  grow = growth(u, Reach());
+  return read;
+}
+
+static bool ordered(double from, double to) {
+  return std::isfinite(from) && std::isfinite(to) && from <= to;
+}
+
 // The box of curve `c` over `[u1, u2]` added to `out` when the geometry's bound is proven
 // (see above); `false` for any other curve or range.
 static bool sound_curve_box(const Adaptor3d_Curve& c, double u1, double u2, Bnd_Box& out) {
-  if (!std::isfinite(u1) || !std::isfinite(u2) || !(u1 <= u2)) {
+  if (!ordered(u1, u2)) {
     return false;
   }
-  Reach u;
   switch (c.GetType()) {
     case GeomAbs_Line:
       BndLib::Add(c.Line(), u1, u2, 0.0, out);
@@ -291,81 +348,142 @@ static bool sound_curve_box(const Adaptor3d_Curve& c, double u1, double u2, Bnd_
     case GeomAbs_Ellipse:
       BndLib::Add(c.Ellipse(), u1, u2, 0.0, out);
       return true;
-    case GeomAbs_BSplineCurve: {
-      const Handle(Geom_BSplineCurve) bs = c.BSpline();
-      return !bs.IsNull() &&
-             reach_of(bs->KnotSequence(), bs->IsPeriodic(), bs->Degree(), bs->NbPoles(), u1, u2, u) &&
-             spline_box(u, Reach(),
-                        [&](int i, int) { return std::make_pair(bs->Pole(i), bs->Weight(i)); }, out);
-    }
-    case GeomAbs_BezierCurve: {
-      const Handle(Geom_BezierCurve) bz = c.Bezier();
-      if (bz.IsNull()) {
-        return false;
-      }
-      const TColStd_Array1OfReal flat =
-          bezier_knots(bz->Degree(), bz->FirstParameter(), bz->LastParameter());
-      return reach_of(flat, false, bz->Degree(), bz->NbPoles(), u1, u2, u) &&
-             spline_box(u, Reach(),
-                        [&](int i, int) { return std::make_pair(bz->Pole(i), bz->Weight(i)); }, out);
-    }
-    default:
-      return false;
-  }
-}
-
-// The box of all points at the angles [u1, u2] about the main direction of `frame`, at the distances
-// [rmin, rmax] from it and the heights [zmin, zmax] along it. At a fixed angle the point is affine in
-// distance and height, so it lies in the hull of the four of their ends — on the four circles of those
-// radii and heights (BndLib's exact arc boxes).
-static void ring_box(const gp_Ax3& frame, double u1, double u2, double rmin, double rmax, double zmin,
-                     double zmax, Bnd_Box& out) {
-  gp_Ax2 at = frame.Ax2();  // X and Y of the frame, a right-handed main direction
-  for (double r : {rmin, rmax}) {
-    for (double z : {zmin, zmax}) {
-      at.SetLocation(frame.Location().Translated(gp_Vec(frame.Direction()) * z));
-      BndLib::Add(gp_Circ(at, r), u1, u2, 0.0, out);
+    default: {
+      std::vector<Pole> poles;
+      double grow = 1.0;
+      return curve_poles(c, u1, u2, poles, grow) && box_of(poles).put(grow, out);
     }
   }
 }
 
-// The box of a torus over `[u1, u2] x [v1, v2]`: P(u, v) = O + r(v) e(u) + z(v) Z with
-// r(v) = R + rho cos v, z(v) = rho sin v and e(u) = cos u X + sin u Y, so the `ring_box` of the exact
-// ranges of r and z. `false` for a torus whose r(v) turns negative (a self-crossing one).
+// The least and largest of a cos t + b sin t for t in [from, to].
+struct Swing {
+  double lo, hi;
+  Swing(double a, double b, double from, double to) {
+    const auto at = [&](double t) { return a * std::cos(t) + b * std::sin(t); };
+    lo = std::min(at(from), at(to));
+    hi = std::max(at(from), at(to));
+    const double size = std::hypot(a, b), top = std::atan2(b, a);
+    const auto met = [&](double t) {
+      return t + 2.0 * M_PI * std::ceil((from - t) / (2.0 * M_PI)) <= to;
+    };
+    hi = met(top) ? size : hi;
+    lo = met(top + M_PI) ? -size : lo;
+  }
+};
+
+// The angles of a surface beyond which nobody can count its turns.
+constexpr double FAR_ROUND = 1.0e6;
+
+// The box of a torus over `[u1, u2] x [v1, v2]`, no larger than it is.
 static bool torus_box(const gp_Torus& t, double u1, double u2, double v1, double v2,
                       Bnd_Box& out) {
-  if (!(v1 <= v2)) {
+  const gp_Ax3& frame = t.Position();
+  const double major = t.MajorRadius(), minor = t.MinorRadius();
+  if (std::max({std::fabs(u1), std::fabs(u2), std::fabs(v1), std::fabs(v2)}) > FAR_ROUND ||
+      !std::isfinite(major + minor)) {
     return false;
   }
-  double cmin = 1.0, cmax = -1.0, smin = 1.0, smax = -1.0;
-  if (v2 - v1 >= 2.0 * M_PI) {
-    cmin = smin = -1.0;
-    cmax = smax = 1.0;
-  } else {
-    auto take = [&](double c, double s) {
-      cmin = std::min(cmin, c);
-      cmax = std::max(cmax, c);
-      smin = std::min(smin, s);
-      smax = std::max(smax, s);
-    };
-    take(std::cos(v1), std::sin(v1));
-    take(std::cos(v2), std::sin(v2));
-    // The extremes of cos and sin inside the range: the multiples of pi/2.
-    const double q = 0.5 * M_PI;
-    for (double k = std::ceil(v1 / q); k * q <= v2; k += 1.0) {
-      const long m = ((static_cast<long>(k) % 4) + 4) % 4;
-      take(m == 0 ? 1.0 : (m == 2 ? -1.0 : 0.0), m == 1 ? 1.0 : (m == 3 ? -1.0 : 0.0));
+  double lo[3], hi[3];
+  for (int k = 0; k < 3; ++k) {
+    // Along this axis P(u, v) is (major + minor cos v) h(u) + minor sin v z, h(u) = x cos u + y sin u:
+    // for a fixed v the furthest where h is.
+    const double z = frame.Direction().Coord(k + 1), at = frame.Location().Coord(k + 1);
+    const Swing h(frame.XDirection().Coord(k + 1), frame.YDirection().Coord(k + 1), u1, u2);
+    lo[k] = HUGE_VAL;
+    hi[k] = -HUGE_VAL;
+    for (const double x : {h.lo, h.hi}) {
+      const Swing of(minor * x, minor * z, v1, v2);
+      lo[k] = std::min(lo[k], at + major * x + of.lo);
+      hi[k] = std::max(hi[k], at + major * x + of.hi);
     }
   }
-  if (std::fabs(v1) > 1.0e6 || std::fabs(v2) > 1.0e6) {
-    return false;  // no angle range
-  }
-  const double rho = t.MinorRadius();
-  const double rmin = t.MajorRadius() + rho * cmin, rmax = t.MajorRadius() + rho * cmax;
-  if (!(rmin >= 0.0) || !std::isfinite(rmax)) {
+  out.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+  return true;
+}
+
+// Points in whose hull curve `c` lies over `[v1, v2]`, but for `beyond` (mm). `false` where nothing is
+// proven of it.
+static bool curve_hull(const Adaptor3d_Curve& c, double v1, double v2, std::vector<gp_XYZ>& hull,
+                       double& beyond) {
+  beyond = 0.0;
+  if (!ordered(v1, v2)) {
     return false;
   }
-  ring_box(t.Position(), u1, u2, rmin, rmax, rho * smin, rho * smax, out);
+  const auto arc = [&](const gp_Ax2& frame, double a, double b) {
+    // Parts of an eighth of a turn, in the triangles of their ends and where the tangents there meet.
+    if (std::max(std::fabs(v1), std::fabs(v2)) > FAR_ROUND) {
+      return false;
+    }
+    const double turn = std::min(v2 - v1, 2.0 * M_PI);
+    const int n = std::max(1, static_cast<int>(std::ceil(turn / (0.25 * M_PI) - 1e-9)));
+    const double half = 0.5 * turn / n;
+    const auto add = [&](double t, double out) {
+      hull.push_back(frame.Location().XYZ() + frame.XDirection().XYZ() * (a * out * std::cos(t)) +
+                     frame.YDirection().XYZ() * (b * out * std::sin(t)));
+    };
+    for (int k = 0; k <= 2 * n; ++k) {
+      add(v1 + k * half, k % 2 == 0 ? 1.0 : 1.0 / std::cos(half));
+    }
+    return true;
+  };
+  switch (c.GetType()) {
+    case GeomAbs_Line:
+      hull = {c.Value(v1).XYZ(), c.Value(v2).XYZ()};
+      return true;
+    case GeomAbs_Circle:
+      return arc(c.Circle().Position(), c.Circle().Radius(), c.Circle().Radius());
+    case GeomAbs_Ellipse:
+      return arc(c.Ellipse().Position(), c.Ellipse().MajorRadius(), c.Ellipse().MinorRadius());
+    default: {
+      std::vector<Pole> poles;
+      double grow = 1.0, factor = 1.0;
+      if (!curve_poles(c, v1, v2, poles, grow)) {
+        return false;
+      }
+      const PoleBox box = box_of(poles);
+      if (!box.factor_of(grow, factor)) {
+        return false;
+      }
+      // (In every direction it grows by no more than that much of half the width of the hull.)
+      beyond = (factor - 1.0) * 0.5 *
+               std::hypot(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]);
+      for (const Pole& q : poles) {
+        hull.emplace_back(q[0], q[1], q[2]);
+      }
+      return true;
+    }
+  }
+}
+
+// Adds the box of what lies within `beyond` of the arcs along which the `points` run when they are turned
+// about `axis` over `[u1, u2]`, no larger than it is.
+static void add_arcs(const std::vector<gp_XYZ>& points, const gp_Ax1& axis, double u1, double u2,
+                     double beyond, Bnd_Box& out) {
+  const gp_XYZ o = axis.Location().XYZ(), d = axis.Direction().XYZ();
+  double lo[3] = {HUGE_VAL, HUGE_VAL, HUGE_VAL}, hi[3] = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
+  for (const gp_XYZ& p : points) {
+    const gp_XYZ foot = o + d * (p - o).Dot(d), arm = p - foot, side = d.Crossed(arm);
+    for (int k = 0; k < 3; ++k) {
+      const Swing swing(arm.Coord(k + 1), side.Coord(k + 1), u1, u2);
+      lo[k] = std::min(lo[k], foot.Coord(k + 1) + swing.lo - beyond);
+      hi[k] = std::max(hi[k], foot.Coord(k + 1) + swing.hi + beyond);
+    }
+  }
+  out.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+}
+
+// The box of curve `c` over `[v1, v2]` turned about `axis` over `[u1, u2]`: turned by any angle it lies in
+// the hull of the points of its own (`curve_hull`) turned as far.
+static bool turned_box(const Adaptor3d_Curve& c, const gp_Ax1& axis, double u1, double u2, double v1,
+                       double v2, Bnd_Box& out) {
+  std::vector<gp_XYZ> hull;
+  double beyond = 0.0;
+  if (std::max(std::fabs(u1), std::fabs(u2)) > FAR_ROUND || !curve_hull(c, v1, v2, hull, beyond) ||
+      !std::isfinite(beyond)) {
+    return false;
+  }
+  add_arcs(hull, axis, u1, u2, beyond, out);
   return true;
 }
 
@@ -449,30 +567,8 @@ static bool sound_surface_box(const GeomAdaptor_Surface& s, double u1, double u2
       }
       return true;
     }
-    case GeomAbs_SurfaceOfRevolution: {
-      // P(u, v) = C(v) turned by u about the axis: every point keeps its height along the axis and
-      // its distance from it. C(v) lies in a ball round the middle of its box, so its height,
-      // distance and angle differ from those of the middle by no more than the ball's.
-      Bnd_Box cb;
-      if (!sound_curve_box(*s.BasisCurve(), v1, v2, cb) || cb.IsVoid() || cb.IsOpen()) {
-        return false;
-      }
-      const gp_Ax1 axis = s.AxeOfRevolution();
-      const gp_XYZ low = cb.CornerMin().XYZ(), high = cb.CornerMax().XYZ();
-      const gp_Vec arm(axis.Location(), gp_Pnt((low + high) / 2.0));
-      const double ball = 0.5 * (high - low).Modulus() * (1.0 + 1e-12);
-      const double z = arm.Dot(axis.Direction());
-      const gp_Vec out_of_axis = arm - gp_Vec(axis.Direction()) * z;
-      const double r = out_of_axis.Magnitude();
-      const bool beside = r > ball && r > Precision::Confusion();  // else at any angle
-      const gp_Ax3 frame = beside ? gp_Ax3(axis.Location(), axis.Direction(), gp_Dir(out_of_axis))
-                                  : gp_Ax3(axis.Location(), axis.Direction());
-      const double turn = beside ? std::asin(ball / r) * (1.0 + 1e-12) : 2.0 * M_PI;
-      const bool whole = u2 - u1 + 2.0 * turn >= 2.0 * M_PI;
-      ring_box(frame, whole ? 0.0 : u1 - turn, whole ? 2.0 * M_PI : u2 + turn, std::max(0.0, r - ball),
-               r + ball, z - ball, z + ball, out);
-      return true;
-    }
+    case GeomAbs_SurfaceOfRevolution:
+      return turned_box(*s.BasisCurve(), s.AxeOfRevolution(), u1, u2, v1, v2, out);
     default:
       return false;
   }
@@ -485,6 +581,13 @@ static bool ends_of(const Bnd_Box& box, BoxEnds& r) {
   }
   box.Get(r[0], r[1], r[2], r[3], r[4], r[5]);  // with BndLib's gap, if any
   return std::all_of(r.begin(), r.end(), [](double x) { return std::isfinite(x); });
+}
+
+static void grow(BoxEnds& r, double by) {
+  for (std::size_t k = 0; k < 3; ++k) {
+    r[k] -= by;
+    r[k + 3] += by;
+  }
 }
 
 bool sound_atom_box(const TopoDS_Shape& x, int kind, BoxEnds& r) {
@@ -515,10 +618,7 @@ bool sound_atom_box(const TopoDS_Shape& x, int kind, BoxEnds& r) {
   if (!ends_of(box, r) || !std::isfinite(tolerance)) {
     return false;
   }
-  for (int k = 0; k < 3; ++k) {
-    r[k] -= tolerance;
-    r[k + 3] += tolerance;
-  }
+  grow(r, tolerance);
   return true;
 }
 
@@ -678,6 +778,9 @@ bool Pieces::halve(int i) {
   std::array<Piece, 2> best;
   double least = HUGE_VAL;
   for (int k = 0; k < dim_; ++k) {
+    if (only_ >= 0 && k != only_) {
+      continue;
+    }
     const auto from = std::upper_bound(knots_[k].begin(), knots_[k].end(), whole.lo[k]);
     const auto to = std::lower_bound(from, knots_[k].end(), whole.hi[k]);
     const double cut = from < to ? *(from + (to - from) / 2) : 0.5 * (whole.lo[k] + whole.hi[k]);
@@ -745,6 +848,79 @@ bool Pieces::apart(Pieces& a, Pieces& b, double gap, int most, int& looks) {
   return true;
 }
 
+// Adds places of piece `p` to `out`: its corners, and all of its ends where those are arcs.
+void Pieces::add_places(const Piece& p, Bnd_Box& out) const {
+  if (dim_ == 2 && surface_.GetType() == GeomAbs_SurfaceOfRevolution) {
+    const Handle(Adaptor3d_Curve) turned = surface_.BasisCurve();
+    add_arcs({turned->Value(p.lo[1]).XYZ(), turned->Value(p.hi[1]).XYZ()}, surface_.AxeOfRevolution(),
+             p.lo[0], p.hi[0], 0.0, out);
+    return;
+  }
+  for (const double u : {p.lo[0], p.hi[0]}) {
+    if (dim_ == 1) {
+      out.Add(curve_.Value(u));
+    } else {
+      out.Add(surface_.Value(u, p.lo[1]));
+      out.Add(surface_.Value(u, p.hi[1]));
+    }
+  }
+}
+
+bool Pieces::tight(int most, BoxEnds& r) {
+  if (pieces_.empty()) {
+    return false;
+  }
+  const double within = std::max(1e-3, 1e-4 * diagonal(pieces_.front().box));
+  // (The box of a turned or an extruded piece is exact the other way.)
+  if (dim_ == 2 && pieces_.size() == 1) {
+    only_ = surface_.GetType() == GeomAbs_SurfaceOfRevolution    ? 1
+            : surface_.GetType() == GeomAbs_SurfaceOfExtrusion ? 0
+                                                                 : -1;
+  }
+  try {
+    std::vector<int> open{0};  // the pieces that make it up
+    Bnd_Box places;
+    add_places(pieces_.front(), places);
+    for (int cuts = 0;; ++cuts) {
+      BoxEnds reached;
+      std::array<std::size_t, 6> last{};  // the piece that reaches the furthest, for each side
+      const auto end = [&](std::size_t at, int side) {
+        const double x = pieces_[static_cast<std::size_t>(open[at])].box[static_cast<std::size_t>(side)];
+        return side < 3 ? -x : x;
+      };
+      if (!ends_of(places, reached)) {
+        return false;
+      }
+      double most_over = -1.0;
+      std::size_t next = 0;
+      for (int side = 0; side < 6; ++side) {
+        const std::size_t s = static_cast<std::size_t>(side);
+        for (std::size_t at = 1; at < open.size(); ++at) {
+          last[s] = end(at, side) > end(last[s], side) ? at : last[s];
+        }
+        const double over = end(last[s], side) - (side < 3 ? -reached[s] : reached[s]);
+        if (over > most_over) {
+          most_over = over;
+          next = last[s];
+        }
+      }
+      if (most_over <= within || cuts == most || !halve(open[next])) {
+        for (std::size_t s = 0; s < 6; ++s) {
+          r[s] = pieces_[static_cast<std::size_t>(open[last[s]])].box[s];
+        }
+        return true;
+      }
+      const int half = pieces_[static_cast<std::size_t>(open[next])].half;
+      open[next] = half;
+      open.push_back(half + 1);
+      add_places(pieces_[static_cast<std::size_t>(half)], places);
+      add_places(pieces_[static_cast<std::size_t>(half + 1)], places);
+    }
+  } catch (const Standard_Failure&) {
+    return false;
+  }
+}
+
 double Pieces::outside(int most) {
   constexpr int STEPS = 8;
   double worst = pieces_.empty() ? HUGE_VAL : 0.0;
@@ -762,6 +938,19 @@ double Pieces::outside(int most) {
     }
   }
   return worst;
+}
+
+bool tight_face_box(const TopoDS_Shape& face, BoxEnds& r) {
+  if (!free_form(face)) {
+    return sound_atom_box(face, 2, r);
+  }
+  constexpr int MOST_CUTS = 100;
+  const double tolerance = BRep_Tool::Tolerance(TopoDS::Face(face));
+  if (!std::isfinite(tolerance) || !Pieces(face, 2).tight(MOST_CUTS, r)) {
+    return false;
+  }
+  grow(r, tolerance);
+  return true;
 }
 
 // ---- long shapes -----------------------------------------------------------------------------

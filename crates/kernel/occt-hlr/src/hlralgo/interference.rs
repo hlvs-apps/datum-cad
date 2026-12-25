@@ -139,6 +139,3 @@ impl Interference {
         }
     }
 }
-
-/// `HLRAlgo_InterferenceList`.
-pub type InterferenceList = Vec<Interference>;
