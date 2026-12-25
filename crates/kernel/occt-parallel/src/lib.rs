@@ -8,11 +8,14 @@
 //!
 //! Loops may be nested: [`map_inside`] is for a loop inside one long item of another loop. All loops of the program
 //! share the cores, so a core that runs out of items in one loop is free to help with another.
+//!
+//! [`work`] is the limit of work of an operation, which the loops hand on to their helpers.
 
-use std::any::Any;
+pub mod work;
+pub use work::{aside, room, tick, ticks};
+
 use std::cell::Cell;
 use std::iter::Enumerate;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::slice::IterMut;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -161,8 +164,8 @@ fn wake_helpers() {
 ///
 /// The `state` holds caches that cannot be shared: the calling thread works with `own` and keeps it, every other thread
 /// makes one with `init`. With `parallel` false, a single thread allowed or fewer than two items, the items run one
-/// after another on the calling thread. A panic in `f` reaches the caller; items that have not started by then are left
-/// out.
+/// after another on the calling thread. A panic in `f` reaches the caller, that of the first item if several panic; items
+/// that have not started by then are left out.
 ///
 /// `long` says that an item may take a millisecond or more. Then a helper is started at once, so that a long item holds
 /// nobody up. Else helpers come only when the loop has lasted 0.05 ms, or up to 0.5 ms while they are slow to get going
@@ -237,7 +240,7 @@ where
     let team = Team {
         queue: Mutex::new(Queue { items: items.iter_mut().enumerate(), coming: 0, working: 0, lent: false }),
         done: Mutex::new(Vec::with_capacity(count)),
-        panic: Mutex::new(None),
+        counted: work::Items::new(),
         started: Instant::now(),
         patience: patience(),
         helper_at_once,
@@ -248,19 +251,15 @@ where
         if helper_at_once {
             team.start(scope);
         }
-        team.guarded(|| team.work(scope, || own));
+        team.work(scope, || own);
         // While this thread only waits for its helpers, others may use its core.
         core = None;
         if nested {
             team.lend();
         }
     });
-    if let Some(panic) = lock(&team.panic).take() {
-        resume_unwind(panic);
-    }
-    let mut done = std::mem::take(&mut *lock(&team.done));
-    done.sort_unstable_by_key(|&(i, _)| i);
-    done.into_iter().map(|(_, r)| r).collect()
+    let done = std::mem::take(&mut *lock(&team.done));
+    work::Items::finish(done)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -281,9 +280,9 @@ struct Queue<'item, T> {
 /// What the threads of one loop share.
 struct Team<'item, T, R, I, F> {
     queue: Mutex<Queue<'item, T>>,
-    done: Mutex<Vec<(usize, R)>>,
-    /// The first panic of an item.
-    panic: Mutex<Option<Box<dyn Any + Send>>>,
+    done: Mutex<Vec<work::Outcome<R>>>,
+    /// The work of the items.
+    counted: std::sync::Arc<work::Items>,
     started: Instant,
     /// After this long, helpers are started for all free cores.
     patience: Duration,
@@ -320,14 +319,11 @@ where
         }
     }
 
-    /// Keeps the first panic for the caller. Nobody needs the items that are left then, so they are dropped: a helper
-    /// that still waits for a core to run them on would hold up the end of the loop.
-    fn guarded(&self, work: impl FnOnce()) {
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(work)) {
-            lock(&self.panic).get_or_insert(panic);
-            lock(&self.queue).items = [].iter_mut().enumerate();
-            wake_helpers();
-        }
+    /// An item has panicked. Nobody needs the items that are left then, so they are dropped: a helper that still waits
+    /// for a core to run them on would hold up the end of the loop. Those before it have all started and go on.
+    fn drop_the_rest(&self) {
+        lock(&self.queue).items = [].iter_mut().enumerate();
+        wake_helpers();
     }
 
     /// What a helper does: waits for a core, then takes items until none is left.
@@ -340,10 +336,8 @@ where
             queue.working += core.is_some() as usize;
         }
         let Some(core) = core else { return };
-        self.guarded(|| {
-            let mut state = None;
-            self.work(scope, || state.get_or_insert_with(&self.init));
-        });
+        let mut state = None;
+        self.work(scope, || state.get_or_insert_with(|| work::aside(&self.init)));
         self.leave(core);
     }
 
@@ -378,7 +372,7 @@ where
         S: 's,
     {
         let _inside = Inside::enter(true);
-        let mut state = Err(state);
+        let mut state = Some(Err(state));
         let mut done = Vec::new();
         loop {
             let (item, waiting, coming) = {
@@ -401,26 +395,41 @@ where
                     self.start(scope);
                 }
             }
-            let s = match state {
-                Ok(s) => s,
-                Err(make) => make(),
-            };
-            done.push((i, (self.f)(s, i, item)));
-            state = Ok(s);
+            let (outcome, go_on) = self.counted.run(i, || {
+                let s = match state.take() {
+                    Some(Ok(s)) => s,
+                    Some(Err(make)) => make(),
+                    // (Only after a panic, and then there is no next item.)
+                    None => unreachable!(),
+                };
+                let r = (self.f)(s, i, item);
+                state = Some(Ok(s));
+                r
+            });
+            done.push(outcome);
+            if !go_on {
+                self.drop_the_rest();
+                break;
+            }
         }
         lock(&self.done).append(&mut done);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     /// The setting is global, so the tests that change it or look at the cores take turns.
-    fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn turn() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
-        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        lock(&TURN)
+    }
+
+    fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
+        let _turn = turn();
         set_threads(n);
         let r = f();
         set_threads(0);
@@ -680,7 +689,7 @@ mod tests {
             let team = Team {
                 queue: Mutex::new(Queue { items: [].iter_mut().enumerate(), coming: 0, working: 1, lent: false }),
                 done: Mutex::new(Vec::new()),
-                panic: Mutex::new(None),
+                counted: work::Items::new(),
                 started: Instant::now(),
                 patience: USUAL_DELAY,
                 helper_at_once: true,
