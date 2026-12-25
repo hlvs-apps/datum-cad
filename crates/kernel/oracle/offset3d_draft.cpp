@@ -88,4 +88,5 @@ int main() {
       out.case_(rec + "]}");
     }
   out.end();
+  return 0;
 }
