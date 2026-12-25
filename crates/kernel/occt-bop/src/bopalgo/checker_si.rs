@@ -44,6 +44,10 @@ impl CheckerSI {
     pub fn set_run_parallel(&mut self, flag: bool) {
         self.filler.set_run_parallel(flag);
     }
+    /// Pairs are also told apart by turned boxes.
+    pub fn set_use_obb(&mut self, flag: bool) {
+        self.filler.set_use_obb(flag);
+    }
     pub fn set_fuzzy_value(&mut self, fuzz: f64) {
         self.filler.set_fuzzy_value(fuzz);
     }

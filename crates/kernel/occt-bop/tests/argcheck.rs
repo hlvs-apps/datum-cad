@@ -102,6 +102,13 @@ fn run(name: &str) {
         if mine != occt {
             same(&format!("errors {mine:?} {:?} {occt:?}", checker.failure()), vec![], vec![vec![0]]);
         }
+        // Turned boxes keep pairs apart that do not meet, and no others.
+        let mut by_obb = CheckerSI::new();
+        by_obb.set_use_obb(true);
+        by_obb.set_arguments(vec![s.clone()]);
+        by_obb.perform();
+        let pairs = |c: &CheckerSI| -> Vec<Vec<i64>> { c.interferences().iter().map(|p| vec![p.0.into(), p.1.into()]).collect() };
+        same("with turned boxes", pairs(&by_obb), pairs(&checker));
         same("small", found(&ask(&s, None, |a| a.small_edge_mode = true), &m), ints(&c["small"]));
         let rebuilt = ask(&s, None, |a| {
             a.rebuild_face_mode = true;

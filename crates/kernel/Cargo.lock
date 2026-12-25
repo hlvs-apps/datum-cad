@@ -538,6 +538,7 @@ dependencies = [
  "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
+ "occt-brepbnd",
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
