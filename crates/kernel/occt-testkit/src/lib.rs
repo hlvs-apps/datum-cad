@@ -26,7 +26,7 @@ pub fn golden_path(name: &str) -> PathBuf {
 pub fn golden(name: &str) -> Vec<Value> {
     let p = golden_path(name);
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-        panic!("{}: {e}. Make it: make -C oracle && oracle/bin/{name} > goldens/{name}.json", p.display())
+        panic!("{}: {e}. Make it: oracle/make_goldens.py <folder of OCCT> <folder of the answers> {name}", p.display())
     });
     let v: Value = serde_json::from_str(&text).expect("golden JSON");
     v["cases"].as_array().expect("cases").clone()
