@@ -33,7 +33,9 @@ occt-projapprox = { path = "../occt-projapprox" }
 occt-extrema = { path = "../occt-extrema" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-bop = { path = "../occt-bop" }
+occt-io = { path = "../occt-io" }
 occt-prim = { path = "../occt-prim" }
+occt-sewing = { path = "../occt-sewing" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = "1"

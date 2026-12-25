@@ -260,7 +260,7 @@ fn read_golden(name: &str, allowed: usize) {
     let skipped = all.iter().filter(|(_, c)| matches!(c, Compared::Not)).count();
     let wrong: Vec<String> = all.into_iter().filter_map(|(_, c)| if let Compared::Differs(text) = c { Some(text) } else { None }).collect();
     eprintln!("{name}: {} files, {} differ, {skipped} not compared", cases.len(), wrong.len());
-    for w in wrong.iter().take(400) {
+    for w in wrong.iter().take(5000) {
         eprintln!("---- {w}");
     }
     assert!(wrong.len() <= allowed, "{} of {} files differ", wrong.len(), cases.len());
