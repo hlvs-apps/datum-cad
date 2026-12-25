@@ -311,9 +311,9 @@ const PROJECTED: [(&str, &str, &[i64]); 7] = [
     ),
 ];
 
-/// Three runs that end as OCCT's, with curves that lie within 1e-8 mm of OCCT's but have other parameters or degrees. In the
-/// second and the third OCCT has raised the degree of a surface of the fillet in place. The cause of the first, where a fillet
-/// meets a ring made of splines, is not known.
+/// Three runs that end as OCCT's, with curves that lie within 1e-8 mm of OCCT's but have other parameters or degrees. The C++
+/// raises the degree of a surface of the fillet in place when it lengthens a copy of it (GeomLib::ExtendSurfByLength), and works
+/// on with the raised one. If it copies the surface first, all three are the same to the last bit.
 const OTHER_CURVES: [(&str, &str, i64); 3] =
     [("chfi3d_corner_round_5", "round_59", 24), ("chfi3d_corner_random_5", "random_141", 1), ("chfi3d_corner_random_5", "random_51", 164)];
 
