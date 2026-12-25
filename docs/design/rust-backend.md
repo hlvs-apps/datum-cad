@@ -215,10 +215,10 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 |---|---|---|---|
 | `project_hlr`, `project_hlr_bodies` | call | - | `occt_hlr`, being repaired on `kernel/hlr` |
 | `swept_outline` | own | - | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel, a prism. |
-| `section` | own | - | A common with a half space, and the outlines of the new faces. |
-| `section_plane_on_face` | call | - | `add_optimal` |
-| `section_curves` | call | - | `SectionApi` |
-| `laser_profile` | own | - | `UnifySameDomain`, and that the part is a plate. |
+| `section` | own | done | A common with a half space, and the outlines of the new faces. |
+| `section_plane_on_face` | call | done | `add_optimal` |
+| `section_curves` | call | done | `SectionApi` |
+| `laser_profile` | own | done | `UnifySameDomain`, and that the part is a plate. |
 
 ### The viewer: `viewer/`
 
@@ -226,8 +226,8 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 |---|---|---|---|
 | `own_frame`, `turned_face_boxes` | call | - | |
 | `new_display_model`, `face_keys`, `face_part`, `display_body` | own | - | The steps of the mesher one by one: `edge_discret::discretize_edges`, then each face for itself. |
-| `closest_points` | own | - | First the kernel's distance between two sub-shapes. `viewer_closest.cpp` (1360 lines) only if the kernel cannot be made to find the nearest place. |
-| `point_on` | own | - | |
+| `closest_points` | own | done | `occt_brepextrema::nearest`; `viewer_closest.cpp` is not translated. |
+| `point_on` | own | done | |
 
 ### Hooks for tests: `test_hooks.rs`
 

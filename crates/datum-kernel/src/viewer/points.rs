@@ -6,6 +6,9 @@
 //! says which of several such points that is, and where the walk on the exact geometry starts. A walk that does
 //! not arrive is an error, never a guess.
 
+// `!(a > b)` holds for a NaN too, which is meant.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor};
 use occt_brepbuilder::MakeVertex;
 use occt_classify::fclass2d::FClass2d;
@@ -43,7 +46,7 @@ fn sub_shape(ctx: &OcctCtx, s: &SubShapeRaw) -> Answer<Shape> {
     };
     let mut map = IndexedMapOfShape::default();
     top_exp::map_shapes(shape, kind, &mut map);
-    if s.ordinal as usize >= map.extent() as usize {
+    if s.ordinal as usize >= map.extent() {
         fail!(
             "the shape has {} {many}, none with number {}",
             map.extent(),
