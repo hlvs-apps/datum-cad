@@ -1425,7 +1425,7 @@ fn optimize_and_verify_say_the_same_of_every_value() {
             };
             let mut seeds = round * 1000..round * 1000 + 1000;
             let seed = seeds.find(telling).unwrap_or(round);
-            if let Some(why) = wrong_search(seed, range, round / 4 % 2 == 0) {
+            if let Some(why) = wrong_search(seed, range, round % 8 == 3) {
                 wrong.lock().unwrap().push(format!("round {round}: {why}"));
             }
             *counts
