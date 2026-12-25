@@ -347,76 +347,133 @@ fn only_wire_at_only_pole(face: &Face, surf: &mut ShapeAnalysisSurface, prec: f6
     Ok(surf.nb_singularities(prec)? < 2 && Explorer::find(face, ShapeEnum::Wire).count() < 2)
 }
 
-/// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
-/// other way.
+const TURN: f64 = 2. * std::f64::consts::PI;
+
+/// The way in `u` from the end of one edge to the beginning of the next.
+#[derive(Clone, Copy, Default)]
+struct Jump {
+    /// The number of the edge after it.
+    edge: usize,
+    is: f64,
+    must: f64,
+    /// At which pole it is, as `border_at_pole` says it. 0: at none.
+    pole: f64,
+    /// Both edges leave the pole in the same direction.
+    touching: bool,
+    /// There is an edge without length already.
+    settled: bool,
+}
+
+/// How a wire has to pass the poles of a turned surface so that its face lies to its left, and how often it then goes round.
+/// `None` where it cannot be told.
 ///
 /// Where a wire passes a pole, its next edge leaves the pole at another `u`, or at the same one. The face lies to the left of
 /// the wire, so at a pole on the upper border of the face the wire goes on at a smaller `u`, and on the lower border at a
-/// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. OCCT does
-/// not look at this. It takes the wire as it finds it, and the face becomes what is on the other side, or lies over itself.
-fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
-    const TURN: f64 = 2. * std::f64::consts::PI;
+/// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. A wire that
+/// passes a pole several times does so with all these ways together, since the face fills less than one turn about the pole.
+fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<Option<(Vec<Jump>, f64)>> {
     let sae = ShapeAnalysisEdge::new();
-    let nb = edges.len();
-    let before = |i: usize| if i == 0 { nb - 1 } else { i - 1 };
-    // The first and the last u of each edge, and at which pole it begins, as `border_at_pole` says it. 0: none.
-    let (mut ends, mut poles) = (Vec::with_capacity(nb), Vec::with_capacity(nb));
-    for (i, e) in edges.iter().enumerate() {
-        let v = sae.first_vertex(e);
-        let (Some(c), a, b) = sae.pcurve_face(e, face, true) else { return Ok(false) };
-        if bt::degenerated(e) || v.is_null() {
-            return Ok(false);
-        }
+    let nearest = |x: f64| x - TURN * (x / TURN).round();
+    // The first and the last u of each edge.
+    let mut ends = Vec::with_capacity(edges.len());
+    for e in edges {
+        let (Some(c), a, b) = sae.pcurve_face(e, face, true) else { return Ok(None) };
         ends.push((c.value(a)?.x(), c.value(b)?.x()));
-        let mut pole = 0.;
+    }
+    let real: Vec<usize> = (0..edges.len()).filter(|&i| !bt::degenerated(&edges[i])).collect();
+    let mut jumps: Vec<Jump> = Vec::with_capacity(real.len());
+    for (k, &i) in real.iter().enumerate() {
+        let last = real[if k == 0 { real.len() - 1 } else { k - 1 }];
+        let (before, e) = (&edges[last], &edges[i]);
+        let v = sae.first_vertex(e);
+        if v.is_null() {
+            return Ok(None);
+        }
+        let mut j = Jump { edge: i, is: ends[i].0 - ends[last].1, ..Jump::default() };
+        j.must = nearest(j.is);
+        // The edges without length between the two.
+        let (mut at, mut without_length) = (last, 0.);
+        while real.len() < edges.len() {
+            at = if at + 1 == edges.len() { 0 } else { at + 1 };
+            if at == i {
+                break;
+            }
+            j.settled = true;
+            without_length += ends[at].1 - ends[at].0;
+        }
         if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?))?.is_some() {
-            let before = &edges[before(i)];
-            pole = border_at_pole(before, e, face)?;
+            j.pole = border_at_pole(before, e, face)?;
             // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
-            if pole == 0. || !sae.last_vertex(before).is_same(&v) {
-                return Ok(false);
+            if j.pole == 0. || !sae.last_vertex(before).is_same(&v) {
+                return Ok(None);
+            }
+            if j.settled {
+                j.must = without_length + nearest(j.is - without_length);
+            } else if j.must.abs() > SAME_DIRECTION {
+                j.must = -j.pole * (-j.pole * j.is).rem_euclid(TURN);
+            } else if e.is_partner(before) {
+                j.must -= j.pole * TURN;
+            } else {
+                j.touching = true;
             }
         }
-        poles.push(pole);
+        jumps.push(j);
     }
-    // From the end of the edge before to the beginning of an edge: as it is, and as it has to be.
-    let is: Vec<f64> = (0..nb).map(|i| ends[i].0 - ends[before(i)].1).collect();
-    let mut touching = vec![false; nb];
-    let mut must: Vec<f64> = Vec::with_capacity(nb);
-    for i in 0..nb {
-        let nearest = is[i] - TURN * (is[i] / TURN).round();
-        must.push(if poles[i] == 0. {
-            nearest
-        } else if nearest.abs() > SAME_DIRECTION {
-            -poles[i] * (-poles[i] * is[i]).rem_euclid(TURN)
-        } else if edges[i].is_partner(&edges[before(i)]) {
-            nearest - poles[i] * TURN
-        } else {
-            touching[i] = true;
-            nearest
-        });
+    for pole in [1., -1.] {
+        let mut here: Vec<&mut Jump> = jumps.iter_mut().filter(|j| j.pole == pole && !j.touching).collect();
+        if here.len() < 2 {
+            continue;
+        }
+        let right = -pole * (-pole * here.iter().map(|j| j.must).sum::<f64>()).rem_euclid(TURN);
+        // As it is, the wire may already go the right way in all. If not, those jumps change that would be wrong alone.
+        let mut turns = ((right - here.iter().map(|j| if j.settled { j.must } else { j.is }).sum::<f64>()) / TURN).round();
+        for j in here.iter_mut().filter(|j| !j.settled) {
+            let alone = ((j.must - j.is) / TURN).round();
+            let by = if alone * turns > 0. { alone.signum() * min(alone.abs(), turns.abs()) } else { 0. };
+            j.must = j.is + by * TURN;
+            turns -= by;
+        }
+        if let Some(j) = here.iter_mut().find(|j| !j.settled) {
+            j.must += turns * TURN;
+        }
     }
     // Between two edges that touch each other at a pole is nothing, or everything. A wire comes back to the u where it began,
     // or goes once round the pole at which it is not, and that one is inside the face.
-    let mut lap = (ends.iter().map(|(a, b)| b - a).chain(must.iter().copied()).sum::<f64>() / TURN).round();
-    for i in 0..nb {
-        if touching[i] && poles[i] * lap > 0. {
-            must[i] -= poles[i] * TURN;
-            lap -= poles[i];
+    let mut lap = (real.iter().map(|&i| ends[i].1 - ends[i].0).chain(jumps.iter().map(|j| j.must)).sum::<f64>() / TURN).round();
+    for i in 0..jumps.len() {
+        let j = jumps[i];
+        if j.touching && j.pole * lap > 0. && jumps.iter().filter(|k| k.pole == j.pole).count() == 1 {
+            jumps[i].must -= j.pole * TURN;
+            lap -= j.pole;
         }
     }
-    let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 1.;
-    if !(0..nb).any(wrong) || lap != 0. && only_wire_at_only_pole(face, surf, prec)? {
+    Ok(Some((jumps, lap)))
+}
+
+/// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
+/// other way.
+///
+/// OCCT does not look at the side. It takes the wire as it finds it, and the face becomes what is on the other side, or lies
+/// over itself.
+fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
+    let Some((jumps, lap)) = jumps_at_poles(edges, face, surf, prec)? else { return Ok(false) };
+    if jumps.iter().any(|j| j.settled) || jumps.len() < edges.len() {
+        return Ok(false);
+    }
+    let wrong = |j: &Jump| j.pole != 0. && (j.must - j.is).abs() > 1.;
+    if !jumps.iter().any(wrong) || lap != 0. && only_wire_at_only_pole(face, surf, prec)? {
         return Ok(false);
     }
     // A wire that goes round does not end where it began: one jump then stays as it is, and `fix_degenerated_edge` makes its
     // edge the right way round.
-    let ordinary = |i: usize| poles[i] != 0. && !touching[i] && !edges[i].is_partner(&edges[before(i)]);
-    let first = (0..nb).find(|&i| ordinary(i)).or_else(|| (0..nb).find(|&i| wrong(i))).unwrap_or(0);
+    let sae = ShapeAnalysisEdge::new();
+    let nb = edges.len();
+    let ordinary = |j: &Jump| j.pole != 0. && !j.touching && !edges[j.edge].is_partner(&edges[if j.edge == 0 { nb - 1 } else { j.edge - 1 }]);
+    let first = jumps.iter().position(ordinary).or_else(|| jumps.iter().position(wrong)).unwrap_or(0);
     let sbe = ShapeBuildEdge;
     let (mut du, mut any) = (0., false);
     for i in (first + 1..nb).chain(0..first) {
-        du += must[i] - is[i];
+        du += jumps[i].must - jumps[i].is;
         let turns = (du / TURN).round() * TURN;
         if turns != 0. {
             if let (Some(c), _, _) = sae.pcurve_face(&edges[i], face, true) {
@@ -630,7 +687,7 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        if is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec)? {
+        if self.side_is_known && is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec)? {
             self.statuses.last_fix |= enc(Status::Done1);
         }
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
@@ -681,17 +738,17 @@ impl ShapeFixWire {
         let n2 = if num > 0 { num } else { nb };
         let n1 = if n2 > 1 { n2 - 1 } else { nb };
         let lack = self.analyzer.last_check_status(Status::Done1);
-        // The face is on the side of `turn_at_poles`, where the file has no such edge of its own.
-        let (before, after) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
-        let bare = lack && !bt::degenerated(&before) && !bt::degenerated(&after);
-        if bare && surface_of(&face).is_some_and(|s| is_turned(&s)) {
-            let u = p2d2.x() - p2d1.x();
-            let has_side = match self.surface() {
-                Some(surf) => !only_wire_at_only_pole(&face, &mut surf.borrow_mut(), self.root.precision())?,
-                None => false,
-            };
-            if has_side && u.abs() > SAME_DIRECTION && u * border_at_pole(&before, &after, &face)? > 0. {
-                p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
+        // The face is on the side of `turn_at_poles`.
+        if let (true, true, Some(surf)) = (lack, self.side_is_known, self.surface()) {
+            let mut surf = surf.borrow_mut();
+            let turned = is_turned(surf.surface());
+            if turned && !only_wire_at_only_pole(&face, &mut surf, self.root.precision())? {
+                let edges: Vec<Edge> = (1..=nb).map(|i| self.analyzer.edge(i)).collect();
+                let jumps = jumps_at_poles(&edges, &face, &mut surf, self.root.precision())?.map_or(vec![], |x| x.0);
+                let here = jumps.iter().find(|j| j.edge as i32 + 1 == n2 && j.pole != 0. && !j.touching && !j.settled);
+                if let Some(j) = here.filter(|j| (j.must - (p2d2.x() - p2d1.x())).abs() > 1.) {
+                    p2d2.set_x(p2d1.x() + j.must);
+                }
             }
         }
         let vect = Vec2d::from_points(&p2d1, &p2d2);

@@ -70,6 +70,8 @@ pub struct ShapeFixFace {
     /// The face that was given, for the messages.
     shape: Shape,
     fix_wire: ShapeFixWire,
+    /// The neighbours say that the face or its wires are the wrong way round.
+    pub(crate) doubtful: bool,
     fwd: bool,
     status: i32,
 }
@@ -364,6 +366,7 @@ impl ShapeFixFace {
 
     pub fn init(&mut self, face: &Face) -> Result<()> {
         self.status = 0;
+        self.doubtful = false;
         if let Some(s) = surface_of(face) {
             self.surf = Some(HSurfaceAnalysis::from_surface(&s)?);
         }
@@ -376,6 +379,7 @@ impl ShapeFixFace {
     /// Init(surface, preci, fwd): a face without wires.
     pub fn init_surface(&mut self, surf: &HSurface, preci: f64, fwd: bool) -> Result<()> {
         self.status = 0;
+        self.doubtful = false;
         self.surf = Some(HSurfaceAnalysis::from_surface(surf)?);
         self.set_precision(preci);
         self.face = Builder.make_face(Some(surf.clone()), CONFUSION);
@@ -547,6 +551,7 @@ impl ShapeFixFace {
 
     pub fn perform(&mut self) -> Result<bool> {
         self.status = enc(Status::Ok);
+        self.fix_wire.side_is_known = !self.doubtful;
         let ctx = self.context();
         self.fix_wire.set_context(ctx.clone());
         if let Some(c) = &ctx {
