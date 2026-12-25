@@ -1,0 +1,10 @@
+[package]
+name = "occt-parallel"
+description = "Core-count setting and deterministic parallel loops shared by the occt-* crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

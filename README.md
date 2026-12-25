@@ -361,6 +361,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
 crates/datum-param/   parametric export to other CAD programs (Autodesk Fusion)
 crates/datum-fem/     Gmsh meshing and print-aware structural analysis with FieldCraft
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
+crates/kernel/        geometry kernel in Rust (a port of OpenCASCADE, LGPL 2.1), a cargo workspace of its own; not used by datum yet
 examples/             73 example programs (69 single-file + 4 directory modules; 75 .datum files)
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -438,4 +439,4 @@ M10+ roadmap toward producing real parts with no human in the loop.
 
 See [`TODOS.md`](TODOS.md) for known issues and planned improvements.
 
-License: [MIT](LICENSE).
+License: [MIT](LICENSE); the geometry kernel in [`crates/kernel`](crates/kernel) is derived from Open CASCADE Technology and is under the [LGPL 2.1 with its exception](crates/kernel/NOTICE).
