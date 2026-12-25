@@ -118,15 +118,16 @@ int main(int argc, char **argv) {
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
     L all;
     for (int i = 1; i <= es.Extent(); i += small ? 5 : es.Extent() > 100 ? 29 : 1)
-      for (int k = 0; k < 6; ++k) {
+      for (int k = 0; k < 7; ++k) {
         TopoDS_Edge E = TopoDS::Edge(es(i));
         if (BRep_Tool::Degenerated(E)) continue;
         all.raw(apart([&](L &o) {
           ChFi3d_FilletShape shape = k == 1 ? ChFi3d_QuasiAngular : k == 2 ? ChFi3d_Polynomial : ChFi3d_Rational;
           ChFi3d_FilBuilder B(b.s, shape, 1.e-2);
           bool simul = k == 3 || k == 4;
-          // A small radius, a larger one, one that changes, the first two simulated, and a large one.
-          B.Add(k == 5 ? 5 : k == 1 || k == 4 ? 2.5 : 0.5, E);
+          // A small radius, a larger one, one that changes, the first two simulated, a large one, and the second one with a
+          // surface in the middle that is said to be twisted, for the filling between its neighbors.
+          B.Add(k == 5 ? 5 : k == 1 || k == 4 || k == 6 ? 2.5 : 0.5, E);
           o.i(B.NbElements());
           if (B.NbElements() == 0) return;
           if (k == 2) {
@@ -150,6 +151,20 @@ int main(int argc, char **argv) {
           sp->SetErrorStatus(ChFiDS_Ok);
           try {
             B.PerformSetOfSurf(st, simul);
+            if (k == 6) {
+              NCollection_Sequence<occ::handle<ChFiDS_SurfData>> &seq = st->ChangeSetOfSurfData()->ChangeSequence();
+              if (seq.Length() < 3) return;
+              // The shortest one: OCCT fills no long gaps.
+              auto length = [&](int j) { return seq.Value(j)->LastSpineParam() - seq.Value(j)->FirstSpineParam(); };
+              int m = 2;
+              for (int j = 3; j < seq.Length(); ++j)
+                if (length(j) < length(m)) m = j;
+              occ::handle<ChFiDS_SurfData> &sd = seq.ChangeValue(m);
+              sd->TwistOnS1(i % 3 != 1);
+              sd->TwistOnS2(i % 3 != 0);
+              sp->ChangeElSpines().Clear();
+              B.PerformSetOfKGen(st, false);
+            }
           } catch (const Standard_Failure &) {
             B.badstripes.Append(st);
             B.done = true;

@@ -715,7 +715,8 @@ impl Builder {
         let (v_start, lv_ec) = top_exp::vertices(&ec, false);
         if v_start.is_same(&lv_ec) {
             // case if only one edge is closed. The C++ looks at the tangents of its ends too, with the same result.
-            let cur_st = if self.face_tangency(&ec, &ec, &v_start)? { ChFiDSState::Closed } else { ChFiDSState::BreakPoint };
+            let tangent = self.face_tangency(&ec, &ec, &v_start)?;
+            let cur_st = if tangent { ChFiDSState::Closed } else { ChFiDSState::BreakPoint };
             spine.change(|s| {
                 s.set_last_status(cur_st);
                 s.set_first_status(cur_st);

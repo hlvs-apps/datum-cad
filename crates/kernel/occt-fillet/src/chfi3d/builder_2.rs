@@ -621,7 +621,14 @@ struct EndCurve {
 
 impl EndCurve {
     /// Puts the curve and the indices of its two points into the stripe.
-    fn store(&self, stripe: &HStripe, dstr: &DataStructure, sd: &ChFiDSSurfData, c3d: &Option<HCurve>, isfirst: bool) -> Result<()> {
+    fn store(
+        &self,
+        stripe: &HStripe,
+        dstr: &DataStructure,
+        sd: &ChFiDSSurfData,
+        c3d: &Option<HCurve>,
+        isfirst: bool,
+    ) -> Result<()> {
         let icurv = dstr.add_curve(&mut Curve::new(c3d.clone(), self.tolreached, false));
         let ip1 = index_point_in_ds(sd.vertex(isfirst, 1), dstr)?;
         let ip2 = index_point_in_ds(sd.vertex(isfirst, 2), dstr)?;
@@ -1141,7 +1148,8 @@ impl Builder {
 
             let woned = sp.parameter_on(iedge, w, true)?;
             cured.set_orientation(Orientation::Forward);
-            let pc = get_curve_on_surface(&cured, &f1.oriented(Orientation::Forward)).ok_or(null("StartSol: no pcurve"))?;
+            let pc = get_curve_on_surface(&cured, &f1.oriented(Orientation::Forward));
+            let pc = pc.ok_or(null("StartSol: no pcurve"))?;
             let i1 = Domain::from_face(s1.hs.face())?;
             let on_pc = pc.d1(woned)?;
             s1.pp = on_pc.p;
