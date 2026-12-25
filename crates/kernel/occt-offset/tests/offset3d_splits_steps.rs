@@ -82,7 +82,10 @@ fn state(name: &str, b: &BuildOffsetFaces) -> Value {
         println!("## {name}");
     }
     let as_des = b.as_des.as_ref().unwrap();
-    let d: Vec<(&Shape, Vec<Shape>)> = b.faces.unwrap().iter().map(|f| (f, as_des.descendant(f))).collect();
+    let mut d = DataMapOfShapeListOfShape::new();
+    for f in b.faces.unwrap() {
+        d.bind(f, as_des.descendant(f));
+    }
     let mut parts = vec![
         lists("faces", b.of_images.iter()),
         lists("edges", b.oe_images.iter()),
@@ -103,7 +106,7 @@ fn state(name: &str, b: &BuildOffsetFaces) -> Value {
         lists("ss_interfs_art", b.ss_interfs_art.iter()),
         lists("faces_to_rebuild", b.faces_to_rebuild.iter()),
         set("f_self_reb_avoid", b.f_self_reb_avoid.iter()),
-        lists("asdes", d.iter().map(|(k, l)| (*k, l))),
+        lists("asdes", d.iter()),
     ];
     if let Some(m) = &b.edges_origins {
         parts.push(lists("eor", m.iter()));

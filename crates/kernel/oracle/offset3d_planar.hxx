@@ -13,6 +13,12 @@
 
 using oracle::Rng;
 
+/// Other random bodies for each value of SEED.
+static int seed() {
+  const char *s = std::getenv("SEED");
+  return s ? 10000 * std::atoi(s) : 0;
+}
+
 /// A polygon round the origin with corners at random distances, so that some of them point inwards.
 static std::vector<gp_Pnt> star(Rng &r, int n, double lo, double hi) {
   std::vector<gp_Pnt> p;
@@ -87,13 +93,13 @@ static std::vector<std::pair<std::string, std::function<TopoDS_Shape()>>> planar
   }
   for (int i = 0; i < 24; ++i)
     v.push_back({"star_" + std::to_string(i), [i] {
-      Rng r(1000 + i);
+      Rng r(seed() + 1000 + i);
       auto p = star(r, 4 + i % 7, 4, 14);
       return prism(p, gp_Vec(r.uniform(-3, 3), r.uniform(-3, 3), r.uniform(5, 15)));
     }});
   for (int i = 0; i < 30; ++i)
     v.push_back({"boxes_" + std::to_string(i), [i] {
-      Rng r(2000 + i);
+      Rng r(seed() + 2000 + i);
       TopoDS_Shape s = randomBox(r);
       for (int k = 0; k < 1 + i % 3; ++k) {
         TopoDS_Shape b = randomBox(r);
@@ -103,13 +109,33 @@ static std::vector<std::pair<std::string, std::function<TopoDS_Shape()>>> planar
       return s;
     }});
   for (int i = 0; i < 16; ++i)
-    v.push_back({"gem_" + std::to_string(i), [i] { Rng r(3000 + i); return gem(r, 1 + i % 5); }});
+    v.push_back({"gem_" + std::to_string(i), [i] { Rng r(seed() + 3000 + i); return gem(r, 1 + i % 5); }});
   for (int i = 0; i < 16; ++i)
     v.push_back({"turned_" + std::to_string(i), [i] {
-      Rng r(4000 + i);
+      Rng r(seed() + 4000 + i);
       TopoDS_Shape b = rotated(box(-4, -4, -4, 8, 8, r.uniform(4, 14)), gp_Dir(r.uniform(-1, 1), r.uniform(-1, 1), 1), r.uniform(0.2, 1.3));
       TopoDS_Shape a = box(-6, -6, -6, 12, 12, 7);
       return i % 2 ? cut(a, b) : fuse(a, b);
+    }});
+  for (int i = 0; i < 20; ++i)
+    v.push_back({"prisms_" + std::to_string(i), [i] {
+      Rng r(seed() + 5000 + i);
+      TopoDS_Shape a = prism(star(r, 3 + i % 5, 5, 12), gp_Vec(0, 0, r.uniform(4, 10)));
+      TopoDS_Shape b = moved(prism(star(r, 3 + i % 4, 3, 9), gp_Vec(r.uniform(-2, 2), 0, r.uniform(4, 12))), r.uniform(-4, 4), r.uniform(-4, 4), r.uniform(-3, 6));
+      return i % 3 ? BRepAlgoAPI_Fuse(a, b).Shape() : cut(a, b);
+    }});
+  for (int i = 0; i < 16; ++i)
+    v.push_back({"walls_" + std::to_string(i), [i] {
+      // A plate with walls of random widths and heights, which meet or not.
+      Rng r(seed() + 6000 + i);
+      TopoDS_Shape s = box(0, 0, 0, 30, 30, std::ceil(r.uniform(1, 4)));
+      for (int k = 0; k < 2 + i % 3; ++k) {
+        double w = 0.5 * std::ceil(r.uniform(1, 8)), at = std::floor(r.uniform(0, 26)), from = std::floor(r.uniform(0, 12)), to = std::ceil(r.uniform(14, 30)), h = std::ceil(r.uniform(5, 14));
+        s = BRepAlgoAPI_Fuse(s, r.next() % 2 ? box(at, from, 0, w, to - from, h) : box(from, at, 0, to - from, w, h)).Shape();
+      }
+      ShapeUpgrade_UnifySameDomain u(s);
+      u.Build();
+      return u.Shape();
     }});
   return v;
 }
