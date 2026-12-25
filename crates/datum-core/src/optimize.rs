@@ -483,28 +483,35 @@ where
         return Some(Feasibility::Infeasible);
     }
     let result = config.compile_at(value);
-    if !result.accepted() {
-        return None;
-    }
-    let Some(emitted) = Emitted::of(&result) else {
+    let accepted = result.accepted();
+    accepted.then(|| judge(&result, asked, make_backend))
+}
+
+/// Whether a design that the compiler accepts passes what is `asked`.
+fn judge<B, F>(result: &CompileResult, asked: Asked<'_>, make_backend: &mut F) -> Feasibility
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
+    let Some(emitted) = Emitted::of(result) else {
         // Compiled clean but produced no IR: nothing to build/measure. Treat as
         // indeterminate (we cannot confirm feasibility), never a silent feasible.
-        return Some(Feasibility::Indeterminate);
+        return Feasibility::Indeterminate;
     };
     let all = matches!(asked, Asked::All(_));
     if !all && !emitted.has_obligations() {
-        return Some(Feasibility::Feasible);
+        return Feasibility::Feasible;
     }
     let mut backend = make_backend();
     let verdict = match asked {
-        Asked::All(Some(verify)) => verify(&result),
+        Asked::All(Some(verify)) => verify(result),
         Asked::All(None) | Asked::Obligations => emitted.discharge(&mut backend).status(),
     };
-    Some(match verdict {
+    match verdict {
         Status::Fail => Feasibility::Infeasible,
         Status::Pass if !all || emitted.build(&mut backend).is_ok() => Feasibility::Feasible,
         Status::Pass | Status::Indeterminate => Feasibility::Indeterminate,
-    })
+    }
 }
 
 /// If `config.variable` does NOT name an overridable argument of `main`'s emitted
@@ -902,28 +909,41 @@ where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    if is_beside(at, ends) && is_at_a_threshold(config, at, make_backend) {
+    if is_beside(at, ends) && is_at_a_threshold(config, all, at, make_backend) {
         return false;
     }
     matches!(asked, Asked::All(_))
         || feasibility(config, at, all, make_backend) != Feasibility::Infeasible
 }
 
-/// Whether what leaves the obligations INDETERMINATE at this value, if they are, is only that something
-/// measured is as good as its threshold.
-fn is_at_a_threshold<B, F>(config: &OptimizeConfig, at: f64, make_backend: &mut F) -> bool
+/// Whether nothing leaves this value INDETERMINATE but that something an obligation measures there is as good as
+/// its threshold: at least one is so, and without those the design passes `all`.
+fn is_at_a_threshold<B, F>(
+    config: &OptimizeConfig,
+    all: Asked<'_>,
+    at: f64,
+    make_backend: &mut F,
+) -> bool
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    let result = config.compile_at(at);
+    let mut result = config.compile_at(at);
     let Some(emitted) = Emitted::of(&result) else {
         return false;
     };
     let report = emitted.discharge(&mut make_backend());
-    let results = report.results.iter();
-    let mut open = results.filter(|r| r.status == Status::Indeterminate);
-    report.unbuilt.is_empty() && open.all(|r| r.is_at_threshold())
+    let mut at_threshold = report.results.iter().map(|r| r.is_at_threshold());
+    let Some(design) = result.design.as_mut() else {
+        return false;
+    };
+    let obligations = design.obligations.len();
+    // (One result for each obligation, in their order.)
+    design
+        .obligations
+        .retain(|_| at_threshold.next() != Some(true));
+    design.obligations.len() < obligations
+        && judge(&result, all, make_backend) == Feasibility::Feasible
 }
 
 /// The value a little further than the feasible one `from`, on the way to the end `to` of the range, if
