@@ -11,7 +11,9 @@
 #include <GeomAdaptor_Surface.hxx>
 #include <ChFi3d_SearchSing.hxx>
 #include <ElCLib.hxx>
+#include <Geom2d_Circle.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
 
 using namespace cf;
 using HS = occ::handle<Adaptor3d_Surface>;
@@ -111,6 +113,39 @@ static std::string numbers() {
       if (j == 5) q = gp_Pnt2d(a.X() - len * 1.1, a.Y());
       l.t([&](L &o) { Curve2 c; ChFi3d_ComputePCurv(a, q, c, from, from + len, k % 2); curve(o, c); });
     }
+    // Lines that cross more than once: circles and waves.
+    for (int j = 0; j < 8; ++j) {
+      auto trace = [&](int kind) {
+        if (kind == 0) { gp_Pnt2d q = p2(); return Curve2(new Geom2d_Circle(gp_Ax2d(gp_Pnt2d(q.XY() * .2), gp::DX2d()), rn(1, 3))); }
+        double x0 = rn(-1, 1), y0 = rn(-1, 1), h = rn(1, 3);
+        NCollection_Array1<gp_Pnt2d> p(1, 7);
+        for (int i = 1; i <= 7; ++i) p(i) = gp_Pnt2d(x0 + (i - 4) * 1.3, y0 + (i % 2 ? h : -h));
+        if (kind == 2) for (int i = 1; i <= 7; ++i) p(i) = gp_Pnt2d(p(i).Y(), p(i).X());
+        NCollection_Array1<double> kn(1, 5);
+        NCollection_Array1<int> mu(1, 5);
+        for (int i = 1; i <= 5; ++i) { kn(i) = i - 1; mu(i) = 1; }
+        mu(1) = mu(5) = 4;
+        return Curve2(new Geom2d_BSplineCurve(p, kn, mu, 3));
+      };
+      Curve2 t1 = trace(j % 3), t2 = trace(j / 3);
+      occ::handle<ChFiDS_SurfData> d1 = new ChFiDS_SurfData(), d2 = new ChFiDS_SurfData();
+      auto set = [&](const occ::handle<ChFiDS_SurfData> &d, const Curve2 &c) {
+        d->ChangeInterferenceOnS1().SetInterference(1, TopAbs_FORWARD, c, c);
+        d->ChangeInterferenceOnS1().SetFirstParameter(c->FirstParameter());
+        d->ChangeInterferenceOnS1().SetLastParameter(c->LastParameter());
+      };
+      set(d1, t1);
+      set(d2, t2);
+      for (int m = 0; m < 8; ++m) {
+        double r1 = rn(0, 4), r2 = rn(0, 4);
+        gp_Pnt2d at = p2();
+        l.t([&](L &o) {
+          double x = -7, y = -8;
+          bool ok = ChFi3d_IntTraces(d1, r1, x, 1, m & 1 ? 1 : -1, d2, r2, y, 1, m & 2 ? 1 : -1, at, m & 4, false);
+          o.i(ok).n(x).n(y);
+        });
+      }
+    }
     l.t([&](L &o) {
       gp_Dir2d d1(c.X(), c.Y()), d2(d.X(), d.Y());
       curve(o, ChFi3d_BuildPCurve(a, d1, b, d2, k % 2));
@@ -122,9 +157,16 @@ static std::string numbers() {
 
 // ---------------------------------------------------------------------------------------------- one face
 
-/// The surface of a face with a location (kind 0), the same with its bounds (1), the surface alone (2).
+/// The surface of a face with a location (kind 0), the same with its bounds (1), the surface alone (2), cut at the
+/// bounds (3).
 static HS adaptor(const TopoDS_Face &F, int kind) {
   if (kind < 2) return new BRepAdaptor_Surface(F, kind == 1);
+  if (kind == 3) {
+    BRepAdaptor_Surface b(F);
+    double u1 = std::max(b.FirstUParameter(), -40.), u2 = std::min(b.LastUParameter(), 40.);
+    double v1 = std::max(b.FirstVParameter(), -40.), v2 = std::min(b.LastVParameter(), 40.);
+    return new GeomAdaptor_Surface(new Geom_RectangularTrimmedSurface(BRep_Tool::Surface(F), u1, u2, v1, v2));
+  }
   return new GeomAdaptor_Surface(BRep_Tool::Surface(F));
 }
 
@@ -138,7 +180,7 @@ static void face(L &l, const TopoDS_Face &F, Rng &r) {
   for (TopExp_Explorer x(F, TopAbs_EDGE); x.More(); x.Next())
     if (!BRep_Tool::Degenerated(TopoDS::Edge(x.Current()))) es.push_back(TopoDS::Edge(x.Current()));
 
-  for (int kind = 0; kind < 3; ++kind) {
+  for (int kind = 0; kind < 4; ++kind) {
     HS s = adaptor(F, kind);
     l.t([&](L &o) { o.n(ChFi3d_ConvTol2dToTol3d(s, 1e-5)); });
     l.t([&](L &o) {
@@ -156,6 +198,7 @@ static void face(L &l, const TopoDS_Face &F, Rng &r) {
     ChFi3d_Boite(a, b, x[0], x[1], x[2], x[3]);
     l.t([&](L &o) { BRepAdaptor_Surface s(F, k / 2); ChFi3d_BoundFac(s, x[0], x[1], x[2], x[3], k % 2); bounds(o, s); o.p(s.Value(a.X(), a.Y())); });
     l.t([&](L &o) { GeomAdaptor_Surface s(S); ChFi3d_BoundSrf(s, x[0], x[1], x[2], x[3], k % 2); bounds(o, s); });
+    l.t([&](L &o) { occ::handle<GeomAdaptor_Surface> s = occ::down_cast<GeomAdaptor_Surface>(adaptor(F, 3)); ChFi3d_BoundSrf(*s, x[0], x[1], x[2], x[3], k % 2); bounds(o, *s); });
   }
   for (int k = 0; k < 3; ++k) {
     gp_Pnt2d a = uv(), b = uv();
@@ -334,16 +377,16 @@ static void pair(L &l, const TopoDS_Edge &E, const TopoDS_Face &F1, const TopoDS
   Curve3 c3 = BRep_Tool::Curve(E, f, t);
   if (p1.IsNull() || p2.IsNull() || c3.IsNull()) return;
   l.t([&](L &o) { o.n(ChFi3d_EvalTolReached(adaptor(F1, 0), p1, adaptor(F2, 0), p2, new Geom_TrimmedCurve(c3, f, t))); });
-  for (int k = 0; k < 6; ++k) {
+  for (int k = 0; k < 8; ++k) {
     double x = f + (t - f) * (k >= 2 ? .1 : 0.), y = t - (t - f) * (k >= 2 ? .3 : 0.);
-    if (k == 5) std::swap(x, y);
+    if (k == 5 || k == 7) std::swap(x, y);
     gp_Pnt2d a1 = p1->Value(x), b1 = p1->Value(y), a2 = p2->Value(x), b2 = p2->Value(y);
     NCollection_Array1<double> D(1, 4), G(1, 4);
     D(1) = a1.X(); D(2) = a1.Y(); D(3) = a2.X(); D(4) = a2.Y();
     G(1) = b1.X(); G(2) = b1.Y(); G(3) = b2.X(); G(4) = b2.Y();
     l.t([&](L &o) {
       occ::handle<BRepAdaptor_Surface> s1 = new BRepAdaptor_Surface(F1, false), s2 = new BRepAdaptor_Surface(F2, false);
-      if (k != 1) {
+      if (k != 1 && k < 6) {
         double q[4];
         ChFi3d_Boite(a1, b1, q[0], q[1], q[2], q[3]);
         ChFi3d_BoundFac(*s1, q[0], q[1], q[2], q[3]);
@@ -387,7 +430,7 @@ int main(int argc, char **argv) {
   std::vector<Body> bs = allBodies(small);
   Body w;
   w.name = "random_faces";
-  w.s = roundTrip(randomFaces(small ? 7 : 80), w.text);
+  w.s = roundTrip(randomFaces(small ? 6 : 80), w.text);
   bs.push_back(w);
   oracle::Out out;
   out.begin("chfi3d_geom");
@@ -401,7 +444,7 @@ int main(int argc, char **argv) {
     EF.Fill(b.s, TopAbs_EDGE, TopAbs_FACE);
     L faces, pairs;
     for (int i = 1; i <= fs.Extent(); ++i) {
-      if (small && i > (b.name == "random_faces" ? 7 : 0)) break;
+      if (small && i > (b.name == "random_faces" ? 6 : 0)) break;
       L l;
       face(l, TopoDS::Face(fs(i)), r);
       faces.raw(l.str());

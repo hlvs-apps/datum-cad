@@ -141,6 +141,21 @@ fn body(t: &mut Tally, c: &Value) {
             Ok(())
         });
         l.t(|o| {
+            let (mut a, mut c) = (Face::default(), Face::default());
+            b0::edge_common_faces(ef.find_from_key(&e)?, &mut a, &mut c)?;
+            if bt::degenerated(&e) || a.is_same(&c) {
+                return Ok(());
+            }
+            let (s1, s2) = (BRepAdaptorSurface::new(&a, true)?, BRepAdaptorSurface::new(&c, true)?);
+            let (mut o1, mut o2) = (Orientation::Internal, Orientation::Internal);
+            let k = ch_fi3d::concave_side(&s1, &s2, &e, &mut o1, &mut o2)?;
+            o.i(k).i(o1 as i32).i(o2 as i32).i(ch_fi3d::define_connect_type(&e, &a, &c, 1.0e-3, true)? as i32);
+            for order in [Cont::G1, Cont::G2] {
+                o.b(ch_fi3d::is_tangent_faces(&e, &a, &c, order)?);
+            }
+            Ok(())
+        });
+        l.t(|o| {
             let mut f = Face::default();
             b0::cherche_face1(ef.find_from_key(&e)?, &f1, &mut f)?;
             o.i(ix.of(&f));
