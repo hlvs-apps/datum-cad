@@ -3,6 +3,8 @@
 //
 //   make -C oracle bin/topopebrepds_funcs && oracle/bin/topopebrepds_funcs small > goldens/topopebrepds_funcs_small.json
 //   oracle/bin/topopebrepds_funcs > $OCCT_GOLDENS/topopebrepds_funcs.json
+//   oracle/bin/topopebrepds_funcs approx small > goldens/topopebrepds_approx_small.json
+//   oracle/bin/topopebrepds_funcs approx > $OCCT_GOLDENS/topopebrepds_approx.json
 //
 // `kind` of a case: "transition" (steps of Reset and Compare, the states after each), "geometry" (a solid, and what the
 // functions say of its faces and edges), "build" (a solid, and for each step the shapes that the tool makes). A shape is
@@ -19,10 +21,13 @@
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Surface.hxx>
+#include <NCollection_Array1.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopOpeBRepDS_BuildTool.hxx>
@@ -330,11 +335,10 @@ static void geometry(Out &out, const std::string &name, const std::string &text,
   out.case_("{\"kind\":\"geometry\",\"name\":\"" + name + "\",\"text\":" + esc(text) + "," + s + "]}");
 }
 
-static void build(Out &out, const std::string &name, const std::string &text, uint64_t seed) {
-  Rng g(seed);
-  Shapes S0(text);
-  std::string s, sep;
-  auto step = [&](const char *what, const std::string &args, auto &&f) {
+// Steps that each make shapes of the same solid
+struct Steps {
+  std::string text, s, sep;
+  template <class F> void operator()(const char *what, const std::string &args, F &&f) {
     // the shapes that come out, in a compound
     Shapes S(text);
     TopoDS_Compound c;
@@ -344,7 +348,83 @@ static void build(Out &out, const std::string &name, const std::string &text, ui
     try { std::string more = f(S, c); r = "\"out\":" + esc(brep_text(c)) + more; } catch (Standard_Failure const &x) { r = "\"error\":\"" + std::string(x.what()) + "\""; }
     s += sep + "{\"what\":\"" + what + "\",\"args\":[" + args + "]," + r + "}";
     sep = ",\n";
-  };
+  }
+  void print(Out &out, const std::string &name) const { out.case_("{\"kind\":\"build\",\"name\":\"" + name + "\",\"text\":" + esc(text) + ",\"steps\":[" + s + "]}"); }
+};
+
+// The points of a curve joined by lines, as the intersection of two faces gives them: a B-spline of degree 1
+template <class C, class P, class H> static occ::handle<C> joined(const H &c, double p, double q, int n) {
+  NCollection_Array1<P> poles(1, n);
+  NCollection_Array1<double> knots(1, n);
+  NCollection_Array1<int> mults(1, n);
+  for (int i = 1; i <= n; ++i) {
+    double t = (double)(i - 1) / (n - 1);
+    poles(i) = c->Value((1 - t) * p + t * q);
+    knots(i) = i;
+    mults(i) = i == 1 || i == n ? 2 : 1;
+  }
+  return new C(poles, knots, mults, 1);
+}
+
+// The points of the edges between two faces, approximated
+static void approximate(Out &out, const std::string &name, const std::string &text, uint64_t seed, bool few) {
+  Rng g(seed);
+  Shapes S0(text);
+  Steps step{text, {}, {}};
+  BRep_Builder B;
+  TopOpeBRepDS_BuildTool T(TopOpeBRepTool_GeomTool(TopOpeBRepTool_BSPLINE1, true, true, true));
+  for (int e : S0.E) {
+    const TopoDS_Edge E0 = TopoDS::Edge(S0.m(e));
+    std::vector<int> fs = S0.faces_of(e);
+    if (BRep_Tool::Degenerated(E0) || fs.size() != 2) continue;
+    // few points, some, and so many that the tool takes some out
+    for (int k = 0; k < (few ? 1 : 4); ++k) {
+      int n = few || k == 1 ? 12 + (int)(g.next() % 30) : k == 0 ? 2 + (int)(g.next() % 8) : k == 2 ? 42 + (int)(g.next() % 58) : 101 + (int)(g.next() % 60);
+      bool c1 = few || g.next() % 4, c2 = few || g.next() % 4;
+      step("approx", I(e) + "," + I(fs[0]) + "," + I(fs[1]) + "," + I(n) + "," + I(c1) + "," + I(c2), [&](Shapes &S, TopoDS_Compound &c) {
+        double p, q, r, s;
+        TopoDS_Edge E = TopoDS::Edge(S.m(e));
+        TopoDS_Face F1 = TopoDS::Face(S.m(fs[0])), F2 = TopoDS::Face(S.m(fs[1]));
+        occ::handle<Geom_Curve> EC = BRep_Tool::Curve(E, p, q);
+        occ::handle<Geom2d_Curve> E1 = BRep_Tool::CurveOnSurface(E, F1, r, s), E2 = BRep_Tool::CurveOnSurface(E, F2, r, s);
+        occ::handle<Geom_Curve> C3 = joined<Geom_BSplineCurve, gp_Pnt>(EC, p, q, n);
+        occ::handle<Geom2d_Curve> P1 = joined<Geom2d_BSplineCurve, gp_Pnt2d>(E1, p, q, n), P2 = joined<Geom2d_BSplineCurve, gp_Pnt2d>(E2, p, q, n);
+        occ::handle<TopOpeBRepDS_HDataStructure> H = new TopOpeBRepDS_HDataStructure();
+        TopOpeBRepDS_DataStructure &D = H->ChangeDS();
+        D.AddShape(F1, 1);
+        D.AddShape(F2, 2);
+        TopOpeBRepDS_Curve C(C3, 1.e-6, true);
+        C.SetShapes(F1, F2);
+        TopOpeBRepDS_Transition t(TopAbs_FORWARD);
+        C.SetSCI(new TopOpeBRepDS_SurfaceCurveInterference(t, TopOpeBRepDS_FACE, 1, TopOpeBRepDS_CURVE, 1, P1),
+                 new TopOpeBRepDS_SurfaceCurveInterference(t, TopOpeBRepDS_FACE, 2, TopOpeBRepDS_CURVE, 1, P2));
+        D.AddCurve(C);
+        TopoDS_Shape x;
+        T.MakeEdge(x, C3, 1.e-6);
+        TopoDS_Vertex a = TopExp::FirstVertex(E), b = TopExp::LastVertex(E);
+        T.AddEdgeVertex(x, a.Oriented(TopAbs_FORWARD));
+        T.Parameter(x, a.Oriented(TopAbs_FORWARD), 1);
+        T.AddEdgeVertex(x, b.Oriented(TopAbs_REVERSED));
+        T.Parameter(x, b.Oriented(TopAbs_REVERSED), n);
+        TopOpeBRepDS_BuildTool X(TopOpeBRepTool_GeomTool(TopOpeBRepTool_APPROX, true, c1, c2));
+        int inew = 0;
+        X.RecomputeCurves(H->Curve(1), E, TopoDS::Edge(x), inew, H);
+        double r0 = 0, r1 = 0;
+        bool def = inew && H->Curve(inew).Range(r0, r1);
+        B.Add(c, x);
+        B.Add(c, F1);
+        B.Add(c, F2);
+        return ",\"new\":" + arr({(double)inew, (double)def, r0, r1, inew ? H->Curve(inew).Tolerance() : 0.});
+      });
+    }
+  }
+  step.print(out, name);
+}
+
+static void build(Out &out, const std::string &name, const std::string &text, uint64_t seed) {
+  Rng g(seed);
+  Shapes S0(text);
+  Steps step{text, {}, {}};
   BRep_Builder B;
   TopOpeBRepDS_BuildTool T(TopOpeBRepTool_GeomTool(TopOpeBRepTool_BSPLINE1, true, true, true));
   for (int e : S0.E) {
@@ -530,19 +610,24 @@ static void build(Out &out, const std::string &name, const std::string &text, ui
       for (const TopoDS_Shape &x : {v, F, so, d}) B.Add(c, x);
       return std::string();
     });
-  out.case_("{\"kind\":\"build\",\"name\":\"" + name + "\",\"text\":" + esc(text) + ",\"steps\":[" + s + "]}");
+  step.print(out, name);
 }
 
 int main(int argc, char **argv) {
-  bool small = argc > 1 && std::string(argv[1]) == "small";
+  bool small = argc > 1 && std::string(argv[argc - 1]) == "small";
+  bool approx = argc > 1 && std::string(argv[1]) == "approx";
   Out out;
-  out.begin("topopebrepds_funcs");
-  transitions(out, small ? 200 : 4000);
+  out.begin(approx ? "topopebrepds_approx" : "topopebrepds_funcs");
+  if (!approx) transitions(out, small ? 200 : 4000);
   uint64_t n = 0;
   for (auto &s : solids()) {
     ++n;
     if (small && s.first != "half-cylinder" && s.first != "cone") continue;
     std::string text = brep_text(s.second);
+    if (approx) {
+      approximate(out, s.first, text, n, small);
+      continue;
+    }
     geometry(out, s.first, text, n);
     if (!small || s.first == "cone") build(out, s.first, text, n);
   }

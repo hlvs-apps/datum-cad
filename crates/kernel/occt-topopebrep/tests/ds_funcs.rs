@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
-use occt_geom::GeomCurve;
+use occt_geom::bspline_curve::BSplineCurve;
+use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d};
+use occt_geom::{GeomCurve, HCurve};
 use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_testkit::{f, fa, golden};
 use occt_topo::brep::tool as brep_tool;
@@ -347,6 +348,55 @@ fn step(s: &Value, sh: &Shapes) -> Result<(Shape, Value)> {
                 bb.add(&c, &f2)?;
             }
         }
+        "approx" => {
+            let (e, f1, f2, np) = (sh.edge(&args[0]), sh.face(&args[1]), sh.face(&args[2]), int(&args[3]));
+            let tool = GeomTool::new(OutCurveType::Approx, true, flag(&args[4]), flag(&args[5]));
+            let (c3d, p, q) = brep_tool::curve_transformed(&e)?;
+            // The points of the curves joined by lines: B-splines of degree 1
+            let at = |i: i32| {
+                let t = f64::from(i - 1) / f64::from(np - 1);
+                (1.0 - t) * p + t * q
+            };
+            let knots: Vec<f64> = (1..=np).map(f64::from).collect();
+            let mults: Vec<i32> = (1..=np).map(|i| if i == 1 || i == np { 2 } else { 1 }).collect();
+            let c3d = c3d.expect("a curve");
+            let poles: Vec<Pnt> = (1..=np).map(|i| c3d.d0(at(i)).unwrap()).collect();
+            let c3d: HCurve = Arc::new(BSplineCurve::new(poles, knots.clone(), mults.clone(), 1, false)?.into());
+            let joined = |face: &Face| -> Result<Option<HCurve2d>> {
+                let pc = brep_tool::curve_on_surface(&e, face).0.expect("a curve");
+                let poles: Vec<Pnt2d> = (1..=np).map(|i| pc.d0(at(i)).unwrap()).collect();
+                let c: Curve2d = BSplineCurve2d::new(poles, knots.clone(), mults.clone(), 1, false)?.into();
+                Ok(Some(Arc::new(c)))
+            };
+            let hds = HDataStructure::new();
+            hds.ds().add_shape_with_rank(&f1, 1);
+            hds.ds().add_shape_with_rank(&f2, 2);
+            let mut curve = Curve::new(Some(c3d.clone()), 1e-6, true);
+            curve.set_shapes(&f1, &f2);
+            let tr = Transition::from_orientation(Orientation::Forward);
+            let sci = |i: i32, pc| Some(SurfaceCurveInterference::new(tr, Kind::Face, i, Kind::Curve, 1, pc));
+            curve.set_sci(sci(1, joined(&f1)?), sci(2, joined(&f2)?));
+            hds.ds().add_curve(&mut curve);
+            t.make_edge_from_curve(&mut n, &c3d, 1e-6)?;
+            let ends = [
+                (top_exp::first_vertex(&e, false).oriented(Orientation::Forward), 1.0),
+                (top_exp::last_vertex(&e, false).oriented(Orientation::Reversed), f64::from(np)),
+            ];
+            for (v, par) in ends {
+                t.add_edge_vertex(&mut n, &v)?;
+                t.parameter(&n, &v, par)?;
+            }
+            let mut inew = 0;
+            BuildTool::new(&tool).recompute_curves(&hds.curve(1), &e, &mut topods::edge(&n)?, &mut inew, &hds)?;
+            let new = hds.curve(inew);
+            let range = new.range().filter(|_| inew != 0);
+            let (r0, r1) = range.unwrap_or((0.0, 0.0));
+            let tol = if inew != 0 { new.tolerance() } else { 0.0 };
+            more = json!({"new": [inew, i32::from(range.is_some()), r0, r1, tol]});
+            bb.add(&c, &n)?;
+            bb.add(&c, &f1)?;
+            bb.add(&c, &f2)?;
+        }
         "make" => {
             let face = sh.face(&args[0]);
             let (mut v, mut w, mut she, mut so) = (n.clone(), n.clone(), n.clone(), n.clone());
@@ -443,4 +493,15 @@ fn functions_answer_what_occt_answers() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn functions_answer_what_occt_answers_on_all_solids() {
     compare("topopebrepds_funcs");
+}
+
+#[test]
+fn approximated_curves_are_those_of_occt() {
+    compare("topopebrepds_approx_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn approximated_curves_are_those_of_occt_on_all_solids() {
+    compare("topopebrepds_approx");
 }
