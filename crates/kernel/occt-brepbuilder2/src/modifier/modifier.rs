@@ -298,6 +298,11 @@ impl Modifier {
                 if let Some(t) = m.new_triangulation(&face(s))? {
                     if rebuild {
                         b.update_face_triangulation(&face(&result), Some(t), true)?;
+                    } else if bt::is_geometric_face(&face(s)) {
+                        // Other than OCCT (DEPARTURES.md): a face that keeps its surface keeps it with a new mesh too.
+                        result = s.empty_copied();
+                        result.set_orientation(Orientation::Forward);
+                        b.update_face_triangulation(&face(&result), Some(t), true)?;
                     } else {
                         result = b.make_face_triangulation(Some(t)).into_shape();
                         result.set_location(s.location().clone());

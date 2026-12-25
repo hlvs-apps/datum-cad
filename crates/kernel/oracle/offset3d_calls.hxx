@@ -15,12 +15,14 @@ using namespace o3;
 using Names = std::vector<TopoDS_Shape>;
 
 static int every = 1, counter = 0;
+static std::string only;  // the functions to write, with a blank after each; all when empty
 static oracle::Out out;
 static oracle::Rng rng(20261226);
 
 /// Reads the arguments back from their text and calls `f` with them. `f` gives the shapes to write.
 static void run(const std::string &q, const std::string &name, const Names &args, const std::vector<double> &a, const std::vector<int> &i,
                 const std::function<Names(const Names &, std::vector<double> &)> &f) {
+  if (!only.empty() && only.find(q + " ") == std::string::npos) return;
   if (counter++ % every != 0) return;
   List l;
   for (auto &s : args) l.Append(s);
@@ -28,12 +30,13 @@ static void run(const std::string &q, const std::string &name, const Names &args
   TopoDS_Shape c = roundTrip(compound(l), in);
   Names back;
   for (TopoDS_Iterator it(c); it.More(); it.Next()) back.push_back(it.Value());
-  // In a process of its own: OCCT writes past the end of arrays in a few cases, and those are left out.
+  // In a process of its own: OCCT writes past the end of arrays or goes on for ever in a few cases, which are left out.
   int fd[2];
   if (pipe(fd) != 0) std::abort();
   std::cout.flush();
   pid_t child = fork();
   if (child == 0) {
+    alarm(20);
     std::vector<double> v;
     std::string res = "\"x\"";
     try {
@@ -120,6 +123,19 @@ static bool changedInPlace(const TopoDS_Face &f) {
   if (occ::handle<Geom_OffsetSurface> o = occ::down_cast<Geom_OffsetSurface>(s); !o.IsNull()) s = o->BasisSurface();
   occ::handle<Geom_BSplineSurface> b = occ::down_cast<Geom_BSplineSurface>(s);
   return !b.IsNull() && (b->UDegree() < 2 || b->VDegree() < 2);
+}
+
+/// Whether OCCT gets through the call.
+static bool survives(const std::function<void()> &f) {
+  pid_t child = fork();
+  if (child == 0) {
+    alarm(20);
+    try { f(); } catch (const Standard_Failure &) { _exit(2); }
+    _exit(0);
+  }
+  int status = 0;
+  waitpid(child, &status, 0);
+  return status == 0;
 }
 
 static TopoDS_Face offsetFace(const TopoDS_Face &f, double d) { return BRepOffset_Offset(f, d).Face(); }

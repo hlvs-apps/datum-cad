@@ -100,8 +100,22 @@ fn some_calls() {
     run("offset3d_offset_small", call);
 }
 
+/// Random faces (`oracle/offset3d_random.cpp`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn random_calls() {
+    run("offset3d_random_offset", call);
+}
+
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_calls() {
     run("offset3d_offset", call);
+}
+
+/// Faces on surfaces with sides that are points, closed or infinite.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sides() {
+    run("offset3d_sides_offset", call);
 }

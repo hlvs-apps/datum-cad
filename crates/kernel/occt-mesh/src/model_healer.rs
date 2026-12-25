@@ -318,7 +318,7 @@ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
             edge.pcurves.iter().for_each(|p| to_check[p.face_idx] = true);
             let is_short = |p: &PCurveData| faces[p.face_idx].wires.first().is_some_and(|w| w.edges.len() <= 2);
             let has_short_wire = edge.pcurves.iter().any(is_short);
-            // (OCCT lets an error out of here, and ends without a mesh.)
+            // Other than in OCCT (DEPARTURES.md), which lets an error out of here and ends without a mesh.
             if amplify_edge(edge, has_short_wire, &topo_faces, &params).is_err() {
                 edge.set_status(STATUS_FAILURE);
             }

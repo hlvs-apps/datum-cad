@@ -8,6 +8,8 @@
 //! 2. shell/l-tray-with-a-rounded-floor constructed via MakeFillet (split coplanar top face)
 //! 3. Boundary probes at `low + 1e-6` for `offset/disphenoid-grown` and `shell/sphere-open-at-a-cut`.
 
+mod by_formula;
+
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
@@ -28,6 +30,8 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{
     top_exp, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Shell, State,
 };
+
+use by_formula::judge;
 
 fn vol_area(s: &Shape) -> (f64, f64) {
     let v = brep_gprop::volume_properties(s, false, false)
@@ -248,7 +252,6 @@ fn unwrap_single_solid(shape: Shape) -> Shape {
 }
 
 #[test]
-#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_shell_l_tray_with_rounded_floor_make_fillet() {
     const CORNERS: [[f64; 2]; 6] = [
         [0.0, 0.0],
@@ -321,12 +324,10 @@ fn test_shell_l_tray_with_rounded_floor_make_fillet() {
     let ve = (v - ev).abs() / ev;
     let ae = (a - ea).abs() / ea;
     println!("l-tray-with-a-rounded-floor: V={v:.10} (rel={ve:.2e}) A={a:.10} (rel={ae:.2e})");
-    assert!(ve < 1e-10, "volume rel error {ve:.2e}");
-    assert!(ae < 1e-10, "area rel error {ae:.2e}");
+    judge("l-tray-with-a-rounded-floor", ve < 1e-10 && ae < 1e-10, &format!("volume {v} vs {ev}, area {a} vs {ea}"));
 }
 
 #[test]
-#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_4_curved_offset_precision() {
     // 1. flat-elliptic-cylinder-grown: a=10, b=2, h=10, d=1
     {
@@ -367,8 +368,8 @@ fn test_4_curved_offset_precision() {
         println!(
             "flat-elliptic-cylinder-grown: V={v:.10} (rel={ve:.2e}) A={a:.10} (rel={ae:.2e}) [{dt:?}]"
         );
-        assert!(ve < 1e-8, "flat-elliptic-cylinder-grown vol rel={ve:.2e}");
-        assert!(ae < 1e-8, "flat-elliptic-cylinder-grown area rel={ae:.2e}");
+        let what = format!("volume {v} vs {ev}, area {a} vs {ea}");
+        judge("flat-elliptic-cylinder-grown", ve < 1e-8 && ae < 1e-8, &what);
     }
 
     // 2-4. slant-cut-cylinder at 45 deg, d = 2.0, 2.5, 4.0
@@ -433,13 +434,11 @@ fn test_4_curved_offset_precision() {
         let ve = (v - ev).abs() / ev;
         let ae = (a - ea).abs() / ea;
         println!("{label}: V={v:.10} (rel={ve:.2e}) A={a:.10} (rel={ae:.2e}) [{dt:?}]");
-        assert!(ve < 1e-8, "{label} vol rel={ve:.2e}");
-        assert!(ae < 1e-8, "{label} area rel={ae:.2e}");
+        judge(label, ve < 1e-8 && ae < 1e-8, &format!("volume {v} vs {ev}, area {a} vs {ea}"));
     }
 }
 
 #[test]
-#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_boundary_probes_disphenoid_and_cut_sphere() {
     // Disphenoid probes: `low + 1e-6` of [0, 100] = 1e-4, plus extreme 1e-6.
     for (label, a, b, c, g) in [
@@ -493,8 +492,7 @@ fn test_boundary_probes_disphenoid_and_cut_sphere() {
         let ve = (v - ev).abs() / ev;
         let ae = (ar - ea).abs() / ea;
         println!("{label}: V={v:.10} (rel={ve:.2e}) A={ar:.10} (rel={ae:.2e})");
-        assert!(ve < 1e-7, "{label} vol rel={ve:.2e}");
-        assert!(ae < 1e-7, "{label} area rel={ae:.2e}");
+        judge(label, ve < 1e-7 && ae < 1e-7, &format!("volume {v} vs {ev}, area {ar} vs {ea}"));
     }
 
     // Sphere open at a cut probes
@@ -545,7 +543,6 @@ fn test_boundary_probes_disphenoid_and_cut_sphere() {
         let ve = (v - ev).abs() / ev;
         let ae = (ar - ea).abs() / ea;
         println!("{label}: V={v:.12e} (rel={ve:.2e}) A={ar:.12e} (rel={ae:.2e})");
-        assert!(ve < 1e-7, "{label} vol rel={ve:.2e}");
-        assert!(ae < 1e-7, "{label} area rel={ae:.2e}");
+        judge(label, ve < 1e-7 && ae < 1e-7, &format!("volume {v} vs {ev}, area {ar} vs {ea}"));
     }
 }

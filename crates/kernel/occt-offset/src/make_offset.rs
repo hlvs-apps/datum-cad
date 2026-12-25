@@ -342,6 +342,9 @@ impl MakeOffset {
             sew.add(&self.offset_shape)?;
             sew.perform()?;
             self.offset_shape = sew.sewed_shape().clone();
+            if self.offset_shape.is_null() {
+                return Err(Error::NullObject("BRepOffset_MakeOffset::MakeOffsetShape"));
+            }
             // The shape is expected to be closed after sewing.
             self.offset_shape.set_closed(true);
             self.make_solid()?;
@@ -2230,7 +2233,6 @@ pub fn orientation_of_edge_in_face(the_edge: &Edge, the_face: &Face) -> Orientat
         .map_or(Orientation::External, |e| e.orientation())
 }
 
-
 /// `GetEdgePoints`: the first, the middle and the last point of the edge.
 pub fn get_edge_points(an_edge: &Edge, a_face: &Face) -> Result<(Pnt, Pnt, Pnt)> {
     let (Some(curve), f, l, _) = bt::curve_on_surface(an_edge, a_face) else {
@@ -2587,8 +2589,6 @@ pub fn trim_edges(
                 for nec in Explorer::find(ne, ShapeEnum::Edge) {
                     append_to_list(the_edges_origins.bound_or_default(&nec), s);
                 }
-                // C++ asks `if (theNewEdges.Add(NE))`, which is an index and always true: an edge that two faces have is
-                // shortened twice.
                 if ne.shape_type() == ShapeEnum::Edge {
                     the_new_edges.add(ne);
                     if !trim_edge(&topods::edge(ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {

@@ -108,11 +108,9 @@ impl Source for In<'_> {
             }
         }
     }
-    /// GeomTools::GetReal: a word converted by Strtod (the longest numeric prefix; 0 when there is none).
+    /// GeomTools::GetReal: a word converted by Strtod (the longest numeric prefix; 0 when there is none). At the end of
+    /// the text OCCT gives 0 for ever; no whole file asks for a number there.
     fn real(&mut self) -> f64 {
-        if self.pos >= self.s.len() {
-            return 0.0;
-        }
         let w = self.word();
         if let Ok(v) = w.parse::<f64>() {
             return v;

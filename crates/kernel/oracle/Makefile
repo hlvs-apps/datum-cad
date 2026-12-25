@@ -9,12 +9,23 @@ LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKM
 bin/step_%: LIBS += -lTKCDF -lTKLCAF -lTKCAF -lTKXCAF -lTKDE -lTKXSBase -lTKDESTEP
 # Oracles that compile a .cxx of OCCT in, to call its static functions.
 OCCT_SOURCE ?= $(OCCT)/../../src/OCCT
-bin/offset3d_tool bin/offset3d_toolparts bin/offset3d_offset bin/offset3d_chain bin/offset3d_splits_steps: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKOffset/BRepOffset
+bin/offset3d_random bin/offset3d_tool bin/offset3d_toolparts bin/offset3d_offset bin/offset3d_chain bin/offset3d_splits_steps: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKOffset/BRepOffset
 # It looks into the private members of a class of the .cxx.
 bin/offset3d_splits_steps: CXXFLAGS += -fno-access-control
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
+# Oracles that take the 3D offset with maps in the order of the port.
+ORDERED := bin/ordered_offset/libordered.a
+WITH_ORDERED := bin/offset3d_make bin/offset3d_splits bin/offset3d_bodies
+$(WITH_ORDERED): $(ORDERED)
+$(WITH_ORDERED): CXXFLAGS := -Ibin/ordered_offset -I. $(CXXFLAGS)
+$(WITH_ORDERED): LIBS := $(ORDERED) $(LIBS)
+$(ORDERED): ordered_offset.py ordered_maps.hxx
+	rm -rf bin/ordered_offset
+	python3 ordered_offset.py $(OCCT_SOURCE) bin/ordered_offset
+	cd bin/ordered_offset && ls *.cxx | xargs -P 8 -n 1 $(CXX) -I. -I../.. $(CXXFLAGS) -w -c
+	ar rcs $@ bin/ordered_offset/*.o
 # heal_ops compiles one source file of OCCT once more, with maps that do not depend on addresses.
 bin/heal_ops: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKShHealing
 bin/%: %.cpp $(wildcard *.hxx)

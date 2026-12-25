@@ -2,8 +2,7 @@
 //! BRep_Tool (ModelingData/TKBRep/BRep/BRep_Tool.cxx): geometric queries on vertices, edges and faces.
 //!
 //! `CurveOnPlane` (the pcurve OCCT computes on the fly for an
-//! edge without a stored pcurve on a plane) runs on occt-extrema's GeomProjLib/ProjLib; where OCCT would need an
-//! approximation that occt-extrema does not have (the projection of a parabola or hyperbola seen at an angle),
+//! edge without a stored pcurve on a plane) runs on occt-extrema's GeomProjLib/ProjLib. Where OCCT throws,
 //! [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
 
 use super::{CurveRepresentation, Continuity};
@@ -211,7 +210,7 @@ pub fn curve_on_surface_sl(e: &Edge, s: Option<&HSurface>, l: &Location) -> (Opt
     });
     match r {
         Some(r) => r,
-        // Curve is not found: try the projection on a plane (unported approximations give None).
+        // Curve is not found: try the projection on a plane.
         None => match curve_on_plane(e, s, l) {
             Ok((pc, f, la)) => (pc, f, la, false),
             Err(_) => (None, 0.0, 0.0, false),
@@ -290,7 +289,7 @@ pub fn trimmed_on_plane(
 
 /// BRep_Tool::CurveOnPlane(E, S, L, First, Last): for a plane (or a rectangular trimmed plane), the projection of
 /// the edge's 3D curve as a 2D curve, with the 3D curve's range. `Ok((None, ..))` where OCCT returns a null handle;
-/// `Err` where OCCT would approximate (not ported in occt-extrema) or raise.
+/// `Err` where OCCT raises.
 pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::result::Result<(Option<HCurve2d>, f64, f64), occt_extrema::Error> {
     let Some(gp) = plane_of(s) else {
         return Ok((None, 0.0, 0.0));
