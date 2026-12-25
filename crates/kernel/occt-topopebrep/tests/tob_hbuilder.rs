@@ -9,11 +9,12 @@ use occt_shapediff::{compare_texts, read_text, Options};
 use occt_testkit::{f, golden};
 use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator;
-use occt_topo::{topods, Builder, Shape, ShapeEnum, State};
+use occt_topo::{topods, Builder, Orientation, Shape, ShapeEnum, State};
+use occt_topopebrep::build::{g_com_unsh, g_cut_unsh, Builder1, GTopo, Loops, PaveSet};
 use occt_topopebrep::ds::*;
 use occt_topopebrep::tool::{fc2d_prepare, GeomTool, OutCurveType};
 use occt_topopebrep::HBuilder;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn int(v: &Value) -> i32 {
     v.as_i64().unwrap() as i32
@@ -181,6 +182,61 @@ impl Lists {
     }
 }
 
+/// What differs in the paves on edges that are not of the section.
+fn paves(bt: &BuildTool, hds: &Rc<HDataStructure>, occt: &Value) -> Option<String> {
+    let ds = hds.ds();
+    let mut b = Builder1::new(bt);
+    if let Err(e) = b.perform(hds) {
+        return Some(format!("the second Perform: {e}"));
+    }
+    let edge = |v: &Value| topods::edge(&ds.shape(int(v), false)).unwrap().oriented(Orientation::Forward);
+    for r in occt.as_array().unwrap() {
+        let t = ShapeEnum::from_i32(int(&r[5])).unwrap();
+        let mut g = match int(&r[3]) {
+            0 => g_cut_unsh(t, t),
+            1 => g_com_unsh(t, t),
+            _ => GTopo::new(
+                [[false; 3], [false, false, true], [false, true, false]],
+                t,
+                t,
+                Config::UnshGeometry,
+                Config::UnshGeometry,
+            ),
+        };
+        if int(&r[3]) == 2 {
+            g.change_config(Config::DiffOriented, Config::SameOriented);
+        }
+        b.edge_reference = edge(&r[1]);
+        b.face_reference = topods::face(&ds.shape(int(&r[2]), false)).unwrap();
+        b.faces2d = int(&r[4]) == 1;
+        let mut filled = || -> occt_topopebrep::Result<Vec<Value>> {
+            let mut pvs = PaveSet::new(&b.edge_reference)?;
+            b.g_fill_point_topology_pvs(&edge(&r[0]), &g, &mut pvs)?;
+            let mut l = Vec::new();
+            pvs.init_loop()?;
+            while pvs.more_loop() {
+                let of = pvs.current_loop()?.get();
+                let p = of.as_pave().unwrap();
+                l.extend([json!(p.parameter()), json!(p.vertex().orientation() as i32), json!(p.has_same_domain())]);
+                l.extend([json!(of.is_shape()), json!(p.interference_type() as i32)]);
+                pvs.next_loop()?;
+            }
+            Ok(l)
+        };
+        let same = match (filled(), &r[6]) {
+            (Err(_), Value::String(_)) => true,
+            (Ok(l), Value::Array(o)) => {
+                l.len() == o.len() && l.iter().zip(o).all(|(a, b)| if a.is_f64() { f(a) == f(b) } else { a == b })
+            }
+            _ => false,
+        };
+        if !same {
+            return Some(format!("paves {:?}, OCCT {r}", filled()));
+        }
+    }
+    None
+}
+
 fn run(case: &Value) -> Option<String> {
     let hds = data_structure(case);
     let ds = hds.ds();
@@ -238,7 +294,8 @@ fn run(case: &Value) -> Option<String> {
                     l.add(coup.splits(&ds.shape(i, false), st));
                 }
             }
-            return l.differs(&m[2]).map(|d| format!("MergeShapes: {d}"));
+            let d = l.differs(&m[2]).map(|d| format!("MergeShapes: {d}"));
+            return d.or_else(|| paves(&bt, &hds, case.get("paves")?));
         }
         let s = ds.shape(int(&m[0]), false);
         match (coup.merge_solid(&s, State::In), &m[1]) {
