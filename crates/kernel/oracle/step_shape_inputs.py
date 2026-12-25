@@ -470,6 +470,11 @@ class File:
                 a = self.vertex(at[i])
                 edges.append(self.edge(a, a if i == j and maybe(0.7) else self.vertex(at[j]), curve, maybe(0.8)))
             if maybe(0.3):
+                at = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (1, 5, 1)]
+                i, j = rnd.randrange(4), rnd.randrange(4)
+                a = self.vertex(at[i])
+                edges.append(self.edge(a, a if i == j else self.vertex(at[j]), self.polyline(at + at[:1]), maybe(0.8)))
+            if maybe(0.3):
                 # A closed curve between two vertices at one place, or the wrong ones; an edge from a vertex to itself.
                 curve = self.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 3)
                 edges.append(self.edge(self.vertex((3, 0, 0)), self.vertex(rnd.choice([(3, 0, 0), (0, 3, 0), (3, 0, 1e-5)])), curve))
