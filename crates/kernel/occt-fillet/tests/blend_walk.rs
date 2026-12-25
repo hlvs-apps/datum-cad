@@ -331,7 +331,7 @@ fn check_approx_with(
         return;
     }
     let mut through = || -> Result<Option<Through>> {
-        let s = AppSurface::new(func, a, b, tol3d, tol2d, 0.1, cont, degmax, segmax)?;
+        let s = AppSurface::new(func, a, b, tol3d, tol2d, 0.1, cont, degmax, segmax, 0.0)?;
         if !s.is_done() {
             return Ok(None);
         }

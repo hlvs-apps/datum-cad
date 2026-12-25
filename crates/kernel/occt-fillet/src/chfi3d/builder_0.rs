@@ -971,21 +971,31 @@ pub fn project_pcurv(
 ) -> Result<()> {
     let typ = h_sg.get_type()?;
     if typ != SurfaceType::BezierSurface && typ != SurfaceType::BSplineSurface {
-        let projc = ProjectedCurve::new(h_sg, h_cg, tol)?;
-        *tolreached = projc.get_tolerance();
-        *pcurv = match projc.get_type() {
-            CurveType::Line => Some(Arc::new(Line2d::from_lin2d(&projc.line()?).into())),
-            CurveType::Circle => Some(Arc::new(Circle2d::from_circ2d(&projc.circle()?).into())),
-            CurveType::Ellipse => Some(Arc::new(Ellipse2d::from_elips2d(&projc.ellipse()?).into())),
-            CurveType::Hyperbola => Some(Arc::new(Hyperbola2d::from_hypr2d(&projc.hyperbola()?).into())),
-            CurveType::Parabola => Some(Arc::new(Parabola2d::from_parab2d(&projc.parabola()?).into())),
-            CurveType::BezierCurve => projc.bezier()?,
-            CurveType::BSplineCurve => projc.bspline()?,
-            // The C++ throws Standard_NotImplemented: it is a failure of the projection, not a gap of the port.
-            _ => return Err(Error::Construction("echec approximation de la pcurve ")),
-        };
+        *pcurv = projected(h_cg, h_sg, tol, tolreached)?;
     }
     Ok(())
+}
+
+/// The part of `ChFi3d_ProjectPCurv` that works on every surface.
+pub(crate) fn projected(
+    h_cg: &CurveAdaptor,
+    h_sg: &SurfaceAdaptor,
+    tol: f64,
+    tolreached: &mut f64,
+) -> Result<Option<HCurve2d>> {
+    let projc = ProjectedCurve::new(h_sg, h_cg, tol)?;
+    *tolreached = projc.get_tolerance();
+    Ok(match projc.get_type() {
+        CurveType::Line => Some(Arc::new(Line2d::from_lin2d(&projc.line()?).into())),
+        CurveType::Circle => Some(Arc::new(Circle2d::from_circ2d(&projc.circle()?).into())),
+        CurveType::Ellipse => Some(Arc::new(Ellipse2d::from_elips2d(&projc.ellipse()?).into())),
+        CurveType::Hyperbola => Some(Arc::new(Hyperbola2d::from_hypr2d(&projc.hyperbola()?).into())),
+        CurveType::Parabola => Some(Arc::new(Parabola2d::from_parab2d(&projc.parabola()?).into())),
+        CurveType::BezierCurve => projc.bezier()?,
+        CurveType::BSplineCurve => projc.bspline()?,
+        // The C++ throws Standard_NotImplemented: it is a failure of the projection, not a gap of the port.
+        _ => return Err(Error::Construction("echec approximation de la pcurve ")),
+    })
 }
 
 /// `ChFi3d_CheckSameParameter`, ChFi3d_Builder_0.cxx line 1567: do the curves run together within `tol3d` at 45
@@ -2454,30 +2464,169 @@ pub(crate) fn curve_cleaner(bs: &mut BSplineCurve, tol: f64, mult_min: i32) -> R
     Ok(())
 }
 
-/// Takes a knot out until its multiplicity is `mult`, so that the curve is smooth there. The curve may move by `far`, or by
-/// `moves` when that is given: then, where the curvature jumps by more, it changes along a short piece on both sides of the
-/// knot, as long as the curve stays that near.
-fn smooth_knot(bs: &mut BSplineCurve, ii: i32, mult: i32, far: f64, moves: Option<f64>) -> Result<()> {
-    if bs.remove_knot(ii, mult, moves.map_or(far, |m| far.min(m)))? {
+/// How near the curve of an elementary spine stays to the edges of a chamfer, whose distances are measured from it.
+#[derive(Clone, Copy)]
+pub struct NearEdges {
+    /// The distance from the edges that is allowed anywhere.
+    pub within: f64,
+    /// The largest distance of the chamfer. Where two edges meet at an angle, the curve goes round it so wide that the
+    /// chamfer does not fold there.
+    pub reach: f64,
+}
+
+/// Takes a knot out until its multiplicity is `mult`, so that the curve is smooth there. The curve may move by `far`. With
+/// `near` it keeps to that instead: a piece of a polynomial takes its place on both sides of the knot.
+fn smooth_knot(bs: &mut BSplineCurve, ii: i32, mult: i32, far: f64, near: Option<NearEdges>) -> Result<()> {
+    let Some(near) = near else {
+        bs.remove_knot(ii, mult, far)?;
+        return Ok(());
+    };
+    // Where only the last derivative jumps, a pole that moves bends the curve no more than the jump does.
+    let within = if bs.multiplicity(ii)? <= mult + 1 { near.within } else { precision::confusion() };
+    if bs.remove_knot(ii, mult, within)? {
         return Ok(());
     }
-    let Some(moves) = moves else { return Ok(()) };
     let u = bs.knot(ii)?;
     // Before the first knot of a closed curve lies its last piece.
-    let closing = ii == 1;
-    let (end, start) = if closing { (bs.knot(bs.nb_knots())?, bs.knot(bs.nb_knots() - 1)?) } else { (u, bs.knot(ii - 1)?) };
-    let mut near = 0.5 * (end - start).min(bs.knot(ii + 1)? - u);
-    while near > 1.0e3 * precision::p_confusion() {
-        let (a, b) = (end - near, u + near);
-        let mut c = bs.clone();
-        c.insert_knots(&if closing { [b, a] } else { [a, b] }, &[mult; 2], 0.0, false)?;
-        if c.remove_knot(if closing { 1 } else { ii + 1 }, mult, moves)? {
+    let nb = bs.nb_knots();
+    let before = if ii == 1 { bs.knot(nb)? - bs.knot(nb - 1)? } else { u - bs.knot(ii - 1)? };
+    let mut half = 0.5 * before.min(bs.knot(ii + 1)? - u);
+    while half > 1.0e3 * precision::p_confusion() {
+        if let Some(c) = bridge_knot(bs, ii, mult, half, near)? {
             *bs = c;
             break;
         }
-        near *= 0.5;
+        half *= 0.7;
     }
     Ok(())
+}
+
+/// The curve with one polynomial from `half` before a knot to `half` behind it: that of the least degree which goes on from
+/// both sides with as many derivatives as `mult` allows. So it bends hardly more than the pieces at the knot, wherever
+/// the curvature jumps. The curve gets a knot at both ends of it. `None` when it leaves the curve too far.
+fn bridge_knot(bs: &BSplineCurve, ii: i32, mult: i32, half: f64, near: NearEdges) -> Result<Option<BSplineCurve>> {
+    let p = bs.degree();
+    let mut c = bs.clone();
+    let closing = ii == 1;
+    let u = c.knot(ii)?;
+    let ends = if closing { [u + half, c.knot(c.nb_knots())? - half] } else { [u - half, u + half] };
+    c.insert_knots(&ends, &[p; 2], 0.0, false)?;
+    // The knot before the piece, that in its middle and that behind it.
+    let [ka, ku, kb] = if closing { [c.nb_knots() - 1, 1, 2] } else { [ii, ii + 1, ii + 2] };
+    c.increase_multiplicity(ku, p)?;
+    // The poles of the pieces before and behind the knot, with their weights.
+    let of_piece = |k: i32| -> Vec<i32> {
+        let first = bsplclib::pole_index(p, k, c.is_periodic(), c.multiplicities());
+        (first..=first + p).map(|i| i % c.nb_poles() + 1).collect()
+    };
+    let at = [of_piece(ka), of_piece(ku)];
+    let mut old = [vec![], vec![]];
+    for (side, at) in at.iter().enumerate() {
+        for &i in at {
+            let (q, w) = (c.pole(i)?, c.weight(i)?);
+            old[side].push([q.x() * w, q.y() * w, q.z() * w, w]);
+        }
+    }
+
+    // The derivatives at the ends of the piece give the first and the last poles of it.
+    let order = p - mult;
+    let least = 2 * order + 1;
+    let from_end = |poles: &mut dyn Iterator<Item = &[f64; 4]>| -> Vec<[f64; 4]> {
+        let given: Vec<&[f64; 4]> = poles.take(order as usize + 1).collect();
+        let mut made: Vec<[f64; 4]> = vec![];
+        for j in 0..=order {
+            // The piece is twice as long as the one that the difference comes from.
+            let scale: f64 = (0..j).map(|i| 2.0 * f64::from(p - i) / f64::from(least - i)).product();
+            made.push(std::array::from_fn(|x| {
+                let sum = |of: &dyn Fn(usize) -> f64, upto: i32| -> f64 {
+                    (0..upto).map(|i| binomial(j, i) * if (j - i) % 2 == 0 { 1.0 } else { -1.0 } * of(i as usize)).sum()
+                };
+                scale * sum(&|i| given[i][x], j + 1) - sum(&|i| made[i][x], j)
+            }));
+        }
+        made
+    };
+    let mut poles = from_end(&mut old[0].iter());
+    poles.extend(from_end(&mut old[1].iter().rev()).into_iter().rev());
+    for q in least..p {
+        let raised = (0..=q + 1).map(|i| {
+            let t = f64::from(i) / f64::from(q + 1);
+            let of = |i: i32| if (0..=q).contains(&i) { poles[i as usize] } else { [0.0; 4] };
+            let (a, b) = (of(i - 1), of(i));
+            std::array::from_fn(|x| t * a[x] + (1.0 - t) * b[x])
+        });
+        poles = raised.collect();
+    }
+    let new = split_bezier(&poles, 0.5);
+
+    // A polynomial of the length `l` round an angle `a` bends with up to `1.5 a / l` and lies up to `0.094 a l` beside it.
+    // So it bends with a radius of twice the reach when it may lie so far away.
+    let (before, behind) = (bezier_d1(&old[0], 1.0).1, bezier_d1(&old[1], 0.0).1);
+    let size = before.magnitude() * behind.magnitude();
+    let angle = if size > gp::resolution() { before.crossed(&behind).magnitude() / size } else { 0.0 };
+    let within = near.within.max(0.4 * angle * angle * near.reach);
+    // How far the piece lies beside the curve. A shift along it does not count.
+    const TESTS: i32 = 12;
+    for (old, new) in old.iter().zip([&new.0, &new.1]) {
+        for i in 0..=TESTS {
+            let t = f64::from(i) / f64::from(TESTS);
+            let ((q, along), (at, _)) = (bezier_d1(old, t), bezier_d1(new, t));
+            let off = Vec3::from_points(&q, &at);
+            let v = along.magnitude();
+            let beside = if v > gp::resolution() { off.crossed(&along).magnitude() / v } else { off.magnitude() };
+            if beside > within {
+                return Ok(None);
+            }
+        }
+    }
+
+    for (at, new) in at.iter().zip([&new.0, &new.1]) {
+        for (&i, h) in at.iter().zip(new) {
+            let q = Pnt::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+            if c.is_rational() {
+                c.set_pole_weight(i, q, h[3])?;
+            } else {
+                c.set_pole(i, q)?;
+            }
+        }
+    }
+    for (k, mult) in [(ka, mult), (ku, 1), (kb, mult)] {
+        if !c.remove_knot(k, mult, precision::confusion())? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(c))
+}
+
+fn binomial(n: i32, k: i32) -> f64 {
+    (0..k).map(|i| f64::from(n - i) / f64::from(k - i)).product()
+}
+
+/// The poles of a polynomial, given with weights, on both sides of the parameter `t` between 0 and 1.
+fn split_bezier(poles: &[[f64; 4]], t: f64) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
+    let mut row = poles.to_vec();
+    let (mut before, mut behind) = (vec![], vec![]);
+    while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
+        before.push(first);
+        behind.push(last);
+        row = row.windows(2).map(|q| std::array::from_fn(|x| (1.0 - t) * q[0][x] + t * q[1][x])).collect();
+    }
+    behind.reverse();
+    (before, behind)
+}
+
+/// The point and the derivative of a polynomial, given with weights, at the parameter `t` between 0 and 1.
+fn bezier_d1(poles: &[[f64; 4]], t: f64) -> (Pnt, Vec3) {
+    let (before, behind) = split_bezier(poles, t);
+    let q = behind[0];
+    // The tangent at the parameter comes from the piece that is the longer one.
+    let d: [f64; 4] = std::array::from_fn(|x| {
+        let n = poles.len() - 1;
+        n as f64 * if t < 0.5 { (behind[1][x] - q[x]) / (1.0 - t) } else { (q[x] - before[n - 1][x]) / t }
+    });
+    let at = [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+    let v: [f64; 3] = std::array::from_fn(|x| (d[x] - d[3] * at[x]) / q[3]);
+    (Pnt::new(at[0], at[1], at[2]), Vec3::new(v[0], v[1], v[2]))
 }
 
 /// Moves a curve of the parameters when it starts further than a tolerance from its place, by `apart`.
@@ -3307,15 +3456,15 @@ fn vertex_with_tangent(cv: &HCurve, e: &Edge, first: f64, last: f64) -> Result<A
 
 /// `ChFi3d_PerformElSpine`, ChFi3d_Builder_0.cxx line 4813: makes the curve of an elementary spine: the edges of the
 /// spine in its range as one B-spline, longer at the ends where the range goes past the edges, and smooth.
-/// C++ defaults: `is_offset = false`. `moves` is how far a knot may move the curve when it is taken out to make the curve
-/// smooth; without it, up to a tenth of the length of the curve, as in OCCT.
+/// C++ defaults: `is_offset = false`. `near` is how near the curve stays to the edges when it is made smooth;
+/// without it, it may move by a tenth of its length, as in OCCT.
 pub fn perform_el_spine(
     hes: &mut HElSpine,
     spine: &mut HSpine,
     continuity: GeomAbsShape,
     tol: f64,
     is_offset: bool,
-    moves: Option<f64>,
+    near: Option<NearEdges>,
 ) -> Result<()> {
     let sp = spine.get();
     let es = hes.get();
@@ -3450,7 +3599,7 @@ pub fn perform_el_spine(
     let mut piece = |cv: HCurve, first: f64, last: f64| -> Result<HCurve> {
         let tc: HCurve = Arc::new(TrimmedCurve::with_defaults(cv, first, last)?.into());
         let b_is_smooth = is_smooth(&tc)?;
-        if smoothness(tc.continuity()) < smoothness(GeomAbsShape::C2) && !b_is_smooth {
+        if near.is_none() && smoothness(tc.continuity()) < smoothness(GeomAbsShape::C2) && !b_is_smooth {
             i_to_approx_by_c2 += 1;
             return Ok(Arc::new(approx_by_c2(&tc)?.into()));
         }
@@ -3643,7 +3792,7 @@ pub fn perform_el_spine(
         }
         mult_max = bspline.degree() - 2;
     }
-    let far = |of_length: f64| moves.map_or(of_length, |m| of_length.min(m));
+    let far = |of_length: f64| near.map_or(of_length, |n| of_length.min(n.within));
     // correction C2 or C3 (if possible)
     curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-4), 1)?;
     curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-2), mult_max)?;
@@ -3653,7 +3802,7 @@ pub fn perform_el_spine(
         let mut added = 0;
         if bspline.multiplicity(ii)? > mult_max {
             let before = bspline.nb_knots();
-            smooth_knot(&mut bspline, ii, mult_max, (wl - wf).abs() / 10.0, moves)?;
+            smooth_knot(&mut bspline, ii, mult_max, (wl - wf).abs() / 10.0, near)?;
             added = (bspline.nb_knots() - before) / 2;
         }
         ii += added;
@@ -3673,7 +3822,7 @@ pub fn perform_el_spine(
                 && (i_to_approx_by_c2 != 0 || !is_g2_closed(&Arc::new(bspline.clone().into()), tol)?);
             bspline.set_periodic();
             if should_smooth_closure {
-                smooth_knot(&mut bspline, 1, mult_max, (wl - wf).abs() / 10.0, moves)?;
+                smooth_knot(&mut bspline, 1, mult_max, (wl - wf).abs() / 10.0, near)?;
             }
         }
     } else {
