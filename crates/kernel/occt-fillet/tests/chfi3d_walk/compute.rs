@@ -16,11 +16,22 @@ use super::common::{map, read, Index, Tally, L};
 use crate::chfi3d::{FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
+/// The edges that have a length.
+fn edges(s: &Shape) -> Vec<Edge> {
+    let all = map(s, ShapeEnum::Edge);
+    all.iter().map(|e| topods::edge(e).unwrap()).filter(|e| !bt::degenerated(e)).collect()
+}
+
 /// The numbers of a fillet, and the shape it gives.
-fn fillet(s: &Shape, ix: &Index, es: &[Edge], r: f64) -> Result<(Value, Option<Shape>)> {
+fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> {
+    // The tolerances of a body may grow: each fillet takes a new one.
+    let s = &read(brep);
+    let ix = &Index::new(s);
+    let all = edges(s);
+    let es: Vec<&Edge> = es.iter().map(|&i| &all[i]).collect();
     let mut o = L::new();
     let mut b = FilBuilder::new(s, FilletShape::Rational, 1.0e-2);
-    for e in es {
+    for e in &es {
         b.add(r, e)?;
     }
     o.i(b.nb_elements());
@@ -104,19 +115,16 @@ fn run(name: &str, step: usize) {
         if !only.is_empty() && body != only {
             continue;
         }
-        let s = read(&c["brep"]);
-        let ix = Index::new(&s);
-        let es: Vec<Edge> = map(&s, ShapeEnum::Edge).iter().map(|e| topods::edge(e).unwrap()).collect();
-        let es: Vec<Edge> = es.into_iter().filter(|e| !bt::degenerated(e)).collect();
-        let mut cases: Vec<(String, Vec<Edge>, f64)> = Vec::new();
-        for i in (0..es.len()).step_by(step) {
-            cases.push((format!("{i} small"), vec![es[i].clone()], 0.5));
-            cases.push((format!("{i} large"), vec![es[i].clone()], 2.0));
+        let nb = edges(&read(&c["brep"])).len();
+        let mut cases: Vec<(String, Vec<usize>, f64)> = Vec::new();
+        for i in (0..nb).step_by(step) {
+            cases.push((format!("{i} small"), vec![i], 0.5));
+            cases.push((format!("{i} large"), vec![i], 2.0));
             if i > 0 {
-                cases.push((format!("{} and {i}", i - 1), vec![es[i - 1].clone(), es[i].clone()], 0.7));
+                cases.push((format!("{} and {i}", i - 1), vec![i - 1, i], 0.7));
             }
         }
-        cases.push(("all".into(), es.clone(), 0.4));
+        cases.push(("all".into(), (0..nb).collect(), 0.4));
         let theirs = c["fillets"].as_array().unwrap();
         assert_eq!(cases.len(), theirs.len(), "{body}");
         for ((case, es, r), y) in cases.iter().zip(theirs) {
@@ -127,7 +135,7 @@ fn run(name: &str, step: usize) {
             }
             let mut y = y.as_array().unwrap().clone();
             let brep = y.pop_if(|b| b.is_string() && b != "throw");
-            match fillet(&s, &ix, es, *r) {
+            match fillet(&c["brep"], es, *r) {
                 Err(Error::NotImplemented(f)) => notes.push(format!("{what}: not ported: {f}")),
                 Err(e) => t.check(|| format!("{what} ({e})"), &json!(["throw"]), &Value::Array(y)),
                 Ok((o, shape)) => {
@@ -159,5 +167,5 @@ fn whole_fillets_of_a_few_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn whole_fillets_of_all_bodies() {
-    run("x_l_prism", 1);
+    run("chfi3d_compute", 1);
 }
