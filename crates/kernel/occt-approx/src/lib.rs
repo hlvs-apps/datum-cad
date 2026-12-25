@@ -14,7 +14,10 @@
     clippy::int_plus_one
 )]
 
+pub mod app_cont;
+pub mod compute_cline;
 pub mod error;
+pub mod fit_on_plane;
 pub mod gradient;
 pub mod app_par_curves;
 pub mod bspl_compute_line;

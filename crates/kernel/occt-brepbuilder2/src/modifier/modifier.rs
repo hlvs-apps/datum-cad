@@ -38,6 +38,8 @@ pub struct Modifier {
     has_new_geom: MapOfShape,
     non_upd_face: MapOfShape,
     done: bool,
+    /// SetMutableInput: vertices that get no new geometry stay the ones of the input.
+    pub mutable_input: bool,
 }
 
 fn set_shape_flags(inp: &Shape, out: &Shape) {
@@ -115,7 +117,9 @@ impl Modifier {
         self.create_new_vertices(&mve, m)?;
         self.fill_new_curve_info(&mef, m)?;
         self.fill_new_surface_info(m)?;
-        self.create_other_vertices(&mve, &mef, m)?;
+        if !self.mutable_input {
+            self.create_other_vertices(&mve, &mef, m)?;
+        }
         let shape = self.shape.clone();
         self.rebuild(&shape, m)?;
         let mut r = self.image(&shape);
@@ -386,7 +390,7 @@ impl Modifier {
                     }
                     let mut lv = vertex(&self.image(v.as_shape()));
                     lv.set_orientation(vtxrelat);
-                    if !lv.is_same(v.as_shape()) {
+                    if self.mutable_input || !lv.is_same(v.as_shape()) {
                         b.update_vertex_on_edge(&lv, param, &edge(&result), tol)?;
                     }
                     ex.next();

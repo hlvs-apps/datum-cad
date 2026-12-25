@@ -25,7 +25,8 @@ use occt_topo::{
 use crate::shape_ext::{IndexedSet, ShapeExt, ShapeKey};
 use occt_bopds::{Error, Result};
 
-type Avoid = IndexedSet<ShapeKey>;
+/// Shapes whose tolerances stay.
+pub type Avoid = IndexedSet<ShapeKey>;
 
 /// `BOPTools_AlgoTools::CorrectTolerances`.
 pub fn correct_tolerances(s: &Shape, avoid: &Avoid, max_tol: f64) -> Result<()> {

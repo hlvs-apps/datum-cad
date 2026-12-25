@@ -39,6 +39,7 @@ pub fn make_curve2d(c: &Curve2dAdaptor) -> Result<HCurve2d> {
             let g = Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?;
             Ok(adaptor2d::make_curve(&g)?)
         }
+        Curve2dAdaptor::Other(_) => Err(Error::Domain("Geom2dAdaptor::MakeCurve, OtherCurve")),
     }
 }
 

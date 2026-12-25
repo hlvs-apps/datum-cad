@@ -749,6 +749,9 @@ impl Builder {
     /// go into `shape` (both thrown by release OCCT too). The child is stored relative to `shape`: reversed when
     /// `shape` is REVERSED, moved by the inverse of `shape`'s location.
     pub fn add(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() || component.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Add"));
+        }
         component.ts().set_free(false);
         let ts = shape.ts();
         if !ts.free() {
@@ -790,6 +793,9 @@ impl Builder {
     /// `shape`. Err(FrozenShape) when `shape` is not Free (a check that release OCCT compiles out: it removes
     /// anyway). Removing a shape that is not a child does nothing.
     pub fn remove(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() || component.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Remove"));
+        }
         let ts = shape.ts();
         if !ts.free() {
             return Err(Error::FrozenShape("TopoDS_Builder::Remove"));

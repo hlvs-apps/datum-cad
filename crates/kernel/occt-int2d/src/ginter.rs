@@ -418,6 +418,11 @@ impl GInter {
         }
     }
 
+    /// Perform(C, D, TolConf, Tol): where a curve crosses or touches itself. Lines and conics do not.
+    pub fn perform_self(&mut self, c: &dyn Adaptor2dCurve, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+        self.perform_self_curve(&CurveTool(c), d, tol_conf, tol)
+    }
+
     /// Perform(C1, D1, C2, D2, TolConf, Tol)
     pub fn perform_domains(
         &mut self,
@@ -436,8 +441,8 @@ impl GInter {
         self.min_nb_samples = n;
     }
 
-    /// Perform(C, D, TolConf, Tol): the curve against itself.
-    pub fn perform_self<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+    /// Perform(C, D, TolConf, Tol) for every kind of curve.
+    pub fn perform_self_curve<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
         self.base.reset_fields();
         if !matches!(
             c.get_type(),

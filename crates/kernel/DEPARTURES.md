@@ -23,4 +23,5 @@
 | `occt-topo`, `brep_tools/read.rs`, `bin_tools.rs` | A `.brep` file, text or binary, with a node number that its triangulation does not have is refused. | OCCT keeps the number and reads outside of the array later. |
 | `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
+| `occt-brepalgo`, `image.rs`, `image` | A shape without an image gives a list with that shape alone. | OCCT keeps one list for all such questions of the process and appends to it. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |

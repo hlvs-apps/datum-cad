@@ -240,13 +240,11 @@ fn function_value(the_u: f64, data: &FuncStruct<'_>) -> Result<Pnt2d> {
     let u_sup_li = if (usup - u0) > u_little { u0 + u_little } else { usup };
     let v_sup_li = if (vsup - v0) > v_little { v0 + v_little } else { vsup };
 
-    if !matches!(
-        data.surf.get_type()?,
-        SurfaceType::BSplineSurface | SurfaceType::BezierSurface | SurfaceType::OffsetSurface
-    ) {
-        return Err(Error::NoSuchObject("ProjLib_ComputeApproxOnPolarSurface: unknown surface type"));
-    }
-    let hsurf = make_surface(data.surf, true)?;
+    let hsurf = match data.surf.get_type()? {
+        SurfaceType::BSplineSurface | SurfaceType::BezierSurface => make_surface(data.surf, false)?,
+        SurfaceType::OffsetSurface => make_surface(data.surf, true)?,
+        _ => return Err(Error::NoSuchObject("ProjLib_ComputeApproxOnPolarSurface: unknown surface type")),
+    };
     let surf_little = SurfaceAdaptor::Geom(GeomAdaptorSurface::with_bounds(
         &hsurf, u_inf_li, u_sup_li, v_inf_li, v_sup_li, 0.0, 0.0,
     )?);
@@ -314,6 +312,7 @@ impl<'a> PolarFunction<'a> {
 }
 
 impl AppContFunction for PolarFunction<'_> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         0
     }

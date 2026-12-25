@@ -39,6 +39,7 @@ pub mod adaptor2d;
 pub mod adaptor2d_curve;
 pub mod adaptor_surface;
 pub mod grid_eval;
+pub mod grid_polynomial;
 
 pub use conic::{Circle, Ellipse, Hyperbola, Parabola};
 pub use curve::{Curve, GeomCurve, HCurve};

@@ -3,8 +3,8 @@
 //!
 //! `CurveOnPlane` (the pcurve OCCT computes on the fly for an
 //! edge without a stored pcurve on a plane) runs on occt-extrema's GeomProjLib/ProjLib; where OCCT would need an
-//! approximation that occt-extrema does not have (the projection of an offset curve, of a conic seen at an angle
-//! with KeepParametrization), [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
+//! approximation that occt-extrema does not have (the projection of a parabola or hyperbola seen at an angle),
+//! [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
 
 use super::{CurveRepresentation, Continuity};
 use crate::error::{Error, Result};

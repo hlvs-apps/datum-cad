@@ -729,6 +729,7 @@ impl<'a, C: Curve3d + ?Sized> ProjLibFunction<'a, C> {
 }
 
 impl<C: Curve3d + ?Sized> AppContFunction for ProjLibFunction<'_, C> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         0
     }

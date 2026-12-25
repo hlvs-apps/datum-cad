@@ -1,4 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+use occt_brepadaptor::{Curve2dAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::{
     geom2d::{Curve2d, HCurve2d, Line2d},
     BSplineCurve, Circle, Curve, CylindricalSurface, Geom2dAdaptorCurve, GeomAdaptorCurve,
@@ -160,7 +161,7 @@ fn trihedron_golden() {
                 let hc: HCurve = Arc::new(Curve::Line(lin));
                 let ac = GeomAdaptorCurve::with_bounds(&hc, 0.0, 5.0).unwrap();
                 let mut law = Frenet::new();
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "frenet_line", &mut law, &c, true);
                 check_avg(&mut agr, "frenet_line", &mut law, &c);
             }
@@ -170,13 +171,13 @@ fn trihedron_golden() {
                 let hc: HCurve = Arc::new(Curve::Circle(circ));
                 let ac = GeomAdaptorCurve::with_bounds(&hc, 0.0, 2.0 * std::f64::consts::PI).unwrap();
                 let mut law = Frenet::new();
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "frenet_circ", &mut law, &c, true);
             }
             "frenet_bs" => {
                 let ac = bs_adaptor(&c["bs"]);
                 let mut law = Frenet::new();
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "frenet_bs", &mut law, &c, true);
                 assert_eq!(law.nb_intervals(Shape::C0).unwrap(), c["nbi0"].as_i64().unwrap() as i32);
                 assert_eq!(law.nb_intervals(Shape::C1).unwrap(), c["nbi1"].as_i64().unwrap() as i32);
@@ -185,27 +186,27 @@ fn trihedron_golden() {
             "const_bn" => {
                 let ac = bs_adaptor(&c["bs"]);
                 let mut law = ConstantBiNormal::new(&dir(&c["bn"]));
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "const_bn", &mut law, &c, true);
             }
             "draft" => {
                 let ac = bs_adaptor(&c["bs"]);
                 let mut law = DraftTrihedron::new(&vec3(&c["bn"]), f(&c["ang"])).unwrap();
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "draft", &mut law, &c, true);
                 check_avg(&mut agr, "draft", &mut law, &c);
             }
             "discrete" => {
                 let ac = bs_adaptor(&c["bs"]);
                 let mut law = DiscreteTrihedron::new();
-                law.set_curve(&ac).unwrap();
+                law.set_curve(&ac.clone().into()).unwrap();
                 check_tri(&mut agr, "discrete", &mut law, &c, true);
             }
             "corr_frenet" => {
                 let ac = bs_adaptor(&c["bs"]);
                 let feval = c["feval"].as_i64().unwrap() != 0;
                 let mut law = CorrectedFrenet::new(feval);
-                let isf = law.set_curve(&ac).unwrap();
+                let isf = law.set_curve(&ac.clone().into()).unwrap();
                 assert_eq!(isf, c["isf"].as_i64().unwrap() != 0, "corr_frenet isf");
                 check_tri(&mut agr, "corr_frenet", &mut law, &c, true);
                 assert_eq!(law.evaluate_best_mode().unwrap() as i32, c["best"].as_i64().unwrap() as i32);
@@ -223,19 +224,20 @@ fn trihedron_golden() {
                 let hc2: HCurve2d = Arc::new(Curve2d::Line(c2d));
                 let gas = GeomAdaptorSurface::new(&hs).unwrap();
                 let gac2 = Geom2dAdaptorCurve::with_bounds(&hc2, 0.0, 2.0).unwrap();
-                let law = Darboux::new(gac2, gas);
+                let mut law = Darboux::new();
+                law.set_curve(&CurveOnSurface::new(Curve2dAdaptor::Geom(gac2), SurfaceAdaptor::Geom(gas)).unwrap().into()).unwrap();
                 let ts = fv(&c["ts"]);
                 let mut d0s = Vec::new();
                 let mut d1s = Vec::new();
                 let mut d2s = Vec::new();
                 for t in ts {
-                    let r0 = law.d0(t).unwrap();
+                    let r0 = law.d0(t).unwrap().unwrap();
                     push_v(&mut d0s, &r0.tangent); push_v(&mut d0s, &r0.normal); push_v(&mut d0s, &r0.binormal);
-                    let r1 = law.d1(t).unwrap();
+                    let r1 = law.d1(t).unwrap().unwrap();
                     push_v(&mut d1s, &r1.tangent); push_v(&mut d1s, &r1.dtangent);
                     push_v(&mut d1s, &r1.normal); push_v(&mut d1s, &r1.dnormal);
                     push_v(&mut d1s, &r1.binormal); push_v(&mut d1s, &r1.dbinormal);
-                    let r2 = law.d2(t).unwrap();
+                    let r2 = law.d2(t).unwrap().unwrap();
                     push_v(&mut d2s, &r2.tangent); push_v(&mut d2s, &r2.dtangent); push_v(&mut d2s, &r2.d2tangent);
                     push_v(&mut d2s, &r2.normal); push_v(&mut d2s, &r2.dnormal); push_v(&mut d2s, &r2.d2normal);
                     push_v(&mut d2s, &r2.binormal); push_v(&mut d2s, &r2.dbinormal); push_v(&mut d2s, &r2.d2binormal);
@@ -247,15 +249,15 @@ fn trihedron_golden() {
             "guide_ac" => {
                 let ap = bs_adaptor(&c["path"]);
                 let ag = bs_adaptor(&c["guide"]);
-                let mut law = GuideTrihedronAC::new(&ag).unwrap();
-                law.set_curve(&ap).unwrap();
+                let mut law = GuideTrihedronAC::new(&ag.clone().into()).unwrap();
+                law.set_curve(&ap.clone().into()).unwrap();
                 check_tri(&mut agr, "guide_ac", &mut law, &c, true);
             }
             "guide_plan" => {
                 let ap = bs_adaptor(&c["path"]);
                 let ag = bs_adaptor(&c["guide"]);
-                let mut law = GuideTrihedronPlan::new(&ag);
-                law.set_curve(&ap).unwrap();
+                let mut law = GuideTrihedronPlan::new(&ag.clone().into()).unwrap();
+                law.set_curve(&ap.clone().into()).unwrap();
                 check_tri(&mut agr, "guide_plan", &mut law, &c, true);
             }
             other => panic!("unknown op {other}"),

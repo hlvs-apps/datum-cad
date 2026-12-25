@@ -8,40 +8,57 @@
 //! - `brep_lprop_continuity`: port of `BRepLProp::Continuity` for two `BRepAdaptorCurve`s
 //! - `GcBRepCurve`: `GcCurve` adapter wrapping `BRepAdaptorCurve` (follow-up: move to `occt-brepbuilder2`)
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use occt_convert::approx_curve::GeomConvertApproxCurve;
 use occt_brepadaptor::brep::BRepAdaptorCurve;
 use occt_brepbuilder2::gcpnts::curve::{GcCurve, PolyFacts};
 use occt_bspl::bsplclib::reparametrize;
 use occt_convert::conic::ParameterisationType;
 use occt_convert::geom_convert::curve_to_bspline_curve;
+use occt_geomfill::geom_convert_approx::GeomConvertApproxCurve;
 use occt_geom::geom2d::{Curve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
     BSplineCurve, Curve, CurveType, GeomCurve, HCurve, Shape as GeomShape,
     Surface, TrimmedCurve,
 };
 use occt_gp::precision::{confusion, p_confusion};
-use occt_gp::{Pnt, Trsf, Vec3, XYZ};
+use occt_gp::{Pnt, Trsf, Vec3};
 use occt_topo::brep::tool;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp;
 use occt_topo::top_loc::Location;
+use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Iterator as TIterator, Shape, Vertex, Wire};
 
 use crate::{Error, Result};
 
-// ---------------------------------------------------------------------------
-// Shape identity key (for HashMaps / deduplication)
-// ---------------------------------------------------------------------------
+/// `NCollection_DataMap::Bound`: an empty list for `key`, whatever was there.
+pub(crate) fn bound<'a>(map: &'a mut IndexedDataMapOfShape<Vec<Shape>>, key: &Shape) -> &'a mut Vec<Shape> {
+    let i = map.add(key, Vec::new());
+    let l = map.change_from_index(i);
+    l.clear();
+    l
+}
 
-#[inline]
-pub(crate) fn tshape_key(s: &Shape) -> usize {
-    match s.tshape() {
-        Some(t) => Arc::as_ptr(t) as usize,
-        None => 0,
+/// `NCollection_DataMap::Bind`: a key that is there gets the new value.
+pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, v: V) {
+    match map.change_seek(key) {
+        Some(x) => *x = v,
+        None => {
+            map.add(key, v);
+        }
     }
+}
+
+/// What the shape is made of directly.
+pub(crate) fn children(s: &Shape) -> Vec<Shape> {
+    let mut v = Vec::new();
+    let mut it = TIterator::of(s);
+    while it.more() {
+        v.push(it.value().clone());
+        it.next();
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +185,7 @@ pub(crate) fn remove_locations_compound(shape: &Shape) -> Result<Shape> {
     if shape.is_null() {
         return Ok(shape.clone());
     }
-    let mut map: HashMap<usize, Shape> = HashMap::new();
+    let mut map = IndexedDataMapOfShape::new();
     let st = shape.shape_type();
     let is_remove_loc = ShapeEnum::Compound as i32 <= st as i32;
     let (_, res) = make_new_shape_no_loc(shape, None, is_remove_loc, &mut map)?;
@@ -179,7 +196,7 @@ fn make_new_shape_no_loc(
     shape: &Shape,
     anc_shape: Option<&Face>,
     the_remove_loc: bool,
-    map: &mut HashMap<usize, Shape>,
+    map: &mut IndexedDataMapOfShape<Shape>,
 ) -> Result<(bool, Shape)> {
     if shape.is_null() {
         return Ok((false, shape.clone()));
@@ -190,11 +207,10 @@ fn make_new_shape_no_loc(
     if !the_remove_loc && !shape.location().is_identity() {
         a_shape = shape.located(Location::default());
     }
-    let key = tshape_key(&a_shape);
-    let is_bound = map.contains_key(&key);
-    let mut a_new_shape = if is_bound {
-        let mut s = map[&key].clone();
-        s = s.oriented(shape.orientation());
+    let known = map.seek(&a_shape).cloned();
+    let is_bound = known.is_some();
+    let mut a_new_shape = if let Some(s) = known {
+        let mut s = s.oriented(shape.orientation());
         if !the_remove_loc && !shape.location().is_identity() {
             s = s.located(shape.location().clone());
         }
@@ -233,7 +249,7 @@ fn make_new_shape_no_loc(
                     let new_surf = surf.transformed(loc.transformation())?;
                     let nf = b.make_face(Some(Arc::new(new_surf)), tool::tolerance_face(&old_face));
                     a_new_shape = nf.into_shape();
-                    map.insert(key, a_new_shape.clone());
+                    bind(map, &a_shape, a_new_shape.clone());
                     a_rebuild = true;
                 }
             }
@@ -266,11 +282,7 @@ fn make_new_shape_no_loc(
                 ne
             };
             if let Some(f) = anc_for_children {
-                let fk = tshape_key(f.as_shape());
-                let new_face = map
-                    .get(&fk)
-                    .and_then(|s| occt_topo::topods::face(s).ok())
-                    .unwrap_or_else(|| f.clone());
+                let new_face = map.seek(f.as_shape()).and_then(|s| occt_topo::topods::face(s).ok()).unwrap_or_else(|| f.clone());
                 let (surf_opt, _) = tool::surface(f);
                 let is_plane = matches!(surf_opt.as_deref(), Some(Surface::Plane(_)));
                 if !is_plane {
@@ -344,7 +356,7 @@ fn make_new_shape_no_loc(
         } else {
             a_new_shape = a_shape.clone();
         }
-        map.insert(key, a_new_shape.clone());
+        bind(map, &a_shape, a_new_shape.clone());
         if !the_remove_loc && !old_loc.is_identity() {
             a_new_shape = a_new_shape.located(old_loc);
         }
@@ -356,31 +368,29 @@ fn make_new_shape_no_loc(
 // EdgeToBSpline (from BRepFill_NSections.cxx & BRepOffsetAPI_ThruSections.cxx)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
+/// `EdgeToBSpline`, as `BRepFill_NSections` has it (every curve is approximated) or as `BRepOffsetAPI_ThruSections` has
+/// it (`only_conics`; other curves are converted). None: the edge has no curve.
+pub(crate) fn edge_to_bspline(edge: &Edge, only_conics: bool) -> Result<Option<BSplineCurve>> {
     let mut bs = if tool::degenerated(edge) {
         let knots = vec![0.0, 1.0];
         let mults = vec![2, 2];
-        let (vl, vf) = top_exp::vertices(edge, true);
+        let (vl, vf) = top_exp::vertices(edge, false);
         let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
         BSplineCurve::new(poles, knots, mults, 1, false)?
     } else {
         let (c_opt, loc, first, last) = tool::curve(edge);
-        let c = c_opt.ok_or(Error::NullObject("EdgeToBSpline: null 3D curve"))?;
-        let trim_c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(
-            c, first, last, true, false,
-        )?));
-        let appr = GeomConvertApproxCurve::from_curve(&trim_c, confusion(), GeomShape::C1, 16, 14);
-        let mut res = match appr {
-            Ok(a) if a.has_result() => a.curve().cloned(),
-            _ => None,
-        };
-        if res.is_none() {
-            res = Some(curve_to_bspline_curve(
-                &trim_c,
-                ParameterisationType::RationalC1,
-            )?);
+        let Some(c) = c_opt else { return Ok(None) };
+        let trimmed = TrimmedCurve::new(c, first, last, true, true)?;
+        let conic = matches!(&**trimmed.basis_curve(), Curve::Circle(_) | Curve::Ellipse(_) | Curve::Hyperbola(_) | Curve::Parabola(_));
+        let trim_c: HCurve = Arc::new(Curve::Trimmed(trimmed));
+        let mut near = None;
+        if conic || !only_conics {
+            near = GeomConvertApproxCurve::from_curve(&trim_c, confusion(), GeomShape::C1, 16, 14)?.curve().cloned();
         }
-        let mut b = res.unwrap();
+        let mut b = match near {
+            Some(c) => c,
+            None => curve_to_bspline_curve(&trim_c, ParameterisationType::TgtThetaOver2)?,
+        };
         if !loc.is_identity() {
             b.transform(loc.transformation())?;
         }
@@ -393,7 +403,7 @@ pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
     if edge.orientation() == Orientation::Reversed {
         bs.reverse();
     }
-    Ok(bs)
+    Ok(Some(bs))
 }
 
 // ---------------------------------------------------------------------------
@@ -420,75 +430,22 @@ pub(crate) fn trsf_from_mat_vec(m: &occt_gp::Mat, v: &Vec3) -> Result<Trsf> {
     Ok(t)
 }
 
-// ---------------------------------------------------------------------------
-// BRepLProp::Continuity (port of LProp3d_CLProps + BRepLProp.cxx)
-// ---------------------------------------------------------------------------
-
-pub(crate) fn brep_lprop_continuity(
-    c1: &BRepAdaptorCurve,
-    c2: &BRepAdaptorCurve,
-    u1: f64,
-    u2: f64,
-    tl: f64,
-    ta: f64,
-) -> Result<GeomShape> {
-    let eps = 1e-12;
-    let d1_1 = c1.d1(u1)?;
-    let d1_2 = c2.d1(u2)?;
-    let mut cont = GeomShape::C0;
-
-    if d1_1.p.distance(&d1_2.p) <= tl {
-        let mut t1 = d1_1.d1;
-        let mut t2 = d1_2.d1;
-        if t1.magnitude() > eps && t2.magnitude() > eps {
-            t1.normalize()?;
-            t2.normalize()?;
-            let a = t1.angle(&t2)?;
-            if a <= ta || (std::f64::consts::PI - a).abs() <= ta {
-                cont = GeomShape::G1;
-                if (d1_1.d1.magnitude() - d1_2.d1.magnitude()).abs() <= tl && a <= ta {
-                    cont = GeomShape::C1;
-                }
-                let d2_1 = c1.d2(u1)?;
-                let d2_2 = c2.d2(u2)?;
-                let k1 = curvature_and_norm(&d2_1.d1, &d2_1.d2, eps);
-                let k2 = curvature_and_norm(&d2_2.d1, &d2_2.d2, eps);
-                if let (Some((c_val1, n1)), Some((c_val2, n2))) = (k1, k2) {
-                    if (c_val1 - c_val2).abs() <= tl && n1.dot(&n2) >= (1.0 - ta) {
-                        if cont == GeomShape::C1 && d2_1.d2.subtracted(&d2_2.d2).magnitude() <= tl
-                        {
-                            cont = GeomShape::C2;
-                        } else {
-                            cont = GeomShape::G2;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(cont)
+/// `BRepLProp::Continuity` as a `GeomAbs_Shape`.
+pub(crate) fn brep_lprop_continuity(e1: &Edge, e2: &Edge, u1: f64, u2: f64, tl: f64, ta: f64) -> Result<GeomShape> {
+    Ok(geom_shape(occt_prim::sweep::continuity(e1, e2, u1, u2, tl, ta).map_err(|_| Error::Failure("Courbes non jointives"))?))
 }
 
-fn curvature_and_norm(d1: &Vec3, d2: &Vec3, eps: f64) -> Option<(f64, Vec3)> {
-    let m1 = d1.magnitude();
-    if m1 <= eps {
-        return None;
+fn geom_shape(c: occt_topo::brep::Continuity) -> GeomShape {
+    use occt_topo::brep::Continuity as C;
+    match c {
+        C::C0 => GeomShape::C0,
+        C::G1 => GeomShape::G1,
+        C::C1 => GeomShape::C1,
+        C::G2 => GeomShape::G2,
+        C::C2 => GeomShape::C2,
+        C::C3 => GeomShape::C3,
+        C::CN => GeomShape::CN,
     }
-    let cross = d1.crossed(d2);
-    let cm = cross.magnitude();
-    let k = cm / (m1 * m1 * m1);
-    if k <= eps {
-        return Some((0.0, Vec3(XYZ::new(0.0, 0.0, 0.0))));
-    }
-    let t = d1.divided(m1);
-    let d1_d2 = d1.dot(d2);
-    let m1_sq = m1 * m1;
-    let n_vec = d2.subtracted(&t.multiplied(d1_d2 / m1_sq));
-    let nm = n_vec.magnitude();
-    if nm <= eps {
-        return None;
-    }
-    Some((k, n_vec.divided(nm)))
 }
 
 // ---------------------------------------------------------------------------
@@ -504,7 +461,7 @@ pub(crate) fn curve_copy_trimmed(c: &HCurve, f: f64, l: f64) -> Result<HCurve> {
             f,
             l,
             true,
-            false,
+            true,
         )?)))
     } else {
         Ok(Arc::new((**c).clone()))
@@ -531,7 +488,7 @@ pub(crate) fn curve2d_copy_trimmed(c: &HCurve2d, f: f64, l: f64) -> Result<HCurv
             f,
             l,
             true,
-            false,
+            true,
         )?)))
     } else {
         Ok(Arc::new((**c).clone()))
@@ -558,33 +515,16 @@ pub(crate) fn wire_edges_and_vertices(w: &Wire) -> Result<Vec<(Edge, Vertex)>> {
     Ok(res)
 }
 
-/// Orient a closed solid so its outward normal points away from the interior.
-///
-/// Uses `occt_classify::SolidClassifier::perform_infinite_point()` to match OCCT 8.0.2.
-/// When `occt-classify` returns `NotImplemented` (e.g. non-analytic BSpline faces awaiting
-/// polyhedron ray-intersection), falls back to the signed-volume divergence test.
+/// A solid of a closed shell, the shell turned when its inside is out.
 pub(crate) fn orient_closed_solid_shell(shell: &Shape) -> Result<Shape> {
     let bb = Builder;
     let mut solid = bb.make_solid();
     bb.add(solid.as_shape(), shell)?;
-    let needs_reverse = match occt_classify::brep_class3d::SolidClassifier::new(solid.as_shape())
-        .and_then(|mut sc| {
-            sc.perform_infinite_point()?;
-            Ok(sc.state())
-        }) {
-        Ok(state) => state == occt_topo::top_abs::State::In,
-        Err(occt_classify::Error::NotImplemented(_)) => {
-            match occt_gprop::brep_gprop::volume_properties(solid.as_shape(), false, false) {
-                Ok(gp) => gp.mass() < 0.0,
-                Err(_) => false,
-            }
-        }
-        Err(e) => return Err(e.into()),
-    };
-    if needs_reverse {
+    let mut sc = occt_classify::brep_class3d::SolidClassifier::new(solid.as_shape())?;
+    sc.perform_infinite_point()?;
+    if sc.state() == occt_topo::top_abs::State::In {
         solid = bb.make_solid();
         bb.add(solid.as_shape(), &shell.reversed())?;
     }
-    solid.as_shape().set_closed(true);
     Ok(solid.into_shape())
 }

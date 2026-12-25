@@ -193,6 +193,10 @@ impl NSections {
 }
 
 impl SectionLaw for NSections {
+    fn copy_box(&self) -> Box<dyn SectionLaw> {
+        Box::new(self.clone())
+    }
+
     fn d0(&mut self, v: f64, poles: &mut [Pnt], weights: &mut [f64]) -> Result<bool> {
         let Some(ref surf) = self.my_surface else {
             return Ok(false);

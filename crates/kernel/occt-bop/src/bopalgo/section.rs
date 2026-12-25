@@ -31,6 +31,11 @@ impl Section {
         }
     }
 
+    /// The base class `BOPAlgo_Builder`: images, origins and the data structure are read there.
+    pub fn builder(&self) -> &Builder {
+        &self.builder
+    }
+
     pub fn clear(&mut self) {
         self.builder.clear();
     }

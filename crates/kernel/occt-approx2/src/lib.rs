@@ -20,7 +20,7 @@
 pub mod error;
 
 pub use error::{Error, Result};
-pub use occt_convert::{adv_approx, plib_jacobi};
+pub use occt_convert::{adv_approx, advapp2var, approx_surface, plib_jacobi};
 pub mod geomlib;
 pub mod extrema_pc;
 pub mod approx_same_parameter;

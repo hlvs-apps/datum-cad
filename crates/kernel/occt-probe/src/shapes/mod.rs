@@ -80,7 +80,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
         }
         "unify" => {
             let mut u = occt_shapeupgrade::UnifySameDomain::from_shape(kid()?, true, true, false);
-            u.build();
+            u.build()?;
             u.shape().clone()
         }
         "sewn" => sewn(&kid()?)?,

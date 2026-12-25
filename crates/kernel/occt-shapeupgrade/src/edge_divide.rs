@@ -1,213 +1,136 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of:
-//! - `ShapeUpgrade_EdgeDivide.{hxx,lxx,cxx}`
-//! - `ShapeUpgrade_ClosedEdgeDivide.{hxx,cxx}`
+//! ShapeUpgrade_EdgeDivide and ShapeUpgrade_ClosedEdgeDivide: where an edge is to be cut.
 
-use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomCurve, GeomSurface};
-use occt_gp::Pnt;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
-use occt_shapeanalysis::shape_extend::Status;
-use occt_topo::brep::tool;
-use occt_topo::{Edge, Face};
 
-use crate::split_curve::{SplitCurve2d, SplitCurve3d};
+use crate::split_curve::{Split2d, Split3d, SplitCurve2d, SplitCurve3d};
 use crate::tool::ShapeUpgradeTool;
+use crate::Result;
 
-/// Port of `ShapeUpgrade_EdgeDivide` and `ShapeUpgrade_ClosedEdgeDivide`.
-#[derive(Clone, Debug)]
-pub struct EdgeDivide {
-    pub tool: ShapeUpgradeTool,
-    pub face: Option<Face>,
-    pub split_curve3d_tool: SplitCurve3d,
-    pub split_curve2d_tool: SplitCurve2d,
-    pub knots3d: Vec<f64>,
-    pub knots2d: Vec<f64>,
-    pub has_curve3d: bool,
-    pub has_curve2d: bool,
-    pub closed_mode: bool,
+/// The tools for the curves are shared by the ones for edges, for wires and for small curves.
+pub type HSplitCurve3d = Rc<RefCell<SplitCurve3d>>;
+pub type HSplitCurve2d = Rc<RefCell<SplitCurve2d>>;
+
+pub fn split_curve3d(kind: Split3d) -> HSplitCurve3d {
+    Rc::new(RefCell::new(SplitCurve3d::new(kind)))
 }
 
-impl Default for EdgeDivide {
-    fn default() -> Self {
-        Self::new()
-    }
+pub fn split_curve2d(kind: Split2d) -> HSplitCurve2d {
+    Rc::new(RefCell::new(SplitCurve2d::new(kind)))
+}
+
+pub struct EdgeDivide {
+    /// ShapeUpgrade_ClosedEdgeDivide: a closed edge is cut at the point farthest from its vertex.
+    pub closed: bool,
+    pub tool: ShapeUpgradeTool,
+    pub face: Face,
+    pub split3d: HSplitCurve3d,
+    pub split2d: HSplitCurve2d,
+    pub has_curve3d: bool,
+    pub has_curve2d: bool,
+    pub knots3d: Vec<f64>,
+    pub knots2d: Vec<f64>,
 }
 
 impl EdgeDivide {
-    pub fn new() -> Self {
-        Self {
-            tool: ShapeUpgradeTool::new(),
-            face: None,
-            split_curve3d_tool: SplitCurve3d::new(),
-            split_curve2d_tool: SplitCurve2d::new(),
-            knots3d: Vec::new(),
-            knots2d: Vec::new(),
+    pub fn new(closed: bool) -> Self {
+        EdgeDivide {
+            closed,
+            tool: ShapeUpgradeTool::default(),
+            face: Face::default(),
+            split3d: split_curve3d(Split3d::Plain),
+            split2d: split_curve2d(Split2d::Plain),
             has_curve3d: false,
             has_curve2d: false,
-            closed_mode: false,
+            knots3d: vec![],
+            knots2d: vec![],
         }
     }
 
-    pub fn new_closed() -> Self {
-        let mut s = Self::new();
-        s.closed_mode = true;
-        s
-    }
-
-    pub fn clear(&mut self) {
+    /// Compute: the values for the curve in space and for the one in the parameters. True when the edge is to be cut.
+    pub fn compute(&mut self, e: &Edge) -> Result<bool> {
         self.knots3d.clear();
         self.knots2d.clear();
-        self.has_curve3d = false;
-        self.has_curve2d = false;
-    }
-
-    pub fn set_face(&mut self, face: Option<Face>) {
-        self.face = face;
-    }
-
-    pub fn set_split_curve2d_tool(&mut self, tool: SplitCurve2d) {
-        self.split_curve2d_tool = tool;
-    }
-
-    pub fn set_split_curve3d_tool(&mut self, tool: SplitCurve3d) {
-        self.split_curve3d_tool = tool;
-    }
-
-    pub fn compute(&mut self, edge: &Edge) -> bool {
-        if self.closed_mode {
-            self.compute_closed(edge)
-        } else {
-            self.compute_plain(edge)
-        }
-    }
-
-    fn compute_plain(&mut self, edge: &Edge) -> bool {
-        self.clear();
-        let (curve3d, _loc, f, l) = tool::curve(edge);
-        self.has_curve3d = curve3d.is_some();
-        if let Some(c3d) = curve3d {
-            self.split_curve3d_tool.init(c3d, f, l);
-            self.split_curve3d_tool.compute();
-            self.knots3d = self.split_curve3d_tool.split_values().to_vec();
-        }
-
+        (self.has_curve3d, self.has_curve2d) = (false, false);
         let sae = ShapeAnalysisEdge::new();
-        let (pcurve1, f2d, l2d) = if let Some(ref face) = self.face {
-            sae.pcurve_face(edge, face, false)
-        } else {
-            (None, 0.0, 0.0)
-        };
-        self.has_curve2d = pcurve1.is_some();
-        if let Some(c2d) = pcurve1 {
-            self.split_curve2d_tool.init(c2d, f2d, l2d);
-            self.split_curve2d_tool.compute();
-            self.knots2d = self.split_curve2d_tool.split_values().to_vec();
+        if self.closed {
+            let (v1, v2) = (sae.first_vertex(e), sae.last_vertex(e));
+            if !v1.is_same(&v2) || bt::degenerated(e) {
+                return Ok(false);
+            }
+            return self.compute_closed(e, &v1);
         }
-
-        self.split_curve3d_tool.status(Status::Done) || self.split_curve2d_tool.status(Status::Done)
+        let (c3, f, l) = curve3d(e);
+        self.has_curve3d = c3.is_some();
+        if let Some(c) = c3 {
+            let mut t = self.split3d.borrow_mut();
+            t.init(&c, f, l);
+            t.compute()?;
+            self.knots3d = t.split_values().to_vec();
+        }
+        let (c2, f, l) = if self.face.is_null() { (None, 0., 0.) } else { sae.pcurve_face(e, &self.face, false) };
+        self.has_curve2d = c2.is_some();
+        if let Some(c) = c2 {
+            let mut t = self.split2d.borrow_mut();
+            t.init(&c, f, l);
+            t.compute()?;
+            self.knots2d = t.split_values().to_vec();
+        }
+        // Without a curve the tool still has the status of the edge before.
+        Ok(self.split3d.borrow().status(Status::Done) || self.split2d.borrow().status(Status::Done))
     }
 
-    fn compute_closed(&mut self, edge: &Edge) -> bool {
-        self.clear();
-        let sae = ShapeAnalysisEdge::new();
-        let v1 = sae.first_vertex(edge);
-        let v2 = sae.last_vertex(edge);
-        if v1.is_null() || v2.is_null() || !v1.is_same(&v2) || tool::degenerated(edge) {
-            return false;
-        }
-        const NB_POINTS: usize = 23;
-        let pnt_v: Pnt = tool::pnt(&v1);
-        let mut tol_v1 = self.tool.limit_tolerance(tool::tolerance_vertex(&v1));
-        tol_v1 *= tol_v1;
-
-        let (curve3d, _loc, f, l) = tool::curve(edge);
-        self.has_curve3d = curve3d.is_some();
-        let (pcurve1, f2d, l2d) = if let Some(ref face) = self.face {
-            sae.pcurve_face(edge, face, false)
-        } else {
-            (None, 0.0, 0.0)
-        };
-        self.has_curve2d = pcurve1.is_some();
-
-        if let Some(c3d) = curve3d {
-            let mut max_par = f;
-            let mut d_max = 0.0_f64;
-            let step = (l - f) / (NB_POINTS - 1) as f64;
-            let mut param = f + step;
-            for _ in 1..NB_POINTS {
-                if let Ok(cur_pnt) = c3d.d0(param) {
-                    let dist = pnt_v.square_distance(&cur_pnt);
-                    if dist > d_max {
-                        max_par = param;
-                        d_max = dist;
-                    }
-                }
-                param += step;
+    fn compute_closed(&mut self, e: &Edge, v: &Vertex) -> Result<bool> {
+        let p = bt::pnt(v);
+        let tol = self.tool.limit_tolerance(bt::tolerance_vertex(v));
+        let (c3, f, l) = curve3d(e);
+        self.has_curve3d = c3.is_some();
+        let (c2, f2, l2) = if self.face.is_null() { (None, 0., 0.) } else { ShapeAnalysisEdge::new().pcurve_face(e, &self.face, false) };
+        self.has_curve2d = c2.is_some();
+        if let Some(c) = c3 {
+            let Some(par) = farthest(&p, tol * tol, f, l, |t| Ok(c.value(t)?))? else { return Ok(false) };
+            let mut t = self.split3d.borrow_mut();
+            t.init(&c, f, l);
+            t.set_split_values(&[par]);
+            self.knots3d = t.split_values().to_vec();
+            if let Some(c) = c2 {
+                let mut t = self.split2d.borrow_mut();
+                t.init(&c, f2, l2);
+                self.knots2d = t.split_values().to_vec();
             }
-            if d_max > tol_v1 {
-                self.split_curve3d_tool.init(c3d, f, l);
-                self.split_curve3d_tool.set_split_values(&[max_par]);
-                self.knots3d = self.split_curve3d_tool.split_values().to_vec();
-                if let Some(c2d) = pcurve1 {
-                    self.split_curve2d_tool.init(c2d, f2d, l2d);
-                    self.knots2d = self.split_curve2d_tool.split_values().to_vec();
-                }
-                return true;
-            }
-            return false;
+            return Ok(true);
         }
-
-        if let (Some(c2d), Some(ref face)) = (pcurve1, &self.face) {
-            let (surf, _) = tool::surface(face);
-            if let Some(s) = surf {
-                let mut max_par = f2d;
-                let mut d_max = 0.0_f64;
-                let step = (l2d - f2d) / (NB_POINTS - 1) as f64;
-                let mut param = f2d + step;
-                for _ in 1..NB_POINTS {
-                    if let Ok(p2d) = c2d.d0(param) {
-                        if let Ok(cur_pnt) = s.d0(p2d.x(), p2d.y()) {
-                            let dist = pnt_v.square_distance(&cur_pnt);
-                            if dist > d_max {
-                                max_par = param;
-                                d_max = dist;
-                            }
-                        }
-                    }
-                    param += step;
-                }
-                if d_max > tol_v1 {
-                    self.split_curve2d_tool.init(c2d, f2d, l2d);
-                    self.split_curve2d_tool.set_split_values(&[max_par]);
-                    self.knots2d = self.split_curve2d_tool.split_values().to_vec();
-                    return true;
-                }
-            }
+        if let (Some(c), Some(s)) = (c2, surface_of(&self.face)) {
+            let at = |t: f64| {
+                let q = c.value(t)?;
+                Ok(s.value(q.x(), q.y())?)
+            };
+            let Some(par) = farthest(&p, tol * tol, f2, l2, at)? else { return Ok(false) };
+            let mut t = self.split2d.borrow_mut();
+            t.init(&c, f2, l2);
+            t.set_split_values(&[par]);
+            self.knots2d = t.split_values().to_vec();
+            return Ok(true);
         }
-
-        false
+        Ok(false)
     }
 }
 
-/// Port of `ShapeUpgrade_ClosedEdgeDivide`.
-#[derive(Clone, Debug)]
-pub struct ClosedEdgeDivide(pub EdgeDivide);
-
-impl Default for ClosedEdgeDivide {
-    fn default() -> Self {
-        Self::new()
+/// Of 22 points of a curve the parameter of the one farthest from `p`, when it is farther than the tolerance.
+fn farthest(p: &Pnt, tol2: f64, f: f64, l: f64, at: impl Fn(f64) -> Result<Pnt>) -> Result<Option<f64>> {
+    let step = (l - f) / 22.;
+    let (mut best, mut d_max, mut t) = (f, 0., f + step);
+    for _ in 1..23 {
+        let d = p.square_distance(&at(t)?);
+        if d > d_max {
+            best = t;
+            d_max = d;
+        }
+        t += step;
     }
-}
-
-impl ClosedEdgeDivide {
-    pub fn new() -> Self {
-        Self(EdgeDivide::new_closed())
-    }
-    pub fn set_face(&mut self, face: Option<Face>) {
-        self.0.set_face(face);
-    }
-    pub fn compute(&mut self, edge: &Edge) -> bool {
-        self.0.compute(edge)
-    }
+    Ok((d_max > tol2).then_some(best))
 }

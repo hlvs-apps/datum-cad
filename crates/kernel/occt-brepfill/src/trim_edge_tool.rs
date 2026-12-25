@@ -1,0 +1,315 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! BRepFill_TrimEdgeTool: the points where a bisector cuts the parallels of the two elements it separates.
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
+use occt_geom::{CurveType, Geom2dAdaptorCurve};
+use occt_gp::{elclib, precision, Pnt2d};
+use occt_int2d::GInter;
+use occt_mat2d::bisector::{Bisec, BisectorCurve};
+use occt_mat2d::mat2d::Geometry;
+use occt_mat2d::JoinType;
+use occt_topo::brep::tool as bt;
+use occt_topo::top_exp::vertices;
+use occt_topo::{topods, Edge, Shape, ShapeEnum, Vertex};
+
+use crate::{Error, Result};
+
+/// A crossing: its parameters on the bisector and on the two parallels (a gp_Pnt in OCCT).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Crossing {
+    pub on_bisector: f64,
+    pub on_first: f64,
+    pub on_second: f64,
+}
+
+/// BRepFill_TrimEdgeTool
+#[derive(Clone, Debug)]
+pub struct TrimEdgeTool {
+    s1: Geometry,
+    s2: Geometry,
+    offset: f64,
+    bis: Geom2dAdaptorCurve,
+}
+
+/// The ends of an open spine (null vertices for a closed one).
+pub(crate) type Ends = [Vertex; 2];
+
+/// EvalParameters and EvalParametersBis: the crossings of the bisector with a parallel (`on_first`), in the order of
+/// the parameters on the bisector.
+fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) -> Result<Vec<Crossing>> {
+    let mut inter = GInter::new();
+    inter.perform(ac, bis, tol, tol)?;
+    if !inter.is_done() {
+        return Err(Error::NotDone("BRepFill_TrimSurfaceTool::IntersectWith"));
+    }
+    let new = |u1: f64, u2: f64| Crossing { on_bisector: u1, on_first: u2, on_second: 0. };
+    let mut params: Vec<Crossing> =
+        inter.points().iter().map(|p| new(p.param_on_second(), p.param_on_first())).collect();
+    for seg in inter.segments() {
+        let (f, l) = (seg.first_point()?, seg.last_point()?);
+        let (u1, u_last) = (f.param_on_second(), l.param_on_second());
+        if (u1 - bis.first_parameter()).abs() <= tol && (u_last - bis.last_parameter()).abs() <= tol {
+            params.push(new(u1, f.param_on_first()));
+            params.push(new(u_last, l.param_on_first()));
+        } else {
+            params.push(new((u1 + u_last) / 2., (f.param_on_first() + l.param_on_first()) / 2.));
+        }
+    }
+    // Bubble
+    params.sort_by(|a, b| a.on_bisector.partial_cmp(&b.on_bisector).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(params)
+}
+
+/// The curve of a parallel edge with its range.
+fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
+    let (c, _, _, f, l) = bt::curve_on_surface_first(e);
+    Ok((c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, f, l))
+}
+
+/// The nearer end of a parallel, for a crossing that was found on the other one only.
+fn nearest_end(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, offset: f64, t_bis: f64) -> Result<Option<Crossing>> {
+    let dmax = 0.25 * offset * offset;
+    let p_bis = bis.value(t_bis)?;
+    let new = |t: f64| Some(Crossing { on_bisector: t_bis, on_first: t, on_second: 0. });
+    let mut r = None;
+    let t = ac.first_parameter();
+    let dmin = ac.value(t)?.square_distance(&p_bis);
+    if dmin < dmax {
+        r = new(t);
+    }
+    let t = ac.last_parameter();
+    let dmin1 = ac.value(t)?.square_distance(&p_bis);
+    if dmin > dmin1 && dmin1 < dmax {
+        r = new(t);
+    }
+    Ok(r)
+}
+
+/// SimpleExpression: a bisector that is a line or a conic, as that curve.
+pub(crate) fn simple_expression(bisec: &Bisec) -> Result<TrimmedCurve2d> {
+    let t = bisec.value();
+    Ok(match BisectorCurve::of(t.basis_curve()) {
+        Some(BisectorCurve::Ana(a)) => TrimmedCurve2d::with_defaults(a.geom2d_curve().clone(), t.first_parameter(), t.last_parameter())?,
+        _ => t.clone(),
+    })
+}
+
+impl TrimEdgeTool {
+    /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
+    pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
+        let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
+        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)? })
+    }
+
+    /// The two parallels stay away from a straight bisector: there is nothing to look for.
+    fn is_far(&self, ac: &Geom2dAdaptorCurve, dmax: f64) -> Result<bool> {
+        let line = self.bis.line()?;
+        let mut d = f64::MAX;
+        for u in [ac.first_parameter(), ac.last_parameter()] {
+            let p = ac.d0(u)?;
+            let par = elclib::parameter_lin2d(&line, &p);
+            if par >= self.bis.first_parameter() && par <= self.bis.last_parameter() {
+                let sq = line.square_distance(&p);
+                d = if d < sq { d } else { sq };
+            }
+        }
+        Ok(d > dmax)
+    }
+
+    /// IntersectWith: the crossings of the bisector with both parallels, in rising order along the bisector.
+    #[allow(clippy::too_many_arguments)]
+    pub fn intersect_with(
+        &self,
+        edge1: &Edge,
+        edge2: &Edge,
+        init_shape1: &Shape,
+        init_shape2: &Shape,
+        ends: &Ends,
+        join_type: JoinType,
+        is_open_result: bool,
+    ) -> Result<Vec<Crossing>> {
+        let (c1, f, l) = pcurve(edge1)?;
+        let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
+        let (c2, f, l) = pcurve(edge2)?;
+        let ac2 = Geom2dAdaptorCurve::with_bounds(&c2, f, l)?;
+
+        let conf = precision::confusion();
+        let mut params = eval_parameters(&self.bis, &ac1, conf)?;
+        let mut points2 = eval_parameters(&self.bis, &ac2, conf)?;
+
+        let simple = |a: &Geom2dAdaptorCurve| matches!(a.get_type(), CurveType::Circle | CurveType::Line);
+        let (mut tol_init, nn) = if simple(&ac1) && simple(&ac2) { (1.0e-9, 7) } else { (1.0e-8, 6) };
+
+        if params.is_empty() && points2.is_empty() && self.bis.get_type() == CurveType::Line {
+            let mut dmax = tol_init;
+            for _ in 0..nn {
+                dmax *= 10.0;
+            }
+            dmax *= dmax;
+            if self.is_far(&ac1, dmax)? && self.is_far(&ac2, dmax)? {
+                return Ok(params);
+            }
+        }
+
+        // Both parallels have to be cut as often; else try with larger tolerances.
+        let mut tries = 0;
+        while tries < nn && (points2.len() != params.len() || (points2.is_empty() && params.is_empty())) {
+            tol_init *= 10.0;
+            params = eval_parameters(&self.bis, &ac1, tol_init)?;
+            points2 = eval_parameters(&self.bis, &ac2, tol_init)?;
+            tries += 1;
+        }
+
+        if params.is_empty() && points2.len() == 1 {
+            params.extend(nearest_end(&self.bis, &ac1, self.offset, points2[0].on_bisector)?);
+        } else if params.len() == 1 && points2.is_empty() {
+            points2.extend(nearest_end(&self.bis, &ac2, self.offset, params[0].on_bisector)?);
+        }
+
+        // Keep the crossings that both parallels have at the same place of the bisector.
+        const TOL: f64 = 4. * 100. * precision::p_confusion();
+        if params.len() == 1 && points2.len() == 1 {
+            params[0].on_second = points2[0].on_first;
+            return Ok(params);
+        }
+        let mut i = 0;
+        while i < params.len().min(points2.len()) {
+            let (x1, x2) = (params[i].on_bisector, points2[i].on_bisector);
+            let d = (x1 - x2).abs();
+            if d > TOL && d <= tol_init {
+                if x1 < x2 {
+                    params.remove(i);
+                } else {
+                    points2.remove(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        let nb = params.len().min(points2.len());
+        params.truncate(nb);
+        points2.truncate(nb);
+
+        if nb > 1 && join_type == JoinType::Intersection {
+            // Of several crossings the first on the bisector counts, and those within the range the edge had before it was
+            // prolonged.
+            let (init_fpar, init_lpar) = initial_range(&ac1, init_shape1, init_shape2, ends, is_open_result)?;
+            let mut imin = 0;
+            for i in 1..nb {
+                if params[i].on_bisector < params[imin].on_bisector {
+                    imin = i;
+                }
+            }
+            let mut i = 0;
+            let mut keep = |p: &Crossing| {
+                i += 1;
+                i - 1 == imin || (p.on_first >= init_fpar && p.on_first <= init_lpar)
+            };
+            (params, points2) = params.iter().zip(points2).filter(|(p, _)| keep(p)).unzip();
+        }
+        for (p, q) in params.iter_mut().zip(&points2) {
+            p.on_second = q.on_first;
+        }
+        Ok(params)
+    }
+
+    /// AddOrConfuse: an end of the bisector that lies on the parallels joins the crossings, unless it is there already.
+    pub fn add_or_confuse(&self, start: bool, edge1: &Edge, edge2: &Edge, params: &mut Vec<Crossing>) -> Result<()> {
+        const TOL: f64 = 10. * precision::confusion();
+        let (c1, f, l) = pcurve(edge1)?;
+        let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
+        let u_bis = if start { self.bis.first_parameter() } else { self.bis.last_parameter() };
+        let p_bis = self.bis.value(u_bis)?;
+        if let Some(p) = if start { params.first() } else { params.last() } {
+            if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
+                return Ok(());
+            }
+        }
+        let (c2, f2, l2) = pcurve(edge2)?;
+        let projector1 = ProjectPointOnCurve2d::init(&p_bis, &c1, f, l)?;
+        let projector2 = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
+        for p in [&projector1, &projector2] {
+            if p.nb_points() == 0 || !p.nearest_point()?.is_equal(&p_bis, TOL) {
+                return Ok(());
+            }
+        }
+        let p = Crossing {
+            on_bisector: u_bis,
+            on_first: projector1.lower_distance_parameter()?,
+            on_second: projector2.lower_distance_parameter()?,
+        };
+        if start {
+            params.insert(0, p);
+        } else {
+            params.push(p);
+        }
+        Ok(())
+    }
+
+    /// IsInside: the point is nearer to the elements than the offset.
+    pub fn is_inside(&self, p: &Pnt2d) -> Result<bool> {
+        let mut dist = f64::MAX;
+        if let Geometry::Point(p1) = &self.s1 {
+            dist = p.distance(p1);
+        } else if let Geometry::Point(p2) = &self.s2 {
+            dist = p.distance(p2);
+        } else {
+            let c1 = self.s1.curve()?;
+            let (f, l) = (c1.first_parameter(), c1.last_parameter());
+            let projector = ProjectPointOnCurve2d::init(p, c1, f, l)?;
+            if projector.nb_points() > 0 {
+                dist = projector.lower_distance()?;
+            }
+            let (df, dl) = (p.distance(&c1.d0(f)?), p.distance(&c1.d0(l)?));
+            let dist_min = if dl < df { dl } else { df };
+            if dist > dist_min {
+                dist = dist_min;
+            }
+        }
+        Ok(dist < self.offset.abs() - precision::confusion())
+    }
+}
+
+/// The range of the first edge before BRepFill_OffsetWire::MakeOffset prolonged its circle.
+fn initial_range(
+    ac1: &Geom2dAdaptorCurve,
+    init_shape1: &Shape,
+    init_shape2: &Shape,
+    ends: &Ends,
+    is_open_result: bool,
+) -> Result<(f64, f64)> {
+    let all = (-f64::MAX, f64::MAX);
+    if init_shape1.shape_type() == ShapeEnum::Vertex || init_shape2.shape_type() == ShapeEnum::Vertex {
+        return Ok(all);
+    }
+    let init_edge1 = topods::edge(init_shape1)?;
+    let (first, last) = extends(&init_edge1, ends, is_open_result);
+    let ic1 = BRepAdaptorCurve::new(&init_edge1)?;
+    if ic1.get_type() != CurveType::Circle {
+        return Ok(all);
+    }
+    let delta = 2. * PI - ic1.last_parameter() + ic1.first_parameter();
+    let fpar = match (first, last) {
+        (true, true) => ac1.first_parameter() + delta / 2.,
+        (true, false) => ac1.first_parameter() + delta,
+        (false, true) => ac1.first_parameter(),
+        (false, false) => all.0,
+    };
+    Ok((fpar, fpar + ic1.last_parameter() - ic1.first_parameter()))
+}
+
+/// Whether the parallel of an edge is prolonged at its first and at its last parameter: not at the ends of an open
+/// spine.
+pub(crate) fn extends(e: &Edge, ends: &Ends, is_open_result: bool) -> (bool, bool) {
+    if !is_open_result {
+        return (true, true);
+    }
+    let (v1, v2) = vertices(e, false);
+    let is_end = |v: &Vertex| v.is_same(&ends[0]) || v.is_same(&ends[1]);
+    (!is_end(&v1), !is_end(&v2))
+}
