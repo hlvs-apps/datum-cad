@@ -470,6 +470,7 @@ impl FaceFace {
             }
             for (w, l) in lost.lines.iter().map(|l| ("LINE", l)).chain(lost.stuck.iter().map(|l| ("STUCK", l))) {
                 let p = |x: &[f64; 4]| s1.d0(x[0], x[1]).map(|p| format!("({:.7} {:.7} {:.7})", p.x(), p.y(), p.z())).unwrap_or_default();
+                if l.len() < 8 { for x in l { eprintln!("     . {} {:.9?}", p(x), x); } }
                 eprintln!("{w} {} points {} {:.9?} .. {} {:.9?}", l.len(), p(&l[0]), l[0], p(&l[l.len() - 1]), l[l.len() - 1]);
             }
         }

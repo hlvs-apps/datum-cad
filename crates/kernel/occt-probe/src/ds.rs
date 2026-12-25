@@ -187,7 +187,19 @@ fn shape(s: &Shape) -> R<()> {
     }
     println!("== result\ncount compsolid {} solid {} shell {} face {} wire {} edge {} vertex {}\n{o}volume {:?}\narea {:?}", n[1], n[2], n[3], n[4], n[5], n[6], n[7],
         t(occt_gprop::brep_gprop::volume_properties(s, false, false))?.mass(), t(occt_gprop::surface_properties(s, false))?.mass());
-    println!("valid {}", occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid(s)).map_or("unknown".into(), |v| (v as i32).to_string()));
+    let analyzer = occt_check::Analyzer::new(s, true);
+    println!("valid {}", analyzer.as_ref().ok().and_then(|a| a.is_valid(s).ok()).map_or("unknown".into(), |v| (v as i32).to_string()));
+    // What is wrong with which shape: the edges and vertices in the order of the list above.
+    let Ok(analyzer) = analyzer else { return Ok(()) };
+    let mut numbers = [0; 9];
+    for x in m.iter() {
+        numbers[x.shape_type() as usize] += 1;
+        let Some(result) = analyzer.result(x) else { continue };
+        let good = |s: &[occt_check::Status]| s.iter().all(|s| *s == occt_check::Status::NoError);
+        for (on, status) in result.base().contexts().filter(|(_, status)| !good(status)) {
+            println!("fault {:?} {} in {:?}: {status:?}", x.shape_type(), numbers[x.shape_type() as usize], on.shape_type());
+        }
+    }
     Ok(())
 }
 pub fn run(a: &[String]) -> R<()> {

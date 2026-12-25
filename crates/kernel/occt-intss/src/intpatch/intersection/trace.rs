@@ -56,7 +56,28 @@ impl<'a> Two<'a> {
         let (on, last) = self.one_way(start);
         back.reverse();
         back.extend_from_slice(&on[1..]);
-        Some(Traced { at: back, ends: [end, last] })
+        Some(Traced { at: self.without_doubles(back), ends: [end, last] })
+    }
+
+    /// A walk that begins a hair beside a border has a point there and one on the border. The way from the one to the other
+    /// is nothing but rounding, and a curve through both would turn back.
+    fn without_doubles(&self, at: Vec<Uv>) -> Vec<Uv> {
+        let last = at.len() - 1;
+        let mut out: Vec<Uv> = Vec::with_capacity(at.len());
+        for (i, x) in at.iter().enumerate() {
+            let is_double = |y: &Uv| match (self.ders(x), self.ders(y)) {
+                (Some(a), Some(b)) => self.same(x, y) && norm(sub(a.p, b.p)) < 0.01 * self.tol,
+                _ => false,
+            };
+            if out.last().is_some_and(is_double) {
+                if i < last || out.len() < 2 {
+                    continue;
+                }
+                out.pop();
+            }
+            out.push(*x);
+        }
+        out
     }
 
     /// The line on from `x`, about where one ends that comes from `beside`. None where the surfaces touch.
@@ -64,7 +85,8 @@ impl<'a> Two<'a> {
         let (p, q) = (self.ders(x)?.p, self.ders(beside)?.p);
         let out = unit(sub(p, q), 1e-12)?;
         let on = self.solve(*x, &Fix::Ahead(p, out, 0.0))?;
-        Some(self.one_way(self.stand(on, Some(out))?))
+        let (at, end) = self.one_way(self.stand(on, Some(out))?);
+        Some((self.without_doubles(at), end))
     }
 
     /// How fast each parameter changes along `t`.
