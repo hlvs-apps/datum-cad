@@ -309,6 +309,14 @@ fn compare(name: &str) {
     for case in golden(name) {
         let doc = document(&case);
         wrong.add("document", &case, difference(&Tree::new(&doc).json(), &case["document"], ""));
+        if case["error"] == "crashed" {
+            // OCCT cannot write it. What this crate writes holds all products and links.
+            let (text, _) = write(&case, &doc).unwrap();
+            let tree = read("main.stp", text.into(), false).unwrap();
+            let nb = |t: &Value| t["top"].as_array().unwrap().iter().filter(|p| !p["components"].is_null()).count();
+            wrong.add("crashed", &case, (nb(&tree) < nb(&case["document"])).then(|| tree.to_string()));
+            continue;
+        }
         match write(&case, &doc) {
             Ok((text, files)) => {
                 wrong.add("text", &case, text_difference(&text, case["text"].as_str().unwrap(), !files.is_empty()));

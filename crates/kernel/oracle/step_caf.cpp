@@ -332,6 +332,9 @@ static TopLoc_Location some_place(Chance& c) {
 static const char* NAMES[] = {"part",  "Gelenkschraube M6", " blanks around ", "Kopf \xc3\xa4\xc3\xb6\xc3\xbc", "it's", "a\\b", "",
                               "part",  "\xe6\x97\xa5\xe6\x9c\xac", "x/y;z", "\xf0\x9f\x94\xa9 bolt", "3-BS-A-2030_Kopf_B"};
 
+// The document only, where OCCT cannot write it.
+static bool only_steps = false;
+
 static std::string make(uint64_t seed) {
   Chance c{oracle::Rng(seed * 7919 + 13)};
   std::vector<std::string> steps;
@@ -494,6 +497,7 @@ static std::string make(uint64_t seed) {
   writer.SetMetadataMode(false);
   std::string text = "null", files, error = "null";
   try {
+    if (only_steps) throw Standard_Failure("crashed");
     writer.Transfer(doc, params, STEPControl_AsIs, multi ? "of_" : nullptr);
     // The links are counted for as long as the program runs, and the time is what the clock says.
     const auto pin = [](const occ::handle<StepData_StepModel>& model) {
@@ -536,7 +540,7 @@ static std::string make(uint64_t seed) {
 // Each case in a process of its own: OCCT crashes at some, a hidden component without a colour whose product has none either,
 // and at damaged files.
 template <class Case>
-static void apart(oracle::Out& out, const std::string& name, const Case& make_it) {
+static bool apart(oracle::Out& out, const std::string& name, const Case& make_it) {
   std::fflush(stdout);
   const pid_t child = fork();
   if (child == 0) {
@@ -549,6 +553,7 @@ static void apart(oracle::Out& out, const std::string& name, const Case& make_it
   waitpid(child, &status, 0);
   if (status == 0) out.first = false;
   else std::fprintf(stderr, "%s: OCCT ended with %d\n", name.c_str(), status);
+  return status == 0;
 }
 
 int main(int argc, char** argv) {
@@ -571,7 +576,13 @@ int main(int argc, char** argv) {
   } else {
     const int first = argc > 1 ? std::atoi(argv[1]) : 1, last = argc > 2 ? std::atoi(argv[2]) : 60;
     odd = argc > 3;
-    for (int seed = first; seed <= last; ++seed) apart(out, "seed " + std::to_string(seed), [&] { return make(seed); });
+    for (int seed = first; seed <= last; ++seed) {
+      const std::string name = "seed " + std::to_string(seed);
+      if (apart(out, name, [&] { return make(seed); })) continue;
+      only_steps = true;
+      apart(out, name, [&] { return make(seed); });
+      only_steps = false;
+    }
   }
   out.end();
 }
