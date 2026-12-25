@@ -226,10 +226,10 @@ enum Circle {
     Cut,
 }
 
-/// A point where the parallels of two shapes of the spine touch, with its parameters on them.
+/// A point where parallels touch, with its parameters on those that have it inside. On others it is a corner.
 struct Touch {
     vertex: Shape,
-    sides: [(Shape, f64); 2],
+    sides: Vec<(Shape, f64)>,
 }
 
 /// What KPartCircle makes: nothing when the radius would vanish.
@@ -890,7 +890,7 @@ impl OffsetWire {
                     is_touch = is_touch && pnt(&topods::vertex(&t.vertex)?)?.distance(&place) > 10. * CONF;
                 }
                 if is_touch {
-                    touches.push(Touch { vertex: v.clone(), sides: [(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                    touches.push(Touch { vertex: v.clone(), sides: vec![(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
                 }
             }
             for v in counted {
@@ -915,6 +915,21 @@ impl OffsetWire {
                     if !on_edges.contains(edge) && graph[node1].distance > offset && graph[node2].distance > offset {
                         on_edges.add(edge, Vec::new());
                     }
+                }
+            }
+        }
+
+        // The border of the zone may touch a parallel where the zones of two others meet: their corner lies on it.
+        for (spine, list) in detromp.keys.iter().zip(&detromp.values) {
+            for v in list.iter().filter(|v| list.iter().filter(|x| x.is_same(v)).count() == 2) {
+                let is_corner = detromp.values.iter().any(|l| stands_once(l, v));
+                if !is_corner || touches.iter().any(|t| t.vertex.is_same(v)) {
+                    continue;
+                }
+                let parallel = self.map.get(spine).and_then(|l| l.first());
+                let place = parallel.and_then(|e| on_edges.seek(e)).and_then(|l| l.iter().find(|x| x.0.is_same(v)));
+                if let Some((_, u)) = place {
+                    touches.push(Touch { vertex: v.clone(), sides: vec![(spine.clone(), *u)] });
                 }
             }
         }
@@ -1295,8 +1310,8 @@ impl OffsetWire {
         Ok(())
     }
 
-    /// Where two parallels touch, nothing of the region is left between them. If they belong to one wire, it goes through
-    /// the point twice, and becomes two wires there. OCCT leaves it as it is, which is no border of a face.
+    /// Where parallels touch, nothing of the region is left between them. If they belong to one wire, it goes through the
+    /// point more than once, and becomes several wires there. OCCT leaves it as it is, which is no border of a face.
     fn split_at_touch(&mut self, t: &Touch) -> Result<()> {
         // The pieces that have the point inside.
         let mut found = Vec::new();
@@ -1310,64 +1325,52 @@ impl OffsetWire {
                 }
             }
         }
-        let [a, b] = found.as_slice() else { return Ok(()) };
-        if a.2.is_same(&b.2) {
-            return Ok(());
-        }
         let mut wires: Vec<Shape> = Explorer::find(&self.shape, ShapeEnum::Wire).collect();
-        let holds = |w: &Shape, x: &Shape| TIterator::of(w).any(|e| e.is_same(x));
-        let Some(i) = wires.iter().position(|w| holds(w, &a.2) && holds(w, &b.2)) else { return Ok(()) };
-        let edges: Vec<Shape> = TIterator::of(&wires[i]).collect();
+        let Some((i, leaves)) = wires.iter().enumerate().find_map(|(i, w)| {
+            let is_cut = |x: &Shape| found.iter().any(|c| c.2.is_same(x));
+            let leaves = ends_in_order(w).ok().flatten()?;
+            let nb = TIterator::of(w).filter(is_cut).count() + leaves.iter().filter(|v| v.is_same(&t.vertex)).count();
+            (nb > 1 && TIterator::of(w).any(|x| is_cut(&x))).then_some((i, leaves))
+        }) else {
+            return Ok(());
+        };
 
-        // The edges of the wire follow each other: find out in which vertex each one ends.
-        let ends = |x: &Shape| -> Result<(Vertex, Vertex)> { Ok(vertices(&topods::edge(x)?, false)) };
-        let n = edges.len();
-        let mut leaves: Vec<Vertex> = Vec::with_capacity(n);
-        for (k, x) in edges.iter().enumerate() {
-            let (v1, v2) = ends(x)?;
-            let next = ends(&edges[(k + 1) % n])?;
-            let shared = |v: &Vertex| v.is_same(&next.0) || v.is_same(&next.1);
-            let v = match leaves.last() {
-                Some(from) if from.is_same(&v1) => v2,
-                Some(from) if from.is_same(&v2) => v1,
-                Some(_) => return Ok(()),
-                None if shared(&v2) => v2,
-                None if shared(&v1) => v1,
-                None => return Ok(()),
-            };
-            leaves.push(v);
-        }
-
+        // Each time the wire comes to the point a new ring begins; the last one goes on in the first.
         let builder = Builder;
-        let mut rings: [Vec<Shape>; 2] = Default::default();
-        let mut ring = 0;
-        for (x, leave) in edges.iter().zip(&leaves) {
-            let Some((spine, k, _, u, f, l)) = [a, b].into_iter().find(|c| c.2.is_same(x)) else {
-                rings[ring].push(x.clone());
-                continue;
-            };
-            let e = topods::edge(x)?;
-            let (v1, v2) = vertices(&e, false);
-            let part = |from: &Shape, to: &Shape, f: f64, l: f64| -> Result<Shape> {
-                let new = e.empty_copied().oriented(Orientation::Forward);
-                builder.add(&new, &from.oriented(Orientation::Forward))?;
-                builder.add(&new, &to.oriented(Orientation::Reversed))?;
-                builder.range(&new, f, l, false)?;
-                Ok(new.oriented(e.orientation()).into_shape())
-            };
-            let parts = [part(&v1, &t.vertex, *f, *u)?, part(&t.vertex, &v2, *u, *l)?];
-            let to_second = leave.is_same(&v2);
-            let (before, behind) = if to_second { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
-            rings[ring].push(before.clone());
-            ring = 1 - ring;
-            rings[ring].push(behind.clone());
-            if let Some(list) = self.map.get_mut(spine) {
-                // The parts stand at the end: the places of other pieces do not move.
-                list[*k] = parts[0].clone();
-                list.push(parts[1].clone());
+        let mut rings: Vec<Vec<Shape>> = vec![Vec::new()];
+        for (x, leave) in TIterator::of(&wires[i]).zip(&leaves) {
+            if let Some((spine, k, _, u, f, l)) = found.iter().find(|c| c.2.is_same(&x)) {
+                let e = topods::edge(&x)?;
+                let (v1, v2) = vertices(&e, false);
+                let part = |from: &Shape, to: &Shape, f: f64, l: f64| -> Result<Shape> {
+                    let new = e.empty_copied().oriented(Orientation::Forward);
+                    builder.add(&new, &from.oriented(Orientation::Forward))?;
+                    builder.add(&new, &to.oriented(Orientation::Reversed))?;
+                    builder.range(&new, f, l, false)?;
+                    Ok(new.oriented(e.orientation()).into_shape())
+                };
+                let parts = [part(&v1, &t.vertex, *f, *u)?, part(&t.vertex, &v2, *u, *l)?];
+                let (before, behind) = if leave.is_same(&v2) { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
+                rings.last_mut().ok_or(NOT_FOUND)?.push(before.clone());
+                rings.push(vec![behind.clone()]);
+                if let Some(list) = self.map.get_mut(spine) {
+                    // The parts stand at the end: the places of other pieces do not move.
+                    list[*k] = parts[0].clone();
+                    list.push(parts[1].clone());
+                }
+            } else {
+                rings.last_mut().ok_or(NOT_FOUND)?.push(x);
+            }
+            if leave.is_same(&t.vertex) {
+                rings.push(Vec::new());
             }
         }
-        let mut new = Vec::with_capacity(2);
+        let mut last = rings.pop().ok_or(NOT_FOUND)?;
+        let first = rings.first_mut().ok_or(NOT_FOUND)?;
+        last.append(first);
+        *first = last;
+
+        let mut new = Vec::with_capacity(rings.len());
         for r in &rings {
             let w = builder.make_wire();
             for x in r {
@@ -1549,6 +1552,27 @@ fn vertex_to_z0(circle: &Edge) -> Result<()> {
     let (c, f, _) = pcurve(circle)?;
     let p = c.d0(f)?;
     Ok(Builder.update_vertex(&vertices(circle, false).0, &Pnt::new(p.x(), p.y(), 0.), CONF)?)
+}
+
+/// The vertex in which each edge of a closed wire ends when one follows the other. None if they do not.
+fn ends_in_order(wire: &Shape) -> Result<Option<Vec<Vertex>>> {
+    let mut ends = Vec::new();
+    for x in TIterator::of(wire) {
+        ends.push(vertices(&topods::edge(&x)?, false));
+    }
+    let mut leaves: Vec<Vertex> = Vec::with_capacity(ends.len());
+    for (k, (v1, v2)) in ends.iter().enumerate() {
+        let next = &ends[(k + 1) % ends.len()];
+        let shared = |v: &Vertex| v.is_same(&next.0) || v.is_same(&next.1);
+        leaves.push(match leaves.last() {
+            Some(from) if from.is_same(v1) => v2.clone(),
+            Some(from) if from.is_same(v2) => v1.clone(),
+            None if shared(v2) => v2.clone(),
+            None if shared(v1) => v1.clone(),
+            _ => return Ok(None),
+        });
+    }
+    Ok(Some(leaves))
 }
 
 /// Whether each vertex of a wire ends an even number of its edges. MakeWires calls a single edge closed that nothing
