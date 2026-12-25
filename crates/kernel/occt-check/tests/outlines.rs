@@ -84,7 +84,7 @@ fn an_outline_is_valid_when_it_does_not_cross_itself() {
         let wild = case as f64 / 600.0;
         let mut poles: Vec<Pnt2d> = (0..n)
             .map(|i| {
-                let w = 6.283185307179586 * i as f64 / n as f64 + rng.around(wild);
+                let w = std::f64::consts::TAU * i as f64 / n as f64 + rng.around(wild);
                 let r = 5.0 + rng.around(4.0 * wild);
                 Pnt2d::new(r * w.cos(), r * w.sin())
             })

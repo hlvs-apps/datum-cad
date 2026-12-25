@@ -15,7 +15,7 @@
 pub enum Error {
     /// An OCCT exception (Standard_Failure and its subclasses), with the class or the raising function.
     Failure(&'static str),
-    /// A path not ported (see docs/occt-check.md).
+    /// The named part of OCCT is not ported.
     NotImplemented(&'static str),
 }
 
