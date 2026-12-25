@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use occt_blend::blend::BlendPoint;
 use occt_blend::blend_func::{geom_fill_circle, get_minimal_weights, get_shape, next_shape, t3d_to_2d, SectionShape};
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, linear3_plus, std_min};
+use occt_blend::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, linear3_plus, std_min, Unit};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
@@ -265,7 +265,7 @@ impl SurfRstConstRad {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan.set_xyz(self.d1gui.normalized()?.xyz());
+        self.nplan.set_xyz(self.d1gui.unit().xyz());
         let nplan_xyz = self.nplan.xyz();
         let ptgui_xyz = self.ptgui.xyz();
         self.the_d = nplan_xyz.dot(ptgui_xyz);
@@ -377,7 +377,7 @@ impl SurfRstConstRad {
             if self.ray > 0.0 {
                 ns.reverse();
             }
-            let ns2 = -resul.normalized()?;
+            let ns2 = -resul.unit();
             let cosa = ns.dot(&ns2);
             let mut sina = self.nplan.dot(&ns.crossed(&ns2));
             if self.choix % 2 != 0 {
@@ -527,7 +527,7 @@ impl SurfRstConstRad {
         let r = self.tguide.d1(param)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
-        let mut np = self.d1gui.normalized()?;
+        let mut np = self.d1gui.unit();
         let r = self.surf.d1(u, v)?;
         self.pts = r.p;
         let d1u1 = r.d1u;
@@ -602,8 +602,7 @@ impl SurfRstConstRad {
     ) -> Result<()> {
         let low = tol3d.lower();
         let up = tol3d.upper();
-        let tol =
-            geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
         tol3d[up - 1] = std_min(tol, surf_tol);
@@ -636,7 +635,7 @@ impl SurfRstConstRad {
         let r = self.tguide.d1(prm)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let (u1, v1) = p.parameters_on_s()?;
         let w = p.parameter_on_c()?;
         let pt2d = self.rst.value(w)?;
@@ -661,7 +660,7 @@ impl SurfRstConstRad {
         ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
-        let ns2 = Vec3::from_points(&center, &self.ptrst).normalized()?;
+        let ns2 = Vec3::from_points(&center, &self.ptrst).unit();
         if self.ray > 0.0 {
             ns.reverse();
         }
@@ -709,7 +708,7 @@ impl SurfRstConstRad {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let mut dnplan = linear2(
             1.0 / self.normtg,
             self.d2gui,
@@ -802,11 +801,11 @@ impl SurfRstConstRad {
             dn2w = linear2_plus(self.ray, dnw, -1.0, self.tgrst, self.tgs);
             norm = resul.magnitude();
             dn2w.divide(norm);
-            ns2 = -resul.normalized()?;
+            ns2 = -resul.unit();
             dn2w = linear2(ns2.dot(&dn2w), ns2, -1.0, dn2w);
         } else {
             ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-            ns2 = -resul.normalized()?;
+            ns2 = -resul.unit();
         }
         // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);

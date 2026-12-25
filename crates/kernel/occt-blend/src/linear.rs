@@ -7,6 +7,29 @@
 
 use occt_gp::{Vec2d, Vec3, XYZ};
 
+/// `Normalized` and `Normalize` of `gp_Vec` and `gp_XYZ` as a release build of OCCT has them, without the check for a zero
+/// length: such a vector becomes one of NaN, and the solver goes on to another section.
+pub trait Unit: Copy {
+    fn unit(&self) -> Self;
+    fn make_unit(&mut self) {
+        *self = self.unit();
+    }
+}
+
+impl Unit for XYZ {
+    #[inline]
+    fn unit(&self) -> XYZ {
+        self.divided(self.modulus())
+    }
+}
+
+impl Unit for Vec3 {
+    #[inline]
+    fn unit(&self) -> Vec3 {
+        Vec3::from_xyz(self.xyz().unit())
+    }
+}
+
 /// `a1 * v1 + v2`
 #[inline]
 pub fn linear1_plus(a1: f64, v1: Vec3, v2: Vec3) -> Vec3 {
@@ -89,7 +112,7 @@ pub fn std_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Copies the values an adaptor returned into the array of the caller, which may be longer.
+/// Copies values into the array of the caller, which may be longer.
 #[inline]
 pub fn copy_into(t: &mut [f64], v: &[f64]) {
     for (d, s) in t.iter_mut().zip(v) {

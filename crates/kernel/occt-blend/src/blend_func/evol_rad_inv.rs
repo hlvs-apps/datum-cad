@@ -13,7 +13,7 @@ use occt_math::{Matrix, Vector};
 
 use crate::blend_func::compute_normal;
 use crate::error::{Error, Result, NULL};
-use crate::linear::{linear1_plus, linear2, linear3, linear3_plus};
+use crate::linear::{linear1_plus, linear2, linear3, linear3_plus, Unit};
 
 /// Finds the section of a rolling ball of variable radius that touches a curve on one surface.
 pub struct BlendFuncEvolRadInv {
@@ -145,7 +145,7 @@ impl BlendFuncEvolRadInv {
         let r = self.curv.d1(x[2])?;
         let ptcur = r.p;
         let d1cur = r.d1;
-        let nplan = d1cur.normalized()?;
+        let nplan = d1cur.unit();
         let the_d = -(nplan.xyz().dot(ptcur.xyz()));
         let pt2d = self.csurf.as_ref().ok_or(NULL)?.value(x[1])?;
         let pts1: Pnt;
@@ -236,7 +236,7 @@ impl BlendFuncEvolRadInv {
         let d1cur = r.d1;
         let d2cur = r.d2;
         let normtgcur = d1cur.magnitude();
-        let nplan = d1cur.normalized()?;
+        let nplan = d1cur.unit();
         let the_d = -(nplan.xyz().dot(ptcur.xyz()));
         let mut dnplan = linear1_plus(-nplan.dot(&d2cur), nplan, d2cur);
         dnplan.divide(normtgcur);

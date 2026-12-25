@@ -7,7 +7,7 @@
 //! Port of `BRepBlend_SurfCurvEvolRadInv`. Finds the section of a rolling ball of variable radius that touches a surface and goes through a restriction.
 
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{linear1_plus, linear2, linear2_plus, std_min};
+use occt_blend::linear::{linear1_plus, linear2, linear2_plus, std_min, Unit};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_geomfill::law::{LawFunc, LawFunction};
 use occt_gp::Vec3;
@@ -70,7 +70,7 @@ impl SurfCurvEvolRadInv {
         let ptgui = r.p;
         let d1gui = r.d1;
         self.ray = self.sg1 * self.tevol.value(x[1])?;
-        let nplan = d1gui.normalized()?;
+        let nplan = d1gui.unit();
         let nplan_xyz = nplan.xyz();
         let ptgui_xyz = ptgui.xyz();
         let mut the_d = nplan_xyz.dot(ptgui_xyz);

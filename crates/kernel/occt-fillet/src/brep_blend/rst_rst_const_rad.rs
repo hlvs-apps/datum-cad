@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use occt_blend::blend::{BlendDecrochStatus, BlendPoint};
 use occt_blend::blend_func::{geom_fill_circle, get_minimal_weights, get_shape, next_shape, t3d_to_2d, SectionShape};
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{copy_into, linear1_plus, linear2, std_min};
+use occt_blend::linear::{copy_into, linear1_plus, linear2, std_min, Unit};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
@@ -174,7 +174,7 @@ impl RstRstConstRad {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         self.the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         Ok(())
     }
@@ -263,8 +263,8 @@ impl RstRstConstRad {
             }
             let mut n1 = Vec3::from_points(&center, &self.ptrst1);
             let mut n2 = Vec3::from_points(&center, &self.ptrst2);
-            n1.normalize()?;
-            n2.normalize()?;
+            n1.make_unit();
+            n2.make_unit();
             let cosa = n1.dot(&n2);
             let mut sina = self.nplan.dot(&n1.crossed(&n2));
             if self.choix % 2 != 0 {
@@ -434,7 +434,7 @@ impl RstRstConstRad {
         }
         if dist > 1.0e-7 {
             dist = dist.sqrt();
-            let vdmed_nor = (*vd_med).normalized()?;
+            let vdmed_nor = (*vd_med).unit();
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz() + (vdmed_nor.xyz() * dist));
         } else {
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz());
@@ -446,7 +446,7 @@ impl RstRstConstRad {
         let r = self.tguide.d1(param)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
-        let mut np = self.d1gui.normalized()?;
+        let mut np = self.d1gui.unit();
         self.ptrst1 = self.cons1.value(u)?;
         self.ptrst2 = self.cons2.value(v)?;
         let mut not_used = Vec3::default();
@@ -454,7 +454,7 @@ impl RstRstConstRad {
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, np, &mut center, &mut not_used)?;
         let mut c = Circ::default();
         c.set_radius(self.ray.abs())?;
-        let ns = Vec3::from_points(&center, &self.ptrst1).normalized()?;
+        let ns = Vec3::from_points(&center, &self.ptrst1).unit();
         if self.choix % 2 != 0 {
             np.reverse();
         }
@@ -514,8 +514,7 @@ impl RstRstConstRad {
     ) -> Result<()> {
         let low = tol3d.lower();
         let up = tol3d.upper();
-        let tol =
-            geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
         tol3d[up - 1] = std_min(tol, surf_tol);
@@ -548,7 +547,7 @@ impl RstRstConstRad {
         let r = self.tguide.d1(prm)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let u = p.parameter_on_c1()?;
         let v = p.parameter_on_c2()?;
         let pt2d1 = self.rst1.value(u)?;
@@ -571,8 +570,8 @@ impl RstRstConstRad {
         let mut center = Pnt::default();
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut not_used)?;
         // normals to the section with points
-        let ns = Vec3::from_points(&center, &self.ptrst1).normalized()?;
-        let ns2 = Vec3::from_points(&center, &self.ptrst2).normalized()?;
+        let ns = Vec3::from_points(&center, &self.ptrst1).unit();
+        let ns2 = Vec3::from_points(&center, &self.ptrst2).unit();
         if self.choix % 2 != 0 {
             self.nplan.reverse();
         }
@@ -617,7 +616,7 @@ impl RstRstConstRad {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let mut dnplan = linear2(
             1.0 / self.normtg,
             self.d2gui,
@@ -664,11 +663,11 @@ impl RstRstConstRad {
             return Ok(false);
         }
         let normmed = med.magnitude();
-        med.normalize()?;
+        med.make_unit();
         let mut n1 = Vec3::from_points(&center, &self.ptrst1);
         let mut n2 = Vec3::from_points(&center, &self.ptrst2);
-        n1.normalize()?;
-        n2.normalize()?;
+        n1.make_unit();
+        n2.make_unit();
         if !istgt {
             // secmember contains derivatives of parameters on curves
             // by t

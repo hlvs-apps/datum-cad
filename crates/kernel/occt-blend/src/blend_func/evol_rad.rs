@@ -21,7 +21,7 @@ use crate::blend_func::{
     BlendFuncTensor, SectionShape,
 };
 use crate::error::{Error, Result};
-use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min};
+use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min, Unit};
 
 /// A rolling ball of variable radius between two surfaces.
 pub struct BlendFuncEvolRad {
@@ -277,7 +277,7 @@ impl BlendFuncEvolRad {
                     let r = self.tcurv.d1(t)?;
                     self.ptgui = r.p;
                     self.d1gui = r.d1;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                     self.ray = self.tevol.value(t)?;
                 }
                 1 => {
@@ -285,7 +285,7 @@ impl BlendFuncEvolRad {
                     self.ptgui = r.p;
                     self.d1gui = r.d1;
                     self.d2gui = r.d2;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                     self.invnormtg = (1.0) / self.d1gui.magnitude();
                     self.dnplan = linear2(
                         self.invnormtg,
@@ -301,7 +301,7 @@ impl BlendFuncEvolRad {
                     self.d1gui = r.d1;
                     self.d2gui = r.d2;
                     self.d3gui = r.d3;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                     self.invnormtg = (1.0) / self.d1gui.magnitude();
                     self.dnplan = linear2(
                         self.invnormtg,
@@ -329,7 +329,7 @@ impl BlendFuncEvolRad {
         }
         // Processing of X
         if !l_x_ok {
-            self.xval = x.clone();
+            copy_into(self.xval.as_mut_slice(), x.as_slice());
             self.my_x_order = order;
             // The surfaces
             match self.my_x_order {
@@ -1073,20 +1073,20 @@ impl BlendFuncEvolRad {
 
     pub fn value(&mut self, x: &Vector, f: &mut Vector) -> Result<bool> {
         let ok = self.compute_values(x, 0, false, 0.0)?;
-        *f = self.e.clone();
+        copy_into(f.as_mut_slice(), self.e.as_slice());
         Ok(ok)
     }
 
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
         let ok = self.compute_values(x, 1, false, 0.0)?;
-        *d = self.dedx.clone();
+        copy_into(d.as_mut_slice(), self.dedx.as_slice());
         Ok(ok)
     }
 
     pub fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
         let ok = self.compute_values(x, 1, false, 0.0)?;
-        *f = self.e.clone();
-        *d = self.dedx.clone();
+        copy_into(f.as_mut_slice(), self.e.as_slice());
+        copy_into(d.as_mut_slice(), self.dedx.as_slice());
         Ok(ok)
     }
 
