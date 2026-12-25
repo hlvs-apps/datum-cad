@@ -1169,7 +1169,7 @@ fn valid(value: f64) -> Result<f64> {
 }
 
 /// `StepToGeom.cxx isValidPoint(gp_Pnt)`.
-fn is_valid_point(p: &Pnt) -> bool {
+pub(crate) fn is_valid_point(p: &Pnt) -> bool {
     is_valid_real(p.x()) && is_valid_real(p.y()) && is_valid_real(p.z())
 }
 

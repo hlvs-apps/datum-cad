@@ -12,6 +12,7 @@ use crate::entities::step_visual as sv;
 use crate::entities::{Any, EntityClass, Grid, Handle, Ref, ToAny};
 use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
+use crate::step_to_geom::is_valid_point;
 use crate::transfer::TransientProcess;
 use occt_brepbuilder2::brep_lib::make_face;
 use occt_geom::{GeomSurface, Surface};
@@ -239,13 +240,13 @@ fn create_mesh(model: &StepModel, item: Ref<sv::TessellatedItem>, factors: &Step
     let points = &model[e.coordinates?].points;
     let node = |p: &[f64; 3]| {
         let lf = factors.length_factor;
-        Pnt::new(lf * p[0], lf * p[1], lf * p[2])
+        Some(Pnt::new(lf * p[0], lf * p[1], lf * p[2])).filter(is_valid_point)
     };
     let at = |i: i32| usize::try_from(i).ok()?.checked_sub(1);
     let nodes: Vec<Pnt> = if e.pn_indices.is_empty() {
-        points.iter().map(node).collect()
+        points.iter().map(node).collect::<Option<_>>()?
     } else {
-        e.pn_indices.iter().map(|&i| points.get(at(i)?).map(node)).collect::<Option<_>>()?
+        e.pn_indices.iter().map(|&i| node(points.get(at(i)?)?)).collect::<Option<_>>()?
     };
 
     let mut triangles = Vec::new();
