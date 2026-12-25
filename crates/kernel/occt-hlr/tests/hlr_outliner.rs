@@ -62,3 +62,9 @@ fn compare(golden: &str, nb_iso: i32) {
 fn outlined_shapes() {
     compare("hlr_outliner", 0);
 }
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn outlined_shapes_with_iso_lines() {
+    compare("hlr_outliner_iso", 3);
+}

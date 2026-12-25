@@ -39,15 +39,17 @@ int main() {
   groups.push_back({at("rounded-box"), at("cone"), at("pipe")});
   groups.push_back({at("dished-box"), at("two-apart"), at("loft"), at("frustum-turned")});
   groups.push_back({at("cross-bored"), at("one-round-face"), at("wedge")});
+  for (int iso : {0, 3})
   for (const std::vector<int>& g : groups)
     for (const hlr::View& w : hlr::views()) {
+      if (iso && w.name != "corner" && w.name != "low" && w.name != "eye") continue;
       std::string names;
       for (int i : g) names += (names.empty() ? "" : ",") + str(bodies[i].name);
-      std::string s = "{\"on\":[" + names + "],\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"focus\":" + num(w.focus)
+      std::string s = "{\"on\":[" + names + "],\"iso\":" + num(iso) + ",\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"focus\":" + num(w.focus)
         + ",\"ax\":" + arr({w.ax.Direction().X(), w.ax.Direction().Y(), w.ax.Direction().Z(), w.ax.XDirection().X(), w.ax.XDirection().Y(), w.ax.XDirection().Z()});
       try {
         occ::handle<HLRBRep_Algo> a = new HLRBRep_Algo();
-        for (int i : g) a->Add(bodies[i].shape);
+        for (int i : g) a->Add(bodies[i].shape, iso);
         a->Projector(hlr::projector(w));
         a->Update();
         a->Hide();

@@ -47,10 +47,10 @@ fn drawings() {
     let mut edges = 0;
     for c in &cases {
         let on: Vec<&str> = c["on"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
-        let at = format!("{} from {}", on.join("+"), c["view"].as_str().unwrap());
+        let at = format!("{} from {} with {} iso lines", on.join("+"), c["view"].as_str().unwrap(), c["iso"]);
         let mut a = Algo::new();
         for n in &on {
-            a.add(&bodies[*n], 0);
+            a.add(&bodies[*n], occt_testkit::f(&c["iso"]) as i32);
         }
         a.set_projector(projector(c));
         if let Err(e) = a.update().and_then(|_| a.hide()) {

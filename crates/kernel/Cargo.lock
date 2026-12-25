@@ -449,6 +449,7 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-intss",
+ "occt-inttools",
  "occt-math",
  "occt-mesh",
  "occt-prim",

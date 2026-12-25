@@ -43,6 +43,10 @@ pub enum Error {
     BRepBuilder(occt_brepbuilder::Error),
     /// Propagated error from `occt-brepbuilder2`.
     BRepBuilder2(occt_brepbuilder2::Error),
+    /// Propagated error from `occt-inttools`.
+    IntTools(occt_inttools::Error),
+    /// Propagated error from `occt-bnd`.
+    Bnd(occt_bnd::Error),
     /// Propagated error from `occt-gprop`.
     GProp(occt_gprop::Error),
     /// Propagated error from `occt-geomint`.
@@ -75,6 +79,8 @@ impl fmt::Display for Error {
             Error::Extrema2(e) => write!(f, "Extrema2: {e}"),
             Error::BRepBuilder(e) => write!(f, "BRepBuilder: {e}"),
             Error::BRepBuilder2(e) => write!(f, "BRepBuilder2: {e:?}"),
+            Error::IntTools(e) => write!(f, "IntTools: {e:?}"),
+            Error::Bnd(e) => write!(f, "Bnd: {e:?}"),
             Error::GProp(e) => write!(f, "GProp: {e:?}"),
             Error::GeomInt(e) => write!(f, "GeomInt: {e:?}"),
             Error::ProjApprox(e) => write!(f, "ProjApprox: {e:?}"),
@@ -171,5 +177,15 @@ impl From<occt_brepbuilder2::Error> for Error {
 impl From<occt_gprop::Error> for Error {
     fn from(e: occt_gprop::Error) -> Self {
         Error::GProp(e)
+    }
+}
+impl From<occt_inttools::Error> for Error {
+    fn from(e: occt_inttools::Error) -> Self {
+        Error::IntTools(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
     }
 }
