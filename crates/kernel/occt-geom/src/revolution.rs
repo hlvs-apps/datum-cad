@@ -46,6 +46,10 @@ fn d1u_local(dir: XYZ, cq: XYZ) -> XYZ {
 }
 
 impl SurfaceOfRevolution {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        SurfaceOfRevolution { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_SurfaceOfRevolution(C, A1). OCCT copies `C`; the basis is shared here (copy on write).
     pub fn new(c: impl Into<Arc<Curve>>, a1: &Ax1) -> SurfaceOfRevolution {
         let basis = c.into();

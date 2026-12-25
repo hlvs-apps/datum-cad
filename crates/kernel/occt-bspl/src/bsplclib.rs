@@ -220,12 +220,7 @@ pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
 
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
-    if mults.is_empty() {
-        return 0;
-    }
-    let l = mults.len() - 1;
-    let mf = mults[0];
-    let ml = mults[l];
+    let &[mf, ref inner @ .., ml] = mults else { return 0 };
     if mf <= 0 || ml <= 0 {
         return 0;
     }
@@ -242,7 +237,7 @@ pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
         }
         sigma = mf + ml - deg1;
     }
-    for &m in &mults[1..l] {
+    for &m in inner {
         if m <= 0 || m > degree {
             return 0;
         }
@@ -274,26 +269,37 @@ pub fn knot_sequence(knots: &[f64], mults: &[i32], degree: i32, periodic: bool, 
     if periodic {
         let kupper = knots.len() as i32;
         let period = knots[knots.len() - 1] - knots[0];
+        // A high degree on a few poles needs knots of more than one period on each side. (OCCT reads outside of the knots.)
+        let mut shift = period;
         let mut m = 1;
         let mut j = kupper - 1;
         let mut i = m1;
         while i >= 1 {
-            knot_seq[(i - 1) as usize] = knots[(j - 1) as usize] - period;
+            knot_seq[(i - 1) as usize] = knots[(j - 1) as usize] - shift;
             m += 1;
             if m > mults[(j - 1) as usize] {
                 j -= 1;
                 m = 1;
+                if j < 1 {
+                    j = kupper - 1;
+                    shift += period;
+                }
             }
             i -= 1;
         }
+        let mut shift = period;
         let mut m = 1;
         let mut j = 2;
         for i in index..=knot_seq.len() as i32 {
-            knot_seq[(i - 1) as usize] = knots[(j - 1) as usize] + period;
+            knot_seq[(i - 1) as usize] = knots[(j - 1) as usize] + shift;
             m += 1;
             if m > mults[(j - 1) as usize] {
                 j += 1;
                 m = 1;
+                if j > kupper {
+                    j = 2;
+                    shift += period;
+                }
             }
         }
     }

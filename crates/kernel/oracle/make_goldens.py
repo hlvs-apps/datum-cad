@@ -77,6 +77,9 @@ PARTS = {
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
     "offset2d_make": {"offset2d_make": [], "offset2d_make_tangent": ["12", "tangent"]},
     "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
+    # These take shapes in files, or write such files: the head of each source names the calls.
+    **{name: {} for name in ("mesh_copy", "mesh_corpus", "mesh_gen", "mesh_steps", "meshcheck", "meshcheck_cuts", "meshcheck_gen",
+                              "meshcheck_odd")},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 

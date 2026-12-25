@@ -93,7 +93,7 @@ pub struct RangeSplitter {
 impl RangeSplitter {
     /// Reset
     pub fn new(kind: SplitterKind, face: &FaceData, params: &Parameters) -> Result<Self> {
-        let surface = face.surface.clone().ok_or(Error::Failure("the face has no surface"))?;
+        let surface = face.surface.as_ref().ok_or(Error::Failure("the face has no surface"))?.adaptor();
         let face_tol = bt::tolerance_face(&face.face);
         let mut s = RangeSplitter {
             kind,
@@ -133,12 +133,14 @@ impl RangeSplitter {
 
     /// AdjustRange
     pub fn adjust_range(&mut self) -> Result<()> {
+        let tolerance = 2.0 * self.face_tolerance.max(self.face_deflection);
+        let noise = (self.surface.u_resolution(tolerance), self.surface.v_resolution(tolerance));
         Self::update_range(
             self.surface.first_u_parameter(),
             self.surface.last_u_parameter(),
             self.surface.is_u_periodic(),
-            &mut self.range_u.0,
-            &mut self.range_u.1,
+            noise.0,
+            (&mut self.range_u.0, &mut self.range_u.1),
         );
         if self.range_u.1 < self.range_u.0 {
             self.is_valid = false;
@@ -148,8 +150,8 @@ impl RangeSplitter {
             self.surface.first_v_parameter(),
             self.surface.last_v_parameter(),
             self.surface.is_v_periodic(),
-            &mut self.range_v.0,
-            &mut self.range_v.1,
+            noise.1,
+            (&mut self.range_v.0, &mut self.range_v.1),
         );
         if self.range_v.1 < self.range_v.0 {
             self.is_valid = false;
@@ -183,17 +185,23 @@ impl RangeSplitter {
         Ok(())
     }
 
-    fn update_range(geom_first: f64, geom_last: f64, is_periodic: bool, df: &mut f64, dl: &mut f64) {
+    /// updateRange: the range of the wires inside the bounds of the surface, or no longer than its period. `noise` is how
+    /// far wires may go beyond the bounds by their tolerance.
+    ///
+    /// Other than OCCT (DEPARTURES.md): an outline that goes farther beyond the bounds says where the face is, and its
+    /// surface goes on there. OCCT cuts every range off, and the rest of the face gets no nodes.
+    fn update_range(geom_first: f64, geom_last: f64, is_periodic: bool, noise: f64, (df, dl): (&mut f64, &mut f64)) {
         if *df < geom_first || *dl > geom_last {
             if is_periodic {
                 if (*dl - *df) > (geom_last - geom_first) {
                     *dl = *df + (geom_last - geom_first);
                 }
             } else if *df < geom_last && *dl > geom_first {
-                if geom_first > *df {
+                let noise = if crate::as_occt() { f64::INFINITY } else { noise };
+                if geom_first > *df && geom_first - *df <= noise {
                     *df = geom_first;
                 }
-                if geom_last < *dl {
+                if geom_last < *dl && *dl - geom_last <= noise {
                     *dl = geom_last;
                 }
             }

@@ -258,3 +258,16 @@ fn geom_wire_order() {
     }
     agr.assert_within("geom_wire_order", 0);
 }
+
+/// Two edges there and back, and a third one that begins nowhere: it is another loop, and no distance to it is a number.
+#[test]
+fn an_edge_without_a_place_goes_to_the_end() {
+    let at = |x: f64, y: f64| XYZ::new(x, y, 0.0);
+    let mut wo = WireOrder::with_mode(true, 1e-6, false);
+    wo.add_3d(at(0.0, 0.0), at(1.0, 0.0));
+    wo.add_3d(at(1.0, 0.0), at(0.0, 0.0));
+    wo.add_3d(at(f64::NAN, 0.0), at(5.0, 5.0));
+    wo.perform(true);
+    assert!(wo.is_done());
+    assert_eq!([1, 2, 3].map(|i| wo.ordered(i)), [1, 2, 3]);
+}

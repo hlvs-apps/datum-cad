@@ -8,7 +8,8 @@ use occt_geom::{self as geom, Curve, HCurve, HSurface, Surface};
 use occt_gp::{Ax1, Ax2, Ax22d, Ax3, Dir, Dir2d, Pnt, Pnt2d};
 use std::sync::Arc;
 
-/// A C++ istream over a `.brep` file; its failbit is `failed`.
+/// A C++ istream over a `.brep` file; its failbit is `failed`. The numbers of things that a file names may be anything:
+/// nothing is reserved for them, and the first thing past the end of the file fails.
 pub(crate) trait Source {
     fn failed(&self) -> bool;
     fn set_failed(&mut self);

@@ -103,6 +103,11 @@ fn delabella_algo(surface_type: SurfaceType, params: &Parameters) -> MeshAlgo {
         SurfaceType::Cone => nodes(SplitterKind::Cone),
         SurfaceType::Torus => nodes(SplitterKind::Torus),
         SurfaceType::SurfaceOfRevolution => MeshAlgo { is_deflection_control: true, ..nodes(SplitterKind::BoundaryParams) },
+        // Other than OCCT (DEPARTURES.md): what a surface without poles needs, as watson_algo has it. OCCT asks such a
+        // surface for the number of its poles, that raises, and the face stays without triangles.
+        SurfaceType::SurfaceOfExtrusion | SurfaceType::OffsetSurface | SurfaceType::OtherSurface if !crate::as_occt() => {
+            MeshAlgo { splitter: watson_algo(surface_type, params).splitter, is_deflection_control: true, ..nodes(SplitterKind::Nurbs) }
+        }
         _ => MeshAlgo { is_deflection_control: true, ..nodes(SplitterKind::Nurbs) },
     }
 }
@@ -117,8 +122,7 @@ impl MeshAlgo {
     }
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
-    /// As in OCCT a face whose meshing failed halfway has no triangulation, and its status says nothing about that, unless
-    /// something is not ported.
+    /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
     pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
         let mut m = Mesher {
             algo: *self,
@@ -132,8 +136,10 @@ impl MeshAlgo {
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
         };
-        if let Err(Error::NotImplemented(_)) = m.perform(face) {
-            face.set_status(STATUS_FAILURE);
+        match m.perform(face) {
+            Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
+            Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
+            _ => {}
         }
         m.pcurve_nodes
     }
@@ -327,9 +333,9 @@ impl Mesher<'_> {
 
     /// getCellsCount
     fn cells_count(&self, face: &FaceData, vertices_nb: usize) -> Result<(i32, i32)> {
-        match (&self.splitter, &face.surface) {
-            (Some(s), Some(surface)) => cells_count(surface, vertices_nb, face.deflection, s.range_u, s.range_v, s.delta),
-            _ => Ok((-1, -1)),
+        match &self.splitter {
+            Some(s) => cells_count(&s.surface, vertices_nb, face.deflection, s.range_u, s.range_v, s.delta),
+            None => Ok((-1, -1)),
         }
     }
     /// generateMesh, of BRepMesh_DelaunayBaseMeshAlgo or BRepMesh_CustomBaseMeshAlgo
@@ -414,7 +420,12 @@ impl Mesher<'_> {
             couples: HashSet::default(),
             control_nodes: Vec::new(),
         };
-        for _ in 0..ITERATIONS_NB {
+        // Other than OCCT (DEPARTURES.md), which stops after its iterations: on a long strip one node in the middle moves
+        // the triangles beside it, those get a node, and so on to the ends of the strip. A face that is still too far from
+        // its surface goes on for as long as it has no more than twice the nodes. (A crease would need far more.)
+        let limit = if crate::as_occt() { ITERATIONS_NB } else { 100 };
+        let mut most_nodes = 0;
+        for iteration in 0..limit {
             c.max_sq_deflection = -1.0;
             c.is_all_degenerated = true;
             c.control_nodes.clear();
@@ -423,7 +434,14 @@ impl Mesher<'_> {
                 break;
             }
             for t in triangles {
-                self.split_triangle_geometry(face, mesher, t, &mut c)?;
+                self.split_triangle_geometry(mesher, t, &mut c)?;
+            }
+            if iteration == ITERATIONS_NB {
+                most_nodes = 2 * mesher.mesh_data.nb_nodes();
+            }
+            let is_near_enough = c.max_sq_deflection <= c.sq_deflection;
+            if iteration >= ITERATIONS_NB && (is_near_enough || mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes) {
+                break;
             }
             let is_inserted = self.insert_nodes(&c.control_nodes, mesher)?;
             if !is_inserted || c.is_all_degenerated {
@@ -435,13 +453,8 @@ impl Mesher<'_> {
         }
         Ok(())
     }
-    /// getPoint3d
-    fn point3d(face: &FaceData, uv: &XY) -> Result<Pnt> {
-        let surface = face.surface.as_ref().ok_or(Error::Failure("the face has no surface"))?;
-        Ok(surface.d0(uv.x(), uv.y())?)
-    }
     /// splitTriangleGeometry: a node in the triangle, if that is too far from the surface, and on its links.
-    fn split_triangle_geometry(&self, face: &FaceData, mesher: &mut Delaun, triangle: usize, c: &mut DeflectionControl) -> Result<()> {
+    fn split_triangle_geometry(&self, mesher: &mut Delaun, triangle: usize, c: &mut DeflectionControl) -> Result<()> {
         let Some(splitter) = self.splitter.as_ref() else { return Ok(()) };
         let element = *mesher.mesh_data.get_element(triangle);
         if element.movability == DegreeOfFreedom::Deleted {
@@ -470,7 +483,7 @@ impl Mesher<'_> {
         c.is_all_degenerated = false;
 
         let center = p2[0].added(p2[1]).added(p2[2]).divided(3.0);
-        let p = Self::point3d(face, &center)?;
+        let p = splitter.point(&Pnt2d::from_xy(center))?;
         let deviation = normal.dot(&Vec3::from_points(&p3[0], &p)).abs();
         self.use_point(mesher, splitter, &center, &p, deviation * deviation, c);
 
@@ -486,7 +499,7 @@ impl Mesher<'_> {
                 continue;
             }
             let mid = p2[i].added(p2[j]).divided(2.0);
-            let p = Self::point3d(face, &mid)?;
+            let p = splitter.point(&Pnt2d::from_xy(mid))?;
             let sq_deviation = square_deflection_of_segment(&p3[i], &p3[j], &p);
             if self.use_point(mesher, splitter, &mid, &p, sq_deviation, c) {
                 continue;
@@ -495,15 +508,15 @@ impl Mesher<'_> {
             if p3[i].square_distance(&p) < c.sq_min_size || p3[j].square_distance(&p) < c.sq_min_size {
                 continue;
             }
-            if self.is_turned(face, &p2[i], &p2[j]) {
+            if self.is_turned(splitter, &p2[i], &p2[j]) {
                 c.control_nodes.push(Pnt2d::from_xy(mid));
             }
         }
         Ok(())
     }
     /// checkLinkEndsForAngularDeviation: true where the normals at the ends of a link differ too much.
-    fn is_turned(&self, face: &FaceData, uv1: &XY, uv2: &XY) -> bool {
-        let Some(surface) = face.surface.as_ref().and_then(|s| s.geom_surface()) else { return false };
+    fn is_turned(&self, splitter: &RangeSplitter, uv1: &XY, uv2: &XY) -> bool {
+        let Some(surface) = splitter.surface.geom_surface() else { return false };
         let normal = |uv: &XY| match norm_estim(surface, &Pnt2d::from_xy(*uv), precision::confusion()) {
             (0, n) => n,
             _ => None,
