@@ -20,7 +20,6 @@ occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 occt-shapefix = { path = "../occt-shapefix" }
 occt-shapeprocess = { path = "../occt-shapeprocess" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
-occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-bnd = { path = "../occt-bnd" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
