@@ -153,6 +153,21 @@ impl Builder {
         beside: (i32, bool),
     ) -> i32 {
         let icurv = dstr.add_curve(&mut DSCurve::new(Some(end.c3d.clone()), end.tolreached, false));
+        self.note_corner_end(corner, coin, first, icurv, end.range, points, beside);
+        icurv
+    }
+
+    /// The same for a curve that is in the data structure already.
+    pub(crate) fn note_corner_end(
+        &mut self,
+        corner: &HStripe,
+        coin: &HSurfData,
+        first: bool,
+        icurv: i32,
+        range: (f64, f64),
+        points: [i32; 2],
+        beside: (i32, bool),
+    ) {
         let mut regul = ChFiDSRegul::new();
         regul.set_curve(icurv);
         regul.set_s1(coin.get().surf(), false);
@@ -160,11 +175,10 @@ impl Builder {
         self.my_regul.push(regul);
         corner.change(|c| {
             c.set_curve(icurv, first);
-            c.set_parameters(first, end.range.0, end.range.1);
+            c.set_parameters(first, range.0, range.1);
             c.set_index_point(points[0], first, 1);
             c.set_index_point(points[1], first, 2);
         });
-        icurv
     }
 
     /// Notes the surface that is made for a vertex, and its stripe.

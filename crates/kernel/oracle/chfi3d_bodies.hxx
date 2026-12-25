@@ -4,6 +4,7 @@
 
 #include <GeomAPI_Interpolate.hxx>
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -83,6 +84,32 @@ inline std::vector<Body> walkBodies() {
        }},
       {"twist_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, 5}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
       {"twist_down_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, -4}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
+      // A sharp seam: one face on both sides of the edge, which ends at closed edges.
+      {"teardrop", [] {
+         occ::handle<NCollection_HArray1<gp_Pnt>> q = new NCollection_HArray1<gp_Pnt>(1, 6);
+         const double X[6][2] = {{0, 0}, {8, -5}, {14, -3}, {14, 4}, {7, 6}, {0, 0}};
+         for (int i = 0; i < 6; ++i) q->SetValue(i + 1, gp_Pnt(X[i][0], X[i][1], 0));
+         GeomAPI_Interpolate in(q, false, 1.e-7);
+         in.Perform();
+         return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(in.Curve()).Edge()).Wire()).Face(), gp_Vec(0, 1, 15)).Shape();
+       }},
+      // More solids and shells than one, and so many that the order of OCCT's hash map shows.
+      {"boxes", [] {
+         BRep_Builder B;
+         TopoDS_Compound c;
+         B.MakeCompound(c);
+         B.Add(c, box(0, 0, 0, 10, 10, 10));
+         B.Add(c, withoutFaces(box(20, 0, 0, 10, 10, 10), {2}));
+         B.Add(c, cyl(40, 0, 0, 5, 10));
+         return c;
+       }},
+      {"boxes_many", [] {
+         BRep_Builder B;
+         TopoDS_Compound c;
+         B.MakeCompound(c);
+         for (int i = 0; i < 22; ++i) B.Add(c, box(20 * i, 0, 0, 10, 10 + i, 10));
+         return c;
+       }},
   };
   std::vector<Body> r;
   for (auto &m : ms) {
@@ -99,14 +126,19 @@ inline std::vector<Body> walkBodies() {
   return r;
 }
 
-/// What `f` writes, from a process of its own: OCCT reads through null handles on some of the contours.
-template <class F> std::string apart(F &&f) {
+/// What `f` writes, from a process of its own: OCCT reads through null handles on some of the contours. It gets a minute, or
+/// `cpu` seconds of processor time.
+template <class F> std::string apart(F &&f, int cpu = 0) {
   int fd[2];
   if (pipe(fd) != 0) std::abort();
   pid_t pid = fork();
   if (pid == 0) {
     close(fd[0]);
-    alarm(60);
+    alarm(cpu ? 600 : 60);
+    if (cpu) {
+      rlimit l{(rlim_t)cpu, (rlim_t)cpu + 5};
+      setrlimit(RLIMIT_CPU, &l);
+    }
     L o;
     o.t(f);
     for (size_t i = 0; i < o.s.size();) {
@@ -123,6 +155,6 @@ template <class F> std::string apart(F &&f) {
   close(fd[0]);
   int status;
   waitpid(pid, &status, 0);
-  return status == 0 ? r : WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM ? "[\"hangs\"]" : "[\"crash\"]";
+  return status == 0 ? r : WIFSIGNALED(status) && (WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGXCPU) ? "[\"hangs\"]" : "[\"crash\"]";
 }
 }  // namespace cf

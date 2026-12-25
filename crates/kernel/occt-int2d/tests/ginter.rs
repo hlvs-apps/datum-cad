@@ -3,11 +3,9 @@
 //! goldens/int2d_polypoly.json (oracle/int2d_polypoly.cpp, freeform pairs through IntCurve_IntPolyPolyGen).
 mod common;
 use common::*;
-use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::Geom2dAdaptorCurve;
-use occt_int2d::ginter::GInter;
-use occt_int2d::{Domain, InterCurveCurve};
-use occt_testkit::{fs, golden};
+use occt_int2d::{Domain, GInter, InterCurveCurve};
+use occt_testkit::golden;
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
@@ -21,6 +19,29 @@ fn polypoly() {
     run("int2d_polypoly");
 }
 
+/// One curve with itself: Geom2dInt_GInter::Perform(C, TolConf, Tol) and Perform(C, D, TolConf, Tol) against
+/// goldens/int2d_self.json (oracle/int2d_self.cpp).
+#[test]
+fn one_curve_with_itself() {
+    let mut chk = Check::default();
+    for (n, case) in golden("int2d_self").iter().enumerate() {
+        let c = Geom2dAdaptorCurve::new(&geom2d_curve(&case["c"])).unwrap();
+        let (tol_conf, tol) = (num(&case["t"]), num(&case["u"]));
+        let mut g = GInter::new();
+        let r = match case.get("r") {
+            None => g.perform_self_whole(&c, tol_conf, tol),
+            Some(r) => {
+                let r = occt_testkit::fs(r);
+                let (p0, p1) = (c.value(r[0]).unwrap(), c.value(r[1]).unwrap());
+                g.perform_self(&c, &Domain::new(&p0, r[0], r[2], &p1, r[1], r[3]), tol_conf, tol)
+            }
+        };
+        let id = format!("case {n} k{}", case["c"][0]);
+        chk.compare(&id, case, r.map(|()| &*g).map_err(|e| e.to_string()));
+    }
+    chk.finish("int2d_self", 0);
+}
+
 fn run(name: &str) {
     let mut chk = Check::default();
     for (n, case) in golden(name).iter().enumerate() {
@@ -32,21 +53,6 @@ fn run(name: &str) {
         chk.compare(&id, case, r.as_ref().map(|i| &**i.intersector()).map_err(|e| e.to_string()));
     }
     chk.finish(name, 0);
-}
-
-/// One curve with itself: goldens/int2d_self.json (oracle/int2d_self.cpp).
-#[test]
-fn self_crossings() {
-    let mut chk = Check::default();
-    for (n, case) in golden("int2d_self").iter().enumerate() {
-        let c = geom2d_curve(&case["c1"]);
-        let (u, tol) = (fs(&case["dom"]), num(&case["t"]));
-        let d = Domain::new(&c.value(u[0]).unwrap(), u[0], tol, &c.value(u[1]).unwrap(), u[1], tol);
-        let mut g = GInter::new();
-        let r = g.perform_self(&Geom2dAdaptorCurve::new(&c).unwrap(), &d, tol, tol);
-        chk.compare(&format!("case {n}"), case, r.map(|_| &*g).map_err(|e| e.to_string()));
-    }
-    chk.finish("int2d_self", 0);
 }
 
 /// INT2D_CASE=n prints one case (debugging aid).

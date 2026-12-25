@@ -87,7 +87,7 @@ pub(crate) fn vertex_pnt(v: &Vertex) -> Result<Pnt> {
 }
 
 /// `BRep_Tool::Parameter(V, E)`.
-fn vertex_parameter(v: &Vertex, e: &Edge) -> Result<f64> {
+pub(crate) fn vertex_parameter(v: &Vertex, e: &Edge) -> Result<f64> {
     if v.is_null() || e.is_null() {
         return Err(Error::NoSuchObject("BRep_Tool::Parameter: no vertex or no edge"));
     }

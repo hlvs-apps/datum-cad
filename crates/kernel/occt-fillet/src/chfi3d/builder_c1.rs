@@ -83,7 +83,7 @@ pub(crate) fn face_in_ds(dstr: &DataStructure, i: i32) -> Result<Face> {
 }
 
 /// `new Geom_TrimmedCurve(C, U1, U2)`.
-fn trimmed(c: &HCurve, u1: f64, u2: f64) -> Result<HCurve> {
+pub(crate) fn trimmed(c: &HCurve, u1: f64, u2: f64) -> Result<HCurve> {
     Ok(Arc::new(TrimmedCurve::new(c.clone(), u1, u2, true, true)?.into()))
 }
 
@@ -462,7 +462,7 @@ fn cherche_face(map: &[Shape], e: &Edge, f1: &Face, f2: &Face, f3: &Face, f: &mu
 
 /// `cherche_edge1`, ChFi3d_Builder_C1.cxx line 1701: the first edge of `f1` that `f2` has too. When there is none `edge`
 /// stays, and an error follows only when it is null.
-fn cherche_edge1(f1: &Face, f2: &Face, edge: &mut Edge) -> Result<()> {
+pub(crate) fn cherche_edge1(f1: &Face, f2: &Face, edge: &mut Edge) -> Result<()> {
     let (mut map_e1, mut map_e2) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
     top_exp::map_shapes(f1, ShapeEnum::Edge, &mut map_e1);
     top_exp::map_shapes(f2, ShapeEnum::Edge, &mut map_e2);

@@ -98,24 +98,24 @@ impl Boxes {
     }
 }
 
-/// The three fillets at a vertex and where their lines meet.
-struct ThreeCorner {
+/// The three fillets or chamfers at a vertex and where their lines meet.
+pub(crate) struct ThreeCorner {
     /// `CD`, `Index`, `sens`: the stripes, their surfaces at the vertex and their directions.
-    cd: Vec<HStripe>,
-    index: [i32; 3],
-    sens: [i32; 3],
+    pub cd: Vec<HStripe>,
+    pub index: [i32; 3],
+    pub sens: [i32; 3],
     /// `face[k]` is the common face of the two fillets that are not `k`.
-    face: [Face; 3],
-    sameside: [bool; 3],
-    oksea: [bool; 3],
+    pub face: [Face; 3],
+    pub sameside: [bool; 3],
+    pub oksea: [bool; 3],
     /// `i[a][b]`, `p[a][b]`, `jf[a][b]`: the surface, the parameter and the side of fillet `a` where it meets fillet `b`.
-    i: [[i32; 3]; 3],
-    p: [[f64; 3]; 3],
-    jf: [[i32; 3]; 3],
+    pub i: [[i32; 3]; 3],
+    pub p: [[f64; 3]; 3],
+    pub jf: [[i32; 3]; 3],
 }
 
 impl ThreeCorner {
-    fn new(dstr: &DataStructure, vtx: &Vertex, stripes: &[HStripe]) -> Result<Self> {
+    pub fn new(dstr: &DataStructure, vtx: &Vertex, stripes: &[HStripe]) -> Result<Self> {
         let cd = stripes.get(..3).ok_or(Error::NoSuchObject("PerformThreeCorner: not three stripes"))?.to_vec();
         let (mut index, mut sens) = ([0; 3], [0; 3]);
         for ii in 0..3 {
@@ -154,17 +154,17 @@ impl ThreeCorner {
     }
 
     /// The surface of fillet `a` where it meets fillet `b`.
-    fn sd(&self, a: usize, b: usize) -> Result<HSurfData> {
+    pub fn sd(&self, a: usize, b: usize) -> Result<HSurfData> {
         surf_data_at(self.cd[a].get().set_of_surf_data(), self.i[a][b])
     }
 
     /// The other fillets, `deb` and `fin`, beside a pivot.
-    fn beside(pivot: usize) -> (usize, usize) {
+    pub fn beside(pivot: usize) -> (usize, usize) {
         ((pivot + 1) % 3, (pivot + 2) % 3)
     }
 
     /// The point `u` of the line of the surface `sd` on the side `on_s`, on the fillet.
-    fn on_surf(sd: &HSurfData, on_s: i32, u: f64) -> Result<Pnt2d> {
+    pub fn on_surf(sd: &HSurfData, on_s: i32, u: f64) -> Result<Pnt2d> {
         let sd = sd.get();
         Ok(there(sd.interference(on_s).p_curve_on_surf(), "ChFiDS_FaceInterference::PCurveOnSurf")?.value(u)?)
     }
@@ -189,7 +189,7 @@ impl ThreeCorner {
     }
 
     /// The data corners are truncated and index is updated.
-    fn truncate(&mut self, a: usize, b: usize) -> Result<()> {
+    pub fn truncate(&mut self, a: usize, b: usize) -> Result<()> {
         let (i, index) = (self.i[a][b], self.index[a]);
         if i < index {
             remove_surf_data(&self.cd[a], i + 1, index)?;
@@ -434,9 +434,8 @@ impl Builder {
         // Try to not classify on the face for cases of reentering fillets which naturally depass
         // the border.
         let whole = GeomAdaptorSurface::new(there(sides.fac.geom_surface(), "BRepAdaptor_Surface::Surface")?)?;
-        #[allow(clippy::arc_with_non_send_sync)]
-        let domain = |s: SurfaceAdaptor| -> Result<HDomain> { Ok(Domain::from_surface(Arc::new(s))?) };
-        let (i_fac, i_surf) = (domain(whole.into())?, domain(surf.clone())?);
+        let i_fac: HDomain = Domain::from_surface(&whole.into())?;
+        let i_surf: HDomain = Domain::from_surface(&surf)?;
         let (pfac1, psurf1) = (&sides.pfac[0].p, &sides.psurf[0]);
         let soldep = Vector::from_slice(1, &[pfac1.x(), pfac1.y(), psurf1.x(), psurf1.y()]);
         let (mut gd1, mut gd2, mut gf1, mut gf2) = (false, false, false, false);

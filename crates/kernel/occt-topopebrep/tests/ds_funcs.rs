@@ -335,7 +335,7 @@ fn step(s: &Value, sh: &Shapes) -> Result<(Shape, Value)> {
             inner(&n, &e)?;
             let x = BuildTool::new(&GeomTool::new(OutCurveType::BSpline1, flag(&args[3]), flag(&args[4]), flag(&args[5])));
             let mut inew = 0;
-            x.recompute_curves(&hds.curve(1), &e, &mut topods::edge(&n)?, &mut inew, &hds)?;
+            x.recompute_curves(&mut hds.curve(1), &e, &mut topods::edge(&n)?, &mut inew, &hds)?;
             let new = hds.curve(inew);
             let range = new.range().filter(|_| inew != 0);
             let (r0, r1) = range.unwrap_or((0.0, 0.0));
@@ -387,7 +387,7 @@ fn step(s: &Value, sh: &Shapes) -> Result<(Shape, Value)> {
                 t.parameter(&n, &v, par)?;
             }
             let mut inew = 0;
-            BuildTool::new(&tool).recompute_curves(&hds.curve(1), &e, &mut topods::edge(&n)?, &mut inew, &hds)?;
+            BuildTool::new(&tool).recompute_curves(&mut hds.curve(1), &e, &mut topods::edge(&n)?, &mut inew, &hds)?;
             let new = hds.curve(inew);
             let range = new.range().filter(|_| inew != 0);
             let (r0, r1) = range.unwrap_or((0.0, 0.0));

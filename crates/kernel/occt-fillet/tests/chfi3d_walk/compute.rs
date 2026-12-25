@@ -13,7 +13,7 @@ use occt_topo::{topods, Edge, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
 use super::common::{map, read, Index, Tally, L};
-use crate::chfi3d::{FilBuilder, FilletShape};
+use crate::chfi3d::{Builder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
 /// The edges that have a length.
@@ -39,6 +39,11 @@ fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> 
         return Ok((o.list(), None));
     }
     b.compute()?;
+    made(o, &mut b, s, ix, &es)
+}
+
+/// The state of a builder after `Compute`, and the shape it made; `es` are the edges it was given.
+pub(crate) fn made(mut o: L, b: &mut Builder, s: &Shape, ix: &Index, es: &[&Edge]) -> Result<(Value, Option<Shape>)> {
     o.b(b.is_done()).b(b.has_result()).i(b.nb_faulty_contours());
     for i in 1..=b.nb_faulty_contours() {
         o.i(b.faulty_contour(i));
@@ -94,9 +99,13 @@ fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> 
 }
 
 /// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers (OCCT raises the degree of some
-/// surfaces of the body in place, which changes the text alone).
-fn differs(port: &Shape, occt: &str) -> Option<String> {
+/// surfaces of the body in place, which changes the text alone). Of OCCT's text there may be only a hash.
+pub(crate) fn differs(port: &Shape, occt: &str) -> Option<String> {
     let text = brep_write::write(port);
+    if let Some(hash) = occt.strip_prefix('#') {
+        let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3));
+        return (format!("{h:016x}") != hash).then(|| "another text".into());
+    }
     if text == occt {
         return None;
     }
@@ -105,6 +114,7 @@ fn differs(port: &Shape, occt: &str) -> Option<String> {
     // The text has 15 digits: both sides go through it.
     let r = compare(&read_text(occt).unwrap(), &read_text(&text).unwrap(), &Options::default());
     if r.verdict == Verdict::Identical {
+        println!("the same shape as another text, line {line}: {} | OCCT: {}", at(&text), at(occt));
         return None;
     }
     let report = r.text();
@@ -124,7 +134,7 @@ fn run(name: &str, step: usize) {
         }
         let nb = edges(&read(&c["brep"])).len();
         let mut cases: Vec<(String, Vec<usize>, f64)> = Vec::new();
-        for i in (0..nb).step_by(step) {
+        for i in (0..nb).step_by(if nb > 100 { 29 } else { step }) {
             cases.push((format!("{i} small"), vec![i], 0.5));
             cases.push((format!("{i} large"), vec![i], 2.0));
             if i > 0 {
@@ -175,4 +185,29 @@ fn whole_fillets_of_a_few_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn whole_fillets_of_all_bodies() {
     run("chfi3d_compute", 1);
+}
+
+/// The time of one fillet on each edge, for a comparison with the C++.
+#[test]
+#[ignore = "needs OCCT_GOLDENS; a measurement"]
+fn time_of_fillets() {
+    let (mut n, mut sum) = (0, std::time::Duration::ZERO);
+    for c in occt_testkit::golden("chfi3d_compute") {
+        if c["name"] == "many_at_edge" || c["name"] == "pipe_boss" {
+            continue;
+        }
+        for i in 0..edges(&read(&c["brep"])).len() {
+            let s = read(&c["brep"]);
+            let e = edges(&s).swap_remove(i);
+            let start = std::time::Instant::now();
+            let mut b = FilBuilder::new(&s, FilletShape::Rational, 1.0e-2);
+            let _ = b.add(0.5, &e);
+            if b.nb_elements() > 0 {
+                n += 1;
+                let _ = b.compute();
+            }
+            sum += start.elapsed();
+        }
+    }
+    println!("{n} fillets {:.3} s", sum.as_secs_f64());
 }

@@ -11,8 +11,6 @@
 //! - [`brep_blend`]: `BRepBlend`, the walk that finds the contacts of a blend.
 //! - [`geom_fill`], classes of other packages of OCCT that `ChFi3d` calls and
 //!   that have no crate yet.
-//! - [`stand_in`]: what makes the fillets until `chfi3d` is ported. The crate root gives its `MakeFillet` and
-//!   `MakeChamfer`.
 
 #![allow(
     clippy::too_many_arguments,
@@ -30,9 +28,9 @@ pub mod chfi3d;
 pub mod error;
 pub mod fillet_surf;
 pub mod geom_fill;
-pub mod stand_in;
 
-pub use stand_in::brep_fillet_api::{LocalOperation, MakeChamfer, MakeFillet};
+pub use brep_fillet_api::{LocalOperation, MakeChamfer, MakeFillet};
+pub use chfi3d::FilletShape;
 pub use error::{Error, Result};
 
 // What the unit tests share with the tests of `tests/` calls the crate by its name.

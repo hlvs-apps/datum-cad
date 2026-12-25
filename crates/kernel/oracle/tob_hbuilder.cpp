@@ -8,7 +8,9 @@
 //
 // With `approx` it does the same and approximates the curves of the section.
 //
-// With `parts` the two are shells, open shells, faces, compounds or solids, and often lie on one cylinder.
+// With `parts` the two are shells, open shells, faces, compounds or solids, and often lie on one cylinder. The faces of
+// the edges are prepared (FDSCNX_Prepare), as TopOpeBRep_DSFiller leaves them. Then GFillPointTopologyPVS is called too
+// for edges that are not of the section, which Perform and MergeShapes never do.
 //
 // With `bounded` it is a fillet or chamfer again, on a body whose faces are B-splines: ChFi3d extends the surface of a
 // face at the end of the fillet and gives it to the data structure.
@@ -45,12 +47,22 @@
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopOpeBRepBuild_EdgeBuilder.hxx>
+#include <TopOpeBRepBuild_GTool.hxx>
+#include <TopOpeBRepBuild_GTopo.hxx>
+#include <TopOpeBRepBuild_Pave.hxx>
+#include <TopOpeBRepBuild_PaveSet.hxx>
+// For the reference edge and face of the builder.
+#define protected public
+#include <TopOpeBRepBuild_Builder1.hxx>
+#undef protected
 #include <TopOpeBRepBuild_HBuilder.hxx>
 #include <TopOpeBRepTool_2d.hxx>
 #include <TopOpeBRep_DSFiller.hxx>
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_DataStructure.hxx>
 #include <TopOpeBRepDS_EdgeVertexInterference.hxx>
+#include <TopOpeBRepDS_connex.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 #include <TopOpeBRepDS_ShapeShapeInterference.hxx>
 #include <TopOpeBRepDS_SolidSurfaceInterference.hxx>
@@ -395,6 +407,58 @@ static void merge_shapes(int i1, TopAbs_State T1, int i2, TopAbs_State T2) {
   }
 }
 
+extern bool GLOBAL_faces2d;
+
+// The paves on edges that are not of the section, on the edge itself and with another edge of its face as reference.
+static std::string paves(const TopOpeBRepDS_BuildTool& BT) {
+  std::string r;
+  TopOpeBRepBuild_Builder1 B(BT);
+  B.Perform(copied->HDS);
+  const TopOpeBRepDS_DataStructure& DS = copied->HDS->DS();
+  int edges = 0;
+  for (int i = 1; i <= DS.NbShapes() && edges < 4; i++) {
+    const TopoDS_Shape E = DS.Shape(i, false).Oriented(TopAbs_FORWARD);
+    if (E.ShapeType() != TopAbs_EDGE || DS.IsSectionEdge(TopoDS::Edge(E), false) || DS.ShapeInterferences(i, false).IsEmpty()) continue;
+    int face = 0, other = 0;
+    for (int j = 1; j <= DS.NbShapes() && !other; j++) {
+      if (DS.Shape(j, false).ShapeType() != TopAbs_FACE) continue;
+      bool has = false;
+      int beside = 0;
+      for (TopExp_Explorer x(DS.Shape(j, false), TopAbs_EDGE); x.More(); x.Next()) {
+        if (x.Current().IsSame(E)) has = true;
+        else if (!BRep_Tool::Degenerated(TopoDS::Edge(x.Current()))) beside = DS.Shape(x.Current(), false);
+      }
+      if (has) face = j, other = beside;
+    }
+    if (!face) continue;
+    edges++;
+    for (int ref : {i, other}) for (int table = 0; table < 3; table++) for (int faces2d = 0; faces2d < 2; faces2d++)
+      for (TopAbs_ShapeEnum t : {TopAbs_EDGE, TopAbs_FACE}) {
+        if (!ref) continue;
+        TopOpeBRepBuild_GTopo G = table == 0 ? TopOpeBRepBuild_GTool::GCutUnsh(t, t) : table == 1 ? TopOpeBRepBuild_GTool::GComUnsh(t, t) : TopOpeBRepBuild_GTool::GFusUnsh(t, t);
+        if (table == 2) G.ChangeConfig(TopOpeBRepDS_DIFFORIENTED, TopOpeBRepDS_SAMEORIENTED);
+        B.myEdgeReference = TopoDS::Edge(DS.Shape(ref, false).Oriented(TopAbs_FORWARD));
+        B.myFaceReference = TopoDS::Face(DS.Shape(face, false));
+        GLOBAL_faces2d = faces2d;
+        r += (r.empty() ? "[" : ",[") + n(i) + "," + n(ref) + "," + n(face) + "," + n(table) + "," + n(faces2d) + "," + n(t) + ",";
+        try {
+          TopOpeBRepBuild_PaveSet PVS(B.myEdgeReference);
+          B.GFillPointTopologyPVS(E, G, PVS);
+          std::string l;
+          for (PVS.InitLoop(); PVS.MoreLoop(); PVS.NextLoop()) {
+            occ::handle<TopOpeBRepBuild_Pave> P = occ::down_cast<TopOpeBRepBuild_Pave>(PVS.Loop());
+            l += (l.empty() ? "" : ",") + num(P->Parameter()) + "," + n(P->Vertex().Orientation()) + "," + b(P->HasSameDomain()) + "," + b(P->IsShape()) + "," + n(P->InterferenceType());
+          }
+          r += "[" + l + "]]";
+        } catch (const Standard_Failure& x) {
+          r += esc(std::string("raises ") + x.what()) + "]";
+        }
+      }
+  }
+  GLOBAL_faces2d = false;
+  return r;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 
 static TopoDS_Shape prism(std::initializer_list<gp_Pnt> p, const gp_Vec& v) {
@@ -417,6 +481,14 @@ static TopoDS_Shape spline_prism() {
   w.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(20, 12, 0), gp_Pnt(0, 12, 0)));
   w.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 12, 0), p(1)));
   return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(w.Wire()).Face(), gp_Vec(0, 0, 7)).Shape();
+}
+// A piece of the cylinder of radius 6 whose face goes over the end of the period.
+static TopoDS_Shape sector() {
+  gp_Circ c(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 6);
+  TopoDS_Edge arc = BRepBuilderAPI_MakeEdge(c, 4.0, 8.0);
+  TopoDS_Vertex a = TopExp::FirstVertex(arc), z = TopExp::LastVertex(arc);
+  BRepBuilderAPI_MakeWire w(arc, BRepBuilderAPI_MakeEdge(z, a));
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(w.Wire()).Face(), gp_Vec(0, 0, 11)).Shape();
 }
 static std::vector<std::pair<std::string, TopoDS_Shape>> bodies() {
   std::vector<std::pair<std::string, TopoDS_Shape>> l;
@@ -529,10 +601,12 @@ static std::pair<std::string, TopoDS_Shape> part_of(const std::pair<std::string,
 // Two bodies whose faces and edges often lie on each other.
 static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed, bool approx, bool parts) {
   oracle::Rng r(seed);
-  // On the cylinder: the bodies of radius 6 around the axis z.
+  // Bodies around the axis z, most of radius 6.
   bool round = parts && r.next() % 2;
   auto pick = [&]() -> std::pair<std::string, TopoDS_Shape> {
-    const auto& body = l[round ? 8 + 2 * size_t(r.next() % 2) + size_t(r.next() % 2) : size_t(r.next() % l.size())];
+    // Cylinder, frustum, rod, flat, cap and sector.
+    const size_t on_the_axis[] = {8, 9, 10, 11, 13, l.size() - 1, l.size() - 1};
+    const auto& body = l[round ? on_the_axis[r.next() % 7] : size_t(r.next() % l.size())];
     return parts ? part_of(body, r) : body;
   };
   auto [na, a] = pick();
@@ -558,12 +632,14 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
     i1 = HDS->DS().Shape(a, false);
     i2 = HDS->DS().Shape(c, false);
     FC2D_Prepare(DS.Shape(i1, false), DS.Shape(i2, false));
+    if (parts) FDSCNX_Prepare(DS.Shape(i1, false), DS.Shape(i2, false), copied->HDS);
     on_copy = hb;
     record += perform_on_copy() + ",\"merged\":[";
     TopAbs_State ops[3][2] = {{TopAbs_OUT, TopAbs_OUT}, {TopAbs_IN, TopAbs_IN}, {TopAbs_OUT, TopAbs_IN}};
     int op = int(r.next() % 3);
     if (record.find("\"perform\":\"raises") != std::string::npos) throw Standard_Failure("Perform");
     merge_shapes(i1, ops[op][0], i2, ops[op][1]);
+    if (parts) record += "],\"paves\":[" + paves(BT);
   } catch (const Standard_Failure&) {
   }
   if (!record.empty())
@@ -579,6 +655,7 @@ int main(int argc, char** argv) {
   std::vector<int> cases;
   for (int i = 0; argc > 2 && i < std::atoi(argv[2]); i++) cases.push_back(std::atoi(argv[1]) + i);
   auto l = bodies();
+  if (parts) l.push_back({"sector", sector()});
   if (bounded) for (auto& [name, body] : l) body = BRepBuilderAPI_NurbsConvert(body, true).Shape();
   std::printf("{\"oracle\":\"tob_hbuilder\",\"occt\":\"8.0.2\",\"cases\":[\n");
   bool first = true;

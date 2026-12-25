@@ -56,6 +56,24 @@ impl CurveTool {
     }
 }
 
+/// The knots and multiplicities of a B-spline of degree 1 through `n` points: the parameter of a point is its index.
+fn knots_of_points(n: usize) -> (Vec<f64>, Vec<i32>) {
+    let mults = (1..=n).map(|k| if k == 1 || k == n { 2 } else { 1 }).collect();
+    ((1..=n).map(|k| k as f64).collect(), mults)
+}
+
+/// `MakeBSpline1fromPnt(P)`: the B-spline of degree 1 through the points.
+pub fn make_bspline1_from_pnt(points: Vec<Pnt>) -> Result<HCurve> {
+    let (knots, mults) = knots_of_points(points.len());
+    Ok(Arc::new(Curve::BSpline(BSplineCurve::new(points, knots, mults, 1, false)?)))
+}
+
+/// `MakeBSpline1fromPnt2d(P)`.
+pub fn make_bspline1_from_pnt2d(points: Vec<Pnt2d>) -> Result<HCurve2d> {
+    let (knots, mults) = knots_of_points(points.len());
+    Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(points, knots, mults, 1, false)?)))
+}
+
 /// `MakePCurve(PC)`: the curve that a projection gave. `None` where the C++ gives a null handle.
 pub fn make_pcurve(pc: &ProjectedCurve) -> Result<Option<HCurve2d>> {
     let c2d = match pc.get_type() {
@@ -147,12 +165,11 @@ struct Points {
 }
 
 impl Points {
-    /// How many points are left when those are taken out that lie on the one before them or on the line to the one
-    /// after them: the length of the curves that the C++ puts in the place of the given ones when there are more than
-    /// a hundred points.
-    fn thinned(&self, tol3d: f64, tol2d: f64) -> Result<usize> {
+    /// The points without those that lie on the one before them or on the line to the one after them; the first and
+    /// the last stay.
+    fn thinned(&self, tol3d: f64, tol2d: f64) -> Result<Self> {
         let nbpol = self.p3d.len();
-        let mut is_valid = vec![true; nbpol + 1];
+        let mut is_valid = vec![true; nbpol];
         let tol = (100.0 * tol3d * tol3d).max(1.0e-10);
         let tl2d = tol * (tol2d * tol2d) / (tol3d * tol3d);
         let (def, def2d) = (tol, tol2d);
@@ -165,14 +182,14 @@ impl Points {
             };
             Ok(MakeLin2d::pnt_pnt(&p[last], &p[ip + 1])?.square_distance(&p[ip]))
         };
-        let (mut last, mut nb_pol) = (0, 1);
+        let mut left = vec![0];
         for ip in 1..nbpol {
             if !is_valid[ip] {
                 continue;
             }
+            let last = left[left.len() - 1];
             let d = self.p3d[last].square_distance(&self.p3d[ip]);
             if d <= tol && square(&self.p1, last, ip) <= tl2d && square(&self.p2, last, ip) <= tl2d {
-                is_valid[ip] = false;
                 continue;
             }
             if ip + 1 < nbpol && self.p3d[last].distance(&self.p3d[ip + 1]) < 10.0 * tol {
@@ -182,17 +199,25 @@ impl Points {
                         let d1 = from_line(&self.p1, last, ip)?;
                         let d2 = from_line(&self.p2, last, ip)?;
                         if d <= def && d1 <= def2d && d2 <= def2d {
-                            is_valid[ip] = false;
                             continue;
                         }
                     }
                     Err(_) => is_valid[ip + 1] = false,
                 }
             }
-            nb_pol += 1;
-            last = ip;
+            left.push(ip);
         }
-        Ok(nb_pol.max(2))
+        if left.len() < 2 {
+            left.push(nbpol - 1);
+        } else if let Some(last) = left.last_mut() {
+            *last = nbpol - 1;
+        }
+        let of = |p: &Vec<Pnt2d>| left.iter().map(|&i| p[i]).collect();
+        Ok(Self {
+            p3d: left.iter().map(|&i| self.p3d[i]).collect(),
+            p1: self.p1.as_ref().map(of),
+            p2: self.p2.as_ref().map(of),
+        })
     }
 
     /// Does the line double back, or bend from one point to the next more than a line of an intersection should?
@@ -336,16 +361,16 @@ impl CurveTool {
     /// approximates the curves of degree 1 of an intersection line, from one pole to another. False when that fails or
     /// a new curve leaves its face.
     ///
-    /// Of more than a hundred poles the C++ takes some out and puts the shorter curves in the place of the given ones,
-    /// for the next edge of the line; then it approximates the points of the old curves up to the number of poles of
-    /// the shorter ones. That is done here too, but the given curves stay.
+    /// Of more than a hundred poles some are taken out, and the shorter curves take the place of the given ones, for the
+    /// next edge of the line. What is approximated then are the points of the old curves, up to the number of poles of
+    /// the shorter ones, as in the C++.
     pub fn make_curves(
         &self,
         parmin: f64,
         parmax: f64,
-        c3d: &HCurve,
-        pc1: Option<&HCurve2d>,
-        pc2: Option<&HCurve2d>,
+        c3d: &mut HCurve,
+        pc1: &mut Option<HCurve2d>,
+        pc2: &mut Option<HCurve2d>,
         s1: &Shape,
         s2: &Shape,
         c3dnew: &mut Option<HCurve>,
@@ -367,11 +392,11 @@ impl CurveTool {
         let Curve::BSpline(hc3d) = &**c3d else {
             return Err(NULL_CURVE);
         };
-        let poles_of = |pc: Option<&HCurve2d>| match pc.map(|c| &**c) {
+        let poles_of = |pc: &Option<HCurve2d>| match pc.as_deref() {
             Some(Curve2d::BSpline(c)) => Some(c.poles().to_vec()),
             _ => None,
         };
-        let points = Points { p3d: hc3d.poles().to_vec(), p1: poles_of(pc1), p2: poles_of(pc2) };
+        let points = Points { p3d: hc3d.poles().to_vec(), p1: poles_of(&*pc1), p2: poles_of(&*pc2) };
         let npol = points.p3d.len();
         let short = |p: &Option<Vec<Pnt2d>>| p.as_ref().is_some_and(|p| p.len() < npol);
         if (comp_pc1 && points.p1.is_none()) || (comp_pc2 && points.p2.is_none()) {
@@ -386,8 +411,15 @@ impl CurveTool {
                 p1: points.p1.clone().filter(|_| comp_pc1),
                 p2: points.p2.clone().filter(|_| comp_pc2),
             };
-            let nb_pol = used.thinned(tol3d, tol2d)?;
+            let left = used.thinned(tol3d, tol2d)?;
+            let nb_pol = left.p3d.len();
             if nb_pol < npol {
+                *c3d = make_bspline1_from_pnt(left.p3d)?;
+                for (pc, p) in [(&mut *pc1, left.p1), (&mut *pc2, left.p2)] {
+                    if let Some(p) = p {
+                        *pc = Some(make_bspline1_from_pnt2d(p)?);
+                    }
+                }
                 iparmax = nb_pol as i32;
             }
         }

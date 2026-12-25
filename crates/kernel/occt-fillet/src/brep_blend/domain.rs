@@ -254,7 +254,9 @@ impl Domain {
     }
 
     /// `Adaptor3d_TopolTool(S)`: the finite bounds of the surface.
-    pub fn from_surface(s: Arc<SurfaceAdaptor>) -> Result<HDomain> {
+    #[allow(clippy::arc_with_non_send_sync)] // `TopolTool` takes an `Arc`.
+    pub fn from_surface(s: &SurfaceAdaptor) -> Result<HDomain> {
+        let s = Arc::new(s.clone());
         let arcs = {
             let tool = TopolTool::new(&s).map_err(ext)?;
             let mut arcs = Vec::new();

@@ -108,7 +108,7 @@ fn there<T>(h: Option<T>, what: &'static str) -> Result<T> {
 }
 
 /// `Standard_Failure`: a walk or an approximation of a surface without a second way failed.
-fn failure(what: &str) -> Error {
+pub(crate) fn failure(what: &str) -> Error {
     Error::Message(what.to_string())
 }
 
@@ -153,7 +153,7 @@ fn simul_params(h_guide: &HElSpine, fsp: &ChFiDSFilSpine) -> Result<(f64, f64)> 
 }
 
 /// A section of a simulation.
-fn circ_section((p1, p2, ci): (f64, f64, Circ)) -> ChFiDSCircSection {
+pub(crate) fn circ_section((p1, p2, ci): (f64, f64, Circ)) -> ChFiDSCircSection {
     let mut section = ChFiDSCircSection::new();
     section.set_circ(ci, p1, p2);
     section
@@ -544,7 +544,10 @@ impl FilBuilder {
         })?;
         Ok(())
     }
+}
 
+// `ChFi3d_ChBuilder` has the same functions.
+impl Builder {
     /// `ChFi3d_FilBuilder::Simulate`, ChFi3d_FilBuilder.cxx line 402: computes the sections of a contour.
     pub fn simulate(&mut self, ic: i32) -> Result<()> {
         let Some(mut stripe) = self.stripe(ic) else { return Ok(()) };
@@ -570,9 +573,7 @@ impl FilBuilder {
         let sd = i.and_then(|i| stripe.set_of_surf_data().get(i)).ok_or(Error::OutOfRange("ChFi3d_FilBuilder::Sect"))?;
         Ok(sd.get().simul().cloned())
     }
-}
 
-impl Builder {
     /// `ChFi3d_FilBuilder::SimulKPart`, ChFi3d_FilBuilder.cxx line 475: the sections of a cylinder, a torus or a sphere.
     pub fn fil_simul_kpart(&self, sd: &HSurfData) -> Result<()> {
         let hds = self.hds();
@@ -687,6 +688,23 @@ impl Builder {
         }
         let lin = there(lin, "ChFi3d_FilBuilder::SimulSurf: no line")?;
         let sec = lin.points().iter().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
+        self.simulated(data, &lin, sec, spine, [s1, s2], !forward || inside, intf, intl)?;
+        Ok(true)
+    }
+
+    /// After the walk of a simulation between two faces: keeps the sections and the ends of the line, and says in `intf`
+    /// and `intl` whether the surface ends there or goes on over the next face.
+    pub(crate) fn simulated(
+        &self,
+        data: &HSurfData,
+        lin: &Line,
+        sec: Vec<ChFiDSCircSection>,
+        spine: &HSpine,
+        [s1, s2]: [&BRepAdaptorSurface; 2],
+        reverse: bool,
+        intf: &mut i32,
+        intl: &mut i32,
+    ) -> Result<()> {
         let of = |p: &BlendPoint| -> Result<[Pnt2d; 2]> { Ok([pnt2d(p.parameters_on_s1()?), pnt2d(p.parameters_on_s2()?)]) };
         let [pf1, pf2] = of(lin.point(1)?)?;
         let [pl1, pl2] = of(lin.point(lin.nb_points())?)?;
@@ -694,30 +712,38 @@ impl Builder {
             d.set_simul(Rc::new(sec));
             d.set_2d_points(pf1, pl1, pf2, pl2);
         });
-        self.simulated_ends(data, &lin, 1)?;
+        self.simulated_ends(data, lin, 1)?;
 
-        // Whether the fillet ends there, or goes on over the next face.
-        let ends = |start: bool, at_end: &mut i32| -> Result<()> {
-            let d = data.get();
-            let mut ok = false;
-            for (on_s, s) in [(1, s1), (2, s2)] {
-                let cp = d.vertex(start, on_s);
-                if cp.is_on_arc() && !ok {
-                    let goes_on = self.search_face(Some(spine), cp, s.face(), &mut Face::default())?;
-                    *at_end = i32::from(!goes_on);
-                    ok = !goes_on;
-                }
-            }
-            Ok(())
-        };
-        let reverse = !forward || inside;
         if *intf != 0 && reverse {
-            ends(true, intf)?;
+            self.surface_ends(data, spine, [s1, s2], true, intf)?;
         }
         if *intl != 0 {
-            ends(false, intl)?;
+            self.surface_ends(data, spine, [s1, s2], false, intl)?;
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// Says in `at_end` whether a surface that ends on an edge of a face ends there, or goes on over the next face.
+    pub(crate) fn surface_ends(
+        &self,
+        data: &HSurfData,
+        spine: &HSpine,
+        [s1, s2]: [&BRepAdaptorSurface; 2],
+        start: bool,
+        at_end: &mut i32,
+    ) -> Result<()> {
+        let d = data.get();
+        for (on_s, s) in [(1, s1), (2, s2)] {
+            let cp = d.vertex(start, on_s);
+            if cp.is_on_arc() {
+                let goes_on = self.search_face(Some(spine), cp, s.face(), &mut Face::default())?;
+                *at_end = i32::from(!goes_on);
+                if !goes_on {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The four vertices of a simulated surface. The first side of the line lies on the support `on_s`.
@@ -866,7 +892,7 @@ impl Builder {
     }
 
     /// After `CompleteData`.
-    fn approximated(&self) -> Result<()> {
+    pub(crate) fn approximated(&self) -> Result<()> {
         if !self.done {
             return Err(failure("PerformSurf : Failed approximation!"));
         }
@@ -1524,13 +1550,13 @@ fn spine_of(stripe: &HStripe) -> Result<HSpine> {
 }
 
 /// `Spine->LastParameter(Spine->NbEdges())`.
-fn whole_length(spine: &HSpine) -> Result<f64> {
+pub(crate) fn whole_length(spine: &HSpine) -> Result<f64> {
     let spine = spine.get();
     Ok(spine.last_parameter_of(spine.nb_edges())?)
 }
 
 /// Moves an end of the spine. From `tgt` on it goes along its tangent.
-fn longer(spine: &HSpine, start: bool, par: f64, tgt: f64) -> Result<()> {
+pub(crate) fn longer(spine: &HSpine, start: bool, par: f64, tgt: f64) -> Result<()> {
     spine.change(|s| {
         if start {
             s.set_first_parameter(par);

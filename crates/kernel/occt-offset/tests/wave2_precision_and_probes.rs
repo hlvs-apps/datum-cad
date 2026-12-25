@@ -15,7 +15,7 @@ use occt_bop::Common;
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeSolid, MakeWire};
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
 use occt_classify::brep_class::FaceClassifier;
-use occt_fillet::MakeFillet;
+use occt_fillet::{FilletShape, LocalOperation, MakeFillet};
 use occt_geom::{Curve, Ellipse, GeomCurve, GeomSurface, Plane, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
 use occt_gprop::brep_gprop;
@@ -269,13 +269,13 @@ fn test_shell_l_tray_with_rounded_floor_make_fillet() {
         .into_iter()
         .filter(|e| edge_midpoint(e).is_some_and(|p| (p.z() - HEIGHT / 2.0).abs() < 1e-6))
         .collect();
-    let mut f1 = MakeFillet::new(sharp);
+    let mut f1 = MakeFillet::new(&sharp, FilletShape::Rational);
     for e in &upright {
-        f1.add_radius(5.0, e);
+        f1.add_radius(5.0, e).unwrap();
     }
-    f1.build();
+    f1.build().unwrap();
     assert!(f1.is_done());
-    let block1 = f1.shape().unwrap().clone();
+    let block1 = f1.shape().unwrap();
 
     let bottom_rim: Vec<Edge> = all_edges(&block1)
         .into_iter()
@@ -293,13 +293,13 @@ fn test_shell_l_tray_with_rounded_floor_make_fillet() {
             })
         })
         .collect();
-    let mut f2 = MakeFillet::new(block1);
+    let mut f2 = MakeFillet::new(&block1, FilletShape::Rational);
     for e in &bottom_rim {
-        f2.add_radius(4.0, e);
+        f2.add_radius(4.0, e).unwrap();
     }
-    f2.build();
+    f2.build().unwrap();
     assert!(f2.is_done());
-    let block = f2.shape().unwrap().clone();
+    let block = f2.shape().unwrap();
 
     let top = face_through(&block, Pnt::new(10.0, 10.0, HEIGHT));
     let mut maker = MakeThickSolid::new();

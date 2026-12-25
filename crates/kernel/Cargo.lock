@@ -237,6 +237,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-geomfill",
+ "occt-geomplate",
  "occt-gp",
  "occt-gprop",
  "occt-int2d",
@@ -341,6 +342,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-faircurve"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-fillet"
 version = "0.1.0"
 dependencies = [
@@ -360,9 +374,11 @@ dependencies = [
  "occt-convert",
  "occt-extrema",
  "occt-extrema2",
+ "occt-faircurve",
  "occt-geom",
  "occt-geomfill",
  "occt-geomint",
+ "occt-geomplate",
  "occt-gp",
  "occt-gprop",
  "occt-int2d",
@@ -444,6 +460,28 @@ dependencies = [
  "occt-intss",
  "occt-math",
  "occt-projapprox",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-geomplate"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-brepadaptor",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-projapprox",
+ "occt-shapediff",
  "occt-testkit",
  "occt-topo",
  "serde_json",

@@ -237,7 +237,7 @@ pub fn make_ch_asym_pln_con(
         // Conical face.
         let rad = if dedans { chamf_rad + dis } else { chamf_rad - dis };
         cir_ax2.set_location(or_pt);
-        let g_cir_con = Curve::Circle(Circle::new(cir_ax2, rad)?);
+        let g_cir_con = Curve::Circle(Circle::from_circ(&Circ::new_unchecked(cir_ax2, rad)));
 
         let v_ch = if plandab {
             (dis * dis + move_dist * move_dist).sqrt()
@@ -392,7 +392,7 @@ pub fn make_ch_asym_pln_con(
         // Conical face.
         let rad = if dedans { chamf_rad + dis } else { chamf_rad - dis };
         cir_ax2.set_location(or_pt);
-        let g_cir_con = Curve::Circle(Circle::new(cir_ax2, rad)?);
+        let g_cir_con = Curve::Circle(Circle::from_circ(&Circ::new_unchecked(cir_ax2, rad)));
 
         let p2dch = Pnt2d::new(0.0, v_ch);
         let (_pt, deru, derv) = elslib::cone_d1(0.0, v_ch, &chamf_ax3, chamf_rad, semi_angl);
