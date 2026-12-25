@@ -98,6 +98,9 @@ PARTS = {
     "gcc_ana": {"gcc_ana": [], "gcc_ana_many": ["400"]},
     "gcc_geom2d": {"gcc_geom2d": [], "gcc_geom2d_many": ["500"]},
     "gce": {"gce": [], "gce_many": ["200"]},
+    # These take a family or seeds, and OCCT crashes on some of them: see the top of each file.
+    "hlr_check": {},
+    "hlr_calls": {},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
     "heal_ops": {"heal_many": []},  # Its arguments: see FROM_FILES.
     **{name: {} for name in ("heal_corpus", "heal_step", "heal_wires")},  # They write the bodies for it.

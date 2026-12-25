@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRTopoBRep_FaceIsoLiner`: the iso lines of a face as edges.
 
-use super::Data;
+use super::{is_at, Data};
 use crate::{Error, Result};
 use occt_bnd::brep_bnd_lib::uv_bounds;
 use occt_brepadaptor::BRepAdaptorSurface;
@@ -80,7 +80,6 @@ pub fn perform(f: &Face, ds: &mut Data, nb_isos: i32) -> Result<()> {
         let (mut v1, mut v2) = (Vertex::default(), Vertex::default());
         for _ in 0..nb_isos {
             let (ori, dir) = if along_v { (Pnt2d::new(prm, 0.0), Dir2d::DY) } else { (Pnt2d::new(0.0, prm), Dir2d::DX) };
-            prm += step;
             let iso = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(ori, dir))));
             let ind_h = hatcher.add_hatching(Geom2dAdaptorCurve::new(&iso)?);
             hatcher.trim(ind_h)?;
@@ -111,6 +110,8 @@ pub fn perform(f: &Face, ds: &mut Data, nb_isos: i32) -> Result<()> {
                         ds.face_data(f).iso_l.push(e);
                     }
                 }
+                // After a line that cannot be cut to the face the next one is tried at the same parameter.
+                prm += step;
             }
             hatcher.remove_hatching(ind_h);
         }
@@ -134,7 +135,7 @@ fn vertices(p: &PointOnHatching, at: &Pnt, tol: f64, borders: &Borders, ds: &mut
 fn make_vertex(e: &Edge, p: &Pnt, par: f64, tol: f64, ds: &mut Data) -> Result<Vertex> {
     let (vf, vl) = top_exp::vertices(e, false);
     for v in [vf, vl] {
-        if p.distance(&brep_tool::pnt(&v)) <= brep_tool::tolerance_vertex(&v) {
+        if is_at(p, &v)? {
             return Ok(v);
         }
     }

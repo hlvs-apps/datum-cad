@@ -293,7 +293,7 @@ impl Algo {
             return self.hide_by_itself(i);
         }
         let (bi, bj) = (self.shape_bounds(i)?.min_max, self.shape_bounds(j)?.min_max);
-        if bi.meets(&bj) {
+        if bj.meets(&bi) {
             self.select_edges(i)?;
             self.select_faces(j)?;
             self.hide_selected(i)?;

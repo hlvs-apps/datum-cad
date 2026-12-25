@@ -21,6 +21,8 @@ pub enum Error {
     NotDone(&'static str),
     /// `Standard_NoSuchObject` / missing entry.
     NoSuchObject(&'static str),
+    /// `Standard_NullObject` / a shape without contents.
+    NullObject(&'static str),
     /// Propagated error from `occt-gp`.
     Gp(occt_gp::Error),
     /// Propagated error from `occt-math`.
@@ -68,6 +70,7 @@ impl fmt::Display for Error {
             Error::NotImplemented(s) => write!(f, "NotImplemented: {s}"),
             Error::NotDone(s) => write!(f, "NotDone: {s}"),
             Error::NoSuchObject(s) => write!(f, "NoSuchObject: {s}"),
+            Error::NullObject(s) => write!(f, "NullObject: {s}"),
             Error::Gp(e) => write!(f, "Gp: {e}"),
             Error::Math(e) => write!(f, "Math: {e}"),
             Error::Geom(e) => write!(f, "Geom: {e}"),

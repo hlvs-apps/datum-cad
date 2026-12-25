@@ -8,7 +8,8 @@ use crate::hlralgo::{EdgesBlock, Projector, WiresBlock};
 use crate::hlrtopobrep::OutLiner;
 use crate::{Error, Result};
 use occt_brepbuilder::tools::is_really_closed;
-use occt_geom::Shape as Continuity;
+use occt_geom::{GeomCurve, Shape as Continuity};
+use occt_gp::precision;
 use occt_math::epsilon;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::top_abs::Orientation;
@@ -53,9 +54,15 @@ pub fn load(s: &mut OutLiner, p: &Projector, mst: &mut MapOfShapeTool, nb_iso: i
             reg1 = rg >= Continuity::G1;
             regn = rg >= Continuity::G2;
         }
-        let end = |v: &Vertex, parameter: f64, far: f64| {
+        let end = |v: &Vertex, own_vertex: usize, parameter: f64, far: f64| {
             if v.is_null() {
-                return EdgeEnd { vertex: 0, out_l: false, cut: false, parameter: far, tolerance: epsilon(far) as f32 };
+                let none = EdgeEnd { vertex: 0, out_l: false, cut: false, parameter: far, tolerance: epsilon(far) as f32 };
+                if precision::is_infinite(parameter) {
+                    return none;
+                }
+                // OCCT takes this edge for endless too, and goes round a circle for ever to find its crossings. It ends
+                // where its range ends, at a vertex of its own.
+                return EdgeEnd { vertex: own_vertex as i32, parameter, tolerance: brep_tool::tolerance_edge(&edge) as f32, ..none };
             }
             EdgeEnd {
                 vertex: vertices_to_edges.find_index(v) as i32,
@@ -65,7 +72,16 @@ pub fn load(s: &mut OutLiner, p: &Projector, mst: &mut MapOfShapeTool, nb_iso: i
                 tolerance: brep_tool::tolerance_vertex(v) as f32,
             }
         };
-        ds.edges[i] = EdgeData::new(reg1, regn, &edge, end(&vf, pf, -f64::MAX), end(&vl, pl, f64::MAX))?;
+        let sta = end(&vf, ds.nb_vertices + 1, pf, -f64::MAX);
+        let one_point = match brep_tool::curve(&edge).0 {
+            Some(c) if vf.is_null() && vl.is_null() && !precision::is_infinite(pf) && !precision::is_infinite(pl) => {
+                c.d0(pf)?.distance(&c.d0(pl)?) <= brep_tool::tolerance_edge(&edge)
+            }
+            _ => false,
+        };
+        let end = end(&vl, ds.nb_vertices + if one_point { 1 } else { 2 }, pl, f64::MAX);
+        ds.nb_vertices = ds.nb_vertices.max(sta.vertex as usize).max(end.vertex as usize);
+        ds.edges[i] = EdgeData::new(reg1, regn, &edge, sta, end)?;
         ds.edge_map.add(&edge);
     }
     explore_shape(s, &mut ds, &fm, &em)?;

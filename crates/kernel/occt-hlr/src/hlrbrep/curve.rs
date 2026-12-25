@@ -147,7 +147,9 @@ impl HlrCurve {
             v.transform(&trsf);
             if persp {
                 let (mut f, mut vfx) = self.d1_2d(0.0)?;
-                vfx.normalize()?;
+                // A line that points at the eye has no direction in the plane: the numbers of it are NaN, as in OCCT, and
+                // HlrData::update takes the edge for a point.
+                vfx.divide(vfx.magnitude());
                 self.vx = (vfx.x() * v.x() + vfx.y() * v.y()) * l3d;
                 let l = -(vfx.x() * f.x() + vfx.y() * f.y());
                 f = Pnt2d::new(f.x() + vfx.x() * l, f.y() + vfx.y() * l);
