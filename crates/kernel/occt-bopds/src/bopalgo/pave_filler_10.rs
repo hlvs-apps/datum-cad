@@ -3,18 +3,17 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use crate::shape_ext::ShapeExt;
 use std::collections::HashSet;
 
-use occt_bnd::BndBox;
 use occt_extrema2::brep_bnd;
 use occt_gp::precision;
 use occt_topo::brep::tool as bt;
 use occt_topo::Builder;
-use occt_topo::ShapeEnum;
+use occt_topo::{Shape, ShapeEnum};
 
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{InterfBase, ShapeInfo};
+use crate::error::Result;
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::SetNonDestructive()`.
@@ -27,74 +26,65 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_PaveFiller::UpdateEdgeTolerance`.
-    pub(crate) fn update_edge_tolerance(&mut self, ne: i32, tol: f64) {
+    pub(crate) fn update_edge_tolerance(&mut self, ne: i32, tol: f64) -> Result<()> {
         let sub_shapes = self.ds().shape_info(ne).sub_shapes().to_vec();
         if self.non_destructive {
             if !self.ds().is_new_shape(ne) {
-                return;
+                return Ok(());
             }
             for &nv in &sub_shapes {
                 if !self.ds().is_new_shape(nv) && self.ds().has_shape_sd(nv).is_none() {
-                    return;
+                    return Ok(());
                 }
             }
         }
-        if let Some(e) = self.ds().shape(ne).as_edge() {
-            let _ = Builder.update_edge_tol(&e, tol);
-            let mut bx = *self.ds().shape_info(ne).bnd_box();
-            let _ = brep_bnd::add(e.as_shape(), &mut bx);
-            let gap = bx.get_gap();
-            bx.set_gap(gap + precision::confusion());
-            self.ds_mut().change_shape_info(ne).set_box(bx);
-        }
+        let e = self.edge(ne)?;
+        Builder.update_edge_tol(&e, tol)?;
+        self.add_to_box(ne, e.as_shape())?;
         for nv in sub_shapes {
-            self.update_vertex(nv, tol);
+            self.update_vertex(nv, tol)?;
         }
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::UpdateVertex`.
-    pub(crate) fn update_vertex(&mut self, nv: i32, tol_new: f64) -> i32 {
+    pub(crate) fn update_vertex(&mut self, nv: i32, tol_new: f64) -> Result<i32> {
         let is_new = self.ds().is_new_shape(nv);
         let sd_opt = self.ds().has_shape_sd(nv);
         if is_new || sd_opt.is_some() || !self.non_destructive {
-            let nv_new = sd_opt.unwrap_or(nv);
-            if let Some(v_sd) = self.ds().shape(nv_new).as_vertex() {
-                let tol_v = bt::tolerance_vertex(&v_sd);
-                if tol_v < tol_new {
-                    let _ = Builder.update_vertex_tol(&v_sd, tol_new);
-                    let mut bx = *self.ds().shape_info(nv_new).bnd_box();
-                    let _ = brep_bnd::add(v_sd.as_shape(), &mut bx);
-                    let gap = bx.get_gap();
-                    bx.set_gap(gap + precision::confusion());
-                    self.ds_mut().change_shape_info(nv_new).set_box(bx);
-                    self.increased_ss.insert(nv);
-                }
+            let nv_new = if is_new { nv } else { sd_opt.unwrap_or(nv) };
+            let v_sd = self.vertex(nv_new)?;
+            if bt::tolerance_vertex(&v_sd) < tol_new {
+                Builder.update_vertex_tol(&v_sd, tol_new)?;
+                self.add_to_box(nv_new, v_sd.as_shape())?;
+                self.increased_ss.insert(nv);
             }
-            return nv_new;
+            return Ok(nv_new);
         }
 
-        let Some(v) = self.ds().shape(nv).as_vertex() else {
-            return nv;
-        };
+        let v = self.vertex(nv)?;
         let tol_v = bt::tolerance_vertex(&v);
         let pv = bt::pnt(&v);
         let v_new = Builder.make_vertex(&pv, tol_v.max(tol_new));
-        let mut bx = BndBox::new();
-        let _ = brep_bnd::add(v_new.as_shape(), &mut bx);
-        let gap = bx.get_gap();
-        bx.set_gap(gap + precision::confusion());
-
         let mut si = ShapeInfo::new();
         si.set_shape_type(ShapeEnum::Vertex);
-        si.set_shape(v_new.into_shape());
-        si.set_box(bx);
+        si.set_shape(v_new.as_shape().clone());
         let nv_new = self.ds_mut().append_shape_info(si);
+        self.add_to_box(nv_new, v_new.as_shape())?;
         self.ds_mut().add_shape_sd(nv, nv_new);
         self.verts_to_avoid_extension.insert(nv_new);
         if tol_v < tol_new {
             self.increased_ss.insert(nv);
         }
-        nv_new
+        Ok(nv_new)
+    }
+
+    /// Adds a shape with its tolerance to the box of a shape of the DS, and widens the box by Precision::Confusion.
+    pub(crate) fn add_to_box(&mut self, n: i32, s: &Shape) -> Result<()> {
+        let bx = self.ds_mut().change_shape_info(n).change_box();
+        brep_bnd::add(s, bx)?;
+        bx.set_gap(bx.get_gap() + precision::confusion());
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::UpdatePaveBlocksWithSDVertices`.
@@ -103,10 +93,10 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_PaveFiller::UpdateCommonBlocksWithSDVertices`.
-    pub(crate) fn update_common_blocks_with_sd_vertices(&mut self) {
+    pub(crate) fn update_common_blocks_with_sd_vertices(&mut self) -> Result<()> {
         if !self.non_destructive {
             self.update_pave_blocks_with_sd_vertices();
-            return;
+            return Ok(());
         }
         let mut cbs = Vec::new();
         let mut seen: HashSet<u64> = HashSet::new();
@@ -125,11 +115,12 @@ impl PaveFiller {
         }
         let tol_v = precision::confusion();
         for (cb, nv1, nv2) in cbs {
-            self.update_vertex(nv1, tol_v);
-            self.update_vertex(nv2, tol_v);
+            self.update_vertex(nv1, tol_v)?;
+            self.update_vertex(nv2, tol_v)?;
             self.ds().update_common_block_with_sd_vertices(&cb);
         }
         self.update_pave_blocks_with_sd_vertices();
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::UpdateInterfsWithSDVertices`.

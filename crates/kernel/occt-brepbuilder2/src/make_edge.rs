@@ -21,7 +21,7 @@ use occt_gp::{precision as prec, Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Vertex};
 
-use crate::extrema::ExtPC;
+use occt_extrema::ExtPC;
 use crate::Result;
 
 /// Adaptor errors as Extrema sees them (OCCT: the same exception unwinding through Extrema_ExtPC).
@@ -36,7 +36,9 @@ fn ad(e: occt_brepadaptor::Error) -> occt_extrema::Error {
         A::Domain(m) => X::Domain(m),
         A::OutOfRange(m) => X::OutOfRange(m),
         A::Construction(m) => X::Construction(m),
-        A::NullObject(m) | A::Failure(m) => X::NotDone(m),
+        A::NullObject(m) | A::Failure(m) | A::NotDone(m) => X::NotDone(m),
+        A::Math(m) => X::Math(m),
+        A::Extrema(x) => x,
         A::Topo(_) | A::Bnd(_) => X::NotDone("Adaptor3d_CurveOnSurface"),
     }
 }

@@ -212,8 +212,17 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
+/// Whether a periodic spline has enough knots to be continued over the end of its period for the flat knots. OCCT reads
+/// before the array where it has not.
+pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
+    !periodic || mults.first().is_some_and(|m| degree + 1 - m <= mults[1..].iter().sum())
+}
+
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
+    if mults.is_empty() {
+        return 0;
+    }
     let l = mults.len() - 1;
     let mf = mults[0];
     let ml = mults[l];
@@ -3282,6 +3291,98 @@ pub fn solve_banded_system_rational(matrix: &[f64], upper: i32, lower: i32, homo
     0
 }
 
+/// BSplCLib::MovePointAndTangent (flat poles): moves the point at `u` by `delta` and its tangent by `delta_derivatives`
+/// and leaves what the conditions at both ends ask for (-1: nothing, 0: the point, 1: the tangent too, ..). `Err` holds
+/// OCCT's error status: 1 when `u` is too close to an end, 2 when there are too few poles.
+#[allow(clippy::too_many_arguments)]
+pub fn move_point_and_tangent(
+    u: f64,
+    dim: usize,
+    delta: &[f64],
+    delta_derivatives: &[f64],
+    tolerance: f64,
+    degree: i32,
+    starting_condition: i32,
+    ending_condition: i32,
+    poles: &[f64],
+    weights: Option<&[f64]>,
+    flat_knots: &[f64],
+) -> Result<Vec<f64>, i32> {
+    let num_poles = flat_knots.len() as i32 - degree - 1;
+    let within = -1..=degree;
+    if !within.contains(&starting_condition) || !within.contains(&ending_condition) || starting_condition + ending_condition + 4 > num_poles {
+        return Err(2);
+    }
+    let flat = |i: i32| flat_knots[(i - 1) as usize];
+    let (first, last) = (flat(1 + degree), flat(flat_knots.len() as i32 - degree));
+    let start_ok = if starting_condition == -1 { first <= u } else { first + tolerance < u };
+    let end_ok = if ending_condition == -1 { last >= u } else { last - tolerance > u };
+    if !start_ok || !end_ok {
+        return Err(1);
+    }
+
+    // Two bumps over the poles, with their tops at two neighbours of `u`.
+    let mut points = vec![0.0; num_poles as usize];
+    build_schoenberg_points(degree, flat_knots, &mut points);
+    let point = |i: i32| points[(i - 1) as usize];
+    let start = starting_condition + 2;
+    let end = num_poles - ending_condition - 1;
+    let (index, _) = locate_parameter_core(&points, u, false, start, end, 0.0, 1.0);
+    let other = if index == start {
+        index + 1
+    } else if index == end || u - flat(index) < flat(index + 1) - u {
+        index - 1
+    } else {
+        index + 1
+    };
+    let reach = point(num_poles) - point(1);
+    let start_value = if start == 1 { point(1) - reach } else { point(start - 1) };
+    let end_value = if end == num_poles { point(num_poles) + reach } else { point(end + 1) };
+    let bump = |top: i32| {
+        let mut f = vec![0.0; num_poles as usize];
+        let cube = |v: f64| 1.0 * v * v * v;
+        let divide = 1.0 / (point(top) - start_value);
+        for ii in start..=top {
+            f[(ii - 1) as usize] = cube((point(ii) - start_value) * divide);
+        }
+        let divide = 1.0 / (end_value - point(top));
+        for ii in top..=end {
+            f[(ii - 1) as usize] = cube((end_value - point(ii)) * divide);
+        }
+        f
+    };
+    let functions = [bump(index), bump(other)];
+    let mut m = [[0.0; 2]; 2];
+    for (f, row) in functions.iter().zip(&mut m) {
+        let done = match weights {
+            Some(w) => {
+                let mut wr = [0.0; 2];
+                eval_extrap_rational(u, false, 1, [degree; 2], degree, flat_knots, 1, f, w, row, &mut wr)
+                    .map(|()| plib::rational_derivatives_in_place(1, 1, row, &wr))
+            }
+            None => eval_extrap(u, false, 1, [degree; 2], degree, flat_knots, 1, f, row),
+        };
+        done.map_err(|_| 2)?;
+    }
+    // gp_Mat2d::Invert
+    let mut n = [[m[1][1], -m[0][1]], [-m[1][0], m[0][0]]];
+    let det = 1.0 / (n[0][0] * n[1][1] - n[0][1] * n[1][0]);
+    n.iter_mut().flatten().for_each(|x| *x *= det);
+
+    let mut out = Vec::with_capacity(poles.len());
+    for (ii, pole) in poles.chunks_exact(dim).enumerate() {
+        for (jj, p) in pole.iter().enumerate() {
+            let a = n[0][0] * delta[jj] + n[1][0] * delta_derivatives[jj];
+            let b = n[0][1] * delta[jj] + n[1][1] * delta_derivatives[jj];
+            let mut x = *p;
+            x += functions[0][ii] * a;
+            x += functions[1][ii] * b;
+            out.push(x);
+        }
+    }
+    Ok(out)
+}
+
 /// BSplCLib::BuildSchoenbergPoints: `parameters[i]` (1-based i) = mean of FlatKnots(i+1..=i+Degree).
 pub fn build_schoenberg_points(degree: i32, flat_knots: &[f64], parameters: &mut [f64]) {
     let inverse = 1.0e0 / degree as f64;
@@ -3334,6 +3435,72 @@ pub fn interpolate_poles<P: Coords<D>, const D: usize>(degree: i32, flat_knots: 
         *p = P::from_coords(*c);
     }
     Ok(())
+}
+
+/// BSplCLib::FunctionMultiply: the poles, on `flat_knots` with `new_degree`, of the B-spline times a function.
+/// `function` gets the parameter; None is OCCT's error code of the evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn function_multiply(
+    function: &mut dyn FnMut(f64) -> Option<f64>,
+    degree: i32,
+    bspline_flat_knots: &[f64],
+    dim: usize,
+    poles: &[f64],
+    flat_knots: &[f64],
+    new_degree: i32,
+) -> Result<Vec<f64>, Error> {
+    let nb = new_pole_count(flat_knots, new_degree)?;
+    let start_end = [flat_knots[new_degree as usize], flat_knots[nb]];
+    let mut parameters = vec![0.0; nb];
+    build_schoenberg_points(new_degree, flat_knots, &mut parameters);
+    if parameters[0] < start_end[0] {
+        parameters[0] = start_end[0];
+    }
+    if parameters[nb - 1] > start_end[1] {
+        parameters[nb - 1] = start_end[1];
+    }
+    let mut new_poles = vec![0.0; nb * dim];
+    for (&u, out) in parameters.iter().zip(new_poles.chunks_exact_mut(dim)) {
+        let factor = function(u).ok_or(Error::OutOfRange("BSplCLib::FunctionMultiply"))?;
+        eval_extrap(u, false, 0, [degree; 2], degree, bspline_flat_knots, dim, poles, out)?;
+        for x in out {
+            *x *= factor;
+        }
+    }
+    interpolate(new_degree, flat_knots, &parameters, &vec![0; nb], dim, &mut new_poles)?;
+    Ok(new_poles)
+}
+
+/// BSplCLib::FunctionReparameterise: the poles, on `flat_knots` with `new_degree`, of the B-spline after a change
+/// of its parameter. `function` gives the old parameter for a new one; None is OCCT's error code of the evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn function_reparameterise(
+    function: &mut dyn FnMut(f64) -> Option<f64>,
+    degree: i32,
+    bspline_flat_knots: &[f64],
+    dim: usize,
+    poles: &[f64],
+    flat_knots: &[f64],
+    new_degree: i32,
+) -> Result<Vec<f64>, Error> {
+    let nb = new_pole_count(flat_knots, new_degree)?;
+    let mut parameters = vec![0.0; nb];
+    build_schoenberg_points(new_degree, flat_knots, &mut parameters);
+    let mut new_poles = vec![0.0; nb * dim];
+    for (&u, out) in parameters.iter().zip(new_poles.chunks_exact_mut(dim)) {
+        let old = function(u).ok_or(Error::OutOfRange("BSplCLib::FunctionReparameterise"))?;
+        eval_extrap(old, false, 0, [degree; 2], degree, bspline_flat_knots, dim, poles, out)?;
+    }
+    interpolate(new_degree, flat_knots, &parameters, &vec![0; nb], dim, &mut new_poles)?;
+    Ok(new_poles)
+}
+
+fn new_pole_count(flat_knots: &[f64], new_degree: i32) -> Result<usize, Error> {
+    validate_degree(new_degree)?;
+    match flat_knots.len().checked_sub(new_degree as usize + 1) {
+        Some(nb) if nb > 0 => Ok(nb),
+        _ => Err(Error::OutOfRange("BSplCLib: too few flat knots for the degree")),
+    }
 }
 
 /// OCCT's Interpolate keeps the matrix on the stack up to 2048 doubles.

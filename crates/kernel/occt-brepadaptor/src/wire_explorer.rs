@@ -62,7 +62,7 @@ impl WireExplorer {
         if !f.is_null() {
             let t = BRepAdaptorSurface::new(f, false)?.surface().get_type();
             if matches!(t, SurfaceType::Cone | SurfaceType::BSplineSurface | SurfaceType::BezierSurface) {
-                (umin, umax, vmin, vmax) = occt_bnd::brep_bnd_lib::uv_bounds(f)?;
+                (umin, umax, vmin, vmax) = occt_bndbase::uv_bounds::uv_bounds(f)?;
             }
         }
         self.init_bounds(w, f, umin, umax, vmin, vmax)

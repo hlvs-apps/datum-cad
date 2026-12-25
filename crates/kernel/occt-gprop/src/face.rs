@@ -5,8 +5,12 @@
 //! oriented surface normal `D1U ^ D1V`.
 
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
-use occt_geom::{Curve, GeomAdaptorCurve, HSurface, Surface};
-use occt_gp::{Ax2d, Dir2d, Pnt, Pnt2d, Vec2d, Vec3, XY};
+use occt_brepadaptor::BRepAdaptorSurface;
+use occt_geom::adaptor2d::Geom2dAdaptorCurve;
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, HSurface, Surface, SurfaceType};
+use occt_bnd::geom_bnd_lib2d::add_curve2d_range;
+use occt_bnd::BndBox2d;
+use occt_gp::{cmax, cmin, Ax2d, Dir2d, Pnt, Pnt2d, Vec2d, Vec3, XY};
 use occt_math::integration::gauss_points_max;
 use occt_math::poly::epsilon;
 use occt_topo::brep::tool as bt;
@@ -14,8 +18,6 @@ use occt_topo::top_abs::Orientation;
 use occt_topo::top_loc::Location;
 use occt_topo::topods::{Edge, Face};
 
-use crate::adaptor::{Curve2dAdaptor, CurveType, SurfaceAdaptor, SurfaceType};
-use crate::bnd2d::{add_2d_curve, uv_bounds, Box2d};
 use crate::{Error, Result};
 
 const PI: f64 = std::f64::consts::PI;
@@ -29,38 +31,19 @@ pub enum IsoType {
 
 /// BRepGProp_Face.
 pub struct GFace {
-    surface: Option<SurfaceAdaptor>,
+    surface: Option<BRepAdaptorSurface>,
     face: Face,
     face_surface: Option<HSurface>,
     face_location: Location,
     is_face_context_ready: bool,
     s_reverse: bool,
     is_use_span: bool,
-    curve: Option<Curve2dAdaptor>,
+    curve: Option<Geom2dAdaptorCurve>,
 }
 
 #[inline]
 fn real_to_int(x: f64) -> i32 {
     x as i32
-}
-
-/// std::max for doubles: `a < b ? b : a`.
-#[inline]
-fn dmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-/// std::min for doubles: `b < a ? b : a`.
-#[inline]
-fn dmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
 }
 
 const AS: f64 = -0.15;
@@ -133,11 +116,11 @@ fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
     c
 }
 
+/// Along the curve of a swept face. OCCT takes 9 whatever the curve; one with more spans needs more (OCCT #1675).
 fn basis_curve_int_order(c: &Curve) -> i32 {
     match unwrap_basis_curve(c) {
-        Curve::Line(_) => 4,
-        Curve::Bezier(b) => 4.max(b.degree() + 1),
-        Curve::BSpline(b) => 4.max((b.degree() + 1) * (b.nb_knots() - 1)),
+        Curve::Bezier(b) => 9.max(b.degree() + 1),
+        Curve::BSpline(b) => 9.max((b.degree() + 1) * (b.nb_knots() - 1)),
         _ => 9,
     }
 }
@@ -179,6 +162,11 @@ fn fill_basis_curve_knots(c: &Curve, first: f64, last: f64, knots: &mut [f64]) {
     }
 }
 
+/// The surface the adaptor was loaded with.
+fn geom_surface(s: &BRepAdaptorSurface) -> Option<&Surface> {
+    s.geom_surface().map(|h| &**h)
+}
+
 impl GFace {
     /// BRepGProp_Face(IsUseSpan)
     pub fn new(is_use_span: bool) -> GFace {
@@ -202,20 +190,20 @@ impl GFace {
     }
 
     #[inline]
-    fn s(&self) -> &SurfaceAdaptor {
+    fn s(&self) -> &BRepAdaptorSurface {
         self.surface
             .as_ref()
             .expect("BRepGProp_Face: no surface loaded")
     }
     #[inline]
-    fn c(&self) -> &Curve2dAdaptor {
+    fn c(&self) -> &Geom2dAdaptorCurve {
         self.curve
             .as_ref()
             .expect("BRepGProp_Face: no curve loaded")
     }
 
     /// The surface adaptor (BRepAdaptor_Surface).
-    pub fn surface(&self) -> &SurfaceAdaptor {
+    pub fn surface(&self) -> &BRepAdaptorSurface {
         self.s()
     }
 
@@ -227,18 +215,9 @@ impl GFace {
     /// Load(F)
     pub fn load_face(&mut self, f: &Face) -> Result<()> {
         let ff = f.oriented(Orientation::Forward);
-        // BRepAdaptor_Surface::Initialize(F, Restriction = true)
         let (s, l) = bt::surface(&ff);
-        if let Some(s) = &s {
-            let (umin, umax, vmin, vmax) = uv_bounds(&ff)?;
-            self.surface = Some(SurfaceAdaptor::new(
-                s,
-                umin,
-                umax,
-                vmin,
-                vmax,
-                *l.transformation(),
-            )?);
+        if s.is_some() {
+            self.surface = Some(BRepAdaptorSurface::new(&ff, true)?);
         }
         self.face = ff;
         self.face_surface = s;
@@ -249,25 +228,25 @@ impl GFace {
     }
 
     /// Load(E): the pcurve of the edge on the face; false when the face has no surface or the edge no pcurve.
-    pub fn load_edge(&mut self, e: &Edge) -> bool {
+    pub fn load_edge(&mut self, e: &Edge) -> Result<bool> {
         if !self.is_face_context_ready {
-            return false;
+            return Ok(false);
         }
         let (c, mut a, mut b, _) =
             bt::curve_on_surface_sl(e, self.face_surface.as_ref(), &self.face_location);
-        let Some(mut c) = c else { return false };
+        let Some(mut c) = c else { return Ok(false) };
         if e.orientation() == Orientation::Reversed {
             let x = a;
             a = c.reversed_parameter(b);
             b = c.reversed_parameter(x);
             c = HCurve2d::new(c.reversed());
         }
-        self.curve = Some(Curve2dAdaptor::new(&c, a, b));
-        true
+        self.curve = Some(Geom2dAdaptorCurve::with_bounds(&c, a, b).map_err(Error::Geom)?);
+        Ok(true)
     }
 
     /// Load(IsFirstParam, IsoType): an iso line of the parameter domain as the boundary curve.
-    pub fn load_iso(&mut self, is_first_param: bool, iso: IsoType) {
+    pub fn load_iso(&mut self, is_first_param: bool, iso: IsoType) -> Result<()> {
         let (u1, u2, v1, v2) = self.bounds();
         let (len, loc, dir) = match iso {
             IsoType::IsoU => {
@@ -288,7 +267,8 @@ impl GFace {
         let d = Dir2d::new(dir.0, dir.1).expect("unit direction");
         let lin = Line2d::new(Ax2d::new(Pnt2d(XY::new(loc.0, loc.1)), d));
         let c: HCurve2d = HCurve2d::new(Curve2d::Line(lin));
-        self.curve = Some(Curve2dAdaptor::new(&c, 0., len));
+        self.curve = Some(Geom2dAdaptorCurve::with_bounds(&c, 0., len).map_err(Error::Geom)?);
+        Ok(())
     }
 
     /// Bounds(U1, U2, V1, V2)
@@ -306,8 +286,8 @@ impl GFace {
     /// Normal(U, V, P, VNor): the point and `D1U ^ D1V`, reversed on a REVERSED face.
     #[inline]
     pub fn normal(&self, u: f64, v: f64) -> Result<(Pnt, Vec3)> {
-        let (p, d1u, d1v) = self.s().d1(u, v)?;
-        let mut n = d1u.crossed(&d1v);
+        let d = self.s().d1(u, v)?;
+        let (p, mut n) = (d.p, d.d1u.crossed(&d.d1v));
         if self.s_reverse {
             n.reverse();
         }
@@ -317,7 +297,8 @@ impl GFace {
     /// D12d(U, P, V1) on the current curve.
     #[inline]
     pub fn d12d(&self, u: f64) -> Result<(Pnt2d, Vec2d)> {
-        self.c().d1(u)
+        let d = self.c().d1(u).map_err(Error::Geom)?;
+        Ok((d.p, d.d1))
     }
     #[inline]
     pub fn first_parameter(&self) -> f64 {
@@ -339,7 +320,7 @@ impl GFace {
                 4.max((b.u_degree() + 1) * (b.nb_u_knots() - 1))
             }
             SurfaceType::SurfaceOfExtrusion => {
-                if let Surface::LinearExtrusion(e) = &**s.surface() {
+                if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
                     basis_curve_int_order(e.basis_curve())
                 } else {
                     9
@@ -361,7 +342,7 @@ impl GFace {
                 4.max((b.v_degree() + 1) * (b.nb_v_knots() - 1))
             }
             SurfaceType::SurfaceOfRevolution => {
-                if let Surface::Revolution(r) = &**s.surface() {
+                if let Some(Surface::Revolution(r)) = geom_surface(s) {
                     basis_curve_int_order(r.basis_curve())
                 } else {
                     9
@@ -379,14 +360,8 @@ impl GFace {
             CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => {
                 9
             }
-            CurveType::BezierCurve => match &**self.c().curve() {
-                Curve2d::Bezier(b) => b.degree() + 1,
-                _ => unreachable!(),
-            },
-            CurveType::BSplineCurve => match &**self.c().curve() {
-                Curve2d::BSpline(b) => (b.degree() + 1) * (b.nb_knots() - 1),
-                _ => unreachable!(),
-            },
+            CurveType::BezierCurve => self.c().bezier().map(|b| b.degree() + 1).expect("Bezier"),
+            CurveType::BSplineCurve => self.c().bspline().map(|b| (b.degree() + 1) * (b.nb_knots() - 1)).expect("B-spline"),
             _ => 9,
         };
         4.max(2 * n)
@@ -408,7 +383,7 @@ impl GFace {
                 (b.u_degree(), b.v_degree())
             }
             SurfaceType::SurfaceOfRevolution => {
-                let nv = if let Surface::Revolution(r) = &**s.surface() {
+                let nv = if let Some(Surface::Revolution(r)) = geom_surface(s) {
                     basis_curve_s_degree(r.basis_curve())
                 } else {
                     2
@@ -416,7 +391,7 @@ impl GFace {
                 (2, nv)
             }
             SurfaceType::SurfaceOfExtrusion => {
-                let nu = if let Surface::LinearExtrusion(e) = &**s.surface() {
+                let nu = if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
                     basis_curve_s_degree(e.basis_curve())
                 } else {
                     2
@@ -441,7 +416,7 @@ impl GFace {
             SurfaceType::BezierSurface => 2,
             SurfaceType::BSplineSurface => s.bspline().expect("B-spline").nb_u_knots(),
             SurfaceType::SurfaceOfExtrusion => {
-                if let Surface::LinearExtrusion(e) = &**s.surface() {
+                if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
                     basis_curve_subs(e.basis_curve())
                 } else {
                     2
@@ -463,7 +438,7 @@ impl GFace {
             SurfaceType::BezierSurface => 2,
             SurfaceType::BSplineSurface => s.bspline().expect("B-spline").nb_v_knots(),
             SurfaceType::SurfaceOfRevolution => {
-                if let Surface::Revolution(r) = &**s.surface() {
+                if let Some(Surface::Revolution(r)) = geom_surface(s) {
                     basis_curve_subs(r.basis_curve())
                 } else {
                     2
@@ -494,7 +469,7 @@ impl GFace {
                 knots.copy_from_slice(&src[..n]);
             }
             SurfaceType::SurfaceOfExtrusion => {
-                if let Surface::LinearExtrusion(e) = &**s.surface() {
+                if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
                     fill_basis_curve_knots(
                         e.basis_curve(),
                         s.first_u_parameter(),
@@ -534,7 +509,7 @@ impl GFace {
                 knots.copy_from_slice(&src[..n]);
             }
             SurfaceType::SurfaceOfRevolution => {
-                if let Surface::Revolution(r) = &**s.surface() {
+                if let Some(Surface::Revolution(r)) = geom_surface(s) {
                     fill_basis_curve_knots(
                         r.basis_curve(),
                         s.first_v_parameter(),
@@ -556,21 +531,15 @@ impl GFace {
     /// LIntOrder(Eps)
     pub fn l_int_order(&self, eps: f64) -> Result<i32> {
         let c = self.c();
-        let mut bx = Box2d::default();
-        add_2d_curve(
-            c.curve(),
-            c.first_parameter(),
-            c.last_parameter(),
-            1.0e-7,
-            &mut bx,
-        )?;
-        let (_xmin, ymin, _xmax, ymax) = bx.get()?;
+        let mut bx = BndBox2d::new();
+        add_curve2d_range(c, c.first_parameter(), c.last_parameter(), 1.0e-7, &mut bx)?;
+        let (_xmin, ymin, _xmax, ymax) = bx.get().map_err(occt_bnd::Error::from)?;
         let s = self.s();
         let vmin = s.first_v_parameter();
         let vmax = s.last_v_parameter();
         let dv = vmax - vmin;
         let r = if dv > epsilon(1.) {
-            dmin((ymax - ymin) / dv, 1.)
+            cmin((ymax - ymin) / dv, 1.)
         } else {
             1.
         };
@@ -581,17 +550,11 @@ impl GFace {
             CurveType::Line => 1.,
             CurveType::Circle | CurveType::Ellipse | CurveType::Parabola => 6.,
             CurveType::Hyperbola => 9.,
-            CurveType::BezierCurve => match &**c.curve() {
-                Curve2d::Bezier(b) => b.degree() as f64,
-                _ => unreachable!(),
-            },
-            CurveType::BSplineCurve => match &**c.curve() {
-                Curve2d::BSpline(b) => b.degree() as f64,
-                _ => unreachable!(),
-            },
+            CurveType::BezierCurve => c.bezier().map(|b| b.degree() as f64).expect("Bezier"),
+            CurveType::BSplineCurve => c.bspline().map(|b| b.degree() as f64).expect("B-spline"),
             _ => 9.,
         };
-        nl = dmax(nl, ns);
+        nl = cmax(nl, ns);
         let nn = real_to_int(if l_subs <= 4 {
             (l_coeff(eps) * (nl + 1.)).ceil()
         } else {
@@ -607,10 +570,7 @@ impl GFace {
             CurveType::Line => 2,
             CurveType::Circle | CurveType::Ellipse => 4,
             CurveType::Parabola | CurveType::Hyperbola => 2,
-            CurveType::BSplineCurve => match &**c.curve() {
-                Curve2d::BSpline(b) => b.nb_knots(),
-                _ => unreachable!(),
-            },
+            CurveType::BSplineCurve => c.bspline().map(|b| b.nb_knots()).expect("B-spline"),
             _ => 2,
         };
         n - 1
@@ -626,13 +586,11 @@ impl GFace {
                 knots[2] = PI * 4.0 / 3.0;
                 knots[3] = PI * 6.0 / 3.0;
             }
-            CurveType::BSplineCurve => match &**c.curve() {
-                Curve2d::BSpline(b) => {
+            CurveType::BSplineCurve => {
+                let b = c.bspline().expect("B-spline");
                     let n = knots.len();
                     knots.copy_from_slice(&b.knots()[..n]);
-                }
-                _ => unreachable!(),
-            },
+            }
             _ => {
                 knots[0] = c.first_parameter();
                 knots[1] = c.last_parameter();
@@ -647,9 +605,9 @@ impl GFace {
         let is_s_bspline = s.get_type() == SurfaceType::BSplineSurface;
         let mut basis = None;
         if !is_s_bspline {
-            if let Some(occt_geom::Surface::LinearExtrusion(e)) = Some(&**s.surface()) {
+            if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
                 let a = GeomAdaptorCurve::new(e.basis_curve()).map_err(Error::Geom)?;
-                if a.get_type() == occt_geom::CurveType::BSplineCurve {
+                if a.get_type() == CurveType::BSplineCurve {
                     basis = Some(a);
                 }
             }
@@ -678,10 +636,7 @@ impl GFace {
             // GetCurveKnots
             let c = self.c();
             if c.get_type() == CurveType::BSplineCurve {
-                match &**c.curve() {
-                    Curve2d::BSpline(b) => get_real_knots(tmin, tmax, b.knots()),
-                    _ => unreachable!(),
-                }
+                get_real_knots(tmin, tmax, c.bspline().expect("B-spline").knots())
             } else {
                 vec![tmin, tmax]
             }

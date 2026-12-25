@@ -14,24 +14,6 @@
 
 using namespace gpo;
 
-// Angles where glibc's sincos differs from its sin or cos (about 0.13% of arguments): GCC turns sin(x) and cos(x)
-// of one argument into sincos in most ElCLib/ElSLib functions, so the port must call sincos exactly there.
-static std::vector<double> sincosSensitive() {
-  std::vector<double> out;
-  Rng g(0x51C05u);
-  volatile double vx;
-  while (out.size() < 64) {
-    vx = g.uniform(-10, 10);
-    double x = vx, s, c;
-    sincos(x, &s, &c);
-    vx = x;
-    double s1 = std::sin(vx);
-    vx = x;
-    double c1 = std::cos(vx);
-    if (s != s1 || c != c1) out.push_back(x);
-  }
-  return out;
-}
 static double param(Rng &r) {
   static const double s[] = {0.0, M_PI, -M_PI, 2 * M_PI, M_PI / 2, -M_PI / 2, 1e-13, 3 * M_PI / 2, 1e6, -1e5, 4 * M_PI, 1e-300};
   static const std::vector<double> sens = sincosSensitive();

@@ -3,6 +3,7 @@
 //! (RemovePointsFromArray, DensifyArray1OfReal, FuseIntervals) and the deviation measures
 //! (EvalMaxParametricDistance, EvalMaxDistanceAlongParameter).
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
 use crate::approx_curve_on_surface::{build_c3d_on_iso_line, is_iso_line};
 use crate::error::{Error, Result};
@@ -18,23 +19,6 @@ use occt_geom::{
 };
 use occt_gp::{elclib, precision, Ax2, Pnt, Trsf2d, Vec2d};
 use std::sync::Arc;
-
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
 
 /// GeomLib::To3d(Position, Curve2d): the 2D curve placed in the plane of Position.
 pub fn to3d(position: &Ax2, curve2d: &Curve2d) -> Result<Curve> {
@@ -163,6 +147,7 @@ struct CosEvaluator<'a> {
 }
 
 impl EvaluatorFunction for CosEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _dimension: i32, se: [f64; 2], parameter: f64, deriv: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         if se[0] != self.first || se[1] != self.last {

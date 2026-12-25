@@ -6,7 +6,7 @@
 //! BadOrientationOfSubshape, and with two closed shells or more each one is classified (BRepClass3d_SolidClassifier)
 //! to find more than one outer shell (EnclosedRegion) or a shell outside another (SubshapeNotInShape).
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::result::ResultBase;
 use crate::status::{add, Status};
 use occt_classify::brep_class3d::SolidClassifier;
@@ -42,16 +42,14 @@ impl ToolSolid {
         while exp.more() {
             let e = Edge::from_shape_unchecked(exp.current().clone());
             if !bt::degenerated(&e) {
-                let (c3d, t1, t2) = bt::curve_transformed(&e)?;
-                let Some(c3d) = c3d else {
-                    return Err(Error::NotImplemented(
-                        "undefined behaviour in OCCT: BRepCheck_ToolSolid::Init on an edge without 3D curve",
-                    ));
-                };
-                let t = (1. - par_t) * t1 + par_t * t2;
-                self.pnt = c3d.d0(t)?;
-                self.pnt_tol = bt::tolerance_edge(&e);
-                break;
+                // OCCT reads the curve of the first such edge through a null handle when it has none. The edge is
+                // reported on its own (No3DCurve), so the next one serves here.
+                if let (Some(c3d), t1, t2) = bt::curve_transformed(&e)? {
+                    let t = (1. - par_t) * t1 + par_t * t2;
+                    self.pnt = c3d.d0(t)?;
+                    self.pnt_tol = bt::tolerance_edge(&e);
+                    break;
+                }
             }
             exp.next();
         }
@@ -59,11 +57,9 @@ impl ToolSolid {
     }
 
     fn is_out(&mut self, other_pnt: &Pnt, other_tol: f64) -> Result<bool> {
-        let Some(sc) = self.sc.as_mut() else {
-            return Err(Error::NotImplemented(
-                "undefined behaviour in OCCT: BRepCheck_ToolSolid::IsOut before Init",
-            ));
-        };
+        // OCCT leaves out Init after the second shell that encloses a region, and then reads a null handle here. The
+        // solid is invalid already.
+        let Some(sc) = self.sc.as_mut() else { return Ok(false) };
         sc.perform(other_pnt, other_tol)?;
         Ok(sc.state() == State::Out)
     }

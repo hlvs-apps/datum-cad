@@ -3,15 +3,18 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use std::collections::{BTreeSet, HashSet};
+use occt_topo::nc_map::IntSet;
+use std::collections::HashSet;
 
+use occt_bnd::BndBox;
 use occt_inttools::Context;
 use occt_topo::ShapeEnum;
 
 use crate::bopds::ds::DS;
 use crate::bopds::pair::Pair;
 use crate::bopds::tools::Tools;
-use crate::boptools::box_tree::{BoxTree, BvhBox3};
+use crate::boptools::box_tree::BoxTree;
+use crate::error::Result;
 
 /// Computes bounding-box-overlapping pairs of BRep sub-shapes between different arguments
 /// (`BOPDS_Iterator`).
@@ -126,143 +129,61 @@ impl Iterator {
     pub fn prepare(
         &mut self,
         ds: &DS,
-        _ctx: Option<&mut Context>,
-        _check_obb: bool,
-        _fuzzy_value: f64,
-    ) {
+        ctx: Option<&mut Context>,
+        check_obb: bool,
+        fuzzy_value: f64,
+    ) -> Result<()> {
         for list in &mut self.lists {
             list.clear();
         }
         self.current_pairs.clear();
         self.cursor = 0;
         self.use_ext = false;
-        self.intersect(ds, _check_obb, _fuzzy_value);
+        self.intersect(ds)?;
+        if let (true, Some(ctx)) = (check_obb, ctx) {
+            self.keep_meeting_obbs(ds, ctx, fuzzy_value)?;
+        }
+        Ok(())
     }
 
-    fn intersect(&mut self, ds: &DS, _check_obb: bool, _fuzzy_value: f64) {
-        let nb_r = ds.nb_ranges();
-        if nb_r < 2 {
-            return;
+    /// Leaves out the pairs of shapes whose turned boxes keep them apart (`theCheckOBB` of `Intersect`).
+    pub(crate) fn keep_meeting_obbs(&mut self, ds: &DS, ctx: &mut Context, gap: f64) -> Result<()> {
+        for list in &mut self.lists {
+            for pair in std::mem::take(list) {
+                let (i, j) = pair.indices();
+                let first = *ctx.obb(ds.shape(i), gap)?;
+                if !first.is_out(ctx.obb(ds.shape(j), gap)?) {
+                    list.push(pair);
+                }
+            }
         }
+        Ok(())
+    }
 
-        // Collect (shape_index, BvhBox3) per argument range along with each range's union bbox.
-        let mut range_items: Vec<Vec<(i32, BvhBox3)>> = Vec::with_capacity(nb_r);
-        let mut range_boxes: Vec<BvhBox3> = Vec::with_capacity(nb_r);
-        for i_r in 0..nb_r {
+    /// `Intersect`: the pairs of shapes of different arguments whose boxes meet.
+    fn intersect(&mut self, ds: &DS) -> Result<()> {
+        let nb = ds.nb_source_shapes();
+        let mut tree = BoxTree::with_capacity(nb);
+        for i in 0..nb as i32 {
+            let si = ds.shape_info(i);
+            if si.has_brep() {
+                tree.add_bnd(i, si.bnd_box())?;
+            }
+        }
+        tree.build();
+        let mut pairs = Vec::new();
+        BoxTree::select_pairs(&tree, &tree, true, &mut pairs);
+        pairs.sort_unstable();
+        let mut pairs = pairs.into_iter().peekable();
+        for i_r in 0..ds.nb_ranges() {
             let range = ds.range(i_r);
-            let first = range.first();
-            let last = range.last();
-            let cap = (last - first + 1).max(0) as usize;
-            let mut items = Vec::with_capacity(cap);
-            let mut rbox = BvhBox3::invalid();
-            for i in first..=last {
-                let si = ds.shape_info(i);
-                if !si.has_brep() {
+            while let Some((id1, id2)) = pairs.next_if(|p| range.contains(p.0)) {
+                if range.contains(id2) {
                     continue;
                 }
-                if let Some(bvh) = BvhBox3::from_bnd(si.bnd_box()) {
-                    rbox.combine(&bvh);
-                    items.push((i, bvh));
-                }
-            }
-            range_items.push(items);
-            range_boxes.push(rbox);
-        }
-
-        // Coarse argument-level BVH filter: only inspect range pairs (r1 < r2) whose union boxes overlap.
-        let mut arg_pairs: Vec<(i32, i32)> = Vec::new();
-        if nb_r == 2 {
-            if !range_boxes[0].is_out(&range_boxes[1]) {
-                arg_pairs.push((0, 1));
-            }
-        } else {
-            let mut arg_tree = BoxTree::with_capacity(nb_r);
-            for (r, rbox) in range_boxes.iter().enumerate() {
-                if rbox.is_valid {
-                    arg_tree.add(r as i32, *rbox);
-                }
-            }
-            arg_tree.build();
-            BoxTree::select_pairs(&arg_tree, &arg_tree, true, &mut arg_pairs);
-        }
-
-        if arg_pairs.is_empty() {
-            return;
-        }
-
-        // Lazily build per-range sub-shape BVH trees only when queried or paired against large ranges.
-        let mut trees: Vec<Option<BoxTree>> = (0..nb_r).map(|_| None).collect();
-        let build_tree = |r: usize,
-                          trees: &mut [Option<BoxTree>],
-                          range_items: &[Vec<(i32, BvhBox3)>]| {
-            if trees[r].is_none() {
-                let items = &range_items[r];
-                let mut tree = BoxTree::with_capacity(items.len());
-                for &(id, bvh) in items {
-                    tree.add(id, bvh);
-                }
-                tree.build();
-                trees[r] = Some(tree);
-            }
-        };
-
-        let mut raw_pairs: Vec<(i32, i32)> = Vec::new();
-        let mut selected: Vec<i32> = Vec::new();
-
-        for (r1_i, r2_i) in arg_pairs {
-            let r1 = r1_i as usize;
-            let r2 = r2_i as usize;
-            let n1 = range_items[r1].len();
-            let n2 = range_items[r2].len();
-            if n1 == 0 || n2 == 0 {
-                continue;
-            }
-
-            raw_pairs.clear();
-            const DIRECT_THRESHOLD: usize = 16;
-            if n1 <= DIRECT_THRESHOLD && n2 <= DIRECT_THRESHOLD {
-                for &(id1, b1) in &range_items[r1] {
-                    for &(id2, b2) in &range_items[r2] {
-                        if !b1.is_out(&b2) {
-                            raw_pairs.push((id1, id2));
-                        }
-                    }
-                }
-            } else if n2 <= DIRECT_THRESHOLD && n1 > n2 {
-                build_tree(r1, &mut trees, &range_items);
-                let t1 = trees[r1].as_ref().unwrap();
-                for &(id2, b2) in &range_items[r2] {
-                    selected.clear();
-                    t1.select_box(&b2, &mut selected);
-                    for &id1 in &selected {
-                        raw_pairs.push((id1, id2));
-                    }
-                }
-            } else if n1 <= DIRECT_THRESHOLD && n2 > n1 {
-                build_tree(r2, &mut trees, &range_items);
-                let t2 = trees[r2].as_ref().unwrap();
-                for &(id1, b1) in &range_items[r1] {
-                    selected.clear();
-                    t2.select_box(&b1, &mut selected);
-                    for &id2 in &selected {
-                        raw_pairs.push((id1, id2));
-                    }
-                }
-            } else {
-                build_tree(r1, &mut trees, &range_items);
-                build_tree(r2, &mut trees, &range_items);
-                let t1 = trees[r1].as_ref().unwrap();
-                let t2 = trees[r2].as_ref().unwrap();
-                BoxTree::select_pairs(t1, t2, false, &mut raw_pairs);
-            }
-
-            for &(id1, id2) in &raw_pairs {
-                let si1 = ds.shape_info(id1);
-                let si2 = ds.shape_info(id2);
-                let t1 = si1.shape_type();
-                let t2 = si2.shape_type();
-                let it1 = Tools::type_to_integer_one(t1);
-                let it2 = Tools::type_to_integer_one(t2);
+                let (si1, si2) = (ds.shape_info(id1), ds.shape_info(id2));
+                let (t1, t2) = (si1.shape_type(), si2.shape_type());
+                let (it1, it2) = (Tools::type_to_integer_one(t1), Tools::type_to_integer_one(t2));
                 if (it1 < it2 && si1.has_sub_shape(id2)) || (it1 > it2 && si2.has_sub_shape(id1)) {
                     continue;
                 }
@@ -272,16 +193,17 @@ impl Iterator {
                 }
             }
         }
+        Ok(())
     }
 
     /// Updates the tree with increased boxes for `indices` and intersects them against the tree.
-    pub fn intersect_ext(&mut self, ds: &DS, indices: &BTreeSet<i32>) {
+    pub fn intersect_ext(&mut self, ds: &DS, indices: &IntSet) -> Result<()> {
         for list in &mut self.ext_lists {
             list.clear();
         }
         let nb = ds.nb_source_shapes();
         let mut box_tree = BoxTree::with_capacity(nb);
-        let mut queries: Vec<(i32, BvhBox3)> = Vec::with_capacity(indices.len());
+        let mut queries: Vec<(i32, BndBox)> = Vec::with_capacity(indices.len());
 
         for i in 0..nb as i32 {
             let si = ds.shape_info(i);
@@ -291,22 +213,18 @@ impl Iterator {
             if indices.contains(&i) {
                 let n_vsd = ds.get_same_domain_index(i);
                 let si_sd = ds.shape_info(n_vsd);
-                if let Some(bvh) = BvhBox3::from_bnd(si_sd.bnd_box()) {
-                    box_tree.add(i, bvh);
-                    queries.push((i, bvh));
-                }
+                box_tree.add_bnd(i, si_sd.bnd_box())?;
+                queries.push((i, *si_sd.bnd_box()));
             } else {
-                box_tree.add_bnd(i, si.bnd_box());
+                box_tree.add_bnd(i, si.bnd_box())?;
             }
         }
 
         box_tree.build();
 
         let mut fence: HashSet<Pair> = HashSet::new();
-        let mut selected = Vec::new();
         for (i, qbox) in queries {
-            selected.clear();
-            box_tree.select_box(&qbox, &mut selected);
+            let selected = box_tree.select(&qbox)?;
             if selected.is_empty() {
                 continue;
             }
@@ -336,6 +254,7 @@ impl Iterator {
         }
 
         self.use_ext = true;
+        Ok(())
     }
 
     pub(crate) fn lists_mut(&mut self) -> &mut [Vec<Pair>] {

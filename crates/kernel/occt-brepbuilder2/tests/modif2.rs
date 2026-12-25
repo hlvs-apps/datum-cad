@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use occt_brepbuilder2::modifier::gtrsf::GTrsfModification;
-use occt_brepbuilder2::modifier::nurbs_convert::{gtransform, nurbs_convert};
+use occt_brepbuilder2::modifier::nurbs_convert::{gtransform, NurbsConvert};
 use occt_brepbuilder2::modifier::Modifier;
 use occt_brepbuilder2::reshape::{ReShape, Substitution};
 use occt_brepbuilder2::Result;
@@ -75,8 +75,8 @@ fn run(text: &str, name: &str, a: &[f64]) -> Result<(i32, String)> {
         }
         "gt" => (1, written(Some(&gtransform(&x, &gtrsf(a))?))),
         "nc" => {
-            let (m, r) = nurbs_convert(&x)?;
-            (m.is_done() as i32, written(Some(&r)))
+            let n = NurbsConvert::new(&x)?;
+            (n.is_done() as i32, written(Some(n.shape())))
         }
         "rs" => {
             let mut rs = ReShape::new();

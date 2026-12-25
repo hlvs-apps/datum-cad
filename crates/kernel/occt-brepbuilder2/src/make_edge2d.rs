@@ -5,7 +5,7 @@
 
 use crate::error::Result;
 use occt_brepbuilder::EdgeError;
-use occt_classify::ext_pc2d::ExtPC2d;
+use occt_extrema2::ext_pc2d::ExtPC2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, HSurface, Plane, Surface};
 use occt_gp::{elclib, elslib, gp, precision as prec, Ax2d, Ax3, Dir2d, Pnt, Pnt2d, Vec2d};

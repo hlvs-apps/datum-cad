@@ -190,7 +190,7 @@ impl BRepAdaptorSurface {
         let (s, l) = bt::surface(f);
         let Some(s) = s else { return Ok(()) };
         if restriction {
-            let (umin, umax, vmin, vmax) = occt_bnd::brep_bnd_lib::uv_bounds(f)?;
+            let (umin, umax, vmin, vmax) = occt_bndbase::uv_bounds::uv_bounds(f)?;
             self.ts.load_with_bounds(&s, umin, umax, vmin, vmax, l.transformation(), 0., 0.)?;
         } else {
             self.ts.load(&s, l.transformation())?;

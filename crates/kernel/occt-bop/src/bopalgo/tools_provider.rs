@@ -13,6 +13,7 @@ use crate::shape_ext::ShapeKey;
 pub struct ToolsProvider {
     pub(crate) builder: Builder,
     pub(crate) tools: Vec<Shape>,
+    map_tools: HashSet<ShapeKey>,
 }
 
 impl Default for ToolsProvider {
@@ -26,22 +27,25 @@ impl ToolsProvider {
         Self {
             builder: Builder::new(),
             tools: Vec::new(),
+            map_tools: HashSet::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.builder.clear();
         self.tools.clear();
+        self.map_tools.clear();
     }
 
     pub fn add_tool(&mut self, shape: Shape) {
-        if self.builder.map_fence.insert(ShapeKey(shape.clone())) {
+        if self.map_tools.insert(ShapeKey(shape.clone())) {
             self.tools.push(shape);
         }
     }
 
     pub fn set_tools(&mut self, shapes: Vec<Shape>) {
         self.tools.clear();
+        self.map_tools.clear();
         for s in shapes {
             self.add_tool(s);
         }
@@ -52,18 +56,6 @@ impl ToolsProvider {
     }
 
     pub(crate) fn combined_arguments(&self) -> Vec<Shape> {
-        let mut ls = Vec::with_capacity(self.builder.arguments.len() + self.tools.len());
-        let mut seen: HashSet<ShapeKey> = HashSet::new();
-        for s in &self.builder.arguments {
-            if seen.insert(ShapeKey(s.clone())) {
-                ls.push(s.clone());
-            }
-        }
-        for s in &self.tools {
-            if seen.insert(ShapeKey(s.clone())) {
-                ls.push(s.clone());
-            }
-        }
-        ls
+        self.builder.arguments.iter().chain(&self.tools).cloned().collect()
     }
 }

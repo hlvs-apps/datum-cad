@@ -3,7 +3,7 @@
 //! oracle/extrema_bench.cpp). Same objects, same inputs (splitmix64, seed 0xe7b3), same loops. Prints
 //! "<op> <ns/op> <checksum>" with the best of 5 runs; the checksums must equal the C++ ones.
 //!   cargo run --release -p occt-extrema --example bench
-use occt_extrema::{geom_proj_lib, ExtPC, ExtPS};
+use occt_extrema::{geom_proj_lib, ExtPC};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::*;
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Pnt};
@@ -131,22 +131,6 @@ fn main() -> occt_extrema::Result<()> {
             s
         });
     }
-    for (k, s) in surfs.iter().take(5).enumerate() {
-        let ad = GeomAdaptorSurface::new(s)?;
-        bench(&format!("extps_{}", sk[k]), 50, |i| {
-            let e = ExtPS::new(&pts[i], &ad, 1e-9, 1e-9).unwrap();
-            let mut s = 0.0;
-            if e.is_done() {
-                let n = e.nb_ext().unwrap();
-                s += n as f64;
-                for j in 1..=n {
-                    s += e.square_distance(j).unwrap();
-                }
-            }
-            s
-        });
-    }
-
     let pl: HSurface = surfs[0].clone();
     let plane = Plane::new(a3);
     let cin: HCurve = Arc::new(Circle::new(a2, 3.)?.into());

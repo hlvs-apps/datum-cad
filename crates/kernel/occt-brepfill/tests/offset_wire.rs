@@ -5,7 +5,7 @@
 use occt_brepfill::offset_wire::OffsetWire;
 use occt_brepfill::Result;
 use occt_mat2d::JoinType;
-use occt_shapediff::{brep_write, compare_texts, Options, Verdict};
+use occt_shapediff::{compare_texts, Options, Verdict};
 use occt_testkit::{fs, golden};
 use occt_topo::top_exp::map_shapes_all;
 use occt_topo::top_tools::IndexedMapOfShape;
@@ -24,7 +24,7 @@ fn perform(w: &mut OffsetWire, d: f64, alt: f64) -> Result<(bool, Option<(String
     let (mut spine, mut result) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
     map_shapes_all(w.spine(), &mut spine, true, true);
     map_shapes_all(w.shape(), &mut result, true, true);
-    let text = brep_write::write(w.shape());
+    let text = brep_tools::write(w.shape());
     let mut gen = Vec::new();
     for s in spine.iter() {
         let mut l = Vec::new();

@@ -48,7 +48,7 @@ pub trait Curve2dTool {
 
 impl Curve2dTool for Geom2dAdaptorCurve {
     fn tangential_parameters(&self, ang: f64, defl: f64, min_pts: i32, utol: f64, min_len: f64) -> Result<Vec<f64>> {
-        let g = crate::gcpnts_td::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
+        let g = occt_extrema::gcpnts::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
         Ok(g.parameters().to_vec())
     }
     #[inline]
@@ -370,6 +370,11 @@ pub struct ProjectPointOnCurve2d {
 }
 
 impl ProjectPointOnCurve2d {
+    /// Init(P, Curve): on the whole curve.
+    pub fn new(p: &Pnt2d, curve: &HCurve2d) -> Result<Self> {
+        use occt_geom::geom2d::GeomCurve2d;
+        Self::init(p, curve, curve.first_parameter(), curve.last_parameter())
+    }
     /// Init(P, Curve, Umin, Usup)
     pub fn init(p: &Pnt2d, curve: &HCurve2d, umin: f64, usup: f64) -> Result<Self> {
         let c = Geom2dAdaptorCurve::with_bounds(curve, umin, usup)?;
@@ -417,10 +422,27 @@ impl ProjectPointOnCurve2d {
         }
         Ok(self.sq_dist[self.index as usize - 1].sqrt())
     }
+    /// LowerDistanceParameter()
     pub fn lower_distance_parameter(&self) -> Result<f64> {
-        if self.index < 1 {
-            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistanceParameter"));
+        self.parameter(self.index)
+    }
+    /// The place of the projection `i`, from 1.
+    fn at(&self, i: i32) -> Result<usize> {
+        if i < 1 || i > self.nb_points() {
+            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve"));
         }
-        Ok(self.points[self.index as usize - 1].parameter())
+        Ok(i as usize - 1)
+    }
+    /// Point(Index)
+    pub fn point(&self, i: i32) -> Result<Pnt2d> {
+        Ok(self.points[self.at(i)?].value())
+    }
+    /// Parameter(Index)
+    pub fn parameter(&self, i: i32) -> Result<f64> {
+        Ok(self.points[self.at(i)?].parameter())
+    }
+    /// Distance(Index)
+    pub fn distance(&self, i: i32) -> Result<f64> {
+        Ok(self.sq_dist[self.at(i)?].sqrt())
     }
 }

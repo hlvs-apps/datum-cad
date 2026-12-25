@@ -21,7 +21,7 @@ use crate::common_prt::CommonPrt;
 use crate::curve::Curve3d;
 use crate::error::Result;
 use crate::fclass2d::FClass2d;
-use crate::helpers::cmax;
+use occt_gp::cmax;
 use crate::range::Range;
 
 /// Port of `IntTools_Tools`.
@@ -375,10 +375,8 @@ impl Tools {
         last: f64,
         tol_range: f64,
     ) -> Result<Option<(f64, f64)>> {
-        let c3d_tr: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(curve3d.clone(), first, last, true, true)?));
-        let c2d_tr: HCurve2d = Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(curve2d.clone(), first, last, true, true)?));
-        let gac = CurveAdaptor::Geom(GeomAdaptorCurve::new(&c3d_tr)?);
-        let gac2d = occt_brepadaptor::Curve2dAdaptor::Geom(Geom2dAdaptorCurve::new(&c2d_tr)?);
+        let gac = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(curve3d, first, last)?);
+        let gac2d = occt_brepadaptor::Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(curve2d, first, last)?);
         let gas = occt_brepadaptor::SurfaceAdaptor::Geom(GeomAdaptorSurface::new(surf)?);
         let cos = CurveOnSurface::new(gac2d, gas)?;
         let mut cs = CheckCurveOnSurface::new(&gac, tol_range);

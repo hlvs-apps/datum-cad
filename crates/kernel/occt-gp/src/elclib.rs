@@ -20,10 +20,11 @@ const PIPI: f64 = PI + PI;
 const NEGATIVE_RESOLUTION: f64 = -precision::REAL_EPSILON;
 const RESOLUTION: f64 = precision::REAL_SMALL;
 
-extern "C" {
-    fn sincos(x: f64, sin: *mut f64, cos: *mut f64);
-    #[link_name = "asinh"]
-    fn c_asinh(x: f64) -> f64;
+mod c {
+    extern "C" {
+        pub fn sincos(x: f64, sin: *mut f64, cos: *mut f64);
+        pub fn asinh(x: f64) -> f64;
+    }
 }
 
 /// glibc `sincos(x)` -> (sin x, cos x).
@@ -38,11 +39,10 @@ extern "C" {
 /// the two pointers, which point to live, aligned, exclusively borrowed locals.
 #[inline]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    let mut s = 0.0;
-    let mut c = 0.0;
+    let (mut sin, mut cos) = (0.0, 0.0);
     // SAFETY: see above.
-    unsafe { sincos(x, &mut s, &mut c) };
-    (s, c)
+    unsafe { c::sincos(x, &mut sin, &mut cos) };
+    (sin, cos)
 }
 
 /// `sin(x)` as a lone libm `sin` call, where OCCT's binary calls `sin` (not `sincos`). LLVM merges `sin(x)` and
@@ -97,13 +97,10 @@ pub(crate) fn epsilon(v: f64) -> f64 {
     }
 }
 
-/// The C library's `asinh`, which ElCLib calls for the parameter on a hyperbola. Rust's `f64::asinh` is computed in
-/// another way, and the C library has changed its own way (glibc 2.43 answers differently from 2.35 in every eighth
-/// case), so the port calls the same function as OCCT.
-#[inline]
+/// `asinh` of the C library, which OCCT calls. Rust's `f64::asinh` is computed differently.
 pub(crate) fn asinh(x: f64) -> f64 {
-    // SAFETY: a pure libm function of one number.
-    unsafe { c_asinh(x) }
+    // SAFETY: a pure function of one number.
+    unsafe { c::asinh(x) }
 }
 
 /// ElCLib::InPeriod: U brought into [UFirst, UFirst + period).

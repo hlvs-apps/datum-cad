@@ -1,10 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/{BOPAlgo, BRepAlgoAPI}` full
-//! Boolean pipeline and `BRepTools_History` maps (Milestone 5c, card T7c).
-//!
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
-//! See `docs/occt-bop.md` for the file map, how bit-identity is kept, and
-//! measured agreement with OCCT 8.0.2.
+//! `ModelingAlgorithms/TKBO/{BOPAlgo, BRepAlgoAPI}` of OCCT 8.0.2: what is built from the intersections that occt-bopds
+//! finds, that is, booleans, sections, splits, cells, volumes, features taken away and periodic shapes.
 
 #![allow(
     clippy::neg_cmp_op_on_partial_ord,
@@ -19,18 +15,20 @@
 
 pub mod bopalgo;
 pub mod brepalgoapi;
+pub mod correct_tolerances;
 pub mod error;
 pub mod history;
 pub mod shape_ext;
 pub mod tools;
 
 pub use bopalgo::{
+    ArgumentAnalyzer, CheckResult, CheckStatus, CheckerSI,
     Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
-    EdgeInfo, Operation, RemoveFeatures, Section, ShellSplitter, Splitter, ToolsProvider,
-    WireEdgeSet, WireSplitter,
+    EdgeInfo, MakeConnected, MakePeriodic, MakerVolume, Operation, PeriodicityParams, RemoveFeatures, Section, ShellSplitter, Splitter,
+    ToolsProvider, WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
-    AlgoState, BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
+    BooleanOperation, BuilderAlgo, Check, Common, Cut, Defeaturing, Fuse, SectionApi,
     SplitterApi,
 };
 pub use error::{BopAlert, BopAlertKind, BopReport, Error, Result};

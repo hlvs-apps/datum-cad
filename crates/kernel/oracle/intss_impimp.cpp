@@ -11,7 +11,6 @@
 #include <IntPatch_ImpImpIntersection.hxx>
 #include <gp.hxx>
 #include <gp_Ax3.hxx>
-#include <chrono>
 #include <cstdlib>
 
 using namespace iss;
@@ -339,13 +338,11 @@ int main(int argc, char **argv) {
       std::string j = "{\"s1\":" + s1.json + ",\"s2\":" + s2.json + ",\"ta\":" + num(ta) + ",\"tt\":" + num(tt) +
                       ",\"kr\":" + b(kr) + ",\"mode\":" + i(mode);
       if (getenv("IMPIMP_TRACE")) { fprintf(stderr, "%d %d %d %s\n", ka, kb, c, j.c_str()); fflush(stderr); }
-      auto t0 = std::chrono::steady_clock::now();
-      // Kept out: OCCT takes 20 s (part 3, cyl/cyl #4) and 119 s (part 1, cone/cone #32) in
-      // IntPatch_TheSOnBounds on unbounded arcs; see docs/intss/impimp.md.
-      if ((part == 3 && ka == CYL && kb == CYL && c == 4) || (part == 1 && ka == CON && kb == CON && c == 32)) continue;
       IntPatch_ImpImpIntersection I;
+      auto perform = [&] { I.Perform(s1.adaptor, s1.tool, s2.adaptor, s2.tool, ta, tt, kr); };
+      if (oracle::tooSlow(perform)) { fprintf(stderr, "left out: %d %d %d\n", ka, kb, c); continue; }
       try {
-        I.Perform(s1.adaptor, s1.tool, s2.adaptor, s2.tool, ta, tt, kr);
+        perform();
       } catch (Standard_Failure &) {
         out.case_(j + ",\"e\":1}");
         continue;
@@ -358,10 +355,6 @@ int main(int argc, char **argv) {
         j += "],\"lines\":[";
         for (int k = 1; k <= I.NbLines(); ++k) { if (k > 1) j += ","; j += line(I.Line(k), s1.tool, s2.tool); }
         j += "]";
-      }
-      if (getenv("IMPIMP_TRACE")) {
-        double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        if (dt > 0.2) fprintf(stderr, "SLOW %d %d %d %.2f s\n", ka, kb, c, dt);
       }
       out.case_(j + "}");
     }

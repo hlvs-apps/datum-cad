@@ -84,7 +84,7 @@ fn faces_with_round_holes() {
             continue;
         }
         if std::env::var_os("SAVE").is_some() {
-            std::fs::write(std::env::temp_dir().join(format!("{}.brep", name.replace([' ', ','], ""))), occt_shapediff::brep_write::write(f)).unwrap();
+            std::fs::write(std::env::temp_dir().join(format!("{}.brep", name.replace([' ', ','], ""))), occt_topo::brep_tools::write(f)).unwrap();
         }
         for &d in ds {
             if let Some(e) = fault(f, d, 1e-3) {
@@ -271,7 +271,7 @@ fn random_outlines() {
         let f = face(&closed, &[]);
         if std::env::var_os("SAVE").is_some() {
             for (n, s) in [("outline", f.as_shape()), ("open", open.as_shape())] {
-                std::fs::write(std::env::temp_dir().join(format!("{n}{i}.brep")), occt_shapediff::brep_write::write(s)).unwrap();
+                std::fs::write(std::env::temp_dir().join(format!("{n}{i}.brep")), occt_topo::brep_tools::write(s)).unwrap();
             }
         }
         for d in ds {
@@ -305,7 +305,7 @@ fn random_plates() {
             continue;
         }
         if std::env::var_os("SAVE").is_some() {
-            std::fs::write(std::env::temp_dir().join(format!("plate{i}.brep")), occt_shapediff::brep_write::write(&f)).unwrap();
+            std::fs::write(std::env::temp_dir().join(format!("plate{i}.brep")), occt_topo::brep_tools::write(&f)).unwrap();
         }
         for d in ds {
             n += 1;

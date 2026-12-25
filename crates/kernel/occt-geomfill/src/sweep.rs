@@ -2,9 +2,10 @@
 //! Port of OCCT 8.0.2 `GeomFill_SweepFunction` and `GeomFill_Sweep`.
 
 use occt_approx2::geomlib::tools::fuse_intervals;
+use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{
-    BSplineSurface, ConicalSurface, Curve, CylindricalSurface, GeomAdaptorCurve,
+    BSplineSurface, ConicalSurface, Curve, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface,
     GeomCurve, GeomSurface, HCurve, Line, Plane, RectangularTrimmedSurface, Shape,
     SphericalSurface, Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution, ToroidalSurface,
 };
@@ -14,6 +15,7 @@ use occt_gp::{Ax1, Ax2, Ax2d, Ax3, Dir, Dir2d, GTrsf, Mat, Pnt, Pnt2d, Sphere, T
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
+use occt_convert::approx_surface::ApproxSurface;
 use crate::location::LocationLaw;
 use crate::section::SectionLaw;
 use crate::sweep_approx::{ApproxSweepFunction, SweepApproximation};
@@ -504,9 +506,27 @@ impl<'a> Sweep<'a> {
             false,
         )?;
         self.s_error = approx.max_error_on_surf()?;
-        self.my_surface = Some(Surface::BSpline(bs));
-
-        let _ = self.my_force_approx_c1;
+        let border = |u: f64, f: f64, l: f64| -> Result<Curve2d> {
+            let line = Line2d::new(Ax2d::new(Pnt2d::new(u, 0.0), Dir2d::DY));
+            Ok(Curve2d::Trimmed(TrimmedCurve2d::new(Arc::new(Curve2d::Line(line)), f, l, true, true)?))
+        };
+        let surface = Surface::BSpline(bs);
+        if self.my_force_approx_c1 && !surface.is_cnv(1)? {
+            let tol = 1.0e-4;
+            let adaptor = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(surface.clone()))?);
+            let convert = ApproxSurface::of_adaptor(&adaptor, tol, [Shape::C1; 2], [14; 2], 16, 1)?;
+            if let Some(smooth) = convert.surface() {
+                let last = smooth.v_knots().last().copied().unwrap_or(0.0);
+                for u in [smooth.u_knots().first(), smooth.u_knots().last()].into_iter().flatten() {
+                    self.my_curve2d.push(border(*u, 0.0, last)?);
+                    self.c_error.push((0.0, 0.0));
+                }
+                self.s_error = tol;
+                self.my_surface = Some(Surface::BSpline(smooth.clone()));
+                return Ok(true);
+            }
+        }
+        self.my_surface = Some(surface);
 
         let n2d = (2 + nb_trace) as usize;
         self.my_curve2d = Vec::with_capacity(n2d);
@@ -529,18 +549,12 @@ impl<'a> Sweep<'a> {
             self.c_error[ii] = (err, err);
         }
         if !has_first {
-            let lc = Line2d::new(Ax2d::new(Pnt2d::new(uknots[0], 0.0), Dir2d::DY));
-            let tc = TrimmedCurve2d::new(Arc::new(Curve2d::Line(lc)), self.first, self.last, true, true)?;
-            tmp_curves[0] = Some(Curve2d::Trimmed(tc));
-            self.c_error[0] = (0.0, 0.0);
+            tmp_curves[0] = Some(border(uknots[0], self.first, self.last)?);
         }
         if !has_last {
-            let lc = Line2d::new(Ax2d::new(Pnt2d::new(*uknots.last().unwrap(), 0.0), Dir2d::DY));
-            let tc = TrimmedCurve2d::new(Arc::new(Curve2d::Line(lc)), self.first, self.last, true, true)?;
-            tmp_curves[n2d - 1] = Some(Curve2d::Trimmed(tc));
-            self.c_error[n2d - 1] = (0.0, 0.0);
+            tmp_curves[n2d - 1] = Some(border(uknots[uknots.len() - 1], self.first, self.last)?);
         }
-        self.my_curve2d = tmp_curves.into_iter().map(|c| c.unwrap()).collect();
+        self.my_curve2d = tmp_curves.into_iter().flatten().collect();
         Ok(true)
     }
 
@@ -705,7 +719,7 @@ impl<'a> Sweep<'a> {
         // (2) Circular trajectory
         let (is_rot, _) = self.my_loc.is_rotation();
         if is_rot {
-            let (is_const, _) = section.is_constant();
+            let (is_const, err_sec) = section.is_constant();
             if is_const {
                 let mut centre = self.my_loc.rotation_centre()?;
                 is_v_periodic = (self.last - self.first - 2.0 * PI).abs() < 1.0e-15;
@@ -829,7 +843,7 @@ impl<'a> Sweep<'a> {
                     l.transform(&tf2);
                     let dl = Vec3::from_dir(l.direction());
                     let levier = ac.first_parameter().abs().max(ac.last_parameter());
-                    self.s_error = err_or_zero(0.0) + levier * dl.dot(&dp).abs();
+                    self.s_error = err_sec + levier * dl.dot(&dp).abs();
                     if self.s_error <= tol {
                         let dn_dir = Dir::from_vec(dn)?;
                         let dir_lin = occt_gp::Lin::new(Ax1::new(centre, dn_dir));
@@ -848,7 +862,7 @@ impl<'a> Sweep<'a> {
                             }
                             surf = Some(Surface::Cylinder(CylindricalSurface::new(
                                 ax,
-                                dir_lin.distance(l.location()),
+                                l.distance(&centre_of_surf),
                             )?));
                             ok = true;
                             self.my_exch_uv = true;
@@ -993,9 +1007,4 @@ impl<'a> Sweep<'a> {
         }
         Ok(self.c_error[index_of_trace as usize])
     }
-}
-
-#[inline]
-fn err_or_zero(x: f64) -> f64 {
-    x
 }

@@ -37,7 +37,7 @@ pub fn compare_case(c: &Value, st: &mut Stats) {
     st.cases += 1;
     let name = c["name"].as_str().unwrap().to_string();
     let shape = occt_topo::brep_tools::read(c["brep"].as_str().unwrap()).expect("read .brep").shape;
-    let an = match Analyzer::new(&shape, true) {
+    let an = match Analyzer::with_options(&shape, true, c.get("exact").is_some()) {
         Ok(a) => a,
         Err(Error::NotImplemented(m)) => {
             st.skipped.push(format!("{name}: {m}"));
