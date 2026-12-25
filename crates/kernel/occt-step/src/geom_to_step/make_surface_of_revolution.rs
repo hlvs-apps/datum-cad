@@ -1,18 +1,22 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `GeomToStep_MakeSurfaceOfRevolution`.
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
 
-use crate::entities::step_geom as sg;
+use super::make_axis1_placement::make_axis1_placement;
+use super::make_curve::make_curve;
+use super::surface;
+use crate::entities::step_geom::{SurfaceOfRevolution, SweptSurface};
 use crate::entities::Ref;
-use crate::error::{Result, StepError};
+use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
-use occt_geom::SurfaceOfRevolution;
 
-/// `GeomToStep_MakeSurfaceOfRevolution`.
+/// A curve that cannot be written is missing in the entity.
 pub fn make_surface_of_revolution(
     model: &mut StepModel,
-    s: &SurfaceOfRevolution,
+    s: &occt_geom::SurfaceOfRevolution,
     factors: &StepFactors,
-) -> Result<Option<Ref<sg::SurfaceOfRevolution>>> {
-    Err(StepError::NotImplemented("GeomToStep_MakeSurfaceOfRevolution"))
+) -> Result<Ref<SurfaceOfRevolution>> {
+    let swept_curve = make_curve(model, s.basis_curve(), factors)?;
+    let axis = make_axis1_placement(model, &s.axis(), factors);
+    let base = SweptSurface { base: surface(), swept_curve };
+    Ok(model.make(SurfaceOfRevolution { base, axis_position: Some(axis) }))
 }

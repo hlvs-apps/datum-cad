@@ -37,3 +37,51 @@ pub mod make_surface_of_revolution;
 pub mod make_swept_surface;
 pub mod make_toroidal_surface;
 pub mod make_vector;
+
+use crate::entities::step_geom::{
+    BoundedCurve, BoundedSurface, CartesianPoint, Curve, ElementarySurface, GeometricRepresentationItem, KnotType, Placement, Surface,
+};
+use crate::entities::step_repr::RepresentationItem;
+use crate::entities::{text, Ref};
+use crate::step_data::{StepFactors, StepModel};
+use occt_bspl::bsplclib::BSplKnotDistribution;
+use occt_gp::Ax3;
+
+/// The part that each entity of geometry begins with: a name, which is empty.
+pub(crate) fn item() -> GeometricRepresentationItem {
+    GeometricRepresentationItem { base: RepresentationItem::new(text("")) }
+}
+
+pub(crate) fn curve() -> Curve {
+    Curve { base: item() }
+}
+
+pub(crate) fn bounded_curve() -> BoundedCurve {
+    BoundedCurve { base: curve() }
+}
+
+fn surface() -> Surface {
+    Surface { base: item() }
+}
+
+fn bounded_surface() -> BoundedSurface {
+    BoundedSurface { base: surface() }
+}
+
+fn placement(location: Ref<CartesianPoint>) -> Placement {
+    Placement { base: item(), location: Some(location) }
+}
+
+fn elementary_surface(model: &mut StepModel, position: &Ax3, factors: &StepFactors) -> ElementarySurface {
+    let position = make_axis2_placement3d::make_axis2_placement3d_of_ax3(model, position, factors);
+    ElementarySurface { base: surface(), position: Some(position) }
+}
+
+fn knot_type(distribution: BSplKnotDistribution) -> KnotType {
+    match distribution {
+        BSplKnotDistribution::NonUniform => KnotType::Unspecified,
+        BSplKnotDistribution::Uniform => KnotType::UniformKnots,
+        BSplKnotDistribution::QuasiUniform => KnotType::QuasiUniformKnots,
+        BSplKnotDistribution::PiecewiseBezier => KnotType::PiecewiseBezierKnots,
+    }
+}
