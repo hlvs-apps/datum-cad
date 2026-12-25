@@ -8,4 +8,6 @@
 | `occt-bop`, `build()` after `new()` | Does not run the boolean a second time. | OCCT does it again on arguments whose tolerances the first run raised. |
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
+| `occt-projapprox`, `hcomp.rs`, `has_seam`, `project` | The border of a surface that is cut to less than its period is no seam, and a curve that lies beyond it by less than the tolerance is projected onto it. | OCCT looks for crossings with that border. Of a curve that runs along it or ends at it, only a part is projected, or the search does not end. |
+| `occt-projapprox`, `hcomp.rs`, `MAX_SPLITS`, `split_index` | At most 100 crossings with a seam; a seam is searched only when some point lies off it; a crossing behind the last point is skipped when nothing is found there. | On a torus or a turned circle OCCT does not end when the curve runs along one of the two seams. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
