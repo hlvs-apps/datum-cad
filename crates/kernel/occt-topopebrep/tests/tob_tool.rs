@@ -8,7 +8,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder2::modifier::Transform;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
-use occt_geom::{CurveType, SurfaceType};
+use occt_geom::{Curve, CurveType, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
 use occt_shapediff::brep_write::write;
 use occt_shapediff::read_text;
@@ -18,7 +18,7 @@ use occt_topo::{
     top_exp, topods, Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State,
 };
 use occt_topopebrep::build::*;
-use occt_topopebrep::ds::Config;
+use occt_topopebrep::ds::{BuildTool, Config};
 use occt_topopebrep::tool::corriso::{Corriso, Recadre};
 use occt_topopebrep::tool::*;
 use occt_topopebrep::Result;
@@ -68,6 +68,28 @@ fn curve(c: Option<&HCurve2d>, first: f64, last: f64) -> Result<Value> {
         r.extend([d.p.x(), d.p.y(), d.d1.x(), d.d1.y()].map(|x| json!(x)));
     }
     Ok(Value::Array(r))
+}
+
+/// Poles and knots.
+fn bspline(c: Option<&HCurve>) -> Value {
+    match c.map(|c| &**c) {
+        Some(Curve::BSpline(c)) => {
+            let poles = c.poles().iter().flat_map(|p| [p.x(), p.y(), p.z()]);
+            json!(poles.chain(c.knots().iter().copied()).collect::<Vec<f64>>())
+        }
+        _ => Value::Null,
+    }
+}
+
+fn bspline2d(c: Option<&HCurve2d>) -> Value {
+    match c.map(|c| &**c) {
+        Some(Curve2d::BSpline(c)) => {
+            let mut l: Vec<f64> = c.poles().iter().flat_map(|p| [p.x(), p.y()]).collect();
+            l.extend_from_slice(c.knots());
+            json!(l)
+        }
+        _ => Value::Null,
+    }
 }
 
 struct Body {
@@ -678,6 +700,51 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
                 }
             }
             r
+        }
+        "make_curves" => {
+            let flags = int(2);
+            let gt = GeomTool::new(OutCurveType::Approx, true, flags & 1 != 0, flags & 2 != 0);
+            let ct = CurveTool::new(&gt);
+            let np = (a.len() - 3) / 7;
+            let at = |k: usize, i: usize| n(3 + 7 * k + i);
+            let points: Vec<Pnt> = (0..np).map(|k| Pnt::new(at(k, 0), at(k, 1), at(k, 2))).collect();
+            let on = |i: usize| -> Vec<Pnt2d> { (0..np).map(|k| Pnt2d::new(at(k, i), at(k, i + 1))).collect() };
+            let mut c = make_bspline1_from_pnt(points)?;
+            let mut c1 = Some(make_bspline1_from_pnt2d(on(3))?);
+            let mut c2 = Some(make_bspline1_from_pnt2d(on(5))?);
+            let (mut new, mut new1, mut new2) = (None, None, None);
+            let (mut from, mut to) = (1.0, if np > 5 { (np / 2) as f64 } else { np as f64 });
+            let mut r = Vec::new();
+            for _ in 0..if np > 5 { 2 } else { 1 } {
+                let (mut t3, mut t2) = (0.0, 0.0);
+                let ok = ct.make_curves(
+                    from, to, &mut c, &mut c1, &mut c2, &face(0), &face(1), &mut new, &mut new1, &mut new2, &mut t3,
+                    &mut t2,
+                )?;
+                r.extend([json!(ok), json!(t3), json!(t2), bspline(new.as_ref())]);
+                r.extend([bspline2d(new1.as_ref()), bspline2d(new2.as_ref())]);
+                let Curve::BSpline(line) = &*c else { panic!("no B-spline") };
+                r.extend([json!(line.poles().len()), bspline2d(c1.as_ref())]);
+                to = line.last_parameter();
+                from = f64::from(to as i32 / 2);
+            }
+            r
+        }
+        "make_faces" => {
+            let fa = face(0);
+            let mut w = WireEdgeSet::new(&fa)?;
+            for i in 0..(a.len() - 1) / 2 {
+                w.add_start_element(&edge(1 + 2 * i))?;
+            }
+            let mut fb = FaceBuilder::from_wire_edge_set(&mut w, &fa, false)?;
+            let mut l = Vec::new();
+            let bt = BuildTool::new(&GeomTool::new(OutCurveType::BSpline1, true, true, true));
+            occt_topopebrep::build::Builder::new(&bt).make_faces(&fa, &mut fb, &mut l)?;
+            let all = Builder.make_compound();
+            for x in &l {
+                Builder.add(&all, x)?;
+            }
+            vec![json!(write(&all))]
         }
         "table" => table(&a.iter().map(|x| x.as_i64().unwrap()).collect::<Vec<_>>())?,
         _ => panic!("unknown call {name}"),
