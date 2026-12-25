@@ -270,8 +270,7 @@ impl ShellCheck {
         for i in 1..=nbedges {
             let nboc = self.map_ef.find_from_index(i).len();
             if nboc == 0 || nboc >= 3 {
-                let nb_set = self.nb_connected_set();
-                if nb_set > 1 {
+                if self.has_more_sets_than_one() {
                     self.cstat = Status::InvalidMultiConnexity;
                     let r = self.cstat;
                     return Ok(self.record(update, r));
@@ -419,7 +418,7 @@ impl ShellCheck {
                     let lface = self
                         .map_ef
                         .seek(&edg)
-                        .ok_or(Error::NotImplemented("undefined behaviour in OCCT: BRepCheck_Shell edge not in map"))?;
+                        .ok_or(Error::Failure("undefined in OCCT: BRepCheck_Shell edge not in map"))?;
                     let mut fcur = lface[0].clone();
                     if fcur.is_same(&fref) {
                         if lface.len() > 1 {
@@ -465,79 +464,62 @@ impl ShellCheck {
         self.base.status().contains(&Status::UnorientableShape)
     }
 
-    /// NbConnectedSet(): the number of face sets connected through edges shared by at most two faces, started
-    /// from the faces of the edges shared by more. OCCT walks those edges in the bucket order of a map keyed by
-    /// TShape address; the port walks them in the order of TopExp::MapShapesAndAncestors (see
-    /// docs/occt-check.md).
-    pub fn nb_connected_set(&self) -> usize {
+    /// NbConnectedSet() > 1: more than one set of faces connected through edges shared by at most two faces,
+    /// started from the faces of the edges shared by more. OCCT walks those edges in the order of the addresses
+    /// of their TShapes and does not count the last set when it is a single face, so that the answer can be
+    /// another one from run to run. Here it is yes when it is yes with any of the edges as the first.
+    fn has_more_sets_than_one(&self) -> bool {
         let me = &self.base.shape;
         let mut parents = IndexedDataMapOfShapeListOfShape::new();
         top_exp::map_shapes_and_ancestors(me, ShapeEnum::Edge, ShapeEnum::Face, &mut parents);
-        let mut faces = MapOfShape::new();
-        let mut exsh = Explorer::find(me, ShapeEnum::Face);
-        while exsh.more() {
-            faces.add(exsh.current());
-            exsh.next();
-        }
         let mut multi = MapOfShape::new();
-        let mut unori = MapOfShape::new();
         for i in 1..=parents.extent() {
-            let ed = parents.find_key(i);
             if parents.find_from_index(i).len() > 2 {
-                multi.add(ed);
-            }
-            if !is_oriented(ed) {
-                unori.add(ed);
+                multi.add(parents.find_key(i));
             }
         }
-        let mut nb_sets = 0;
-        'outer: for ed in multi.iter() {
-            if !unori.contains(ed) {
-                let lconx1 = parents.seek(ed).expect("edge").clone();
-                for f1 in &lconx1 {
-                    if faces.contains(f1) {
-                        let mut ad_fac = f1.clone();
-                        faces.remove(&ad_fac);
-                        if faces.is_empty() {
-                            break;
-                        }
-                        let mut les_cur: std::collections::VecDeque<Shape> = std::collections::VecDeque::new();
-                        les_cur.push_back(ad_fac.clone());
-                        while let Some(f) = les_cur.pop_front() {
-                            ad_fac = f;
-                            let mut ex = Explorer::find(&ad_fac, ShapeEnum::Edge);
-                            while ex.more() {
-                                let ced = ex.current().clone();
-                                ex.next();
-                                if !multi.contains(&ced) {
-                                    let lconx2 = parents.seek(&ced).expect("edge").clone();
-                                    for f2 in &lconx2 {
-                                        if faces.contains(f2) {
-                                            faces.remove(f2);
-                                                                if faces.is_empty() {
-                                                break;
-                                            }
-                                            les_cur.push_back(f2.clone());
-                                        }
-                                    }
-                                }
-                                if faces.is_empty() {
-                                    break;
-                                }
-                            }
-                        }
-                        // `if (!newCur)`: always true here (a face was just taken).
-                        nb_sets += 1;
-                    }
-                    if faces.is_empty() {
-                        break;
-                    }
-                }
-            }
-            if faces.is_empty() {
-                break 'outer;
-            }
-        }
-        nb_sets
+        let edges: Vec<&Shape> = multi.iter().filter(|e| is_oriented(e)).collect();
+        (0..edges.len())
+            .any(|first| nb_sets(me, edges[first..].iter().chain(&edges[..first]).copied(), &multi, &parents) > 1)
     }
+}
+
+/// The face sets that NbConnectedSet counts when it walks the edges in this order.
+fn nb_sets<'a>(
+    shell: &Shape,
+    order: impl Iterator<Item = &'a Shape>,
+    multi: &MapOfShape,
+    parents: &IndexedDataMapOfShapeListOfShape,
+) -> usize {
+    let faces_of = |edge: &Shape| parents.seek(edge).map_or(&[][..], |l| &l[..]);
+    let mut left = MapOfShape::new();
+    let mut exsh = Explorer::find(shell, ShapeEnum::Face);
+    while exsh.more() {
+        left.add(exsh.current());
+        exsh.next();
+    }
+    let mut nb_sets = 0;
+    for start in order.flat_map(faces_of) {
+        if !left.remove(start) {
+            continue;
+        }
+        if left.is_empty() {
+            break;
+        }
+        let mut todo = std::collections::VecDeque::from([start.clone()]);
+        while let Some(face) = todo.pop_front() {
+            let mut ex = Explorer::find(&face, ShapeEnum::Edge);
+            while ex.more() && !left.is_empty() {
+                if !multi.contains(ex.current()) {
+                    todo.extend(faces_of(ex.current()).iter().filter(|f| left.remove(f)).cloned());
+                }
+                ex.next();
+            }
+        }
+        nb_sets += 1;
+        if left.is_empty() {
+            break;
+        }
+    }
+    nb_sets
 }

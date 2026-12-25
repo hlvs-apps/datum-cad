@@ -27,6 +27,10 @@ impl PartialEq for OffsetCurve2d {
 }
 
 impl OffsetCurve2d {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetCurve2d { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom2d_OffsetCurve(C, Offset, isNotCheckC0): Standard_ConstructionError on a C0 basis (unless
     /// `is_not_check_c0`) that is not a G1 B-spline.
     pub fn new(c: Arc<Curve2d>, offset: f64, is_not_check_c0: bool) -> Result<OffsetCurve2d> {

@@ -15,12 +15,10 @@ fn path(s: &Shape, a: &Shape, b: &Shape) -> Result<String> {
     Ok(if m.is_done() { text(m.shape()?) } else { "none".into() })
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn middle_path_as_occt() {
+fn compare(golden_name: &str) {
     let mut t = Tally::default();
     let mut crashes = [0; 2];
-    for c in golden("offset3d_middle") {
+    for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
         for r in c["runs"].as_array().unwrap() {
             let (i, j, wire) = (r["i"].as_u64().unwrap(), r["j"].as_u64().unwrap(), r["wire"] == 1);
@@ -60,4 +58,15 @@ fn middle_path_as_occt() {
     }
     println!("where OCCT crashes or does not end the port has {} errors and {} results", crashes[0], crashes[1]);
     t.finish("middle path");
+}
+
+#[test]
+fn some_middle_paths() {
+    compare("offset3d_middle_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn middle_path_as_occt() {
+    compare("offset3d_middle");
 }

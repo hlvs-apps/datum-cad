@@ -475,7 +475,7 @@ impl PaveFiller {
             for (ipb, pb) in mpb_on_in.iter().enumerate() {
                 let pb = pb.borrow();
                 if pb.has_edge() && !self.ds().shape_info(pb.original_edge()).has_flag() {
-                    pb_tree.add_bnd(ipb as i32, self.ds().shape_info(pb.edge()).bnd_box());
+                    pb_tree.add_bnd(ipb as i32, self.ds().shape_info(pb.edge()).bnd_box())?;
                 }
             }
             pb_tree.build();
@@ -498,7 +498,7 @@ impl PaveFiller {
                         continue;
                     }
                     if let Some((ne_out, tol_new)) = self.is_existing_shared_edge(&pb, nc, &lse)? {
-                        self.update_edge_tolerance(ne_out, tol_new);
+                        self.update_edge_tolerance(ne_out, tol_new)?;
                         self.update_saved_tolerance(ne_out, tol_new, &mut mv_tol);
                         continue;
                     }
@@ -535,7 +535,7 @@ impl PaveFiller {
                             tol_new = nc.tolerance();
                         }
                         if tol_new > tol_e {
-                            self.update_edge_tolerance(ne, tol_new);
+                            self.update_edge_tolerance(ne, tol_new)?;
                             self.update_saved_tolerance(ne, tol_new, &mut mv_tol);
                         }
                         s.add_face_of(&pb_out, if in1 { nf2 } else { nf1 });
@@ -595,7 +595,7 @@ impl PaveFiller {
         }
 
         self.remove_micro_section_edges(&mut s, &mut micro_pb)?;
-        let mut dm_new_sd = self.make_sd_vertices_ff(&dm_vlv);
+        let mut dm_new_sd = self.make_sd_vertices_ff(&dm_vlv)?;
         let mut dm_ex_edges = self.post_treat_ff(&s, &mut dm_new_sd, &micro_pb, &verts_on_rejected_pb)?;
         if self.has_errors() {
             return Ok(());
@@ -685,7 +685,7 @@ impl PaveFiller {
         let mut box_p1 = BndBox::new();
         box_p1.add_pnt(&p1);
         box_p1.enlarge(tol_v11);
-        let selected = pb_tree.select(&box_p1);
+        let selected = pb_tree.select(&box_p1)?;
         if selected.is_empty() {
             return Ok(None);
         }
@@ -1178,22 +1178,22 @@ impl PaveFiller {
             return Ok(());
         }
         if new_tol_v > tol_v {
-            nv = self.update_vertex(nv, new_tol_v);
+            nv = self.update_vertex(nv, new_tol_v)?;
         }
         pb.borrow_mut().change_ext_paves().push(Pave::from(nv, t_op));
         Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::MakeSDVerticesFF`: one vertex for each group that lies at one place of a curve.
-    fn make_sd_vertices_ff(&mut self, dm_vlv: &IntMap<Vec<i32>>) -> IntMap<i32> {
+    fn make_sd_vertices_ff(&mut self, dm_vlv: &IntMap<Vec<i32>>) -> Result<IntMap<i32>> {
         let mut dm_new_sd = IntMap::new();
         for list in dm_vlv.values() {
-            let n_sd = self.make_sd_vertices(list, false);
+            let n_sd = self.make_sd_vertices(list, false)?;
             list.iter().for_each(|nv| {
                 dm_new_sd.insert(*nv, n_sd);
             });
         }
-        dm_new_sd
+        Ok(dm_new_sd)
     }
 
     /// `BOPAlgo_PaveFiller::UpdateBlocksWithSharedVertices`.
@@ -1233,14 +1233,13 @@ impl PaveFiller {
                     let v = self.vertex(nv)?;
                     // `EstimatePaveOnCurve`
                     if self.context.is_vertex_on_line(&v, nc.curve(), tol_r3d)?.is_some() {
-                        self.update_vertex(nv, bt::tolerance_vertex(&v));
-                        self.ds_mut().init_pave_blocks_for_vertex(nv);
+                        self.update_vertex(nv, bt::tolerance_vertex(&v))?;
+                        self.ds_mut().init_pave_blocks_for_vertex(nv)?;
                     }
                 }
             }
         }
-        self.update_common_blocks_with_sd_vertices();
-        Ok(())
+        self.update_common_blocks_with_sd_vertices()
     }
 
     /// `BOPAlgo_PaveFiller::PreparePostTreatFF`.

@@ -44,6 +44,10 @@ fn is_elementary(s: &Surface) -> bool {
 }
 
 impl OffsetSurface {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetSurface { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_OffsetSurface(S, Offset, isNotCheckC0 = false).
     pub fn new(s: Arc<Surface>, offset: f64, is_not_check_c0: bool) -> Result<OffsetSurface> {
         let mut o = OffsetSurface {

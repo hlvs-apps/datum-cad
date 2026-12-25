@@ -10,7 +10,7 @@ use occt_offset::{tool, Analyse, Result};
 use occt_topo::topods::{edge, face, vertex, wire, Iterator as TIterator};
 use occt_topo::{Edge, Explorer, Face, MapOfShape, Orientation, Shape, ShapeEnum, State};
 use offset3d::{compound, map, Index};
-use offset3d_calls::{flag, run};
+use offset3d_calls::{flag, run, run_but};
 
 fn side(i: i64) -> State {
     if i != 0 {
@@ -72,7 +72,7 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
         }
         "enlarge" => {
             let b = |k: usize| i[k] != 0;
-            let in_place = changed_in_place(&f(0));
+            let in_place = changed_in_place(&f(0)) || i.get(6) == Some(&1);
             let (changed, bf) =
                 tool::enlarge_face(&f(0), b(0), b(1), b(2), b(3), b(4), i[5] as i32, a[0], a[1], a[2], a[3])?;
             v.push(flag(changed));
@@ -108,6 +108,20 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
             r.extend(edges.iter().filter_map(|x| con.seek(x).cloned()));
             r
         }
+        "extenttwice" => {
+            let mut con = DataMapOfShapeShape::new();
+            let edges = map(&s[0], ShapeEnum::Edge);
+            let mut r = vec![s[0].clone()];
+            for _ in 0..2 {
+                let mut build = DataMapOfShapeShape::new();
+                for (k, n) in i[..i.len() - 1].iter().enumerate() {
+                    build.bind(edges.find_key(*n as usize), s[k + 1].clone());
+                }
+                r.push(tool::extent_face(&f(0), &mut con, &mut build, side(i[i.len() - 1]), 1e-6)?.into_shape());
+            }
+            r.extend(edges.iter().filter_map(|x| con.seek(x).cloned()));
+            r
+        }
         "project" => {
             v.push(flag(tool::try_project(&f(0), &f(1), &s[2..3], &mut l1, &mut l2, State::In, 1e-5)?));
             lists(s, &l1, &l2)
@@ -134,6 +148,13 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
                 vec![r.into_shape(), s[0].clone(), s[1].clone()]
             }
         }
+        "concat" => {
+            let (c, first, last) = tool::concat_pcurves(&e(1), &e(2), &f(0), i[0] != 0)?;
+            v.extend([first, last]);
+            let joined = occt_topo::Builder.make_edge_empty();
+            occt_topo::Builder.update_edge_pcurve_face(&joined, c, &f(0), 1e-7)?;
+            vec![s[0].clone(), joined.into_shape()]
+        }
         "inter2d" => {
             tool::inter2d(&f(0), &e(1), &e(2), &mut l1, 1e-6)?;
             lists(s, &l1, &l2)
@@ -158,6 +179,28 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
 #[test]
 fn some_calls() {
     run("offset3d_tool_small", call);
+}
+
+/// Random faces (`oracle/offset3d_random.cpp`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn random_calls() {
+    run("offset3d_random_tool", call);
+}
+
+/// Faces on surfaces with sides that are points, closed or infinite, and larger faces made twice.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sides() {
+    run("offset3d_sides_tool", call);
+}
+
+/// Pairs of random faces. In pair 395 the line ends at a seam, and the port follows it on the other side
+/// (`close_seam_gaps` in DEPARTURES.md).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn random_pairs() {
+    run_but("offset3d_random_pairs", call, &["395"]);
 }
 
 #[test]

@@ -21,6 +21,7 @@
 )]
 
 pub mod error;
+pub mod brep_tool;
 pub use occt_approx::{app_cont, compute_cline};
 pub mod curve;
 pub mod compute_approx;
@@ -32,7 +33,7 @@ pub mod polar;
 pub mod prj_resolve;
 pub mod project_on_surface;
 pub mod hcomp;
-pub mod check_curve_on_surface;
+pub use occt_approx2::check_curve_on_surface;
 pub mod geom2d_convert_approx {
     pub use occt_convert::approx_curve::ApproxCurve2dConvert;
 }

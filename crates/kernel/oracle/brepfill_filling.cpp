@@ -175,17 +175,8 @@ static void strips(oracle::Rng &r, In &in, bool open, bool common, bool init) {
   }
 }
 
-static std::string run(int c, bool build) {
-  oracle::Rng r(0xf111 + 7919 * c);
-  int kind = c % 8;
-  In in;
-  if (kind <= 1) hole(r, in, false, false);
-  else if (kind == 2) hole(r, in, true, false);
-  else if (kind == 3) hole(r, in, r.next() % 2, true);
-  else if (kind == 4) strips(r, in, false, true, false);
-  else if (kind == 5) strips(r, in, false, false, false);
-  else if (kind == 6) strips(r, in, true, r.next() % 2, false);
-  else strips(r, in, r.next() % 4 == 0, r.next() % 2, true);
+/// Builds the filling of `in` and gives the line of the case. `set` replaces the random settings.
+static std::string finish(oracle::Rng &r, int c, int kind, In &in, bool build, const gpl::V *set = nullptr) {
   BRep_Builder B;
   TopoDS_Compound cp;
   B.MakeCompound(cp);
@@ -198,15 +189,17 @@ static std::string run(int c, bool build) {
   int degree = dflt ? 3 : 2 + (int)(r.next() % 3), npc = dflt ? 15 : 5 + (int)(r.next() % 12), nit = dflt ? 2 : 1 + (int)(r.next() % 3);
   double tol3d = dflt ? 1e-4 : std::pow(10., r.uniform(-5, -2)), tang = dflt ? 1e-2 : r.uniform(1e-3, 0.1);
   int mdeg = dflt ? 8 : 5 + (int)(r.next() % 6), mseg = dflt ? 9 : 1 + (int)(r.next() % 12), builds = r.next() % 10 == 0 ? 2 : 1;
+  double tol2d = 1e-5, tcurv = 0.1;
+  if (set) { const gpl::V &p = *set; degree = (int)p[0]; npc = (int)p[1]; nit = (int)p[2]; tol2d = p[3]; tol3d = p[4]; tang = p[5]; tcurv = p[6]; mdeg = (int)p[7]; mseg = (int)p[8]; }
   gpl::Obj o;
   std::string ops = "[";
   for (size_t i = 0; i < in.ops.size(); ++i) ops += (i ? "," : "") + oracle::arr(in.ops[i]);
-  o.i("c", c).i("kind", kind).raw("in", ba::jstr(text)).a("set", {(double)degree, (double)npc, (double)nit, 1e-5, tol3d, tang, 0.1, (double)mdeg, (double)mseg}).raw("ops", ops + "]").i("n", builds);
+  o.i("c", c).i("kind", kind).raw("in", ba::jstr(text)).a("set", {(double)degree, (double)npc, (double)nit, tol2d, tol3d, tang, tcurv, (double)mdeg, (double)mseg}).raw("ops", ops + "]").i("n", builds);
   if (!build) return o.i("crash", 1).done();
   gpl::V ret, gen;
   std::vector<TopoDS_Edge> bounds;
   try {
-    BRepOffsetAPI_MakeFilling f(degree, npc, nit, false, 1e-5, tol3d, tang, 0.1, mdeg, mseg);
+    BRepOffsetAPI_MakeFilling f(degree, npc, nit, false, tol2d, tol3d, tang, tcurv, mdeg, mseg);
     for (const gpl::V &p : in.ops) {
       auto ord = [&](int i) { return (GeomAbs_Shape)(int)p[i]; };
       switch ((int)p[0]) {
@@ -247,4 +240,20 @@ static std::string run(int c, bool build) {
   return o.done();
 }
 
+static std::string run(int c, bool build) {
+  oracle::Rng r(0xf111 + 7919 * c);
+  int kind = c % 8;
+  In in;
+  if (kind <= 1) hole(r, in, false, false);
+  else if (kind == 2) hole(r, in, true, false);
+  else if (kind == 3) hole(r, in, r.next() % 2, true);
+  else if (kind == 4) strips(r, in, false, true, false);
+  else if (kind == 5) strips(r, in, false, false, false);
+  else if (kind == 6) strips(r, in, true, r.next() % 2, false);
+  else strips(r, in, r.next() % 4 == 0, r.next() % 2, true);
+  return finish(r, c, kind, in, build);
+}
+
+#ifndef FILLING_NO_MAIN
 int main(int argc, char **argv) { gpl::cases(argc > 1 ? std::atoi(argv[1]) : 240, argc > 2 ? std::atoi(argv[2]) : -1, [](int c) { return run(c, true); }, [](int c) { return run(c, false); }); }
+#endif

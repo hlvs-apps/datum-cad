@@ -261,7 +261,7 @@ impl AppSurf {
             let mut mp = MultiPointConstraint::from_points(p3, p2);
             if with_deriv {
                 for j in 0..nb_poles_2d {
-                    mp.set_tang2d((j + 1) as i32, [tab_v2d[j].x(), tab_v2d[j].y()])?;
+                    mp.set_tang2d((nb_u_poles + j + 1) as i32, [tab_v2d[j].x(), tab_v2d[j].y()])?;
                 }
                 for j in 0..nb_u_poles {
                     let mut new_dv = XYZ::default();
@@ -272,7 +272,7 @@ impl AppSurf {
                         tab_app_v[j].xyz(),
                     );
                     mp.set_tang((j + 1) as i32, [new_dv.x(), new_dv.y(), new_dv.z()])?;
-                    mp.set_tang2d((nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
+                    mp.set_tang2d((nb_u_poles + nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
                 }
             }
             Ok(mp)
@@ -591,7 +591,7 @@ impl AppSurf {
                 let mut mp = MultiPointConstraint::from_points(p3, p2);
                 if wd {
                     for j in 0..nb_poles_2d {
-                        mp.set_tang2d((j + 1) as i32, [dx2d[j] * tab_v2d[j].x(), dy2d[j] * tab_v2d[j].y()])?;
+                        mp.set_tang2d((nb_u_poles + j + 1) as i32, [dx2d[j] * tab_v2d[j].x(), dy2d[j] * tab_v2d[j].y()])?;
                     }
                     for j in 0..nb_u_poles {
                         let mut new_dv = XYZ::default();
@@ -602,7 +602,7 @@ impl AppSurf {
                             tab_app_v[j].xyz(),
                         );
                         mp.set_tang((j + 1) as i32, [dx * new_dv.x(), dy * new_dv.y(), dz * new_dv.z()])?;
-                        mp.set_tang2d((nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
+                        mp.set_tang2d((nb_u_poles + nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
                     }
                     if i == 1 { cfirst = Constraint::TangencyPoint; }
                     else if i == nb_point { clast = Constraint::TangencyPoint; }
@@ -649,9 +649,9 @@ impl AppSurf {
                 for j in 1..=nb_u_poles as i32 {
                     mucu.transform(j, -x_min / dx, 1.0 / dx, -y_min / dy, 1.0 / dy, -z_min / dz, 1.0 / dz)?;
                 }
-                for j in 1..=nb_poles_2d {
+                for j in 0..nb_poles_2d {
                     mucu.transform2d(
-                        (j + nb_u_poles) as i32,
+                        (j + 1 + nb_u_poles) as i32,
                         -x2d[j] / dx2d[j],
                         1.0 / dx2d[j],
                         -y2d[j] / dy2d[j],

@@ -34,6 +34,7 @@ pub fn make_curve(c: &CurveAdaptor) -> Result<HCurve> {
 pub fn make_curve2d(c: &Curve2dAdaptor) -> Result<HCurve2d> {
     match c {
         Curve2dAdaptor::Geom(g) => Ok(adaptor2d::make_curve(g)?),
+        Curve2dAdaptor::BRep(b) => Ok(adaptor2d::make_curve(b.adaptor())?),
         Curve2dAdaptor::Line(l) => {
             let line: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_lin2d(&l.line())));
             let g = Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?;

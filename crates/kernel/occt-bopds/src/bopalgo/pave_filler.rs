@@ -86,6 +86,10 @@ pub struct PaveFiller {
     pub(crate) is_primary: bool,
     pub(crate) avoid_build_pcurve: bool,
     pub(crate) glue: GlueEnum,
+    /// The level of check of `BOPAlgo_CheckerSI`, when this is its base.
+    pub(crate) self_check: Option<i32>,
+    /// The step that failed and why, when `IntersectionFailed` was added.
+    failure: Option<String>,
 }
 
 impl Default for PaveFiller {
@@ -111,6 +115,8 @@ impl PaveFiller {
             is_primary: true,
             avoid_build_pcurve: false,
             glue: GlueEnum::Off,
+            self_check: None,
+            failure: None,
         }
     }
 
@@ -186,8 +192,14 @@ impl PaveFiller {
         self.options.has_warnings()
     }
 
+    /// Why the filler ended with `IntersectionFailed`.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
     pub fn clear(&mut self) {
         self.options.clear();
+        self.failure = None;
         self.iterator = None;
         self.ds = None;
         self.fpb_done.clear();
@@ -220,15 +232,18 @@ impl PaveFiller {
         &mut self.context
     }
 
-    pub(crate) fn init(&mut self) {
+    pub(crate) fn init(&mut self) -> Result<()> {
+        if let Some(level) = self.self_check {
+            return self.init_self_check(level);
+        }
         if self.arguments.is_empty() {
             self.options.add_error(AlertKind::TooFewArguments);
-            return;
+            return Ok(());
         }
         for s in &self.arguments {
             if s.is_null() {
                 self.options.add_error(AlertKind::NullInputShapes);
-                return;
+                return Ok(());
             }
         }
         self.clear();
@@ -236,18 +251,19 @@ impl PaveFiller {
         let fuzz = self.options.fuzzy_value();
         let mut ds = DS::new();
         ds.set_arguments(self.arguments.clone());
-        ds.init_with(fuzz, self.options.run_parallel());
+        ds.init_with(fuzz, self.options.run_parallel())?;
 
         self.context = Context::new();
 
         let mut iter = BOPDSIterator::new();
         iter.set_run_parallel(self.options.run_parallel());
-        iter.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz);
+        iter.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz)?;
 
         self.ds = Some(ds);
         self.iterator = Some(iter);
 
         self.set_non_destructive_auto();
+        Ok(())
     }
 
     pub fn perform(&mut self) {
@@ -264,59 +280,29 @@ impl PaveFiller {
         /// fails gives the error that OCCT's `Perform` gives for an exception.
         type Step = (&'static str, fn(&mut PaveFiller) -> Result<()>);
         const STEPS: [Step; 18] = [
-            ("init", |f| {
-                f.init();
-                Ok(())
-            }),
-            ("prepare", |f| {
-                f.prepare();
-                Ok(())
-            }),
-            ("vv", |f| {
-                f.perform_vv();
-                Ok(())
-            }),
-            ("ve", |f| {
-                f.then_update_sd(PaveFiller::perform_ve);
-                Ok(())
-            }),
-            ("ee", |f| {
-                f.then_update_sd(PaveFiller::perform_ee);
-                Ok(())
-            }),
-            ("vf", |f| {
-                f.then_update_sd(PaveFiller::perform_vf);
-                Ok(())
-            }),
+            ("init", |f| f.init()),
+            ("prepare", |f| f.prepare()),
+            ("vv", |f| f.perform_vv()),
+            ("ve", |f| f.then_update_sd(PaveFiller::perform_ve)),
+            ("ee", |f| f.then_update_sd(PaveFiller::perform_ee)),
+            ("vf", |f| f.then_update_sd(PaveFiller::perform_vf)),
             ("ef", |f| {
-                f.then_update_sd(PaveFiller::perform_ef);
+                f.then_update_sd(PaveFiller::perform_ef)?;
                 if !f.has_errors() {
                     f.update_interfs_with_sd_vertices();
                 }
                 Ok(())
             }),
-            ("repeat", |f| {
-                f.repeat_intersection();
-                Ok(())
-            }),
-            ("force_ee", |f| {
-                f.force_interf_ee();
-                Ok(())
-            }),
-            ("force_ef", |f| {
-                f.force_interf_ef();
-                Ok(())
-            }),
+            ("repeat", |f| f.repeat_intersection()),
+            ("force_ee", |f| f.force_interf_ee()),
+            ("force_ef", |f| f.force_interf_ef()),
             ("ff", |f| f.perform_ff()),
             ("shared", |f| {
                 f.update_blocks_with_shared_vertices()?;
                 f.ds_mut().refine_face_info_in();
                 Ok(())
             }),
-            ("split_edges", |f| {
-                f.then_update_sd(PaveFiller::make_split_edges);
-                Ok(())
-            }),
+            ("split_edges", |f| f.then_update_sd(PaveFiller::make_split_edges)),
             ("blocks", |f| f.make_blocks()),
             ("release", |f| {
                 f.check_self_interference();
@@ -325,21 +311,13 @@ impl PaveFiller {
                 f.ds_mut().refine_face_info_on();
                 Ok(())
             }),
-            ("micro", |f| {
-                f.remove_micro_edges();
-                Ok(())
-            }),
-            ("pcurves", |f| {
-                f.make_pcurves();
-                Ok(())
-            }),
-            ("de", |f| {
-                f.process_de();
-                Ok(())
-            }),
+            ("micro", |f| f.remove_micro_edges()),
+            ("pcurves", |f| f.make_pcurves()),
+            ("de", |f| f.process_de()),
         ];
         for (name, step) in STEPS {
-            if step(self).is_err() {
+            if let Err(e) = step(self) {
+                self.failure = Some(format!("{name}: {e}"));
                 self.options.add_error(AlertKind::IntersectionFailed);
             }
             if self.has_errors() {
@@ -349,14 +327,15 @@ impl PaveFiller {
         }
     }
 
-    fn then_update_sd(&mut self, step: fn(&mut Self)) {
-        step(self);
+    fn then_update_sd(&mut self, step: fn(&mut Self) -> Result<()>) -> Result<()> {
+        step(self)?;
         if !self.has_errors() {
             self.update_pave_blocks_with_sd_vertices();
         }
+        Ok(())
     }
 
-    pub(crate) fn repeat_intersection(&mut self) {
+    pub(crate) fn repeat_intersection(&mut self) -> Result<()> {
         let mut extra_interf: IntSet = IntSet::new();
         {
             let ds = self.ds();
@@ -377,31 +356,32 @@ impl PaveFiller {
             }
         }
         if extra_interf.is_empty() {
-            return;
+            return Ok(());
         }
 
         if let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) {
-            iter.intersect_ext(ds, &extra_interf);
+            iter.intersect_ext(ds, &extra_interf)?;
         }
 
-        self.perform_vv();
+        self.perform_vv()?;
         if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        self.perform_ve();
-        if self.has_errors() {
-            return;
+            return Ok(());
         }
         self.update_pave_blocks_with_sd_vertices();
 
-        self.perform_vf();
+        self.perform_ve()?;
         if self.has_errors() {
-            return;
+            return Ok(());
+        }
+        self.update_pave_blocks_with_sd_vertices();
+
+        self.perform_vf()?;
+        if self.has_errors() {
+            return Ok(());
         }
         self.update_pave_blocks_with_sd_vertices();
         self.update_interfs_with_sd_vertices();
+        Ok(())
     }
 
     /// `AddIntersectionFailedWarning`.

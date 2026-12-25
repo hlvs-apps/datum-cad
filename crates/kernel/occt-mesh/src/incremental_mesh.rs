@@ -101,8 +101,13 @@ impl IncrementalMesh {
         let mut context = MeshContext::new(shape.clone(), parameters.clone());
         context.perform()?;
         let faces = context.model.iter().flat_map(|m| &m.faces);
-        let status =
+        let mut status =
             faces.fold(STATUS_NO_ERROR, |s, f| f.wires.iter().fold(s | f.status, |s, w| s | w.status));
+        // Other than OCCT (DEPARTURES.md), whose status is that of the faces and their wires only.
+        let mut free_edges = context.model.iter().flat_map(|m| &m.edges).filter(|e| e.pcurves.is_empty());
+        if free_edges.any(|e| e.is_set(STATUS_FAILURE)) && !crate::as_occt() {
+            status |= STATUS_FAILURE;
+        }
         Ok(IncrementalMesh { parameters, model: context.model, status, is_done: true, result: OnceLock::new() })
     }
     pub fn is_done(&self) -> bool {

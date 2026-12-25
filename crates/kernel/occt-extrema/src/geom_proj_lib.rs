@@ -15,12 +15,9 @@ use crate::proj_lib::project_on_plane::ProjectOnPlane;
 use crate::proj_lib::projected_curve::ProjectedCurve;
 use crate::Result;
 
-/// GeomProjLib::ProjectOnPlane(Curve, Plane, Dir, KeepParametrization), with the plane given by its position.
-/// `Ok(None)` where OCCT returns a null handle.
-pub fn project_on_plane(curve: &HCurve, plane: &Ax3, dir: &Dir, keep_param: bool) -> Result<Option<HCurve>> {
-    let hc = GeomAdaptorCurve::new(curve)?;
-    let proj = ProjectOnPlane::new(plane, dir, &hc, precision::approximation(), keep_param)?;
-    let gc: HCurve = match proj.get_type() {
+/// The Geom_Curve of the result of ProjLib_ProjectOnPlane. `None` where OCCT returns a null handle.
+pub fn geom_of(proj: &ProjectOnPlane) -> Result<Option<HCurve>> {
+    Ok(Some(match proj.get_type() {
         CurveType::Line => Arc::new(Line::from_lin(&proj.line()?).into()),
         CurveType::Circle => Arc::new(Circle::from_circ(&proj.circle()?).into()),
         CurveType::Ellipse => Arc::new(Ellipse::from_elips(&proj.ellipse()?).into()),
@@ -29,7 +26,15 @@ pub fn project_on_plane(curve: &HCurve, plane: &Ax3, dir: &Dir, keep_param: bool
         CurveType::BezierCurve => proj.bezier()?,
         CurveType::BSplineCurve => proj.bspline()?,
         _ => return Ok(None),
-    };
+    }))
+}
+
+/// GeomProjLib::ProjectOnPlane(Curve, Plane, Dir, KeepParametrization), with the plane given by its position.
+/// `Ok(None)` where OCCT returns a null handle.
+pub fn project_on_plane(curve: &HCurve, plane: &Ax3, dir: &Dir, keep_param: bool) -> Result<Option<HCurve>> {
+    let hc = GeomAdaptorCurve::new(curve)?;
+    let proj = ProjectOnPlane::new(plane, dir, &hc, precision::approximation(), keep_param)?;
+    let Some(gc) = geom_of(&proj)? else { return Ok(None) };
     if matches!(**curve, Curve::Trimmed(_)) {
         // Geom_TrimmedCurve(GC, First, Last) with the default Sense and theAdjustPeriodic (true, true).
         let t = TrimmedCurve::new(gc, proj.first_parameter(), proj.last_parameter(), true, true)?;
