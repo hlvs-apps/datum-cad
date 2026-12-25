@@ -6,8 +6,10 @@
 //! Also Adaptor3d_HSurfaceTool::IsSurfG1 (Adaptor3d_HSurfaceTool.cxx), which picks the 2D tolerances on C0
 //! surfaces.
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec};
 use crate::error::{Error, Result};
+use crate::iso_curve::iso_curve;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_bspl::bsplclib;
 use occt_convert::conic::ParameterisationType;
@@ -74,6 +76,7 @@ struct CosEval {
 }
 
 impl EvaluatorFunction for CosEval {
+    type Error = crate::Error;
     fn evaluate(&mut self, dimension: i32, start_end: [f64; 2], par: f64, order: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let mut error_code = 0;
@@ -383,25 +386,6 @@ impl ApproxCurveOnSurface {
     }
 }
 
-/// std::min(a, b): b < a ? b : a.
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-/// std::max(a, b): a < b ? b : a.
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-
 /// isIsoLine (Approx_CurveOnSurface and GeomLib, identical): a line (or a degree-1 two-pole Bezier / B-spline) parallel to an axis of the UV plane.
 /// Some((isU, Param, isForward)).
 pub fn is_iso_line(c2d: &Curve2dAdaptor) -> Result<Option<(bool, f64, bool)>> {
@@ -496,7 +480,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.u_iso(param)?;
+        let iso = iso_curve(&surf, true, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), av1, av2, true, true)?) } else { iso };
     } else {
         let mut au1 = cmin(f2d.x(), l2d.x());
@@ -516,7 +500,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.v_iso(param)?;
+        let iso = iso_curve(&surf, false, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), au1, au2, true, true)?) } else { iso };
     }
     let mut bs = occt_convert::geom_convert::curve_to_bspline_curve(&c3d, ParameterisationType::QuasiAngular)?;

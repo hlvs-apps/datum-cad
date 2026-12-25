@@ -82,9 +82,9 @@ fn main() {
         let hc: HCurve = Arc::new(Curve::BSpline(bs));
         let ac = GeomAdaptorCurve::new(&hc).unwrap();
         let mut f = Frenet::new();
-        f.set_curve(&ac).unwrap();
+        f.set_curve(&ac.clone().into()).unwrap();
         let mut cf = CorrectedFrenet::new(false);
-        cf.set_curve(&ac).unwrap();
+        cf.set_curve(&ac.clone().into()).unwrap();
         spines.push(ac);
         frenets.push(f);
         cfrenets.push(cf);
@@ -169,7 +169,7 @@ fn main() {
         let ac = GeomAdaptorCurve::with_bounds(&Arc::new(Curve::Line(lin)), 0.0, 5.0).unwrap();
         let tri = Box::new(Fixed::new(&Vec3::new(0.0, 0.0, 1.0), &Vec3::new(1.0, 0.0, 0.0)).unwrap());
         let mut loc = CurveAndTrihedron::new(tri);
-        loc.set_curve(&ac).unwrap();
+        loc.set_curve(&ac.clone().into()).unwrap();
         let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), 1.0 + 0.05 * i as f64).unwrap();
         let mut sec = UniformSection::new(&Curve::Circle(circ), 0.0, 5.0).unwrap();
         let mut swp = Sweep::new(&mut loc, true);
@@ -181,7 +181,7 @@ fn main() {
     bench("sweep_all_frenet", 2, |i| {
         let tri = Box::new(Frenet::new());
         let mut loc = CurveAndTrihedron::new(tri);
-        loc.set_curve(&spines[i]).unwrap();
+        loc.set_curve(&spines[i].clone().into()).unwrap();
         let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), 0.5).unwrap();
         let mut sec = UniformSection::new(&Curve::Circle(circ), 0.0, 4.0).unwrap();
         let mut swp = Sweep::new(&mut loc, false);

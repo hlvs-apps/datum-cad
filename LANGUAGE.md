@@ -2290,11 +2290,13 @@ number, except where
   or enters (one in the cavity, or beside the mesh, shares nothing). Supply it as STEP then.
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
-INDETERMINATE. `interference`, `clearance` and the collision, insertion and motion checks have that
-second measurement only where one of the two solids is made of triangles (§3.5) or of plane faces as
-small, like the flanks of a gear: where it contradicts the kernel, they are INDETERMINATE. For every
-other pair they take the kernel's answer as it is.
-(Solids that enter each other by less than about 0.001 mm may count as touching.)
+INDETERMINATE. `interference`, `clearance` and the collision, insertion and motion checks do not measure
+twice, but the kernel's answer has to agree with the places where the faces of the two cross, which are
+found without it. Where it cannot be made to, what they share lies between two values as well: `interference`
+and `datum assembly` pass or fail only where both of them do, and name the two (an `==` passes where the whole
+range meets it). Where one of the two solids is made of triangles
+(§3.5) or of plane faces as small, like the flanks of a gear, the answer also has to be what is measured on those
+faces; else it is INDETERMINATE. (Solids that enter each other by less than about 0.001 mm may count as touching.)
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
 never a number; so is one on

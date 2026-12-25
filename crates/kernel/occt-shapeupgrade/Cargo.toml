@@ -20,10 +20,18 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 occt-shapefix = { path = "../occt-shapefix" }
-occt-bop = { path = "../occt-bop" }
+occt-sewing = { path = "../occt-sewing" }
+occt-approx2 = { path = "../occt-approx2" }
+occt-classify = { path = "../occt-classify" }
+occt-geomfill = { path = "../occt-geomfill" }
+occt-gce = { path = "../occt-gce" }
+occt-intss = { path = "../occt-intss" }
+occt-extrema2 = { path = "../occt-extrema2" }
+occt-projapprox = { path = "../occt-projapprox" }
 occt-check = { path = "../occt-check" }
 
 [dev-dependencies]
+occt-bop = { path = "../occt-bop" }
 occt-prim = { path = "../occt-prim" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }

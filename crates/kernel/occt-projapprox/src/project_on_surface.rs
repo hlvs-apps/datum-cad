@@ -37,6 +37,7 @@ impl<'a> OnSurfaceFunc<'a> {
 }
 
 impl AppContFunction for OnSurfaceFunc<'_> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         1
     }

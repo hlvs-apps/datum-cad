@@ -14,7 +14,7 @@ use occt_topo::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation};
 use occt_topo::{Edge, Face, Location, Vertex};
 
 use super::modification::{normal_dir, polygon_of, reverse_triangles, Modification, NewSurface};
-use crate::gcpnts::tangential::cmax;
+use occt_gp::cmax;
 use crate::{Error, Result};
 
 /// vectorialPart: the 3x3 linear part through gp_GTrsf::Value (the scale folded in).

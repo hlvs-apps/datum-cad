@@ -11,6 +11,7 @@ use std::sync::Arc;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge;
+use occt_brepbuilder2::brep_lib::valid_range::find_valid_range_of_edge;
 use occt_brepbuilder2::make_wire::bounding_vertex;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{Curve, CurveType, GeomCurve, TrimmedCurve};
@@ -419,9 +420,10 @@ impl AlgoTools {
         if bt::degenerated(e) || !bt::is_geometric_edge(e) {
             return true;
         }
-        let Some((v1, v2)) = edge_vertices(e) else {
+        let (v1, v2) = occt_topo::top_exp::vertices(e, false);
+        if v1.is_null() || v2.is_null() {
             return true;
-        };
+        }
         let Ok(mut t1) = bt::parameter(&v1, e) else {
             return true;
         };
@@ -495,14 +497,15 @@ impl AlgoTools {
         if bt::degenerated(e_sp) || bt::degenerated(e_or) {
             return (false, 1);
         }
-        let (c_sp, _, f_sp_raw, l_sp_raw) = bt::curve(e_sp);
-        let (c_or, _, _, _) = bt::curve(e_or);
+        // BRep_Tool::Curve gives a new curve for an edge with a location, which is equal to no other.
+        let (c_sp, l_sp, _, _) = bt::curve(e_sp);
+        let (c_or, l_or, _, _) = bt::curve(e_or);
         if let (Some(a), Some(b)) = (&c_sp, &c_or) {
-            if Arc::ptr_eq(a, b) {
+            if l_sp.is_identity() && l_or.is_identity() && Arc::ptr_eq(a, b) {
                 return (e_sp.orientation() != e_or.orientation(), 0);
             }
         }
-        let (f, l) = (f_sp_raw, l_sp_raw);
+        let (f, l) = find_valid_range_of_edge(e_sp).unwrap_or_else(|| bt::range(e_sp));
         let mut err = 0;
         let nb_p = 11;
         let dt = (l - f) / nb_p as f64;
@@ -543,29 +546,3 @@ impl AlgoTools {
     }
 }
 
-/// Extracts `(first_vertex, last_vertex)` from an edge (like `TopExp::Vertices(E, V1, V2)`).
-pub fn edge_vertices(e: &Edge) -> Option<(Vertex, Vertex)> {
-    let mut v1: Option<Vertex> = None;
-    let mut v2: Option<Vertex> = None;
-    for sub in e.as_shape().children(true, true) {
-        if let Some(v) = sub.as_vertex() {
-            match v.orientation() {
-                Orientation::Forward => v1 = Some(v.clone()),
-                Orientation::Reversed => v2 = Some(v.clone()),
-                _ => {
-                    if v1.is_none() {
-                        v1 = Some(v.clone());
-                    } else if v2.is_none() {
-                        v2 = Some(v.clone());
-                    }
-                }
-            }
-        }
-    }
-    match (v1, v2) {
-        (Some(a), Some(b)) => Some((a, b)),
-        (Some(a), None) => Some((a.clone(), a)),
-        (None, Some(b)) => Some((b.clone(), b)),
-        (None, None) => None,
-    }
-}

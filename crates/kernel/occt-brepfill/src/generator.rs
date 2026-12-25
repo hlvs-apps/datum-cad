@@ -3,11 +3,10 @@
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_brepadaptor::wire_explorer::WireExplorer;
-use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
+use occt_brepbuilder2::brep_lib::same_parameter::{same_parameter_shape, same_parameter_shape_reshaped};
 use occt_brepbuilder2::reshape::ReShape;
 use occt_geom::geom2d::{BezierCurve2d, Curve2d, HCurve2d, Line2d};
 use occt_geom::{
@@ -21,10 +20,11 @@ use occt_topo::brep::tool;
 use occt_topo::top_abs::Orientation;
 use occt_topo::top_exp;
 use occt_topo::top_loc::Location;
-use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Shell, Vertex, Wire};
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedMapOfShape};
+use occt_topo::topods::{Builder, Edge, Shape, Shell, Vertex, Wire};
 
 use crate::enums::ThruSectionErrorStatus;
-use crate::helpers::{curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, tshape_key};
+use crate::helpers::{bind, children, curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace};
 use crate::{Error, Result};
 
 /// Port of `DetectKPart` in `BRepFill_Generator.cxx`.
@@ -372,7 +372,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
             };
             let p1p2 = Vec3::from_points(&p1, &p2);
             let d1 = *a_line.direction();
-            let norm = Dir::from_xyz(Vec3::from_dir(&d1).crossed(&p1p2).xyz())?;
+            let norm = d1.crossed(&Dir::from_vec(p1p2)?)?;
             let ax = Ax3::new(*a_line.location(), norm, d1)?;
             Some(Arc::new(Surface::Plane(Plane::new(ax))))
         }
@@ -381,35 +381,23 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
     Ok(surf)
 }
 
-fn create_new_edge(
-    the_edge: &Edge,
-    copied_edges: &mut HashMap<usize, Shape>,
-    the_wire: &Wire,
-    modif_wires: &mut Vec<(usize, Wire)>,
-    modif_set: &mut HashMap<usize, ()>,
-) -> Result<Edge> {
-    let b = Builder;
-    let new_edge = the_edge.empty_copied();
-    let mut it = TIterator::new(the_edge.as_shape(), true, true);
-    while it.more() {
-        b.add(new_edge.as_shape(), it.value())?;
-        it.next();
+/// `CreateNewEdge`: a copy of an edge that must stay as it is.
+fn create_new_edge(edge: &Edge, copied: &mut IndexedDataMapOfShape<Shape>, wire: &Wire, modified_wires: &mut IndexedMapOfShape) -> Result<Edge> {
+    let copy = edge.empty_copied();
+    for c in children(edge.as_shape()) {
+        Builder.add(copy.as_shape(), &c)?;
     }
-    copied_edges.insert(tshape_key(the_edge.as_shape()), new_edge.as_shape().clone());
-    let wk = tshape_key(the_wire.as_shape());
-    if let std::collections::hash_map::Entry::Vacant(e) = modif_set.entry(wk) {
-        e.insert(());
-        modif_wires.push((wk, the_wire.clone()));
-    }
-    Ok(new_edge)
+    bind(copied, edge.as_shape(), copy.as_shape().clone());
+    modified_wires.add(wire.as_shape());
+    Ok(copy)
 }
 
 /// Port of `BRepFill_Generator`.
 pub struct Generator {
     my_wires: Vec<Wire>,
     my_shell: Shell,
-    my_map: HashMap<usize, Vec<Shape>>,
-    my_old_new_shapes: HashMap<usize, Shape>,
+    my_map: IndexedDataMapOfShape<Vec<Shape>>,
+    my_old_new_shapes: IndexedDataMapOfShape<Shape>,
     my_reshaper: ReShape,
     my_mutable_input: bool,
     my_status: ThruSectionErrorStatus,
@@ -426,8 +414,8 @@ impl Generator {
         Self {
             my_wires: Vec::new(),
             my_shell: Shell::default(),
-            my_map: HashMap::new(),
-            my_old_new_shapes: HashMap::new(),
+            my_map: IndexedDataMapOfShape::new(),
+            my_old_new_shapes: IndexedDataMapOfShape::new(),
             my_reshaper: ReShape::new(),
             my_mutable_input: true,
             my_status: ThruSectionErrorStatus::NotDone,
@@ -455,18 +443,11 @@ impl Generator {
     }
 
     pub fn generated_shapes(&self, section: &Shape) -> &[Shape] {
-        self.my_map
-            .get(&tshape_key(section))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.my_map.seek(section).map_or(&[], Vec::as_slice)
     }
 
     pub fn result_shape(&self, shape: &Shape) -> Shape {
-        let mut a_new = self
-            .my_old_new_shapes
-            .get(&tshape_key(shape))
-            .cloned()
-            .unwrap_or_else(|| shape.clone());
+        let mut a_new = self.my_old_new_shapes.seek(shape).unwrap_or(shape).clone();
         loop {
             let prev = a_new.clone();
             a_new = self.my_reshaper.value(&a_new);
@@ -487,8 +468,7 @@ impl Generator {
             return Ok(());
         }
 
-        let mut modif_wires: Vec<(usize, Wire)> = Vec::new();
-        let mut modif_set: HashMap<usize, ()> = HashMap::new();
+        let mut modif_wires = IndexedMapOfShape::new();
         let mut a_first_wire = true;
         let mut u_closed = false;
         let mut degen_first = false;
@@ -528,7 +508,8 @@ impl Generator {
 
             let mut ex1 = WireExplorer::new(&wire1)?;
             let mut ex2 = WireExplorer::new(&wire2)?;
-            let mut map: HashMap<usize, Edge> = HashMap::new();
+            // The long edges made for this pair of sections, by a vertex of the first.
+            let mut map: IndexedDataMapOfShape<Edge> = IndexedDataMapOfShape::new();
             let mut tantque = ex1.more() && ex2.more();
 
             while tantque {
@@ -543,8 +524,7 @@ impl Generator {
                     b.add(e.as_shape(), v1f.oriented(Orientation::Forward).as_shape())?;
                     b.add(e.as_shape(), v1l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e, 0.0, 1.0, false)?;
-                    self.my_old_new_shapes
-                        .insert(tshape_key(an_or_edge1.as_shape()), e.as_shape().clone());
+                    bind(&mut self.my_old_new_shapes, an_or_edge1.as_shape(), e.as_shape().clone());
                     e
                 } else {
                     an_or_edge1.clone()
@@ -556,8 +536,7 @@ impl Generator {
                     b.add(e.as_shape(), v2f.oriented(Orientation::Forward).as_shape())?;
                     b.add(e.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e, 0.0, 1.0, false)?;
-                    self.my_old_new_shapes
-                        .insert(tshape_key(an_or_edge2.as_shape()), e.as_shape().clone());
+                    bind(&mut self.my_old_new_shapes, an_or_edge2.as_shape(), e.as_shape().clone());
                     e
                 } else {
                     an_or_edge2.clone()
@@ -677,8 +656,7 @@ impl Generator {
                     (0.0, 1.0)
                 };
 
-                let kf = tshape_key(vf_to_map.as_shape());
-                let edge3 = if let Some(prev_e) = map.get(&kf) {
+                let edge3 = if let Some(prev_e) = map.seek(vf_to_map.as_shape()) {
                     prev_e.reversed()
                 } else {
                     let e3 = if v1f.is_same(&v2f) {
@@ -700,19 +678,16 @@ impl Generator {
                     b.add(e3.as_shape(), v2f.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e3, first, last, false)?;
                     let e3 = e3.reversed();
-                    map.insert(kf, e3.clone());
+                    map.add(vf_to_map.as_shape(), e3.clone());
                     e3
                 };
 
-                let kl = tshape_key(vl_to_map.as_shape());
-                let mut common_edge = false;
-                if let Some(ce) = map.get(&kl) {
-                    let rev = ce.reversed();
-                    let (cv1, cv2) = top_exp::vertices(&rev, false);
-                    common_edge = cv1.is_same(&v1l) && cv2.is_same(&v2l);
-                }
-                let edge4 = if common_edge {
-                    map[&kl].reversed()
+                let common = map.seek(vl_to_map.as_shape()).map(Edge::reversed).filter(|e| {
+                    let (a, b) = top_exp::vertices(e, false);
+                    a.is_same(&v1l) && b.is_same(&v2l)
+                });
+                let edge4 = if let Some(e) = common {
+                    e
                 } else {
                     let e4 = if v1l.is_same(&v2l) {
                         let e = b.make_edge_empty();
@@ -732,14 +707,13 @@ impl Generator {
                     b.add(e4.as_shape(), v1l.oriented(Orientation::Forward).as_shape())?;
                     b.add(e4.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e4, first, last, false)?;
-                    map.insert(kl, e4.clone());
+                    bind(&mut map, vl_to_map.as_shape(), e4.clone());
                     e4
                 };
 
                 if !self.my_mutable_input {
                     if !degen1 {
-                        let k1 = tshape_key(edge1.as_shape());
-                        if let Some(existing) = self.my_old_new_shapes.get(&k1) {
+                        if let Some(existing) = self.my_old_new_shapes.seek(edge1.as_shape()) {
                             edge1 = occt_topo::topods::edge(existing)?;
                         } else if a_first_wire
                             && (i_type != 4
@@ -751,13 +725,11 @@ impl Generator {
                                 &mut self.my_old_new_shapes,
                                 &wire1,
                                 &mut modif_wires,
-                                &mut modif_set,
                             )?;
                         }
                     }
                     if !degen2 {
-                        let k2 = tshape_key(edge2.as_shape());
-                        if let Some(existing) = self.my_old_new_shapes.get(&k2) {
+                        if let Some(existing) = self.my_old_new_shapes.seek(edge2.as_shape()) {
                             edge2 = occt_topo::topods::edge(existing)?;
                         } else if i_type != 4
                             || tool::same_parameter(&edge2)
@@ -768,7 +740,6 @@ impl Generator {
                                 &mut self.my_old_new_shapes,
                                 &wire2,
                                 &mut modif_wires,
-                                &mut modif_set,
                             )?;
                         }
                     }
@@ -875,10 +846,8 @@ impl Generator {
 
                 if !degen1 || i_type != 4 {
                     let a_red = if degen1 { &edge1 } else { &an_or_edge1 };
-                    self.my_map
-                        .entry(tshape_key(a_red.as_shape()))
-                        .or_default()
-                        .push(face.as_shape().clone());
+                    let i = self.my_map.add(a_red.as_shape(), Vec::new());
+                    self.my_map.change_from_index(i).push(face.as_shape().clone());
                 }
 
                 tantque = if w_point1 {
@@ -895,12 +864,10 @@ impl Generator {
         if self.my_mutable_input {
             same_parameter_shape(self.my_shell.as_shape(), 1.0e-5, false)?;
         } else {
-            for v in self.my_old_new_shapes.values() {
-                let _ = v;
+            for (old, new) in self.my_old_new_shapes.iter() {
+                self.my_reshaper.replace(old, new);
             }
-            // Note: BRepLib::SameParameter with ReShape — apply on shell directly
-            // without mutating caller's input shapes (already empty-copied above).
-            same_parameter_shape(self.my_shell.as_shape(), 1.0e-5, false)?;
+            same_parameter_shape_reshaped(self.my_shell.as_shape(), &mut self.my_reshaper, 1.0e-5, false)?;
             let applied = self.my_reshaper.apply(self.my_shell.as_shape(), occt_topo::top_abs::ShapeEnum::Shape)?;
             self.my_shell = occt_topo::topods::shell(&applied)?;
         }
@@ -909,13 +876,10 @@ impl Generator {
             self.my_shell.set_closed(true);
         }
 
-        for (wk, cur_wire) in modif_wires {
+        for cur_wire in modif_wires.iter() {
             let new_wire = b.make_wire();
-            let mut it = TIterator::new(cur_wire.as_shape(), true, true);
-            while it.more() {
-                let new_e = self.result_shape(it.value());
-                b.add(new_wire.as_shape(), &new_e)?;
-                it.next();
+            for e in children(cur_wire) {
+                b.add(new_wire.as_shape(), &self.result_shape(&e))?;
             }
             new_wire.set_free(cur_wire.free());
             new_wire.set_modified(cur_wire.modified());
@@ -924,7 +888,7 @@ impl Generator {
             new_wire.set_closed(cur_wire.closed());
             new_wire.set_infinite(cur_wire.infinite());
             new_wire.set_convex(cur_wire.convex());
-            self.my_old_new_shapes.insert(wk, new_wire.into_shape());
+            bind(&mut self.my_old_new_shapes, cur_wire, new_wire.into_shape());
         }
 
         Ok(())

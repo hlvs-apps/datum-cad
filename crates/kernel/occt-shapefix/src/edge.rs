@@ -6,6 +6,7 @@
 //! Port of `ShapeFix_Edge.{hxx,cxx}`: repair pcurves, 3D curves, vertex tolerances, reversed 2D
 //! curves, and same-parameter flags on edges.
 
+use crate::Result;
 use std::sync::Arc;
 
 use occt_approx2::geomlib::same_range as same_range_2d;
@@ -16,16 +17,18 @@ use occt_geom::geom2d::{
 use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};
 use occt_gp::{precision, Pnt2d, Trsf2d, Vec2d};
 use occt_shapeanalysis::shape_analysis::{
-    ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisSurface,
+    HSurfaceAnalysis, ShapeAnalysisCurve, ShapeAnalysisEdge,
 };
-use occt_shapeanalysis::shape_build::{ShapeBuildEdge, ShapeBuildReShape};
+use occt_shapeanalysis::prelude::curve3d;
+use occt_shapeanalysis::shape_build::{HReShape, ShapeBuildEdge};
+use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::top_exp;
 use occt_topo::{Builder, Edge, Face, Location, Orientation, ShapeEnum};
 
-use crate::project_curve::ProjectCurveOnSurface;
+use occt_shapeanalysis::prelude::tol_of;
 use crate::shape_tolerance::ShapeFixShapeTolerance;
 
 /// `ShapeFix_Edge`.
@@ -33,7 +36,7 @@ use crate::shape_tolerance::ShapeFixShapeTolerance;
 pub struct ShapeFixEdge {
     status: i32,
     projector: ProjectCurveOnSurface,
-    context: Option<ShapeBuildReShape>,
+    context: Option<HReShape>,
 }
 
 impl Default for ShapeFixEdge {
@@ -67,42 +70,42 @@ impl ShapeFixEdge {
         self.status
     }
 
-    pub fn context(&self) -> Option<&ShapeBuildReShape> {
+    pub fn context(&self) -> Option<&HReShape> {
         self.context.as_ref()
     }
 
-    pub fn set_context(&mut self, context: Option<ShapeBuildReShape>) {
+    pub fn set_context(&mut self, context: Option<HReShape>) {
         self.context = context;
     }
 
     /// `ShapeFix_Edge::FixRemovePCurve(edge, face)`.
-    pub fn fix_remove_pcurve_face(&mut self, edge: &Edge, face: &Face) -> bool {
+    pub fn fix_remove_pcurve_face(&mut self, edge: &Edge, face: &Face) -> Result<bool> {
         let (Some(surf), loc) = bt::surface(face) else {
-            return false;
+            return Ok(false);
         };
-        self.fix_remove_pcurve(edge, &surf, &loc)
+        Ok(self.fix_remove_pcurve(edge, &surf, &loc)?)
     }
 
     /// `ShapeFix_Edge::FixRemovePCurve(edge, surface, location)`.
-    pub fn fix_remove_pcurve(&mut self, edge: &Edge, surface: &HSurface, loc: &Location) -> bool {
+    pub fn fix_remove_pcurve(&mut self, edge: &Edge, surface: &HSurface, loc: &Location) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let mut ea = ShapeAnalysisEdge::new();
-        let result = ea.check_vertices_with_pcurve(edge, surface, loc, -1.0, 0);
+        let result = ea.check_vertices_with_pcurve(edge, surface, loc, -1.0, 0)?;
         if result {
             ShapeBuildEdge.remove_pcurve_surface(edge, surface, loc);
         }
-        result
+        Ok(result)
     }
 
     /// `ShapeFix_Edge::FixRemoveCurve3d`.
-    pub fn fix_remove_curve3d(&mut self, edge: &Edge) -> bool {
+    pub fn fix_remove_curve3d(&mut self, edge: &Edge) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let mut ea = ShapeAnalysisEdge::new();
-        let result = ea.check_vertices_with_curve3d(edge, -1.0, 0);
+        let result = ea.check_vertices_with_curve3d(edge, -1.0, 0)?;
         if result {
             ShapeBuildEdge.remove_curve3d(edge);
         }
-        result
+        Ok(result)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, face, isSeam, prec)`.
@@ -112,11 +115,11 @@ impl ShapeFixEdge {
         face: &Face,
         is_seam: bool,
         prec: f64,
-    ) -> bool {
+    ) -> Result<bool> {
         let (Some(surf), loc) = bt::surface(face) else {
-            return false;
+            return Ok(false);
         };
-        self.fix_add_pcurve(edge, &surf, &loc, is_seam, prec)
+        Ok(self.fix_add_pcurve(edge, &surf, &loc, is_seam, prec)?)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, surface, location, isSeam, prec)`.
@@ -127,7 +130,7 @@ impl ShapeFixEdge {
         loc: &Location,
         is_seam: bool,
         prec: f64,
-    ) -> bool {
+    ) -> Result<bool> {
         let trans_surf = if loc.is_identity() {
             surface.clone()
         } else {
@@ -135,8 +138,7 @@ impl ShapeFixEdge {
             let _ = s.transform(loc.transformation());
             Arc::new(s)
         };
-        let mut sas = ShapeAnalysisSurface::new(trans_surf);
-        self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &mut sas, prec)
+        Ok(self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &HSurfaceAnalysis::from_surface(&trans_surf), prec)?)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, face, isSeam, surfana, prec)`.
@@ -145,13 +147,13 @@ impl ShapeFixEdge {
         edge: &Edge,
         face: &Face,
         is_seam: bool,
-        sas: &mut ShapeAnalysisSurface,
+        sas: &HSurfaceAnalysis,
         prec: f64,
-    ) -> bool {
+    ) -> Result<bool> {
         let (Some(surf), loc) = bt::surface(face) else {
-            return false;
+            return Ok(false);
         };
-        self.fix_add_pcurve_sas(edge, &surf, &loc, is_seam, sas, prec)
+        Ok(self.fix_add_pcurve_sas(edge, &surf, &loc, is_seam, sas, prec)?)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, surf, location, isSeam, sas, prec)`.
@@ -161,19 +163,19 @@ impl ShapeFixEdge {
         surf: &HSurface,
         loc: &Location,
         is_seam: bool,
-        sas: &mut ShapeAnalysisSurface,
+        sas: &HSurfaceAnalysis,
         prec: f64,
-    ) -> bool {
+    ) -> Result<bool> {
         let sae = ShapeAnalysisEdge::new();
         self.status = encode_status(Status::Ok);
         if (!is_seam && sae.has_pcurve(edge, surf, loc))
             || (is_seam && sae.is_seam(edge, surf, loc))
         {
-            return false;
+            return Ok(false);
         }
         // PCurve on Plane not computed.
         if matches!(surf.as_ref(), Surface::Plane(_)) {
-            return false;
+            return Ok(false);
         }
 
         let preci = if prec > 0.0 {
@@ -181,9 +183,9 @@ impl ShapeFixEdge {
         } else {
             bt::tolerance_edge(edge)
         };
-        let (Some(c3d), _, first, last) = bt::curve(edge) else {
+        let (Some(c3d), first, last) = curve3d(edge) else {
             self.status |= encode_status(Status::Fail1);
-            return false;
+            return Ok(false);
         };
 
         let b = Builder;
@@ -192,18 +194,30 @@ impl ShapeFixEdge {
             let tol_first = if v1.is_null() {
                 -1.0
             } else {
-                bt::tolerance_vertex(&v1)
+                tol_of(&v1)?
             };
             let tol_last = if v2.is_null() {
                 -1.0
             } else {
-                bt::tolerance_vertex(&v2)
+                tol_of(&v2)?
             };
-            self.projector.init_surface(sas.surface().clone(), preci);
-            let Some(proj) = self.projector.perform(&c3d, first, last, tol_first, tol_last) else {
-                self.status |= encode_status(Status::Fail2);
-                self.status |= encode_status(Status::Done1);
-                return true;
+            self.projector.init_analysis(sas, preci);
+            let proj = match self.projector.perform(&c3d, first, last, tol_first, tol_last) {
+                Ok(Some(c)) => c,
+                // No curve was found: OCCT takes a pcurve that is there away and says that it added one.
+                Ok(None) if !is_seam => {
+                    if self.projector.status(Status::Done4) {
+                        self.status |= encode_status(Status::Done2);
+                    }
+                    let _ = b.update_edge_pcurve(edge, None, Some(surf), loc, 0.0);
+                    self.status |= encode_status(Status::Done1);
+                    return Ok(true);
+                }
+                _ => {
+                    self.status |= encode_status(Status::Fail2);
+                    self.status |= encode_status(Status::Done1);
+                    return Ok(true);
+                }
             };
             if self.projector.status(Status::Done4) {
                 self.status |= encode_status(Status::Done2);
@@ -213,7 +227,7 @@ impl ShapeFixEdge {
             let (Some(pc), f, l) = sae.pcurve(edge, surf, loc, false) else {
                 self.status |= encode_status(Status::Fail2);
                 self.status |= encode_status(Status::Done1);
-                return true;
+                return Ok(true);
             };
             (pc, f, l)
         };
@@ -221,8 +235,9 @@ impl ShapeFixEdge {
         if is_seam {
             let mut c2d2 = Arc::new((*c2d).clone());
             let (uf, ul, vf, vl) = surf.bounds();
-            let u_closed = sas.is_u_closed(preci);
-            let v_closed = sas.is_v_closed(preci);
+            let mut sas = sas.borrow_mut();
+            let u_closed = sas.is_u_closed(prec);
+            let v_closed = sas.is_v_closed(prec);
             if u_closed && !v_closed {
                 let mut inner = (*c2d2).clone();
                 let _ = inner.translate(&Vec2d::new(ul - uf, 0.0));
@@ -232,7 +247,7 @@ impl ShapeFixEdge {
                 let _ = inner.translate(&Vec2d::new(0.0, vl - vf));
                 c2d2 = Arc::new(inner);
             } else if sas.is_u_closed(-1.0) && sas.is_v_closed(-1.0) {
-                c2d2 = translate_pcurve(sas.surface(), &c2d2, preci);
+                c2d2 = translate_pcurve(sas.surface(), &c2d2, prec);
             }
             let _ = b.update_edge_pcurves(edge, Some(c2d), Some(c2d2), Some(&surf.clone()), loc, 0.0);
             let _ = b.range_on_surface(edge, Some(&surf.clone()), loc, a1, b1);
@@ -248,7 +263,7 @@ impl ShapeFixEdge {
         }
 
         self.status |= encode_status(Status::Done1);
-        true
+        Ok(true)
     }
 
     /// `ShapeFix_Edge::FixAddCurve3d`.
@@ -270,24 +285,24 @@ impl ShapeFixEdge {
     }
 
     /// `ShapeFix_Edge::FixVertexTolerance(edge, face)`.
-    pub fn fix_vertex_tolerance_face(&mut self, edge: &Edge, face: &Face) -> bool {
+    pub fn fix_vertex_tolerance_face(&mut self, edge: &Edge, face: &Face) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let mut edge_copy = edge.clone();
         if let Some(ctx) = self.context.as_mut() {
-            let sh = ctx.apply(edge.as_shape(), ShapeEnum::Shape);
+            let sh = ctx.apply(edge);
             if sh.is_null() || sh.shape_type() != ShapeEnum::Edge {
-                return false;
+                return Ok(false);
             }
             if let Ok(e) = Edge::try_from(sh) {
                 edge_copy = e;
             } else {
-                return false;
+                return Ok(false);
             }
         }
         let mut sae = ShapeAnalysisEdge::new();
-        let (changed, tol1, tol2) = sae.check_vertex_tolerance_face(&edge_copy, face);
+        let (changed, tol1, tol2) = sae.check_vertex_tolerance_face(&edge_copy, face)?;
         if !changed {
-            return false;
+            return Ok(false);
         }
         if sae.status(Status::Done1) {
             self.status = encode_status(Status::Done1);
@@ -298,35 +313,35 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.base_mut().copy_vertex(&v1, tol1);
-            let _ = ctx.base_mut().copy_vertex(&v2, tol2);
+            let _ = ctx.copy_vertex(&v1, tol1);
+            let _ = ctx.copy_vertex(&v2, tol2);
         } else {
             let b = Builder;
             let _ = b.update_vertex_tol(&v1, tol1);
             let _ = b.update_vertex_tol(&v2, tol2);
         }
-        true
+        Ok(true)
     }
 
     /// `ShapeFix_Edge::FixVertexTolerance(edge)`.
-    pub fn fix_vertex_tolerance(&mut self, edge: &Edge) -> bool {
+    pub fn fix_vertex_tolerance(&mut self, edge: &Edge) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let mut edge_copy = edge.clone();
         if let Some(ctx) = self.context.as_mut() {
-            let sh = ctx.apply(edge.as_shape(), ShapeEnum::Shape);
+            let sh = ctx.apply(edge);
             if sh.is_null() || sh.shape_type() != ShapeEnum::Edge {
-                return false;
+                return Ok(false);
             }
             if let Ok(e) = Edge::try_from(sh) {
                 edge_copy = e;
             } else {
-                return false;
+                return Ok(false);
             }
         }
         let mut sae = ShapeAnalysisEdge::new();
-        let (changed, tol1, tol2) = sae.check_vertex_tolerance(&edge_copy);
+        let (changed, tol1, tol2) = sae.check_vertex_tolerance(&edge_copy)?;
         if !changed {
-            return false;
+            return Ok(false);
         }
         if sae.status(Status::Done1) {
             self.status = encode_status(Status::Done1);
@@ -337,29 +352,29 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.base_mut().copy_vertex(&v1, tol1);
-            let _ = ctx.base_mut().copy_vertex(&v2, tol2);
+            let _ = ctx.copy_vertex(&v1, tol1);
+            let _ = ctx.copy_vertex(&v2, tol2);
         } else {
             let b = Builder;
             let _ = b.update_vertex_tol(&v1, tol1);
             let _ = b.update_vertex_tol(&v2, tol2);
         }
-        true
+        Ok(true)
     }
 
     /// `ShapeFix_Edge::FixReversed2d(edge, face)`.
-    pub fn fix_reversed_2d_face(&mut self, edge: &Edge, face: &Face) -> bool {
+    pub fn fix_reversed_2d_face(&mut self, edge: &Edge, face: &Face) -> Result<bool> {
         let (Some(surf), loc) = bt::surface(face) else {
-            return false;
+            return Ok(false);
         };
-        self.fix_reversed_2d(edge, &surf, &loc)
+        Ok(self.fix_reversed_2d(edge, &surf, &loc)?)
     }
 
     /// `ShapeFix_Edge::FixReversed2d(edge, surface, location)`.
-    pub fn fix_reversed_2d(&mut self, edge: &Edge, surface: &HSurface, loc: &Location) -> bool {
+    pub fn fix_reversed_2d(&mut self, edge: &Edge, surface: &HSurface, loc: &Location) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let mut ea = ShapeAnalysisEdge::new();
-        ea.check_curve3d_with_pcurve(edge, surface, loc);
+        ea.check_curve3d_with_pcurve(edge, surface, loc)?;
         if ea.status(Status::Fail1) {
             self.status |= encode_status(Status::Fail1);
         }
@@ -367,10 +382,10 @@ impl ShapeFixEdge {
             self.status |= encode_status(Status::Fail2);
         }
         if !ea.status(Status::Done) {
-            return false;
+            return Ok(false);
         }
         let (Some(mut c2d), f, l) = ea.pcurve(edge, surface, loc, false) else {
-            return false;
+            return Ok(false);
         };
         let newf = c2d.reversed_parameter(l);
         let newl = c2d.reversed_parameter(f);
@@ -421,12 +436,12 @@ impl ShapeFixEdge {
             let _ = b.same_parameter(edge, false);
         }
         self.status |= encode_status(Status::Done1);
-        true
+        Ok(true)
     }
 
     /// `ShapeFix_Edge::FixSameParameter(edge, tolerance)`.
-    pub fn fix_same_parameter(&mut self, edge: &Edge, tolerance: f64) -> bool {
-        self.fix_same_parameter_face(edge, &Face::default(), tolerance)
+    pub fn fix_same_parameter(&mut self, edge: &Edge, tolerance: f64) -> Result<bool> {
+        Ok(self.fix_same_parameter_face(edge, &Face::default(), tolerance)?)
     }
 
     /// `ShapeFix_Edge::FixSameParameter(edge, face, tolerance)`.
@@ -435,7 +450,7 @@ impl ShapeFixEdge {
         edge: &Edge,
         face: &Face,
         tolerance: f64,
-    ) -> bool {
+    ) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let b = Builder;
         if bt::degenerated(edge) {
@@ -443,7 +458,7 @@ impl ShapeFixEdge {
                 temp_same_range(edge, precision::p_confusion());
             }
             let _ = b.same_parameter(edge, true);
-            return false;
+            return Ok(false);
         }
 
         let sfst = ShapeFixShapeTolerance;
@@ -453,12 +468,12 @@ impl ShapeFixEdge {
         let tol_fv = if v1.is_null() {
             0.0
         } else {
-            bt::tolerance_vertex(&v1)
+            tol_of(&v1)?
         };
         let tol_lv = if v2.is_null() {
             0.0
         } else {
-            bt::tolerance_vertex(&v2)
+            tol_of(&v2)?
         };
         let tol = bt::tolerance_edge(edge);
 
@@ -523,12 +538,12 @@ impl ShapeFixEdge {
         if maxdev > tol {
             self.status |= encode_status(Status::Done1);
             let _ = b.update_edge_tol(edge, maxdev);
-            self.fix_vertex_tolerance(edge);
+            self.fix_vertex_tolerance(edge)?;
         }
         if !was_sp && !sp {
             self.status |= encode_status(Status::Done2);
         }
-        self.status(Status::Done)
+        Ok(self.status(Status::Done))
     }
 }
 
@@ -705,4 +720,23 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
     let b = Builder;
     let _ = b.range(edge, current_first, current_last, false);
     let _ = b.same_range(edge, true);
+}
+
+/// Puts `new` wherever the edge holds the pcurve `old`. The C++ changes the curve itself, which all holders of the
+/// handle see.
+pub fn replace_shared_pcurve(e: &Edge, old: &HCurve2d, new: &HCurve2d) {
+    use occt_topo::brep::CurveRepresentation as Cr;
+    let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) else { return };
+    for cr in &mut te.curves {
+        let handles = match cr {
+            Cr::CurveOnSurface { pcurve, .. } => [Some(pcurve), None],
+            Cr::CurveOnClosedSurface { pcurve, pcurve2, .. } => [Some(pcurve), Some(pcurve2)],
+            _ => continue,
+        };
+        for h in handles.into_iter().flatten() {
+            if std::sync::Arc::ptr_eq(h, old) {
+                *h = new.clone();
+            }
+        }
+    }
 }

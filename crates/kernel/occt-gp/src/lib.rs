@@ -59,3 +59,23 @@ pub use gtrsf::GTrsf;
 pub use quaternion::{EulerSequence, Quaternion, QuaternionNLerp, QuaternionSLerp, TrsfNLerp};
 pub use gp2d::*;
 pub use elclib::sin_cos;
+
+/// `std::max(a, b)`: with a NaN in either place it gives `a`, unlike `f64::max`.
+#[inline]
+pub fn cmax(a: f64, b: f64) -> f64 {
+    if a < b {
+        b
+    } else {
+        a
+    }
+}
+
+/// `std::min(a, b)`: with a NaN in either place it gives `a`, unlike `f64::min`.
+#[inline]
+pub fn cmin(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
