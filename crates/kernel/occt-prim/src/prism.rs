@@ -261,7 +261,7 @@ impl SweepKind for Translation {
     fn direct_solid(&self, _c: &SweepCore, gen_s: &Shape, _d: &NumShape) -> Result<Orientation> {
         let f = as_face(gen_s);
         let (umin, umax, vmin, vmax) =
-            occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+            occt_bnd::brep_bnd_lib::uv_bounds(&f).map_err(|_| Error::NotImplemented("BRepTools::UVBounds"))?;
         let (s, l) = tool::surface(&f);
         let s = s.ok_or(Error::NotImplemented("BRepAdaptor_Surface: face without a surface"))?;
         let a = GeomAdaptorSurface::with_bounds(&s, umin, umax, vmin, vmax, 0., 0.)?;

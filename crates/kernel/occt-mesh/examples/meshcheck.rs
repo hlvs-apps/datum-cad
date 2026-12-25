@@ -44,7 +44,7 @@ fn main() {
             let status = check::run(&mut s, spec);
             let seconds = start.elapsed().as_secs_f64();
             if a[0] == "text" {
-                let t = occt_brepbuilder::brep_write::write_with(&s, true, true);
+                let t = occt_topo::brep_tools::write_with(&s, true, true);
                 if std::env::var_os("SHOW").is_some() {
                     print!("{t}");
                 }
@@ -63,7 +63,7 @@ fn main() {
                         None => Ok(None),
                     };
                     let t = match made {
-                        Ok(Some(c)) => occt_brepbuilder::brep_write::write_with(&c, false, false),
+                        Ok(Some(c)) => occt_topo::brep_tools::write_with(&c, false, false),
                         Ok(None) => "not done".into(),
                         Err(_) => "raised".into(),
                     };

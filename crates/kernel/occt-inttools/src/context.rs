@@ -2,7 +2,7 @@
 //! Port of `IntTools_Context.{hxx,cxx}` (OCCT 8.0.2).
 
 
-use occt_bnd::BndBox;
+use occt_bnd::{BndBox, BndObb};
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -81,6 +81,7 @@ pub struct Context {
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
+    obb_map: IndexedDataMapOfShape<BndObb>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
     hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
@@ -102,6 +103,7 @@ impl Context {
             sclass_map: IndexedDataMapOfShape::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
+            obb_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
             hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
@@ -127,6 +129,18 @@ impl Context {
             return Ok(self.bnd_box_data_map.find_from_index(idx));
         }
         Ok(self.bnd_box_data_map.find_from_index(idx))
+    }
+
+    /// OBB(S, Gap): the turned box of a shape, made once.
+    pub fn obb(&mut self, s: &Shape, gap: f64) -> Result<&BndObb> {
+        let mut idx = self.obb_map.find_index(s);
+        if idx == 0 {
+            let mut b = BndObb::new();
+            occt_brepbnd::add_obb(s, &mut b, true, false, true)?;
+            b.enlarge(gap);
+            idx = self.obb_map.add(s, b);
+        }
+        Ok(self.obb_map.find_from_index(idx))
     }
 
     pub fn is_infinite_face(&mut self, f: &Face) -> Result<bool> {

@@ -109,10 +109,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let (seen, hidden) = drawing::lengths(shape(1)?, Dir::new(number(2)?, number(3)?, number(4)?)?)?;
             say!("text {seen:.4}/{hidden:.4}");
         }
-        "tightbox" => {
-            say_box(&shape(1)?);
-            return Err("not ported: BRepBndLib::AddOptimal".into());
-        }
+        "tightbox" => say_box(&shape(1)?),
         "strip" => {
             say!("truth_area 615.677730"); // Its width times the length of its edge, added up from chords.
             let s = strip_of_issue_162()?;

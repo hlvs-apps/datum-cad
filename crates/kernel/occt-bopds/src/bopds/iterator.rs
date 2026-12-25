@@ -127,9 +127,9 @@ impl Iterator {
     pub fn prepare(
         &mut self,
         ds: &DS,
-        _ctx: Option<&mut Context>,
-        _check_obb: bool,
-        _fuzzy_value: f64,
+        ctx: Option<&mut Context>,
+        check_obb: bool,
+        fuzzy_value: f64,
     ) {
         for list in &mut self.lists {
             list.clear();
@@ -137,7 +137,22 @@ impl Iterator {
         self.current_pairs.clear();
         self.cursor = 0;
         self.use_ext = false;
-        self.intersect(ds, _check_obb, _fuzzy_value);
+        self.intersect(ds, check_obb, fuzzy_value);
+        if let (true, Some(ctx)) = (check_obb, ctx) {
+            self.keep_meeting_obbs(ds, ctx, fuzzy_value);
+        }
+    }
+
+    /// Leaves out the pairs of shapes whose turned boxes keep them apart (`theCheckOBB` of `Intersect`). A shape without
+    /// such a box meets everything.
+    pub(crate) fn keep_meeting_obbs(&mut self, ds: &DS, ctx: &mut Context, gap: f64) {
+        let mut obb = |i: i32| ctx.obb(ds.shape_info(i).shape()?, gap).copied().ok();
+        for list in &mut self.lists {
+            list.retain(|pair| {
+                let (i, j) = pair.indices();
+                !matches!((obb(i), obb(j)), (Some(a), Some(b)) if a.is_out(&b))
+            });
+        }
     }
 
     /// `Intersect`: the pairs of shapes of different arguments whose boxes meet.

@@ -304,12 +304,10 @@ fn fclass2d_thin_curved_sliver_refinement() {
     bb.add(face.as_shape(), wire.as_shape()).unwrap();
 
     let cls = FClass2d::new(&face, 1e-7).unwrap();
-    // In the middle of the sliver, where OCCT finds it too. At the top of the arcs OCCT says Out: its polygon is still
-    // too coarse there.
-    for a in [0.123f64, 0.3, 0.7] {
+    // In the middle of the sliver. At the top of the arcs OCCT says Out: its polygon is too coarse there (DEPARTURES.md).
+    for a in [0.123f64, 0.3, 0.7, std::f64::consts::FRAC_PI_2] {
         assert_eq!(cls.perform(&Pnt2d::new(0.99995 * a.cos(), 0.99995 * a.sin()), false).unwrap(), State::In);
     }
-    assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.99995), false).unwrap(), State::Out);
     // Just outside inner radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.9995), false).unwrap(), State::Out);
     // Just outside outer radius

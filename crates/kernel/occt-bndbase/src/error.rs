@@ -32,4 +32,18 @@ impl From<crate::bnd_box::VoidBox> for Error {
     }
 }
 
+impl From<occt_geom::Error> for Error {
+    fn from(e: occt_geom::Error) -> Self {
+        match e {
+            occt_geom::Error::NotImplemented(what) => Error::NotImplemented(what),
+            _ => Error::Failure("Bnd: a curve or surface has no such point"),
+        }
+    }
+}
+impl From<occt_gp::Error> for Error {
+    fn from(_: occt_gp::Error) -> Self {
+        Error::Failure("Bnd: a direction without length or a negative radius")
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

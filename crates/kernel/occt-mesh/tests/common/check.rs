@@ -2,7 +2,6 @@
 //! Meshing with any parameters, as oracle/meshcheck.cpp does it, and what a mesh measures.
 #![allow(dead_code)]
 
-use occt_brepbuilder::brep_write;
 use occt_brepbuilder2::modifier::{Copy, Transform};
 use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf};
 use occt_mesh::{IncrementalMesh, MeshAlgoType, Parameters};
@@ -80,7 +79,7 @@ fn changed(s: &Shape, k: &str) -> Option<Result<Shape, String>> {
             Builder.add(&c, &s.moved(&place)).unwrap();
             Ok(c.as_shape().clone())
         }
-        "text" => brep_tools::read(&brep_write::write_with(s, true, true)).map(|r| r.shape).map_err(|e| e.to_string()),
+        "text" => brep_tools::read(&brep_tools::write_with(s, true, true)).map(|r| r.shape).map_err(|e| e.to_string()),
         "normals" => {
             for f in super::common::faces(s) {
                 if let (Some(t), _) = bt::triangulation(&f) {
@@ -193,6 +192,6 @@ pub fn part_hashes(s: &Shape) -> String {
 
 /// The length and the hash of the text of a shape, with triangles and normals.
 pub fn written(s: &Shape) -> String {
-    let t = brep_write::write_with(s, true, true);
+    let t = brep_tools::write_with(s, true, true);
     format!("{}:{}", t.len(), super::common::hash(&format!("{t}\n")))
 }

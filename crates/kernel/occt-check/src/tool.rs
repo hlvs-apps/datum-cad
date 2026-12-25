@@ -3,9 +3,9 @@
 
 use crate::error::{Error, Result};
 use occt_geom::geom2d::HCurve2d;
-use occt_gp::{Dir, Dir2d, XYZ, XY};
+use occt_gp::{Dir, Dir2d, Pnt, XYZ, XY};
 use occt_topo::brep::tool as bt;
-use occt_topo::{Edge, Face, Orientation, Shape};
+use occt_topo::{Edge, Face, Orientation, Shape, Vertex};
 
 /// BRep_Tool::CurveOnSurface(E, F, First, Last) with the plane projection's unported approximation reported as
 /// `NotImplemented` (occt-topo's `curve_on_surface` answers a null curve there). See docs/occt-check.md.
@@ -23,6 +23,24 @@ pub fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f6
         }
     }
     Ok((pc, first, last))
+}
+
+const NO_VERTEX: Error = Error::Failure("Standard_NullObject: BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt");
+
+/// BRep_Tool::Pnt(V); a null vertex is an exception.
+pub fn pnt(v: &Vertex) -> Result<Pnt> {
+    if v.is_null() {
+        return Err(NO_VERTEX);
+    }
+    Ok(bt::pnt(v))
+}
+
+/// BRep_Tool::Tolerance(V); a null vertex is an exception.
+pub fn tolerance_vertex(v: &Vertex) -> Result<f64> {
+    if v.is_null() {
+        return Err(NO_VERTEX);
+    }
+    Ok(bt::tolerance_vertex(v))
 }
 
 /// gp_Dir(x, y, z) without the null check (the release build compiles Standard_ConstructionError out); as

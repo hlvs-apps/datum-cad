@@ -9,6 +9,7 @@ fn occt_made() {
     let name = "check_occt";
     let st = common::run(name);
     common::report(name, &st);
+    assert!(st.skipped.is_empty(), "{name}: {} refused", st.skipped.len());
     assert!(st.mismatches.is_empty(), "{name}: {} mismatches", st.mismatches.len());
     st.agree.assert_within(name, 0);
 }

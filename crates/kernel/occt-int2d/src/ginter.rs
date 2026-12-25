@@ -51,6 +51,11 @@ impl Conic2d {
     }
 }
 
+fn is_conic(t: CurveType) -> bool {
+    use CurveType::*;
+    matches!(t, Line | Circle | Ellipse | Parabola | Hyperbola)
+}
+
 /// `intconiconi.SetReversedParameters(..); intconiconi.Perform(..)` for any pair, as dispatched by
 /// IntCurve_IntCurveCurveGen::InternalPerform and IntCurve_UserIntConicCurveGen::InternalPerform.
 pub fn conic_conic(
@@ -351,7 +356,7 @@ impl GInter {
 
     /// Perform(C, TolConf, Tol): the curve with itself, over all of it. A conic does not cross itself.
     pub fn perform_self(&mut self, c: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
-        if CurveTool(c).conic()?.is_none()
+        if !is_conic(CurveTool(c).get_type())
             && precision::is_infinite(c.first_parameter())
             && precision::is_infinite(c.last_parameter())
         {
@@ -453,10 +458,7 @@ impl GInter {
     /// Perform(C, D, TolConf, Tol): the curve with itself inside a domain.
     pub fn perform_self_domain<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
         self.base.reset_fields();
-        if !matches!(
-            c.get_type(),
-            CurveType::Ellipse | CurveType::Circle | CurveType::Parabola | CurveType::Hyperbola | CurveType::Line
-        ) {
+        if !is_conic(c.get_type()) {
             let mut pp = IntPolyPoly::new();
             pp.set_min_nb_samples(self.min_nb_samples);
             pp.base.set_reversed_parameters(false);

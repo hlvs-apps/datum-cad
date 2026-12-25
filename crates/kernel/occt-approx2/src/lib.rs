@@ -26,6 +26,7 @@ pub mod extrema_pc;
 pub mod approx_same_parameter;
 pub mod approx_curve_on_surface;
 pub mod approx_curve;
+pub mod check_curve_on_surface;
 pub mod iso_curve;
 pub mod plib_hermit_jacobi;
 pub mod math_uzawa;

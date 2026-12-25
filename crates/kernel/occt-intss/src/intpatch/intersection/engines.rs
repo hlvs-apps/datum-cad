@@ -10,7 +10,7 @@ use crate::intpatch::line::Line;
 use crate::intpatch::point::Point;
 use crate::intpatch::prmprm::PrmPrmIntersection;
 use crate::intsurf::PntOn2S;
-use crate::{Error, Result};
+use crate::Result;
 
 /// What IntPatch_Intersection reads back from an engine: IsDone, IsEmpty (when done), the lines, the points.
 #[derive(Default)]
@@ -22,16 +22,17 @@ pub(super) struct EngineOut {
 }
 
 /// IntPatch_PrmPrmIntersection::Perform(S1, D1, TolTang, TolArc, Fleche, UVMaxStep): self-intersection.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prmprm_self(
-    _s1: &Surface,
-    _d1: &mut TopolTool,
-    _tol_tang: f64,
-    _tol_arc: f64,
-    _fleche: f64,
-    _uv_max_step: f64,
+    s1: &Surface,
+    d1: &mut TopolTool,
+    tol_tang: f64,
+    tol_arc: f64,
+    fleche: f64,
+    uv_max_step: f64,
 ) -> Result<EngineOut> {
-    Err(Error::NotImplemented("IntPatch_PrmPrmIntersection::Perform (self-intersection)"))
+    let mut pp = PrmPrmIntersection::new();
+    pp.perform_self(s1, d1, tol_tang, tol_arc, fleche, uv_max_step)?;
+    out(&pp)
 }
 
 /// ParamParamPerfom's two calls on one IntPatch_PrmPrmIntersection: Perform(..., ListOfPnts) when the list is not
