@@ -26,7 +26,10 @@ use occt_topo::top_loc::Location;
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Shape, Shell, Vertex, Wire};
 
-use crate::helpers::{GcBRepCurve, curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, not_null, point, vertex_tolerance, wire_edges, wire_edges_and_vertices};
+use crate::helpers::{
+    curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, not_null, point, vertex_tolerance, wire_edges,
+    wire_edges_and_vertices, GcBRepCurve,
+};
 use crate::{Error, Result};
 
 fn make_wire_from_edges(edges: &[Edge], rangdeb: usize, forward: bool) -> Result<Wire> {

@@ -674,14 +674,14 @@ impl ThruSections {
         v_closed: bool,
     ) -> Result<Option<BSplineSurface>> {
         let mut section = GeomFillSectionGenerator::new();
-        let point = |e: &Edge| -> Result<HCurve> {
+        let of_point = |e: &Edge| -> Result<HCurve> {
             let (vl, vf) = top_exp::vertices(e, false);
             Ok(Arc::new(Curve::BSpline(BSplineCurve::new(vec![point(&vf)?, point(&vl)?], vec![0.0, 1.0], vec![2, 2], 1, false)?)))
         };
         let first = usize::from(w1_point);
         let last = nb_sects - usize::from(w2_point);
         if w1_point {
-            section.add_curve(&point(&shapes[0])?)?;
+            section.add_curve(&of_point(&shapes[0])?)?;
         }
         let mut first_curve: Option<HCurve> = None;
         for j in first..last {
@@ -705,7 +705,7 @@ impl ThruSections {
             }
         }
         if w2_point {
-            section.add_curve(&point(&shapes[nb_sects * nb_edges - 1])?)?;
+            section.add_curve(&of_point(&shapes[nb_sects * nb_edges - 1])?)?;
         }
 
         section.perform(p_confusion())?;

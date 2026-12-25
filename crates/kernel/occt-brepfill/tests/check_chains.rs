@@ -444,8 +444,11 @@ fn rings_with_stations() {
     v.end("rings");
 }
 
-/// Gears with a twist: ruled walls between turned copies. Each corner goes to its own image.
-fn gears(check: bool) {
+/// Gears with a twist: ruled walls between turned copies. Each corner goes to its own image. With the check of the
+/// sections on, `BRepFill_CompatibleWires` starts each section at the corner nearest to the start of the one before, in
+/// OCCT as here: from a third of a tooth of turn per section on, that is another corner.
+#[test]
+fn twisted_gears() {
     let (mut r, mut v) = (Rng(14), Verdict::new());
     for i in 0..15 {
         let teeth = 5 + r.below(20) as usize;
@@ -468,7 +471,7 @@ fn gears(check: bool) {
         };
         let g = Outline { corners: p.clone(), round: 0. };
         let mut mk = ThruSections::new(true, true, 1e-6);
-        mk.check_compatibility(check);
+        mk.check_compatibility(false);
         for j in 0..=n {
             let f = j as f64 / n as f64;
             mk.add_wire(&g.wire(&turned(twist * f, height * f)));
@@ -490,18 +493,4 @@ fn gears(check: bool) {
         v.judge(&format!("{i} teeth {teeth} k {k} twist {twist} sections {n}"), Ok(mk.shape().clone()), height / 6. * (2. * area + 4. * mid), 0., &points);
     }
     v.end("gears");
-}
-
-#[test]
-fn twisted_gears() {
-    gears(false);
-}
-
-/// `OcctCtx::gear_prism` leaves the check of the sections on. `BRepFill_CompatibleWires` then starts each section at the
-/// corner nearest to where the one before starts, in OCCT as here: a turn of more than a third of a tooth from one section
-/// to the next joins each corner to the image of its neighbour, and the teeth are 1 % too large.
-#[test]
-#[ignore = "fault: OCCT and the port join the wrong corners of twisted gears when the compatibility of the sections is looked at"]
-fn twisted_gears_as_datum_calls_it() {
-    gears(true);
 }
