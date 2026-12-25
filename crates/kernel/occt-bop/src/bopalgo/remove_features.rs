@@ -94,6 +94,10 @@ impl RemoveFeatures {
         self.run_parallel = flag;
     }
 
+    pub fn run_parallel(&self) -> bool {
+        self.run_parallel
+    }
+
     pub fn set_to_fill_history(&mut self, flag: bool) {
         self.shape_state.fill_history = flag;
     }

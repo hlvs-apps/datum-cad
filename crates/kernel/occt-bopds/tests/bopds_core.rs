@@ -236,8 +236,8 @@ fn bopds_core_matches_occt() {
         let sol = Solid::from_shape_unchecked(bx.clone());
         let sol_rev = Solid::from_shape_unchecked(bx.reversed());
         assert_eq!(AlgoTools::is_open_shell(&sh), c["is_open_box_shell"].as_bool().unwrap());
-        assert_eq!(AlgoTools::is_inverted_solid(&sol), c["is_inv_box"].as_bool().unwrap());
-        assert_eq!(AlgoTools::is_inverted_solid(&sol_rev), c["is_inv_box_rev"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_inverted_solid(&sol).unwrap(), c["is_inv_box"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_inverted_solid(&sol_rev).unwrap(), c["is_inv_box_rev"].as_bool().unwrap());
     }
 
     // 7. AlgoTools2D & AlgoTools3D
