@@ -340,7 +340,7 @@ impl BlendFuncEvolRadInv {
         f[2] = resul1.x();
         f[3] = resul1.y();
         f[4] = resul1.z();
-        // Derivee par rapport a u1
+        // Derivative by u1
         temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         resul1 = linear3_plus(
@@ -352,7 +352,7 @@ impl BlendFuncEvolRadInv {
             temp,
             d1u1,
         );
-        // Derivee par rapport a v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul2 = linear3_plus(
@@ -376,7 +376,7 @@ impl BlendFuncEvolRadInv {
             d[(3, 4)] = resul2.y();
             d[(4, 4)] = resul2.z();
         }
-        // derivee par rapport a w (parametre sur ligne guide)
+        // Derivative by w, the parameter of the guide
         grosterme = ncrossns1.dot(&dnplan.crossed(&ns1)) / norm1 / norm1;
         resul1 = linear3(
             -self.sg1 / norm1 * (grosterme * ndotns1 - dnplan.dot(&ns1)),
@@ -409,7 +409,7 @@ impl BlendFuncEvolRadInv {
         d[(2, 2)] += dray * temp.x();
         d[(3, 2)] += dray * temp.y();
         d[(4, 2)] += dray * temp.z();
-        // Derivee par rapport a u2
+        // Derivative by u2
         temp = d2u2.crossed(&d1v2).added(&d1u2.crossed(&d2uv2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul1 = linear3(
@@ -421,7 +421,7 @@ impl BlendFuncEvolRadInv {
             temp,
         );
         resul1.subtract(&d1u2);
-        // Derivee par rapport a v2
+        // Derivative by v2
         temp = d2uv2.crossed(&d1v2).added(&d1u2.crossed(&d2v2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul2 = linear3(

@@ -24,8 +24,6 @@
     clippy::many_single_char_names
 )]
 
-// Package `blend` still works on this module and clears its warnings; the line goes when its branch is merged.
-#[allow(warnings, clippy::all)]
 pub mod brep_blend;
 pub mod brep_fillet_api;
 pub mod chfi3d;

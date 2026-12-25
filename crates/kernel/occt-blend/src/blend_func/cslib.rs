@@ -20,7 +20,11 @@ impl VecArray2 {
     /// Rows 0..=upper_row, columns 0..=upper_col.
     pub fn new(upper_row: usize, upper_col: usize) -> VecArray2 {
         let (rows, cols) = (upper_row + 1, upper_col + 1);
-        VecArray2 { rows, cols, data: vec![Vec3::new(0.0, 0.0, 0.0); rows * cols] }
+        VecArray2 {
+            rows,
+            cols,
+            data: vec![Vec3::new(0.0, 0.0, 0.0); rows * cols],
+        }
     }
     #[inline]
     pub fn upper_row(&self) -> usize {
@@ -73,7 +77,9 @@ pub fn normal_d1(d1u: &Vec3, d1v: &Vec3, mag_tol: f64) -> (NormalStatus, Option<
     } else {
         let du = dir_of(*d1u);
         let dv = dir_of(*d1v);
-        let n = du.crossed(&dv).unwrap_or_else(|_| Dir::from_xyz_unchecked(du.xyz().crossed(dv.xyz())));
+        let n = du
+            .crossed(&dv)
+            .unwrap_or_else(|_| Dir::from_xyz_unchecked(du.xyz().crossed(dv.xyz())));
         (NormalStatus::Defined, Some(n))
     }
 }
@@ -241,7 +247,11 @@ pub fn normal_singular(
         precision::confusion(),
         0.0,
     );
-    let nb = if roots.is_done() { roots.nb_solutions().unwrap_or(0) } else { 0 };
+    let nb = if roots.is_done() {
+        roots.nb_solutions().unwrap_or(0)
+    } else {
+        0
+    };
     if nb > 0 {
         let mut sol = Vec::with_capacity(nb as usize + 2);
         sol.push(inf);
@@ -271,7 +281,12 @@ pub fn normal_singular(
         (NormalStatus::InfinityOfSolutions, None, order_u, order_v)
     } else {
         let sign = if vsuiv > 0.0 { 1.0 } else { -1.0 };
-        (NormalStatus::Defined, Some(dir_of(normalized(vk0) * sign)), order_u, order_v)
+        (
+            NormalStatus::Defined,
+            Some(dir_of(normalized(vk0) * sign)),
+            order_u,
+            order_v,
+        )
     }
 }
 
@@ -343,18 +358,24 @@ pub fn dnnormal(nu: usize, nv: usize, der_nuv: &VecArray2, iduref: usize, idvref
             }
             for i in 0..p {
                 for j in 0..=q {
-                    dnorm -= b(p + iduref, i + iduref) * b(q + idvref, j + idvref) * tnorm[at(i, j)] * tscal[at(p - i, q - j)];
+                    dnorm -= b(p + iduref, i + iduref)
+                        * b(q + idvref, j + idvref)
+                        * tnorm[at(i, j)]
+                        * tscal[at(p - i, q - j)];
                 }
             }
             tnorm[at(p, q)] = dnorm;
             let mut dn = der_nuv.get(p + iduref, q + idvref);
             for j in 1..=q {
-                dn.subtract(&((b(p + iduref, iduref) * b(q + idvref, j + idvref) * tnorm[at(0, j)]) * vn[at(p, q - j)]));
+                dn.subtract(
+                    &((b(p + iduref, iduref) * b(q + idvref, j + idvref) * tnorm[at(0, j)]) * vn[at(p, q - j)]),
+                );
             }
             for i in 1..=p {
                 for j in 0..=q {
                     dn.subtract(
-                        &((b(p + iduref, i + iduref) * b(q + idvref, j + idvref) * tnorm[at(i, j)]) * vn[at(p - i, q - j)]),
+                        &((b(p + iduref, i + iduref) * b(q + idvref, j + idvref) * tnorm[at(i, j)])
+                            * vn[at(p - i, q - j)]),
                     );
                 }
             }

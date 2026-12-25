@@ -116,18 +116,14 @@ pub fn get_minimal_weights(
             let pop_ax2 = Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DZ);
             let c = Circ::new(pop_ax2, 1.0)?;
             let circ = std::sync::Arc::new(Curve::Circle(Circle::from_circ(&c)));
-            let sect1 = Curve::Trimmed(
-                TrimmedCurve::new(circ.clone(), 0.0, max_ang, true, true)?,
-            );
+            let sect1 = Curve::Trimmed(TrimmedCurve::new(circ.clone(), 0.0, max_ang, true, true)?);
             let c_to_bspl = curve_to_bspline_curve(&sect1, t_conv)?;
             let w1 = c_to_bspl.weights();
             for (dst, &src) in weights.iter_mut().zip(w1.iter()) {
                 *dst = src;
             }
             let angle_min = occt_gp::precision::p_confusion().max(min_ang);
-            let sect2 = Curve::Trimmed(
-                TrimmedCurve::new(circ, 0.0, angle_min, true, true)?,
-            );
+            let sect2 = Curve::Trimmed(TrimmedCurve::new(circ, 0.0, angle_min, true, true)?);
             let c_to_bspl2 = curve_to_bspline_curve(&sect2, t_conv)?;
             let poids = c_to_bspl2.weights();
             for (dst, &src) in weights.iter_mut().zip(poids.iter()) {

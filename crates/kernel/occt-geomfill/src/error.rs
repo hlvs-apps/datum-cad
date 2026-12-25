@@ -22,6 +22,8 @@ pub enum Error {
     NullObject(&'static str),
     /// `Standard_Failure`
     Failure(&'static str),
+    /// An error of a caller's function.
+    Other(String),
     /// `gp` error
     Gp(occt_gp::Error),
     /// `math` error
@@ -55,6 +57,7 @@ impl fmt::Display for Error {
             Error::NotImplemented(s) => write!(f, "NotImplemented: {s}"),
             Error::NullObject(s) => write!(f, "NullObject: {s}"),
             Error::Failure(s) => write!(f, "Failure: {s}"),
+            Error::Other(s) => write!(f, "{s}"),
             Error::Gp(e) => write!(f, "gp: {e}"),
             Error::Math(e) => write!(f, "math: {e}"),
             Error::Bspl(e) => write!(f, "bspl: {e}"),

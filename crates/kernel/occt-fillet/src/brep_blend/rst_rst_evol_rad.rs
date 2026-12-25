@@ -122,6 +122,16 @@ impl RstRstEvolRad {
         2
     }
 
+    /// `Blend_RstRstFunction::Pnt1`.
+    pub fn pnt1(&self) -> Pnt {
+        self.point_on_rst1()
+    }
+
+    /// `Blend_RstRstFunction::Pnt2`.
+    pub fn pnt2(&self) -> Pnt {
+        self.point_on_rst2()
+    }
+
     pub fn nb_equations(&self) -> i32 {
         2
     }
@@ -137,10 +147,10 @@ impl RstRstEvolRad {
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
         let r = self.cons1.d1(x[1])?;
         self.ptrst1 = r.p;
-        let mut d11 = r.d1;
+        let d11 = r.d1;
         let r = self.cons2.d1(x[2])?;
         self.ptrst2 = r.p;
-        let mut d21 = r.d1;
+        let d21 = r.d1;
         d[(1, 1)] = self.nplan.dot(&d11);
         d[(1, 2)] = 0.0;
         d[(2, 1)] = 0.0;
@@ -177,11 +187,10 @@ impl RstRstEvolRad {
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
         self.nplan.set_xyz(self.d1gui.normalized()?.xyz());
-        let mut nplan_xyz = self.nplan.xyz();
-        let mut ptgui_xyz = self.ptgui.xyz();
+        let nplan_xyz = self.nplan.xyz();
+        let ptgui_xyz = self.ptgui.xyz();
         self.the_d = nplan_xyz.dot(ptgui_xyz);
         self.the_d = self.the_d * (-1.0);
-        //  theD   = - (nplan.XYZ().Dot(ptgui.XYZ()));
         (self.ray, self.dray) = self.tevol.d1(param)?;
         Ok(())
     }
@@ -212,18 +221,18 @@ impl RstRstEvolRad {
         let mut gradsol = Matrix::new(1, 2, 1, 2);
         self.values(sol, &mut valsol, &mut gradsol)?;
         if valsol[1].abs() <= tol && valsol[2].abs() <= tol {
-            // Calculation of tangents
+            // Tangents
             self.prmrst1 = sol[1];
             self.pt2drst1 = self.rst1.value(self.prmrst1)?;
             self.prmrst2 = sol[2];
             self.pt2drst2 = self.rst2.value(self.prmrst2)?;
             let r = self.cons1.d1(sol[1])?;
             self.ptrst1 = r.p;
-            let mut d11 = r.d1;
+            let d11 = r.d1;
             let r = self.cons2.d1(sol[2])?;
             self.ptrst2 = r.p;
-            let mut d21 = r.d1;
-            let mut dnplan = linear2(
+            let d21 = r.d1;
+            let dnplan = linear2(
                 1.0 / self.normtg,
                 self.d2gui,
                 -1.0 / self.normtg * (self.nplan.dot(&self.d2gui)),
@@ -241,7 +250,7 @@ impl RstRstEvolRad {
             } else {
                 let mut sing_rs = Svd::new(&gradsol);
                 if sing_rs.is_done() {
-                    let mut dedt = secmember.clone();
+                    let dedt = secmember.clone();
                     sing_rs.solve(&dedt, &mut secmember, 1.0e-6)?;
                     self.istangent = false;
                 } else {
@@ -252,19 +261,19 @@ impl RstRstEvolRad {
                 self.tgrst1 = d11 * secmember[1];
                 self.tgrst2 = d21 * secmember[2];
                 let r = self.surf1.d1(self.pt2drst1.x(), self.pt2drst1.y())?;
-                let mut d1urst1 = r.d1u;
-                let mut d1vrst1 = r.d1v;
+                let d1urst1 = r.d1u;
+                let d1vrst1 = r.d1v;
                 let (mut a, mut b) = t3d_to_2d(self.tgrst1, d1urst1, d1vrst1)?;
                 self.tg2drst1.set_coord(a, b);
                 let r = self.surf2.d1(self.pt2drst2.x(), self.pt2drst2.y())?;
-                let mut d1urst2 = r.d1u;
-                let mut d1vrst2 = r.d1v;
+                let d1urst2 = r.d1u;
+                let d1vrst2 = r.d1v;
                 (a, b) = t3d_to_2d(self.tgrst1, d1urst2, d1vrst2)?;
                 self.tg2drst2.set_coord(a, b);
             }
             let mut center = Pnt::default();
             let mut not_used = Vec3::default();
-            let mut is_center =
+            let is_center =
                 self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut not_used)?;
             if !is_center {
                 return Ok(false);
@@ -273,10 +282,10 @@ impl RstRstEvolRad {
             let mut n2 = Vec3::from_points(&center, &self.ptrst2);
             n1.normalize()?;
             n2.normalize()?;
-            let mut cosa = n1.dot(&n2);
+            let cosa = n1.dot(&n2);
             let mut sina = self.nplan.dot(&n1.crossed(&n2));
             if self.choix % 2 != 0 {
-                // nplan is changed into -nplan
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             let mut angle = cosa.acos();
@@ -357,24 +366,20 @@ impl RstRstEvolRad {
     }
 
     pub fn decroch(&self, sol: &Vector) -> Result<(BlendDecrochStatus, Vec3, Vec3, Vec3, Vec3)> {
-        let mut n_rst1 = Vec3::default();
-        let mut tg_rst1 = Vec3::default();
-        let mut n_rst2 = Vec3::default();
-        let mut tg_rst2 = Vec3::default();
         let (mut u, mut v) = self.rstref1.as_ref().ok_or(NULL)?.value(sol[1])?.coord();
         let r = self.surfref1.as_ref().ok_or(NULL)?.d1(u, v)?;
-        let mut pt_tmp1 = r.p;
+        let pt_tmp1 = r.p;
         let mut d1u = r.d1u;
         let mut d1v = r.d1v;
         // Normal to the reference surface 1
-        n_rst1 = d1u.crossed(&d1v);
+        let n_rst1 = d1u.crossed(&d1v);
         (u, v) = self.rstref2.as_ref().ok_or(NULL)?.value(sol[2])?.coord();
         let r = self.surfref2.as_ref().ok_or(NULL)?.d1(u, v)?;
-        let mut pt_tmp2 = r.p;
+        let pt_tmp2 = r.p;
         d1u = r.d1u;
         d1v = r.d1v;
         // Normal to the reference surface 2
-        n_rst2 = d1u.crossed(&d1v);
+        let n_rst2 = d1u.crossed(&d1v);
         let mut center = Pnt::default();
         let mut not_used = Vec3::default();
         self.center_circle_rst1rst2(pt_tmp1, pt_tmp2, self.nplan, &mut center, &mut not_used)?;
@@ -386,7 +391,7 @@ impl RstRstEvolRad {
         if centptrst.dot(&n_rst1in_plane) < 0.0 {
             n_rst1in_plane.reverse();
         }
-        tg_rst1 = self.nplan.crossed(&centptrst);
+        let mut tg_rst1 = self.nplan.crossed(&centptrst);
         norm = self.nplan.crossed(&n_rst2).magnitude();
         unsurnorm = 1.0 / norm;
         let mut n_rst2in_plane = linear2(self.nplan.dot(&n_rst2) * unsurnorm, self.nplan, -unsurnorm, n_rst2);
@@ -394,12 +399,12 @@ impl RstRstEvolRad {
         if centptrst.dot(&n_rst2in_plane) < 0.0 {
             n_rst2in_plane.reverse();
         }
-        tg_rst2 = self.nplan.crossed(&centptrst);
+        let mut tg_rst2 = self.nplan.crossed(&centptrst);
         if self.choix % 2 != 0 {
             tg_rst1.reverse();
             tg_rst2.reverse();
         }
-        // Vectors are returned
+        // The vectors are turned over.
         if n_rst1in_plane.dot(&tg_rst1) > -1.0e-10 {
             if n_rst2in_plane.dot(&tg_rst2) < 1.0e-10 {
                 return Ok((BlendDecrochStatus::DecrochBoth, n_rst1, tg_rst1, n_rst2, tg_rst2));
@@ -431,12 +436,11 @@ impl RstRstEvolRad {
         center: &mut Pnt,
         vd_med: &mut Vec3,
     ) -> Result<bool> {
-        let mut rst1rst2 = Vec3::from_points(&pt_rst1, &pt_rst2);
-        //,NRst1;  vdmedNor  vector director of the perpendicular bisector
+        let rst1rst2 = Vec3::from_points(&pt_rst1, &pt_rst2);
         // distance between the middle of PtRst1,PtRst2 and Center
         // Calculate the center of the circle
         *vd_med = rst1rst2.crossed(&np);
-        let mut norm2 = rst1rst2.square_magnitude();
+        let norm2 = rst1rst2.square_magnitude();
         let mut dist = self.ray * self.ray - 0.25 * norm2;
         if self.choix > 2 {
             (*vd_med).reverse();
@@ -446,7 +450,7 @@ impl RstRstEvolRad {
         }
         if dist > 1.0e-7 {
             dist = dist.sqrt();
-            let mut vdmed_nor = (*vd_med).normalized()?;
+            let vdmed_nor = (*vd_med).normalized()?;
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz() + (vdmed_nor.xyz() * dist));
         } else {
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz());
@@ -467,15 +471,14 @@ impl RstRstEvolRad {
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, np, &mut center, &mut not_used)?;
         let mut c = Circ::default();
         c.set_radius(self.ray.abs())?;
-        let mut ns = Vec3::from_points(&center, &self.ptrst1).normalized()?;
+        let ns = Vec3::from_points(&center, &self.ptrst1).normalized()?;
         if self.choix % 2 != 0 {
             np.reverse();
         }
         c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns)?)?);
-        // ElCLib::Parameter(C, pts);
-        let mut pdeb = 0.0;
+        let pdeb = 0.0;
         let mut pfin = elclib::circle_parameter(c.position(), &self.ptrst2);
-        // Test negative and quasi null angles: Special case
+        // Negative and almost null angles
         if pfin > 1.5 * PI {
             np.reverse();
             c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns)?)?);
@@ -501,8 +504,8 @@ impl RstRstEvolRad {
     }
 
     pub fn nb_intervals(&self, s: GeomAbsShape) -> Result<i32> {
-        let mut nb_int_courbe = self.guide.nb_intervals(next_shape(s))?;
-        let mut nb_int_loi = self.fevol.nb_intervals(s)?;
+        let nb_int_courbe = self.guide.nb_intervals(next_shape(s))?;
+        let nb_int_loi = self.fevol.nb_intervals(s)?;
         if nb_int_loi == 1 {
             return Ok(nb_int_courbe);
         }
@@ -516,8 +519,8 @@ impl RstRstEvolRad {
     }
 
     pub fn intervals(&self, t: &mut [f64], s: GeomAbsShape) -> Result<()> {
-        let mut nb_int_courbe = self.guide.nb_intervals(next_shape(s))?;
-        let mut nb_int_loi = self.fevol.nb_intervals(s)?;
+        let nb_int_courbe = self.guide.nb_intervals(next_shape(s))?;
+        let nb_int_loi = self.fevol.nb_intervals(s)?;
         if nb_int_loi == 1 {
             copy_into(t, &self.guide.intervals(next_shape(s))?);
         } else {
@@ -535,10 +538,10 @@ impl RstRstEvolRad {
     }
 
     pub fn get_shape(&mut self) -> Result<(i32, i32, i32, i32)> {
-        let mut nb_poles: i32;
-        let mut nb_knots: i32;
-        let mut degree: i32;
-        let mut nb_poles2d = 2;
+        let nb_poles: i32;
+        let nb_knots: i32;
+        let degree: i32;
+        let nb_poles2d = 2;
         (nb_poles, nb_knots, degree, self.my_t_conv) = get_shape(self.my_s_shape, self.maxang, self.my_t_conv);
         Ok((nb_poles, nb_knots, degree, nb_poles2d))
     }
@@ -551,9 +554,9 @@ impl RstRstEvolRad {
         tol3d: &mut Vector,
         tol1d: &mut Vector,
     ) -> Result<()> {
-        let mut low = tol3d.lower();
-        let mut up = tol3d.upper();
-        let mut tol =
+        let low = tol3d.lower();
+        let up = tol3d.upper();
+        let tol =
             geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
@@ -581,7 +584,7 @@ impl RstRstEvolRad {
         poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        let mut prm = p.parameter();
+        let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
         let r = self.tguide.d1(prm)?;
@@ -589,16 +592,16 @@ impl RstRstEvolRad {
         self.d1gui = r.d1;
         self.ray = self.tevol.value(prm)?;
         self.nplan = self.d1gui.normalized()?;
-        let mut u = p.parameter_on_c1()?;
-        let mut v = p.parameter_on_c2()?;
-        let mut pt2d1 = self.rst1.value(u)?;
-        let mut pt2d2 = self.rst2.value(v)?;
+        let u = p.parameter_on_c1()?;
+        let v = p.parameter_on_c2()?;
+        let pt2d1 = self.rst1.value(u)?;
+        let pt2d2 = self.rst2.value(v)?;
         self.ptrst1 = self.cons1.value(u)?;
         self.ptrst2 = self.cons2.value(v)?;
         self.distmin = std_min(self.distmin, self.ptrst1.distance(&self.ptrst2));
         poles2d[0].set_coord(pt2d1.x(), pt2d1.y());
         poles2d[poles2d.len() - 1].set_coord(pt2d2.x(), pt2d2.y());
-        // Linear Case
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.ptrst1;
             poles[upp] = self.ptrst2;
@@ -611,8 +614,8 @@ impl RstRstEvolRad {
         let mut center = Pnt::default();
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut not_used)?;
         // normals to the section with points
-        let mut n1 = Vec3::from_points(&center, &self.ptrst1).normalized()?;
-        let mut n2 = Vec3::from_points(&center, &self.ptrst2).normalized()?;
+        let n1 = Vec3::from_points(&center, &self.ptrst1).normalized()?;
+        let n2 = Vec3::from_points(&center, &self.ptrst2).normalized()?;
         if self.choix % 2 != 0 {
             self.nplan.reverse();
         }
@@ -641,7 +644,6 @@ impl RstRstEvolRad {
         weights: &mut [f64],
         d_weights: &mut [f64],
     ) -> Result<bool> {
-        //,np2, dnp2;
         let mut d1n1 = Vec3::default();
         let mut d1n2 = Vec3::default();
         let mut tgct = Vec3::default();
@@ -649,10 +651,10 @@ impl RstRstEvolRad {
         let mut valsol = Vector::new(1, 2);
         let mut secmember = Vector::new(1, 2);
         let mut gradsol = Matrix::new(1, 2, 1, 2);
-        let mut prm = p.parameter();
+        let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
-        let mut istgt: bool;
+        let istgt: bool;
         let r = self.tguide.d2(prm)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
@@ -675,10 +677,10 @@ impl RstRstEvolRad {
         self.values(&sol, &mut valsol, &mut gradsol)?;
         let r = self.cons1.d1(sol[1])?;
         self.ptrst1 = r.p;
-        let mut d11 = r.d1;
+        let d11 = r.d1;
         let r = self.cons2.d1(sol[2])?;
         self.ptrst2 = r.p;
-        let mut d21 = r.d1;
+        let d21 = r.d1;
         let mut temp = Vec3::default();
         temp.set_xyz(self.ptrst1.xyz() - self.ptgui.xyz());
         secmember[1] = self.normtg - dnplan.dot(&temp);
@@ -691,44 +693,44 @@ impl RstRstEvolRad {
         } else {
             let mut sing_rs = Svd::new(&gradsol);
             if sing_rs.is_done() {
-                let mut dedt = secmember.clone();
+                let dedt = secmember.clone();
                 sing_rs.solve(&dedt, &mut secmember, 1.0e-6)?;
                 istgt = false;
             } else {
                 istgt = true;
             }
         }
-        let mut rst1rst2 = Vec3::from_points(&self.ptrst1, &self.ptrst2);
+        let rst1rst2 = Vec3::from_points(&self.ptrst1, &self.ptrst2);
         let mut center = Pnt::default();
         let mut med = Vec3::default();
-        let mut is_center = self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut med)?;
+        let is_center = self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut med)?;
         if !is_center {
             return Ok(false);
         }
-        let mut normmed = med.magnitude();
+        let normmed = med.magnitude();
         med.normalize()?;
         let mut n1 = Vec3::from_points(&center, &self.ptrst1);
         let mut n2 = Vec3::from_points(&center, &self.ptrst2);
         if !istgt {
             // secmember contains derivatives of parameters on curves
-            // corresponding to t
+            // by t
             self.tgrst1 = d11 * secmember[1];
             self.tgrst2 = d21 * secmember[2];
-            let mut norm2 = rst1rst2.square_magnitude();
+            let norm2 = rst1rst2.square_magnitude();
             let mut d1rst1rst2 = self.tgrst2 - self.tgrst1;
             let mut dist = self.ray * self.ray - 0.25 * norm2;
-            let mut invdray = self.dray / self.ray;
+            let invdray = self.dray / self.ray;
             if dist > 1.0e-7 {
-                let mut d1p1p2cros_np = d1rst1rst2.crossed(&self.nplan) + rst1rst2.crossed(&dnplan);
+                let d1p1p2cros_np = d1rst1rst2.crossed(&self.nplan) + rst1rst2.crossed(&dnplan);
                 // derivative of the bisector
                 let mut dmed = d1p1p2cros_np - (med * med.dot(&d1p1p2cros_np));
                 dmed.divide(normmed);
                 dist = dist.sqrt();
-                let mut d1dist = (self.ray * self.dray - 0.25 * rst1rst2.dot(&d1rst1rst2)) / dist;
+                let d1dist = (self.ray * self.dray - 0.25 * rst1rst2.dot(&d1rst1rst2)) / dist;
                 if self.choix > 2 {
                     dmed.reverse();
                 }
-                // derivative of the coefficient Dist is located in dmed
+                // The derivative of the distance goes into dmed.
                 dmed = linear2(dist, dmed, d1dist, med);
                 d1rst1rst2.multiply(0.5);
                 // derivative of the Normal to the curve in P1
@@ -745,7 +747,7 @@ impl RstRstEvolRad {
         }
         n1.normalize()?;
         n2.normalize()?;
-        // Tops 2D
+        // 2D poles
         poles2d[0].set_coord(self.pt2drst1.x(), self.pt2drst1.y());
         poles2d[poles2d.len() - 1].set_coord(self.pt2drst2.x(), self.pt2drst2.y());
         if !istgt {
@@ -760,7 +762,7 @@ impl RstRstEvolRad {
             (a, b) = t3d_to_2d(self.tgrst2, d1urst, d1vrst)?;
             d_poles2d[poles2d.len() - 1].set_coord(a, b);
         }
-        // Linear Case
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.ptrst1;
             poles[upp] = self.ptrst2;
@@ -824,23 +826,23 @@ impl RstRstEvolRad {
 
     pub fn section_d2(
         &mut self,
-        a0: &BlendPoint,
-        a1: &mut [Pnt],
-        a2: &mut [Vec3],
-        a3: &mut [Vec3],
-        a4: &mut [Pnt2d],
-        a5: &mut [Vec2d],
-        a6: &mut [Vec2d],
-        a7: &mut [f64],
-        a8: &mut [f64],
-        a9: &mut [f64],
+        _a0: &BlendPoint,
+        _a1: &mut [Pnt],
+        _a2: &mut [Vec3],
+        _a3: &mut [Vec3],
+        _a4: &mut [Pnt2d],
+        _a5: &mut [Vec2d],
+        _a6: &mut [Vec2d],
+        _a7: &mut [f64],
+        _a8: &mut [f64],
+        _a9: &mut [f64],
     ) -> Result<bool> {
         Ok(false)
     }
 
     pub fn resolution(&self, ic2d: i32, tol: f64) -> Result<(f64, f64)> {
-        let mut tol_u: f64;
-        let mut tol_v: f64;
+        let tol_u: f64;
+        let tol_v: f64;
         if ic2d == 1 {
             tol_u = self.surf1.u_resolution(tol)?;
             tol_v = self.surf1.v_resolution(tol)?;
