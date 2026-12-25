@@ -33,6 +33,16 @@ pub fn make_header(model: &mut StepModel, time_stamp: &str) {
     }
 }
 
+/// `AddSchemaIdentifier`: names one more schema in the header, if it is not there.
+pub fn add_schema_identifier(model: &mut StepModel, name: &str) {
+    if let Some(schema) = model.header_entity::<FileSchema>() {
+        let names = &mut model[schema].schema_identifiers;
+        if !names.iter().any(|n| n.as_deref() == Some(name)) {
+            names.push(text(name));
+        }
+    }
+}
+
 fn put(model: &mut StepModel, make: impl FnOnce(&mut StepModel) -> Ref<Any>) {
     let r = make(model);
     model.add_header_entity(r);
