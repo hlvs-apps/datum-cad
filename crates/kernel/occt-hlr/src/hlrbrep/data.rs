@@ -952,8 +952,8 @@ impl HlrData {
 
     /// Is a point of the edge behind the face? None where it is not to be told. An outline is known only to about a
     /// thousandth, so the ray through a point of it may meet the fold that it belongs to; then one side of the line at
-    /// least is free. The same goes for an outline that lies on another face, as when two bodies are alike, and that is
-    /// not hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many
+    /// least is free. An outline that lies on another face, as when two bodies are alike, meets a fold too, and is not
+    /// hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many
     /// times faster, but on a face without a simple form a narrow fold may be missed.
     pub fn is_behind(&mut self, e: usize, param: f64, quick: bool) -> Result<Option<bool>> {
         let size = self.face(self.i_face)?.extent;
@@ -975,19 +975,34 @@ impl HlrData {
             }
             return Ok(Some(false));
         }
-        let outline = self.edges[e].outline;
-        let on_the_face = if outline && !self.i_face_test { Some(false) } else { None };
+        let other_outline = self.edges[e].outline && !self.i_face_test;
         if depth < hair {
-            return Ok(on_the_face);
+            return Ok(if other_outline { Some(false) } else { None });
         }
-        if outline {
+        if own_outline || other_outline {
+            let mut free = false;
             for side in [hair, -hair] {
-                if self.before(e, Some(param), rays, side, thickness)?.0 == 0 {
-                    return Ok(on_the_face);
-                }
+                free = free || self.before(e, Some(param), rays, side, thickness)?.0 == 0;
+            }
+            if free && own_outline {
+                return Ok(None);
+            }
+            if free && self.lies_in_a_fold(e, param, depth)? {
+                return Ok(Some(false));
             }
         }
         Ok(Some(true))
+    }
+
+    /// Does the face lie as far behind the point of the edge as before it?
+    fn lies_in_a_fold(&mut self, e: usize, param: f64, depth: f64) -> Result<bool> {
+        let ec = &self.edges[e].geometry;
+        let page = ec.value_2d(param)?;
+        let l = self.proj.shoot(page.x(), page.y())?;
+        let w = elclib::parameter_lin(&l, &ec.value_3d(param)?);
+        let geom = &self.faces[self.i_face].as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: a face"))?.geometry;
+        let points = self.intersector.perform_ray(&l, w + 1.5 * depth, geom, false)?;
+        Ok(points.iter().any(|p| (p.w - w - depth).abs() < 0.3 * depth))
     }
 
     /// How many points of the face lie more than `tol_z` before a point of the edge, which is chosen as for `classify`, and
