@@ -32,6 +32,24 @@ pub(crate) struct SpineEdge {
 }
 
 impl SpineEdge {
+    /// The distance of a point: from segments and arcs by formula, of which a spine may have thousands.
+    fn distance(&self, p: &Pnt2d) -> Result<f64> {
+        let (f, l) = (self.adaptor.first_parameter(), self.adaptor.last_parameter());
+        let ends = |d: f64| -> Result<f64> { Ok(d.min(p.distance(&self.adaptor.value(f)?)).min(p.distance(&self.adaptor.value(l)?))) };
+        match self.adaptor.get_type() {
+            CurveType::Line => {
+                let u = elclib::parameter_lin2d(&self.adaptor.line()?, p).clamp(f, l);
+                Ok(p.distance(&self.adaptor.value(u)?))
+            }
+            CurveType::Circle => {
+                let circle = self.adaptor.circle()?;
+                let u = f + (elclib::parameter_circ2d(&circle, p) - f).rem_euclid(2. * PI);
+                ends(if u <= l { (p.distance(circle.location()) - circle.radius()).abs() } else { f64::MAX })
+            }
+            _ => distance_to(p, &self.curve),
+        }
+    }
+
     /// Whether the box of the edge alone tells that the point is farther than the distance.
     fn is_farther(&self, p: &Pnt2d, d: f64) -> bool {
         p.x() < self.low[0] - d || p.x() > self.high[0] + d || p.y() < self.low[1] - d || p.y() > self.high[1] + d
@@ -165,7 +183,7 @@ impl SpineDistance {
     /// Whether a point of an edge is nearer than the distance.
     pub fn is_nearer(&self, p: &Pnt2d, d: f64) -> Result<bool> {
         for e in &self.edges {
-            if !e.is_farther(p, d) && distance_to(p, &e.curve)? < d {
+            if !e.is_farther(p, d) && e.distance(p)? < d {
                 return Ok(true);
             }
         }
