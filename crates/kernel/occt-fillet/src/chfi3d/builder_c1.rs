@@ -45,6 +45,7 @@ use occt_gp::{elclib, precision, Pnt, Pnt2d};
 use occt_int2d::intres2d::IntersectionPoint;
 use occt_int2d::GInter;
 use occt_math::function_all_roots::FunctionSample;
+use occt_projapprox::brep_tool::curve_on_surface;
 use occt_projapprox::geom_proj_lib;
 use occt_topo::brep::{tool as brep_tool, Continuity};
 use occt_topo::{
@@ -164,7 +165,7 @@ pub(crate) fn remove_surf_data(stripe: &HStripe, from: i32, to: i32) -> Result<(
 }
 
 /// `recadre`, ChFi3d_Builder_C1.cxx line 118: the parameter or the one a period further, whichever is nearer to `ref_`.
-fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
+pub(crate) fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
     let pp = if isfirst { p - (last - first) } else { p + (last - first) };
     if (pp - ref_).abs() < (p - ref_).abs() {
         pp
@@ -175,7 +176,7 @@ fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
 
 /// `Update`, ChFi3d_Builder_C1.cxx line 147: where a line of a fillet comes nearest to a curve on the end face. The line
 /// ends there when it is nearer than `tol`.
-fn update_curves(
+pub(crate) fn update_curves(
     fb: &SurfaceAdaptor,
     pcfb: &Curve2dAdaptor,
     surf: &SurfaceAdaptor,
@@ -271,7 +272,7 @@ pub(crate) fn update_surface_curve(
 ///
 /// `h_gs` is the surface of the fillet, `fop` the face at the line, `vtx` the vertex of the corner. The parameters on
 /// `fprol` and on the line come back in `fprol_uv` and `c3d_u`.
-fn inters_update_on_same(
+pub(crate) fn inters_update_on_same(
     h_gs: &SurfaceAdaptor,
     h_bs: &SurfaceAdaptor,
     c3d_fi: &HCurve,
@@ -309,7 +310,7 @@ fn inters_update_on_same(
 
 /// `Update`, ChFi3d_Builder_C1.cxx line 349: moves the end of a line of a fillet and its point on an edge to where the
 /// curves of both on their surfaces are nearest to each other.
-fn update_edge(
+pub(crate) fn update_edge(
     face: &SurfaceAdaptor,
     edonface: &Curve2dAdaptor,
     surf: &SurfaceAdaptor,
@@ -493,7 +494,7 @@ fn contain_e(f1: &Face, e: &Edge) -> bool {
 }
 
 /// `IsShrink`, ChFi3d_Builder_C1.cxx line 1792: does a curve stay at one U (`is_u`) or V between two parameters?
-fn is_shrink(pc: &Geom2dAdaptorCurve, pf: f64, pl: f64, param: f64, is_u: bool, tol: f64) -> Result<bool> {
+pub(crate) fn is_shrink(pc: &Geom2dAdaptorCurve, pf: f64, pl: f64, param: f64, is_u: bool, tol: f64) -> Result<bool> {
     let away = |u: f64| -> Result<f64> {
         let p = pc.value(u)?;
         Ok((if is_u { p.x() } else { p.y() } - param).abs())
@@ -1313,7 +1314,7 @@ impl End<'_> {
         let der_hc = hc.d1(par_on_arc)?.d1;
         // Does the rest go from the start of the edge to the point?
         let first_to_par = !(der_hc.dot(&der_pc) > 0.0);
-        let (_, first, last, _) = brep_tool::curve_on_surface(arc, fv);
+        let (_, first, last) = curve_on_surface(arc, fv)?;
         let (prm1, prm2) = if first_to_par { (first, par_on_arc) } else { (par_on_arc, last) };
         let ct = trimmed(&there(brep_tool::curve_transformed(arc)?.0, "BRep_Tool::Curve")?, prm1, prm2)?;
         let indcurv = dstr.add_curve(&mut DSCurve::new(Some(ct), brep_tool::tolerance_edge(arc), false));
@@ -1328,7 +1329,7 @@ impl End<'_> {
         let indface = dstr.add_shape(fv);
         add_to_shape(dstr, indface, fil_curve_in_ds(indcurv, indface, Some(&hc), arc.orientation())?)?;
         let a_local_edge = arc.reversed();
-        let (hc_r, first, last, _) = brep_tool::curve_on_surface(&a_local_edge, fv);
+        let (hc_r, first, last) = curve_on_surface(&a_local_edge, fv)?;
         let hc_r = hc_r.ok_or(Error::Construction("Failed to get p-curve of edge"))?;
         add_to_shape(dstr, indface, fil_curve_in_ds(indcurv, indface, Some(&hc_r), a_local_edge.orientation())?)?;
 
@@ -1342,7 +1343,7 @@ impl End<'_> {
             }
             let (vf, vl) = top_exp::vertices(&ecur, false);
             if vf.is_same(&self.vtx) || vl.is_same(&self.vtx) {
-                let (cd, fd, _, _) = brep_tool::curve_on_surface(&ecur, fv);
+                let (cd, fd, _) = curve_on_surface(&ecur, fv)?;
                 let cd = basis2d(cd.ok_or(Error::Construction("Failed to get p-curve of edge"))?);
                 let p2d = hc.value(if first_to_par { first } else { last })?;
                 let par = ProjectPointOnCurve2d::new(&p2d, &cd)?.lower_distance_parameter()?;
@@ -2849,8 +2850,11 @@ impl Builder {
         let (at1, at2) = (*a_cp1on_arc.point(), *a_cp2on_arc.point());
 
         // determination of neighbor surface
+        // The C++ takes it from the first stripe of all, not from this one. When that one is shorter, it gets its last
+        // surface, for `NCollection_Sequence::Value` does not look at the length.
         let first_stripe = there(self.my_list_stripe.first(), "ChFi3d_Builder: no stripe")?.get();
-        let ind_surface = surf_data_at(first_stripe.set_of_surf_data(), an_ind)?.get().index(side1);
+        let first_set = first_stripe.set_of_surf_data();
+        let ind_surface = surf_data_at(first_set, an_ind.min(first_set.len() as i32))?.get().index(side1);
         let a_neighbor_face = topods::face(&hds.shape(ind_surface, true))?;
 
         // calculation of intersections

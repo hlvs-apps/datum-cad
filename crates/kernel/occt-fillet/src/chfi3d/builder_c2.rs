@@ -31,7 +31,7 @@ use crate::error::{Error, Result};
 
 /// `Reduce`, ChFi3d_Builder_C2.cxx line 62: cuts a surface that ends at the vertex at both ends in two, so that each
 /// adaptor holds the half at its end.
-fn reduce_surfaces(p1: f64, p2: f64, hs1: &mut GeomAdaptorSurface, hs2: &mut GeomAdaptorSurface) -> Result<()> {
+pub(crate) fn reduce_surfaces(p1: f64, p2: f64, hs1: &mut GeomAdaptorSurface, hs2: &mut GeomAdaptorSurface) -> Result<()> {
     let surf = there(hs1.surface().cloned(), "Reduce: no surface")?;
     let (ud, uf, vd, vf) = surf.bounds();
     let (milmoins, milplus) = (0.51 * vd + 0.49 * vf, 0.49 * vd + 0.51 * vf);
@@ -42,7 +42,7 @@ fn reduce_surfaces(p1: f64, p2: f64, hs1: &mut GeomAdaptorSurface, hs2: &mut Geo
 }
 
 /// `Reduce`, ChFi3d_Builder_C2.cxx line 85: the half of a curve at the end of the parameter `p1`.
-fn reduce_curve(p1: f64, p2: f64, hc: &mut GeomAdaptorCurve) -> Result<()> {
+pub(crate) fn reduce_curve(p1: f64, p2: f64, hc: &mut GeomAdaptorCurve) -> Result<()> {
     let (f, l) = (hc.first_parameter(), hc.last_parameter());
     let (milmoins, milplus) = (0.51 * f + 0.49 * l, 0.49 * f + 0.51 * l);
     let c = there(hc.curve().cloned(), "Reduce: no curve")?;

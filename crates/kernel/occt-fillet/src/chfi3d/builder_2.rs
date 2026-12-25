@@ -54,12 +54,13 @@ use crate::brep_blend::{Domain, DomainArc, HArc, HDomain};
 use crate::error::{Error, Result};
 use crate::geom_fill::{ConstrainedFilling, HBoundary};
 
-/// `getCurveOnSurface`, ChFi3d_Builder_2.cxx line 79: the pcurve without its range.
+/// `getCurveOnSurface`, ChFi3d_Builder_2.cxx line 79: the pcurve without its range. `None` also when the projection onto a
+/// plane fails.
 pub(crate) fn get_curve_on_surface(the_edge: &Edge, the_face: &Face) -> Option<HCurve2d> {
     if the_edge.is_null() || the_face.is_null() {
         return None;
     }
-    brep_tool::curve_on_surface(the_edge, the_face).0
+    occt_projapprox::brep_tool::curve_on_surface(the_edge, the_face).ok().and_then(|c| c.0)
 }
 
 /// A null handle that the C++ reads.

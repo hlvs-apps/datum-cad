@@ -6,9 +6,18 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <sys/resource.h>
 
 namespace cf {
 using Makers = std::vector<std::pair<std::string, std::function<TopoDS_Shape()>>>;
+
+/// Some fillets and booleans never end.
+static void limitTime() {
+  rlimit r{6, 6};
+  setrlimit(RLIMIT_CPU, &r);
+}
 
 /// The bodies, without those that the C++ cannot make.
 static std::vector<Body> made(const Makers &ms) {
@@ -17,7 +26,7 @@ static std::vector<Body> made(const Makers &ms) {
     Body b;
     b.name = m.first;
     b.text = o3::apart([&] {
-      alarm(20);
+      limitTime();
       std::string text;
       try {
         roundTrip(m.second(), text);
@@ -138,6 +147,60 @@ static TopoDS_Shape randomBody(int k) {
   if (k % 11 == 7) s = nurbs(s);
   if (k % 5 == 4) s = withoutFaces(s, {n(1, 4)});
   return s;
+}
+/// A closed line with one corner, moved along a vector: its edges start and end at the same vertex.
+static TopoDS_Shape drop(double a, double b, gp_Vec v, double x = 0, double y = 0) {
+  NCollection_Array1<gp_Pnt> p(1, 4);
+  p(1) = p(4) = gp_Pnt(x, y, 0);
+  p(2) = gp_Pnt(x + a, y + b, 0);
+  p(3) = gp_Pnt(x - a, y + b, 0);
+  occ::handle<Geom_BezierCurve> c = new Geom_BezierCurve(p);
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(c).Edge()).Wire()).Shape(), v).Shape();
+}
+
+/// A round body from random steps: pieces of spheres, cones, rings and cylinders with their poles and seams, and drops,
+/// cut and put together like those of `randomBody`.
+static TopoDS_Shape roundBody(int k) {
+  oracle::Rng g(9000 + k);
+  auto n = [&](int a, int b) { return a + int(g.next() % (b - a + 1)); };
+  auto half = [&](int a, int b) { return 0.5 * n(2 * a, 2 * b); };
+  auto turn = [&] { return n(0, 2) ? 0.4 * n(2, 14) : 2 * M_PI; };
+  TopoDS_Shape s;
+  switch (k % 8) {
+    case 0: s = BRepPrimAPI_MakeSphere(gp::XOY(), 8, turn()).Shape(); break;
+    case 1: s = BRepPrimAPI_MakeCone(gp::XOY(), 8, 0, 11, turn()).Shape(); break;
+    case 2: s = BRepPrimAPI_MakeCone(gp::XOY(), 8, half(2, 6), 11, turn()).Shape(); break;
+    case 3: s = BRepPrimAPI_MakeTorus(gp::XOY(), 9, 4, turn()).Shape(); break;
+    case 4: s = BRepPrimAPI_MakeCylinder(gp::XOY(), 8, 11, turn()).Shape(); break;
+    case 5: s = drop(half(8, 14), half(14, 20), gp_Vec(half(-2, 2), 0, 9)); break;
+    case 6: s = cut(box(-10, -6, 0, 20, 22, 9), drop(half(8, 14), half(12, 18), gp_Vec(0, 0, 20))); break;
+    default: s = BRepPrimAPI_MakeSphere(gp::XOY(), 9, -0.2 * n(0, 7), 0.2 * n(1, 7), turn()).Shape();
+  }
+  for (int i = 0, steps = n(0, 2); i < steps; ++i) {
+    int kind = n(0, 5);
+    double x = half(-9, 7), y = half(-9, 7), z = half(-7, 8);
+    if (kind == 0) s = fused(s, box(x, y, z, half(1, 8), half(1, 8), half(1, 8)));
+    else if (kind == 1) s = cut(s, box(x, y, z, half(1, 16), half(1, 16), half(1, 16)));
+    else if (kind == 2) s = cut(s, cyl(x, y, z, half(1, 5), 14, n(0, 1) ? gp_Dir(0, 0, 1) : gp_Dir(1, 0, 0)));
+    else if (kind == 3) s = cut(s, box(-20, -20, n(0, 1) ? half(1, 6) : -half(41, 46), 40, 40, 40));
+    else if (kind == 4) s = cut(s, box(-20, 0, -20, 40, 20, 40));
+    else {
+      IMap es;
+      TopExp::MapShapes(s, TopAbs_EDGE, es);
+      try {
+        TopoDS_Shape t = n(0, 1) ? chamfer(s, 0.2 * n(1, 7), {n(1, es.Extent())}) : fillet(s, 0.2 * n(1, 7), {n(1, es.Extent())});
+        if (!t.IsNull()) s = t;
+      } catch (const Standard_Failure &) {
+      }
+    }
+  }
+  if (k % 13 == 7) s = nurbs(s);
+  return s;
+}
+static std::vector<Body> roundBodies(int nb) {
+  Makers ms;
+  for (int k = 0; k < nb; ++k) ms.push_back({"round_" + std::to_string(k), [k] { return roundBody(k); }});
+  return made(ms);
 }
 static std::vector<Body> randomBodies(int nb) {
   Makers ms;

@@ -8,12 +8,13 @@
 //! `oracle/chfi3d_corner.cpp`: fillets along one, two and three edges of every body, and what their corners leave in the
 //! stripes and in the data structure.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails; `DUMP=<file>` writes what the
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>` writes what the
 //! port makes of the last one.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
 mod common;
+mod parts;
 
 use occt_blend::chfids::{ChFiDSCommonPoint, ErrorStatus, HStripe};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
@@ -290,12 +291,38 @@ fn corners(
     state(o, ix, &b, shapes)
 }
 
+/// How many numbers of a spline say where it lies, after which come its degree and the size of its tables. All of a list
+/// that is no curve and no surface.
+fn places(v: &[Value]) -> usize {
+    match v.len() {
+        12 if v[2] == 6 => 9,
+        15 if v[2] == 6 => 12,
+        20 if v[4] == 6 => 14,
+        n => n,
+    }
+}
+
+/// Are two values equal but for numbers that differ by less than a hundredth of a tolerance, and but for the degrees of
+/// splines?
+fn nearly(port: &Value, occt: &Value) -> bool {
+    match (port, occt) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).take(places(x)).all(|(x, y)| nearly(x, y))
+        }
+        _ => match (port.as_f64(), occt.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() < 1.0e-6,
+            _ => port == occt,
+        },
+    }
+}
+
 fn run(name: &str) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<i64>().unwrap());
     let (mut t, mut before) = (Tally::default(), Tally::default());
     let mut not_ported = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut crashes = 0;
+    let mut raised = 0;
     for c in occt_testkit::golden(name) {
         let body = c["name"].as_str().unwrap();
         if !only.is_empty() && body != only {
@@ -310,6 +337,9 @@ fn run(name: &str) {
             if r[3] == "crash" {
                 crashes += 1;
                 continue;
+            }
+            if std::env::var_os("SHOW_ERRORS").is_some() {
+                eprintln!("{what}");
             }
             // Each run gets a body of its own: a fillet moves vertices and changes their tolerances.
             let s = read(&c["brep"]);
@@ -334,6 +364,10 @@ fn run(name: &str) {
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
             if difference(&head(&port), &head(&r[3]), "").is_some() {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
+            } else if r[4] == 1 && difference(&port, &r[3], "").is_some() && nearly(&port, &r[3]) {
+                // OCCT has raised the degree of the surface of a given face in place, which moves its points by
+                // roundings and gives curves on it another degree: `extend_surface` in DEPARTURES.md.
+                raised += 1;
             } else {
                 t.check(|| what.clone(), &port, &r[3]);
             }
@@ -344,6 +378,9 @@ fn run(name: &str) {
     }
     if crashes > 0 {
         println!("OCCT crashes in {crashes} runs");
+    }
+    if raised > 0 {
+        println!("OCCT changes the given body in {raised} runs, which differ by roundings");
     }
     println!("different before the corners:");
     before.report();
@@ -358,7 +395,7 @@ fn the_corners_of_a_few_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_all_bodies() {
-    run("chfi3d_corner");
+    run("chfi3d_corner_all");
 }
 
 #[test]
@@ -371,6 +408,12 @@ fn the_corners_of_bodies_with_many_kinds() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_random_bodies() {
     run("chfi3d_corner_random");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn the_corners_of_round_bodies() {
+    run("chfi3d_corner_round");
 }
 
 #[test]
