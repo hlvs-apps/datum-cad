@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use occt_topo::{Shape, ShapeEnum};
+use occt_topo::{MapOfShape, Shape, ShapeEnum};
 
 use crate::shape_ext::ShapeKey;
 
@@ -50,24 +50,19 @@ impl History {
         self.removed.clear();
     }
 
+    /// A shape can be added twice, when two parts of one edge become the same edge.
     pub fn add_generated(&mut self, initial: &Shape, generated: &Shape) {
         if !self.prepare_generated(initial, generated) {
             return;
         }
-        let list = self.generated.entry(ShapeKey(initial.clone())).or_default();
-        if !list.iter().any(|s| s.is_same(generated)) {
-            list.push(generated.clone());
-        }
+        self.generated.entry(ShapeKey(initial.clone())).or_default().push(generated.clone());
     }
 
     pub fn add_modified(&mut self, initial: &Shape, modified: &Shape) {
         if !self.prepare_modified(initial, modified) {
             return;
         }
-        let list = self.modified.entry(ShapeKey(initial.clone())).or_default();
-        if !list.iter().any(|s| s.is_same(modified)) {
-            list.push(modified.clone());
-        }
+        self.modified.entry(ShapeKey(initial.clone())).or_default().push(modified.clone());
     }
 
     pub fn remove(&mut self, removed: &Shape) {
@@ -156,7 +151,10 @@ impl History {
         let mut mg_propagated: HashSet<ShapeKey> = HashSet::new();
 
         // Propagate R23, M23, G23 into G12 and M12.
-        let mut extra_gen: Vec<(ShapeKey, Vec<Shape>)> = Vec::new();
+        let mut extra_gen: Vec<(ShapeKey, MapOfShape)> = Vec::new();
+        let add = |to: &mut MapOfShape, l: &[Shape]| l.iter().for_each(|s| {
+            to.add(s);
+        });
         for ai in 0..2 {
             let map = if ai == 0 {
                 &mut self.generated
@@ -164,8 +162,8 @@ impl History {
                 &mut self.modified
             };
             for (k1, l12) in map.iter_mut() {
-                let mut add_g: Vec<Shape> = Vec::new();
-                let mut add_m: Vec<Shape> = Vec::new();
+                let mut add_g = MapOfShape::new();
+                let mut add_m = MapOfShape::new();
                 let mut kept: Vec<Shape> = Vec::with_capacity(l12.len());
                 for s2 in l12.iter() {
                     let k2 = ShapeKey(s2.clone());
@@ -173,14 +171,14 @@ impl History {
                         r_propagated.insert(k2);
                     } else {
                         if let Some(g23) = h23.generated.get(&k2) {
-                            add_g.extend(g23.iter().cloned());
+                            add(&mut add_g, g23);
                             mg_propagated.insert(k2.clone());
                         }
                         if let Some(m23) = h23.modified.get(&k2) {
                             if ai == 0 {
-                                add_g.extend(m23.iter().cloned());
+                                add(&mut add_g, m23);
                             } else {
-                                add_m.extend(m23.iter().cloned());
+                                add(&mut add_m, m23);
                             }
                             mg_propagated.insert(k2);
                         } else {
@@ -189,9 +187,9 @@ impl History {
                     }
                 }
                 if ai == 0 {
-                    kept.extend(add_g);
+                    kept.extend(add_g.iter().cloned());
                 } else {
-                    kept.extend(add_m);
+                    kept.extend(add_m.iter().cloned());
                     if !add_g.is_empty() {
                         extra_gen.push((k1.clone(), add_g));
                     }
@@ -200,8 +198,7 @@ impl History {
             }
         }
         for (k1, add_g) in extra_gen {
-            let list = self.generated.entry(k1).or_default();
-            list.extend(add_g);
+            self.generated.entry(k1).or_default().extend(add_g.iter().cloned());
         }
 
         // Propagate unlinked G23 and M23 directly.
@@ -263,7 +260,7 @@ impl History {
         }
         let key = ShapeKey(initial.clone());
         if let Some(list) = self.modified.get_mut(&key) {
-            list.retain(|s| !s.is_same(generated));
+            remove_first(list, generated);
         }
         true
     }
@@ -275,8 +272,15 @@ impl History {
         let key = ShapeKey(initial.clone());
         self.removed.remove(&key);
         if let Some(list) = self.generated.get_mut(&key) {
-            list.retain(|s| !s.is_same(modified));
+            remove_first(list, modified);
         }
         true
+    }
+}
+
+/// `NCollection_List::Remove(theObject)`: takes out the first shape that is equal, orientation included.
+fn remove_first(list: &mut Vec<Shape>, s: &Shape) {
+    if let Some(i) = list.iter().position(|x| x.is_equal(s)) {
+        list.remove(i);
     }
 }
