@@ -202,8 +202,14 @@ impl Gap {
     }
 }
 
+/// The sums of the rows of three second derivatives: how much the slopes change with each parameter.
+fn rows(k: [f64; 3]) -> [f64; 2] {
+    [k[0].abs() + k[1].abs(), k[1].abs() + k[2].abs()]
+}
+
 /// Two pieces that run nearly side by side: how far the points of `a` are from `b`, along the normal of the middle of `b`,
-/// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest.
+/// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest. So are the
+/// parameters of `b` where a point of `a` lies on it.
 fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let ([a0, a1, _], [b0, b1, _]) = (a.0.axes, b.0.axes);
     let n = cross(b0, b1);
@@ -212,69 +218,84 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let det = bb0 * bb1 - b01 * b01;
     let dual = [times(along(times(b0, bb1), -b01, b1), 1.0 / det), times(along(times(b1, bb0), -b01, b0), 1.0 / det)];
     let to = sub(a.0.centre, b.0.centre);
+    let (rest_a, rest_b) = (Rest::of(a.1), Rest::of(b.1));
     // Where on `b` a point of `a` lies: `t = at + turn s`, give or take `shift`.
     let at = dual.map(|d| dot(d, to));
     let turn = dual.map(|d| [dot(d, a0), dot(d, a1)]);
     let sizes = dual.map(length);
-    let off = a.0.off + b.0.off;
-    let shift = sizes.map(|d| d * off);
+    let seen = |d: V| [a.1.second.map(|x| dot(d, x)), b.1.second.map(|x| dot(d, x))];
+    let (rest, tangent) = (rest_a.all + rest_b.all, dual.map(seen));
     // What each parameter does to how far a piece is from flat.
-    let by = |[uu, uv, vv]: [f64; 3]| [0.5 * (uu + uv), 0.5 * (vv + uv)];
-    let (off_a, off_b) = (by(a.1.bend.most), by(b.1.bend.most));
+    let by = |[uu, uv, vv]: [f64; 3]| [0.5 * (uu.abs() + uv.abs()), 0.5 * (vv.abs() + uv.abs())];
+    let shift = [0, 1].map(|k| tangent[k].iter().flat_map(|x| by(*x)).sum::<f64>() + sizes[k] * rest);
     if shift.iter().any(|s| *s > 1.0) {
-        return Verdict::Open(largest(off_a, off_b));
+        return Verdict::Open(largest(by(a.1.bend.most), by(b.1.bend.most)));
     }
-    let (rest_a, rest_b) = (Rest::of(a.1), Rest::of(b.1));
-    let [ka, kb] = [a.1.second.map(|x| dot(n, x)), b.1.second.map(|x| dot(n, x))];
-    // The normal part of `b` and its slope where the middle of `a` lies.
-    let bend = |x: [f64; 2]| 0.5 * kb[0] * x[0] * x[0] + kb[1] * x[0] * x[1] + 0.5 * kb[2] * x[1] * x[1];
-    let slope = [kb[0] * at[0] + kb[1] * at[1], kb[1] * at[0] + kb[2] * at[1]];
-    let q = dot(n, to) - bend(at);
-    let g = [0, 1].map(|i| dot(n, [a0, a1][i]) - slope[0] * turn[0][i] - slope[1] * turn[1][i]);
-    let back = |i: usize, k: usize| {
-        kb[0] * turn[0][i] * turn[0][k] + kb[1] * (turn[0][i] * turn[1][k] + turn[1][i] * turn[0][k]) + kb[2] * turn[1][i] * turn[1][k]
+    // (Between where it is and where it is taken to be: at most half of that beyond the border.)
+    let loose = shift.map(|s| s * (1.0 + 0.5 * shift[0].max(shift[1])));
+    // The part of the distance that lies along `d`, for the points of `a` over `b`.
+    let part = |[ka, kb]: [[f64; 3]; 2], size: f64, q: f64, g: [f64; 2]| {
+        let slope = [kb[0] * at[0] + kb[1] * at[1], kb[1] * at[0] + kb[2] * at[1]];
+        let back = |i: usize, k: usize| {
+            kb[0] * turn[0][i] * turn[0][k] + kb[1] * (turn[0][i] * turn[1][k] + turn[1][i] * turn[0][k]) + kb[2] * turn[1][i] * turn[1][k]
+        };
+        let steep = rows(kb);
+        Gap {
+            q: q - 0.5 * (slope[0] * at[0] + slope[1] * at[1]),
+            g: [0, 1].map(|i| g[i] - slope[0] * turn[0][i] - slope[1] * turn[1][i]),
+            h: [ka[0] - back(0, 0), ka[1] - back(0, 1), ka[2] - back(1, 1)],
+            error: size * rest + steep[0] * loose[0] + steep[1] * loose[1],
+            wrong: None,
+        }
     };
-    let h = [ka[0] - back(0, 0), ka[1] - back(0, 1), ka[2] - back(1, 1)];
-    let steep = [kb[0].abs() + kb[1].abs(), kb[1].abs() + kb[2].abs()];
-    let error = rest_a.all + rest_b.all + (0..2).map(|k| steep[k] * (1.0 + shift[k]) * shift[k]).sum::<f64>();
-    let mut gap = Gap { q, g, h, error, wrong: None };
+    let normal = seen(n);
+    let mut gap = part(normal, 1.0, dot(n, to), [dot(n, a0), dot(n, a1)]);
     let (low, high) = gap.range();
     if low > 0.0 || high < 0.0 {
         return Verdict::Apart;
     }
-    // How far the way of `t` with `s` is from straight.
-    let turns = [b.1.bend.turn(0), b.1.bend.turn(1)];
-    let reach = |k: usize, i: usize| {
-        let own = [a.1.bend.turn(0), a.1.bend.turn(1)][i];
-        sizes[k] * (own + turns[0] * turn[0][i].abs() + turns[1] * turn[1][i].abs())
-    };
-    let swing = sizes[0] * turns[0] + sizes[1] * turns[1];
+    // How far the way of `t` with `s` is from straight: `astray = own + others (turn + astray)`.
+    let steep = rows(normal[1]);
+    let own = [0, 1].map(|k| { let r = rows(tangent[k][0]); [0, 1].map(|i| r[i] + sizes[k] * rest_a.slope[i]) });
+    let others = [0, 1].map(|k| { let r = rows(tangent[k][1]); [0, 1].map(|j| r[j] + sizes[k] * rest_b.slope[j]) });
+    let swing = others.iter().map(|x| x[0] + x[1]).fold(0.0, f64::max);
     gap.wrong = (swing < 0.5).then(|| {
         [0, 1].map(|i| {
+            let first = [0, 1].map(|k| own[k][i] + others[k][0] * turn[0][i].abs() + others[k][1] * turn[1][i].abs());
+            let most = first[0].max(first[1]) / (1.0 - swing);
             let mut e = rest_a.slope[i];
             for k in 0..2 {
-                let astray = reach(k, i) / (1.0 - swing);
-                let drift = kb[k].abs() * shift[0] + kb[k + 1].abs() * shift[1];
+                let astray = first[k] + (others[k][0] + others[k][1]) * most;
+                let drift = normal[1][k].abs() * shift[0] + normal[1][k + 1].abs() * shift[1];
                 e += rest_b.slope[k] * (turn[k][i].abs() + astray) + steep[k] * astray + drift * turn[k][i].abs();
             }
             e
         })
     });
     // What is not known of the distance, by what each cut would make smaller.
-    let bent = steep[0].max(steep[1]) * sizes[0].max(sizes[1]) * (1.0 + shift[0].max(shift[1]));
-    let unknown = |rest: [f64; 3], off: [f64; 2]| {
-        let rest = by(rest);
-        [0, 1].map(|i| 4.0 * (rest[i] + bent * off[i]))
+    let unknown = |rest: [f64; 3], which: usize| {
+        let (rest, bent) = (by(rest), [0, 1].map(|k| by(tangent[k][which])));
+        [0, 1].map(|i| 4.0 * (rest[i] + steep[0] * bent[0][i] + steep[1] * bent[1][i]))
     };
-    let (mut own, others) = (unknown(a.1.bend.change, off_a), unknown(b.1.bend.change, off_b));
+    let (mut own, others) = (unknown(a.1.bend.change, 0), unknown(b.1.bend.change, 1));
     match gap.told(tol) {
         Some(Verdict::Single(_)) => return Verdict::Single(largest(own, others)),
         Some(verdict) => return verdict,
         None => {}
     }
+    // Two neighbours that go over into each other touch along their common border, and their angle there is nothing or
+    // nearly so. What tells them is on which side of the border each lies.
+    for k in 0..2 {
+        let (low, high) = part(tangent[k], sizes[k], at[k], turn[k]).range();
+        let beyond = low.max(-high) - 1.0;
+        if beyond > -tol * sizes[k] {
+            return if beyond > 0.0 { Verdict::Apart } else { Verdict::Contact };
+        }
+    }
     // If each way to cut `a` settles one half, it is cut across its longer side. Else a line that runs along one parameter
     // from a place where the surfaces touch stays in strips that get thinner and thinner, until they are nothing but tolerance.
-    if let Some(wrong) = gap.wrong {
+    let Gap { q, g, h, error, wrong } = gap;
+    if let Some(wrong) = wrong {
         let settled = |i: usize| {
             [-1.0, 1.0].into_iter().any(|s: f64| {
                 let mut half = g;
