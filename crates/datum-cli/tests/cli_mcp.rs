@@ -3112,7 +3112,9 @@ async fn an_answer_says_which_part_it_could_not_look_at() {
              fn main() {{ process fdm; emit pair(); }}\n"
         )
     };
-    agent.put("plate.datum", source("fillet(box(20mm, 20mm, 5mm), 4mm)"));
+    // Built, but no mesh can follow it: so far from the origin there is one number every 0.125 mm.
+    let far = "move(cylinder(20mm, 5mm, datum_z()), 1000000000000000mm, 0mm, 0mm)";
+    agent.put("plate.datum", source(far));
     agent.ok("open", json!({"design": agent.design()})).await;
     let questions = [
         ("section", json!({"plane": "x=40"}), "cuts nothing"),
