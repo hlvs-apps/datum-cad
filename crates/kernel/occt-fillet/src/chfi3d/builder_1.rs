@@ -23,7 +23,7 @@ use occt_geom::{
     Shape as GeomAbsShape, Surface,
 };
 use occt_geomint::IntSS;
-use occt_gp::{precision, Pnt, Vec3};
+use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{
     top_exp, topods, Edge, Face, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, MapOfShape, Orientation,
@@ -481,9 +481,9 @@ pub(crate) fn make_offset_edge(
 
 /// `BRepLProp_SLProps`, `IsNormalDefined` and `Normal`: the point of a surface and its normal, `None` where the
 /// derivatives are null or parallel.
-pub(crate) fn surface_normal(s: &BRepAdaptorSurface, u: f64, v: f64, resolution: f64) -> Result<Option<(Pnt, Vec3)>> {
+pub(crate) fn surface_normal(s: &BRepAdaptorSurface, u: f64, v: f64, resolution: f64) -> Result<Option<(Pnt, Dir)>> {
     let d = s.d1(u, v)?;
-    Ok(cslib_normal(&d.d1u, &d.d1v, resolution)?.map(|n| (d.p, Vec3::from_dir(&n))))
+    Ok(cslib_normal(&d.d1u, &d.d1v, resolution)?.map(|n| (d.p, n)))
 }
 
 /// The normal of a face, on the side of its orientation, at the end `v` of its edge.
@@ -492,9 +492,10 @@ fn normal_at_end(v: &Vertex, e: &Edge, hs: &BRepAdaptorSurface) -> Result<Option
     let p = brep_tool::parameter_on_face(v, e, &f)?;
     let pc = brep_tool::curve_on_surface(e, &f).0.ok_or(Error::NoSuchObject("BRep_Tool::CurveOnSurface"))?;
     let uv = pc.value(p)?;
-    let Some((_, mut n)) = surface_normal(hs, uv.x(), uv.y(), 1.0e-9)? else {
+    let Some((_, n)) = surface_normal(hs, uv.x(), uv.y(), 1.0e-9)? else {
         return Ok(None); // It is not known...
     };
+    let mut n = Vec3::from_dir(&n);
     if hs.face().orientation() == Orientation::Reversed {
         n.reverse();
     }
