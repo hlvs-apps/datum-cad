@@ -86,6 +86,13 @@ impl InterCurve for CurveTool<'_> {
         }
     }
     fn nb_samples_all(&self) -> Result<i32> {
+        CurveTool::nb_samples_all(self)
+    }
+}
+
+impl CurveTool<'_> {
+    /// NbSamples(C)
+    pub fn nb_samples_all(&self) -> Result<i32> {
         let mut nbs = self.0.nb_samples()?;
         if self.get_type() == CurveType::Circle {
             let min_r = 1.0;
@@ -98,9 +105,6 @@ impl InterCurve for CurveTool<'_> {
         }
         Ok(nbs)
     }
-}
-
-impl CurveTool<'_> {
     /// NbSamples(C, U0, U1)
     pub fn nb_samples_range(&self, u0: f64, u1: f64) -> Result<i32> {
         let typ = self.get_type();
