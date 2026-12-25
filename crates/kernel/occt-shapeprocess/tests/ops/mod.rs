@@ -6,11 +6,13 @@ use std::fmt::Write;
 use occt_shapeanalysis::prelude::*;
 use occt_topo::Compound;
 use occt_shapeanalysis::shape_analysis as sa;
-use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
+use occt_brepbuilder2::modifier::Copy;
+use occt_shapeanalysis::shape_construct::make_triangulation::MakeTriangulation;
+use occt_shapeanalysis::shape_construct::{join_pcurves, ProjectCurveOnSurface};
 use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
 use occt_shapefix::{
-    shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+    shapefix, ShapeFixEdgeConnect, ShapeFixFaceConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
 use occt_shapeprocess::shape_algo as algo_tools;
 use occt_shapeprocess::shape_process::{self as sp, Operation, ShapeContext};
 use occt_shapeprocess::shape_custom::{self as sc, ConvertToBSpline, Restriction, RestrictionParameters};
@@ -657,6 +659,75 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
         }
         "analyze" => analyze(s, said),
         "canonical" => canonical(s, said),
+        "faceconnect" | "faceconnect2" => {
+            let b = Builder;
+            let sh = b.make_shell();
+            let mut fs = Vec::new();
+            for f in Explorer::find(s, ShapeEnum::Face).take(6) {
+                let f = as_f(Copy::new(&f, true)?.shape()?);
+                b.add(&sh, &f)?;
+                fs.push(f);
+            }
+            let mut c = ShapeFixFaceConnect::new();
+            for i in 0..fs.len() {
+                for j in i..fs.len() {
+                    if if op == "faceconnect" { j > i } else { j == i + 1 || (i == j && i % 2 == 1) } {
+                        write!(said, "{}", i32::from(c.add(&fs[i], &fs[j])))?;
+                    }
+                }
+            }
+            Ok(c.build(&sh, if op == "faceconnect" { 1e-4 } else { 1e-2 }, 1e-5)?.as_shape().clone())
+        }
+        "joinpcurves" => {
+            for f in Explorer::find(s, ShapeEnum::Face) {
+                let f = as_f(&f);
+                for w in TIter::of(&f) {
+                    let es: Vec<Shape> = TIter::of(&w).take(5).collect();
+                    for k in 1..=es.len() {
+                        let n = Builder.make_edge_empty();
+                        write!(said, "\n{}", i32::from(join_pcurves(&es[..k], &f, &n)))?;
+                        let (c, a, b) = pcurve(&n, &f);
+                        write!(said, "{}{}", i32::from(c.is_some()), arr(&[a, b]))?;
+                        let Some(c) = c else { continue };
+                        for i in 0..=6 {
+                            let q = c.value(a + (b - a) * f64::from(i) / 6.)?;
+                            write!(said, "{}", arr(&[q.x(), q.y()]))?;
+                        }
+                    }
+                }
+            }
+            Ok(s.clone())
+        }
+        "triangulation" => {
+            let c = Builder.make_compound();
+            for w in Explorer::find(s, ShapeEnum::Wire) {
+                let mut ps = Vec::new();
+                for e in TIter::of(&w) {
+                    let (Some(g), f, l) = curve3d(&as_e(&e)) else { continue };
+                    let r = e.orientation() == Orientation::Reversed;
+                    for i in 0..3 {
+                        let i = f64::from(i);
+                        ps.push(g.value(if r { l + (f - l) * i / 3. } else { f + (l - f) * i / 3. })?);
+                    }
+                }
+                if ps.len() > 40 {
+                    continue;
+                }
+                let m = MakeTriangulation::from_wire(&as_w(&w), 1e-3)?;
+                if m.is_done() {
+                    Builder.add(&c, m.shape())?;
+                }
+                if ps.is_empty() {
+                    continue;
+                }
+                let n = MakeTriangulation::from_points(&ps, 0.)?;
+                write!(said, "{}{} ", i32::from(m.is_done()), i32::from(n.is_done()))?;
+                if n.is_done() {
+                    Builder.add(&c, n.shape())?;
+                }
+            }
+            Ok(c.as_shape().clone())
+        }
         "project" => project(s, said),
         "projection" => projection(s, said),
         "bounds" | "boundssew" => {

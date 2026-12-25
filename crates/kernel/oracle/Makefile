@@ -8,6 +8,8 @@ LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKM
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
+# heal_ops compiles one source file of OCCT once more, with maps that do not depend on addresses.
+bin/heal_ops: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKShHealing
 bin/%: %.cpp oracle.hxx
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)
