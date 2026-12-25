@@ -66,9 +66,8 @@ fn a_walk_from_no_numbers_ends() {
     compare("offset3d_fault_hang");
 }
 
-/// A shell of two faces that is not valid in OCCT and missing here, and another error than OCCT's.
+/// Two Bezier faces, whose section lines are approximated with their tangents, and a body with a section line over a seam.
 #[test]
-#[ignore = "fault: the port and OCCT cross two faces in other ways"]
 fn crossings_as_occt() {
     compare("offset3d_fault_other");
 }
