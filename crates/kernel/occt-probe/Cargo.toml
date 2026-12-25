@@ -1,0 +1,36 @@
+[package]
+name = "occt-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs one small case of the bench: builds a body from a short text and measures it"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-approx = { path = "../occt-approx" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-brepfill = { path = "../occt-brepfill" }
+occt-prim = { path = "../occt-prim" }
+occt-bop = { path = "../occt-bop" }
+occt-bnd = { path = "../occt-bnd" }
+occt-check = { path = "../occt-check" }
+occt-extrema2 = { path = "../occt-extrema2" }
+occt-fillet = { path = "../occt-fillet" }
+occt-gprop = { path = "../occt-gprop" }
+occt-io = { path = "../occt-io" }
+occt-mesh = { path = "../occt-mesh" }
+occt-offset = { path = "../occt-offset" }
+occt-classify = { path = "../occt-classify" }
+occt-hlr = { path = "../occt-hlr" }
+occt-sewing = { path = "../occt-sewing" }
+occt-shapediff = { path = "../occt-shapediff" }
+occt-parallel = { path = "../occt-parallel" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
+
+[lints]
+workspace = true
