@@ -19,7 +19,7 @@ use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::integral::Integral;
 use crate::operands::{Operands, Piece, Placed};
-use crate::skins::{remedy_for, OPEN};
+use crate::skins::remedy_for;
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
 use crate::volumes::{area_of, centre_of, measured_volume_of};
