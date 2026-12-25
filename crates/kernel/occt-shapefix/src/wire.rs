@@ -111,6 +111,8 @@ pub struct ShapeFixWire {
     removed_segment: bool,
     /// The edges whose curve on the surface was made here, and does not say on which side of a pole the face is.
     projected: MapOfShape,
+    /// What `turn_at_poles` leaves for the edges without length.
+    pub(crate) long_at_pole: Vec<(Edge, Edge)>,
     pub(crate) max_tail_angle_sine: f64,
     pub(crate) max_tail_width: f64,
 }
@@ -126,6 +128,7 @@ impl Default for ShapeFixWire {
             shape: None,
             removed_segment: false,
             projected: MapOfShape::new(),
+            long_at_pole: Vec::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
         }
@@ -169,6 +172,7 @@ impl ShapeFixWire {
     pub fn load(&mut self, wire: &Wire) {
         self.statuses = WireStatuses::default();
         self.projected.clear();
+        self.long_at_pole.clear();
         let w = match self.root.context() {
             Some(c) => as_w(&c.apply(wire)),
             None => wire.clone(),
