@@ -15,7 +15,7 @@ use crate::step_to_geom;
 use crate::transfer::TransientProcess;
 use occt_brepbuilder::{EdgeError, MakeEdge};
 use occt_geom::geom2d::HCurve2d;
-use occt_geom::{Curve, GeomCurve, HCurve, Line, Surface};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomCurve, HCurve, Line, Surface};
 use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_shapeanalysis::prelude::{as_e, as_v, point_of};
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisCurve;
@@ -150,7 +150,9 @@ pub fn make_from_curve3d(
     }
     keep_changed(curve, &before, &c, tp)?;
 
-    let (dist1, dist2) = (c.value(u1)?.distance(&pv1), c.value(u2)?.distance(&pv2));
+    // The edge is made with points from an adaptor, too, and those are not the same to the last digit.
+    let on_curve = GeomAdaptorCurve::new(&c)?;
+    let (dist1, dist2) = (on_curve.d0(u1)?.distance(&pv1), on_curve.d0(u2)?.distance(&pv2));
     if dist1 > preci || dist2 > preci {
         // A line that only lies beside its vertices is moved.
         let same = (dist1 - dist2).abs() < preci && (u2 - u1 - pnt1.distance(&pnt2)).abs() < precision::confusion();

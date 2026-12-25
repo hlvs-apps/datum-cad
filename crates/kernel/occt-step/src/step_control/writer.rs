@@ -12,6 +12,7 @@ use crate::step_construct::ContextTool;
 use crate::step_data::{StepModel, StepWriter};
 use crate::step_tidy;
 use crate::transfer::{Binder, ShapeProcessor};
+use occt_shapeanalysis::shape_extend::HMessages;
 use occt_shapeupgrade::RemoveLocations;
 use occt_topo::{Shape, ShapeEnum};
 
@@ -72,7 +73,7 @@ impl Writer {
             model.add_with_refs(entity);
             status = ReturnStatus::Done;
         }
-        ShapeProcessor::merge_shape_transfer_info(fp, placed.modified_shapes())?;
+        ShapeProcessor::merge_shape_transfer_info(fp, placed.modified_shapes(), &HMessages::new())?;
         Ok(status)
     }
 

@@ -121,39 +121,9 @@ fn difference(rust: &str, occt: &str) -> Option<String> {
     Some(format!("{first}\n{verdict}"))
 }
 
-/// What OCCT writes down about the healing of single shapes (`resources/SHMessage/SHAPE.us`), which is not kept here.
-const HEALING: &[&str] = &[
-    "Cannot orient wire",
-    "Degenerated edge",
-    "Edges were intersecting, corrected",
-    "Edge was self-intersecting, corrected",
-    "Face created with natural bounds",
-    "Faces were incorrectly oriented in the shell",
-    "Gaps in a wire fixed",
-    "Impossible to orient faces in shell",
-    "Improperly connected s",
-    "Incomplete edge (with no pcurves or 3d curve) removed",
-    "Lacking edge",
-    "Missing seam-edge added",
-    "Not same parameter edge fixed",
-    "Null area wire detected, wire skipped",
-    "Orientation of shell(s) in solid was corrected",
-    "Self-intersection corrected",
-    "Shell has incorrect flag isClosed",
-    "Small ",
-    "Edge ",
-    "Solid cannot be created from an open shell",
-    "Spot face removed",
-    "Strip face removed",
-    "Wire on face was reversed",
-    "Wires with common vertex fixed",
-    "Wire was split on several wires",
-];
-
 /// The messages that count. A fail names its reason here.
 fn plain(log: &[String]) -> Vec<String> {
-    let of_healing = |l: &str| l.split_once(" W ").is_some_and(|(_, m)| HEALING.iter().any(|h| m.starts_with(h)));
-    let keep = |l: &&String| !l.contains(" W The healing stopped") && !of_healing(l);
+    let keep = |l: &&String| !l.contains(" W The healing stopped");
     let mut out: Vec<String> = log.iter().filter(keep).map(|l| l.split(" (").next().unwrap_or(l).to_owned()).collect();
     out.sort();
     // OCCT writes some messages down twice when it binds the result of an entity.
@@ -169,7 +139,7 @@ fn read_golden(name: &str, allowed: usize) {
     } else {
         occt_testkit::golden(name)
     };
-    let mut wrong = Vec::new();
+    let (mut wrong, mut skipped) = (Vec::new(), 0);
     for (i, case) in cases.iter().enumerate() {
         let input = case["input"].as_str().unwrap();
         let (text, title) = if input.starts_with('/') {
@@ -189,22 +159,21 @@ fn read_golden(name: &str, allowed: usize) {
         }
         let occt: Vec<String> = case["log"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().into()).collect();
         let (mut a, mut b) = (plain(&log), plain(&occt));
-        // Messages about a null entity are about the one that holds it here. A face of triangles that cannot be read is told,
-        // where OCCT adds the one before it once more.
-        b.retain(|null| {
-            let Some(text) = null.strip_prefix("0 ") else { return true };
-            let before = a.len();
-            a.retain(|l| l.split_once(' ').is_none_or(|(_, t)| t != text));
-            a.len() == before
-        });
+        // Messages about a null entity are about the one that holds it here.
+        (a, b) = (a.iter().filter(|l| !b.contains(l)).cloned().collect(), b.iter().filter(|l| !a.contains(l)).cloned().collect());
+        let null: Vec<String> = b.iter().filter_map(|l| l.strip_prefix("0 ").map(str::to_owned)).collect();
+        let text_of = |l: &str| l.split_once(' ').map(|(_, t)| t.to_owned()).unwrap_or_default();
+        b.retain(|l| !(l.starts_with("0 ") && log.iter().any(|m| text_of(m) == l[2..])));
+        a.retain(|l| !null.contains(&text_of(l)));
+        // A face of triangles that cannot be read is told, where OCCT adds the one before it once more.
         let twice = a.iter().any(|l| l.ends_with("face if not mapped to TopoDS")) && !b.iter().any(|l| l.ends_with("face if not mapped to TopoDS"));
         if twice {
+            skipped += 1;
             continue;
         }
         let mut text = String::new();
         if a != b {
-            let only = |x: &[String], y: &[String]| x.iter().filter(|l| !y.contains(l)).take(6).cloned().collect::<Vec<_>>();
-            text += &format!("messages: only here {:#?}, only OCCT {:#?}\n", only(&a, &b), only(&b, &a));
+            text += &format!("messages: only here {:#?}, only OCCT {:#?}\n", &a[..a.len().min(6)], &b[..b.len().min(6)]);
         }
         for (k, brep) in case["brep"].as_array().unwrap().iter().enumerate() {
             let shape = shapes.get(k).cloned().unwrap_or_default();
@@ -217,7 +186,7 @@ fn read_golden(name: &str, allowed: usize) {
             wrong.push(format!("{title} {options}\n{text}"));
         }
     }
-    eprintln!("{name}: {} files, {} differ", cases.len(), wrong.len());
+    eprintln!("{name}: {} files, {} differ, {skipped} not compared", cases.len(), wrong.len());
     for w in wrong.iter().take(400) {
         eprintln!("---- {w}");
     }
