@@ -108,6 +108,10 @@ pub enum Error {
     GProp(occt_gprop::Error),
     Approx(occt_approx::Error),
     Extrema2(occt_extrema2::Error),
+    Int2d(occt_int2d::Error),
+    ProjApprox(occt_projapprox::Error),
+    GeomInt(occt_geomint::Error),
+    IntAna(occt_intana::Error),
 }
 
 impl fmt::Display for Error {
@@ -143,6 +147,10 @@ impl fmt::Display for Error {
             Error::GProp(e) => write!(f, "gprop: {e}"),
             Error::Approx(e) => write!(f, "approx: {e}"),
             Error::Extrema2(e) => write!(f, "extrema2: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
+            Error::GeomInt(e) => write!(f, "geomint: {e}"),
+            Error::IntAna(e) => write!(f, "intana: {e}"),
         }
     }
 }
@@ -181,6 +189,10 @@ from!(
     GProp(occt_gprop::Error),
     Approx(occt_approx::Error),
     Extrema2(occt_extrema2::Error),
+    Int2d(occt_int2d::Error),
+    ProjApprox(occt_projapprox::Error),
+    GeomInt(occt_geomint::Error),
+    IntAna(occt_intana::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;

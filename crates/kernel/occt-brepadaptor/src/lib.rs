@@ -24,7 +24,7 @@ pub mod error;
 pub mod surface;
 pub mod wire_explorer;
 
-pub use adaptor2d::{Curve2dAdaptor, Line2dAdaptor};
+pub use adaptor2d::{Curve2dAdaptor, Line2dAdaptor, OtherCurve2d};
 pub use brep::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface};
 pub use comp_curve::CompCurve;
 pub use curve::{CurveAdaptor, TransformedCurve};
