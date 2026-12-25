@@ -4,6 +4,7 @@
 //! All of it follows from the shape alone, and none of it depends on what was asked before. So an answer is the same
 //! whether the shape was known or not.
 
+use std::f64::consts::PI;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use occt_bndbase::BndBox;

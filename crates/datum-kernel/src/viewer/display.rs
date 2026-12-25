@@ -362,7 +362,9 @@ impl LocalFace {
             .surface
             .as_ref()
             .map_or(SurfaceType::OtherSurface, |s| s.get_type());
-        let found = MeshAlgo::get_algo(kind, &params).perform(face, 0, &self.model.edges, &params);
+        let found = MeshAlgo::get_algo(kind, &params)
+            .perform(face, 0, &self.model.edges, &params)
+            .on_face(face);
         if face.is_set(STATUS_FAILURE) {
             fail!("face {ordinal} could not be meshed");
         }
