@@ -690,11 +690,7 @@ fn boxes(s: &Shape) {
     }
 }
 fn read(f: &str) -> R<Shape> {
-    let r = t(occt_io::read_step(&t(std::fs::read(f))?))?;
-    for w in &r.warnings {
-        say!("read_warning {w}");
-    }
-    Ok(r.shape)
+    t(occt_step::for_datum::import_step(f, t(std::fs::read(f))?, &mut |s, _| Ok(s.clone())))
 }
 fn mesh(s: &Shape, defl: f64) {
     let c = std::time::Instant::now();
@@ -794,7 +790,7 @@ fn run(a: &[String]) -> R<()> {
                 boxes(&s);
             }
             if a[1] == "step" {
-                t(std::fs::write(&a[3], t(occt_io::write_step(&s, "part"))?))?;
+                t(std::fs::write(&a[3], t(occt_step::for_datum::write_step(&s, "part.step"))?))?;
                 say!("written 1");
                 measure(&read(&a[3])?, "back_");
             }
