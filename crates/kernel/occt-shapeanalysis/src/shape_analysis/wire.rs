@@ -21,7 +21,7 @@ use occt_topo::{top_exp, Builder, IndexedDataMapOfShape, IndexedMapOfShape, Loca
 
 use crate::shape_analysis::curve::{AdaptorCurveTool, ShapeAnalysisCurve};
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
-use crate::shape_analysis::surface::ShapeAnalysisSurface;
+use crate::shape_analysis::surface::{HSurfaceAnalysis, ShapeAnalysisSurface};
 use crate::shape_analysis::transfer_parameters::TransferParametersProj;
 use crate::shape_analysis::wire_order::WireOrder;
 use crate::shape_analysis::{find_bounds, is_outer_bound};
@@ -34,7 +34,7 @@ use crate::shape_extend::{decode_status, encode_status, Status, WireData};
 pub struct ShapeAnalysisWire {
     wire: Option<WireData>,
     face: Face,
-    surf: Option<ShapeAnalysisSurface>,
+    surf: Option<HSurfaceAnalysis>,
     precision: f64,
     min_3d: f64,
     min_2d: f64,
@@ -196,7 +196,7 @@ impl ShapeAnalysisWire {
             return;
         }
         if let Ok(Some(s)) = bt::surface_transformed(face) {
-            self.surf = Some(ShapeAnalysisSurface::new(s));
+            self.surf = Some(HSurfaceAnalysis::from_surface(&s));
         }
     }
 
@@ -251,6 +251,16 @@ impl ShapeAnalysisWire {
 
     pub fn wire_data_mut(&mut self) -> Option<&mut WireData> {
         self.wire.as_mut()
+    }
+
+    /// Surface(): the analysis of the surface of the face.
+    pub fn surface(&self) -> Option<&HSurfaceAnalysis> {
+        self.surf.as_ref()
+    }
+
+    /// SetSurface(analysis).
+    pub fn set_surface_analysis(&mut self, s: &HSurfaceAnalysis) {
+        self.surf = Some(s.clone());
     }
 
     pub fn face(&self) -> &Face {
@@ -418,7 +428,7 @@ impl ShapeAnalysisWire {
             };
             if let (Some(c2d), Some(surf)) = (c2d, self.surf.as_ref()) {
                 let p2m = c2d.value((f2 + l2) / 2.0).unwrap_or(Pnt2d::new(0.0, 0.0));
-                surf.value(p2m.x(), p2m.y())
+                surf.borrow().value(p2m.x(), p2m.y())
             } else {
                 self.status = encode_status(Status::Fail1);
                 p1
@@ -663,7 +673,8 @@ impl ShapeAnalysisWire {
         let prec_vtx = if self.precision < tol_v1 { 2.0 * prec_fin } else { prec_fin };
         let mut dgnr = false;
         let mut lack = false;
-        let surf = self.surf.as_mut().unwrap();
+        let handle = self.surf.clone().unwrap();
+        let mut surf = handle.borrow_mut();
 
         if p1.distance(&p2) <= prec_first {
             if let Some((fp2d, lp2d, _, _)) = surf.degenerated_values(p1, prec_vtx) {
@@ -836,7 +847,9 @@ impl ShapeAnalysisWire {
         let d = p1.distance(&p2);
         self.min_2d = d;
         self.max_2d = d;
-        let sa = self.surf.as_ref().unwrap().adaptor3d();
+        let handle = self.surf.clone().unwrap();
+        let surf = handle.borrow();
+        let sa = surf.adaptor3d();
         let tol2d = sa
             .u_resolution(self.precision)
             .max(sa.v_resolution(self.precision))
@@ -908,7 +921,7 @@ impl ShapeAnalysisWire {
         };
         let (Ok(ac), Ok(as_ad)) = (
             Geom2dAdaptorCurve::with_bounds(&pc, pcuf, pcul),
-            GeomAdaptorSurface::new(surf.surface()),
+            GeomAdaptorSurface::new(surf.borrow().surface()),
         ) else {
             self.status = encode_status(Status::Fail1);
             return false;
@@ -1068,7 +1081,8 @@ impl ShapeAnalysisWire {
         let tol2 = bt::tolerance_vertex(&v2);
         let pnt1 = bt::pnt(&v1);
         let pnt2 = bt::pnt(&v2);
-        let surf = self.surf.as_ref().unwrap();
+        let handle = self.surf.clone().unwrap();
+        let surf = &*handle.borrow();
         for i in 1..=inter.nb_points().unwrap_or(0) {
             let Ok(ip) = inter.point(i) else { continue };
             if ip.transition_of_first().position_on_curve() != Position::Middle
@@ -1158,7 +1172,8 @@ impl ShapeAnalysisWire {
         let mut is_lacking: i32 = -1;
         let nb_pts = inter.nb_points().unwrap_or(0);
         let nb_segs = inter.nb_segments().unwrap_or(0);
-        let surf = self.surf.as_ref().unwrap();
+        let handle = self.surf.clone().unwrap();
+        let surf = &*handle.borrow();
         for i in 1..=(nb_pts + nb_segs) {
             let ip = if i <= nb_pts {
                 match inter.point(i) {
@@ -1281,7 +1296,8 @@ impl ShapeAnalysisWire {
         }
         let nb_pts = inter.nb_points().unwrap_or(0);
         let nb_segs = inter.nb_segments().unwrap_or(0);
-        let surf = self.surf.as_ref().unwrap();
+        let handle = self.surf.clone().unwrap();
+        let surf = &*handle.borrow();
         for i in 1..=(nb_pts + nb_segs) {
             let ip = if i <= nb_pts {
                 match inter.point(i) {
@@ -1391,7 +1407,9 @@ impl ShapeAnalysisWire {
         if tolerance > occt_gp::gp::resolution() && tolerance < tol {
             tol = tolerance;
         }
-        let ads = self.surf.as_ref().unwrap().adaptor3d();
+        let handle = self.surf.clone().unwrap();
+        let surf = handle.borrow();
+        let ads = surf.adaptor3d();
         let tol2d = 2.0 * ads.u_resolution(tol).max(ads.v_resolution(tol));
         if self.max_2d < tol2d * tol2d {
             return (false, p2d1, p2d2);
@@ -1549,7 +1567,7 @@ impl ShapeAnalysisWire {
         }
         center2d = center2d.multiplied(1.0 / (nb_edges as usize * (NB_CONTROL - 1)) as f64);
 
-        let center = self.surf.as_ref().unwrap().value(center2d.x(), center2d.y()).xyz();
+        let center = self.surf.as_ref().unwrap().borrow().value(center2d.x(), center2d.y()).xyz();
         let mut pnt3d = Pnt::new(0.0, 0.0, 0.0);
         let mut prev3d = XYZ::new(0.0, 0.0, 0.0);
         let mut cross = XYZ::new(0.0, 0.0, 0.0);

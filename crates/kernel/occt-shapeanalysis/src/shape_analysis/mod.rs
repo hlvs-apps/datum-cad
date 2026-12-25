@@ -30,7 +30,7 @@ pub use free_bounds_properties::{FreeBoundData, FreeBoundsProperties};
 pub use shape_contents::ShapeContents;
 pub use shape_tolerance::ShapeTolerance;
 pub use shell::ShapeAnalysisShell;
-pub use surface::ShapeAnalysisSurface;
+pub use surface::{HSurfaceAnalysis, ShapeAnalysisSurface};
 pub use transfer_parameters::{TransferParameters, TransferParametersProj};
 pub use wire::ShapeAnalysisWire;
 pub use wire_order::WireOrder;

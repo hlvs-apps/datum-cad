@@ -1291,3 +1291,26 @@ impl ShapeAnalysisSurface {
         &self.bnd_vl
     }
 }
+
+/// A ShapeAnalysis_Surface that several tools share, as they share a handle in C++.
+#[derive(Clone)]
+pub struct HSurfaceAnalysis(std::rc::Rc<std::cell::RefCell<ShapeAnalysisSurface>>);
+
+impl HSurfaceAnalysis {
+    pub fn new(s: ShapeAnalysisSurface) -> Self {
+        HSurfaceAnalysis(std::rc::Rc::new(std::cell::RefCell::new(s)))
+    }
+    pub fn from_surface(s: &HSurface) -> Self {
+        Self::new(ShapeAnalysisSurface::new(s.clone()))
+    }
+    /// True when both are the same object.
+    pub fn is_same(&self, o: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &o.0)
+    }
+    pub fn borrow(&self) -> std::cell::Ref<'_, ShapeAnalysisSurface> {
+        self.0.borrow()
+    }
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, ShapeAnalysisSurface> {
+        self.0.borrow_mut()
+    }
+}

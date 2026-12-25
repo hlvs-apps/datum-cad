@@ -11,6 +11,8 @@
 #include <ShapeAnalysis_Surface.hxx>
 #include <ShapeAnalysis_Wire.hxx>
 #include <ShapeBuild_ReShape.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <ShapeFix.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_FixSmallFace.hxx>
@@ -192,6 +194,34 @@ static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
           said << " c " << oracle::arr({g, t, z.X()});
           g = ShapeAnalysis_Curve().Project(c, p, 1e-6, z, t);
           said << " w " << oracle::arr({g, t, z.X()});
+        }
+      }
+    }
+    return s;
+  }
+  if (op == "project") {
+    // ShapeConstruct_ProjectCurveOnSurface: the curve of each edge on the surface of each face around it.
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+      TopoDS_Face f = TopoDS::Face(e.Current());
+      for (int mode = 1; mode >= -1; --mode) {
+        struct Open : ShapeConstruct_ProjectCurveOnSurface { using ShapeConstruct_ProjectCurveOnSurface::PerformByProjLib; } q;
+        q.Init(BRep_Tool::Surface(f), mode == 0 ? 1e-3 : 1e-7);
+        q.AdjustOverDegenMode() = mode;
+        said << "\nface " << mode;
+        for (TopExp_Explorer k(f, TopAbs_EDGE); k.More(); k.Next()) {
+          double a, b;
+          occ::handle<Geom_Curve> c = BRep_Tool::Curve(TopoDS::Edge(k.Current()), a, b);
+          if (c.IsNull()) continue;
+          for (int lib = 0; lib < 2; ++lib) {
+            occ::handle<Geom2d_Curve> d;
+            try { if (lib) q.PerformByProjLib(c, a, b, d); else q.Perform(c, a, b, d, -1, -1); } catch (const Standard_Failure &x) { said << " threw"; continue; }
+            said << "\n " << lib;
+            flags("", [&](ShapeExtend_Status x) { return q.Status(x); });
+            if (d.IsNull()) continue;
+            occ::handle<Geom2d_BSplineCurve> bs = occ::down_cast<Geom2d_BSplineCurve>(d);
+            said << (bs.IsNull() ? 0 : bs->NbPoles());
+            for (int i = 0; i <= 4; ++i) { gp_Pnt2d m = d->Value(a + (b - a) * i / 4.); said << oracle::arr({m.X(), m.Y()}); }
+          }
         }
       }
     }

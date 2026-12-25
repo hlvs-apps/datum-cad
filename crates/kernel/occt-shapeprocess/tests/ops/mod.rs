@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis as sa;
+use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_analysis::{FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
@@ -102,9 +103,40 @@ fn projection(s: &Shape, said: &mut String) -> R {
     Ok(s.clone())
 }
 
+fn project(s: &Shape, said: &mut String) -> R {
+    for f in Explorer::find(s, ShapeEnum::Face) {
+        let surf = surface_of(&as_f(&f)).ok_or("no surface")?;
+        for mode in [1, 0, -1] {
+            let mut q = ProjectCurveOnSurface::new();
+            q.init(&surf, if mode == 0 { 1e-3 } else { 1e-7 });
+            q.set_adjust_over_degen_mode(mode);
+            write!(said, "\nface {mode}")?;
+            for k in Explorer::find(&f, ShapeEnum::Edge) {
+                let (Some(c), a, b) = curve3d(&as_e(&k)) else { continue };
+                for lib in 0..2 {
+                    let d = if lib == 1 { Ok(q.perform_by_proj_lib(&c, a, b)) } else { q.perform(&c, a, b, -1., -1.) };
+                    let Ok(d) = d else {
+                        write!(said, " threw")?;
+                        continue;
+                    };
+                    write!(said, "\n {lib}={} ", flags(|s| q.status(s)))?;
+                    let Some(d) = d else { continue };
+                    write!(said, "{}", if let Curve2d::BSpline(b) = &*d { b.nb_poles() } else { 0 })?;
+                    for i in 0..=4 {
+                        let m = d.value(a + (b - a) * f64::from(i) / 4.)?;
+                        write!(said, "{}", arr(&[m.x(), m.y()]))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(s.clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "analyze" => analyze(s, said),
+        "project" => project(s, said),
         "projection" => projection(s, said),
         "bounds" | "boundssew" => {
             let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false) } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };

@@ -709,6 +709,8 @@ dependencies = [
 name = "occt-shapeanalysis"
 version = "0.1.0"
 dependencies = [
+ "occt-approx",
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-brepbuilder",
@@ -723,6 +725,7 @@ dependencies = [
  "occt-gprop",
  "occt-int2d",
  "occt-math",
+ "occt-projapprox",
  "occt-sewing",
  "occt-shapediff",
  "occt-testkit",

@@ -27,6 +27,9 @@ pub enum Error {
     GProp(occt_gprop::Error),
     Classify(occt_classify::Error),
     Sewing(occt_sewing::Error),
+    Approx(occt_approx::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -64,3 +67,6 @@ from_err!(occt_bnd::Error, Bnd);
 from_err!(occt_gprop::Error, GProp);
 from_err!(occt_classify::Error, Classify);
 from_err!(occt_sewing::Error, Sewing);
+from_err!(occt_approx::Error, Approx);
+from_err!(occt_approx2::Error, Approx2);
+from_err!(occt_projapprox::Error, ProjApprox);
