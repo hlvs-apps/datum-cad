@@ -15,7 +15,9 @@ use occt_blend::blend::{
 use occt_blend::blend_func::*;
 use occt_blend::chfids::ChFiDSElSpine;
 use occt_blend::error::Result;
-use occt_brepadaptor::{BRepAdaptorCurve2d, BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
+use occt_brepadaptor::{
+    BRepAdaptorCurve2d, BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor,
+};
 use occt_fillet::brep_blend::*;
 use occt_geom::Shape as Cont;
 use occt_geomfill::law::{LawFunc, LawLinear, LawS};
@@ -65,6 +67,7 @@ fn surface(f: &Face) -> SurfaceAdaptor {
     BRepAdaptorSurface::new(f, true).unwrap().to_surface()
 }
 
+#[allow(clippy::arc_with_non_send_sync)]
 fn setup(solid: &Solid, c: &Value) -> Setup {
     let (f1, f2) = (solid.face(&c["faces"][0]), solid.face(&c["faces"][1]));
     let e = solid.edge(&c["edge"]);
@@ -180,7 +183,12 @@ fn check_line(c: &mut Cmp, l: &Line, want: &Value) {
         _ => [-1.0, -1.0],
     };
     c.nums("transitions", &tra, &want["tra"]);
-    let ends = [l.start_point_on_first(), l.start_point_on_second(), l.end_point_on_first(), l.end_point_on_second()];
+    let ends = [
+        l.start_point_on_first(),
+        l.start_point_on_second(),
+        l.end_point_on_first(),
+        l.end_point_on_second(),
+    ];
     for (i, e) in ends.iter().enumerate() {
         let w = &want["ends"][i];
         let mut v = Vec::new();
@@ -191,12 +199,20 @@ fn check_line(c: &mut Cmp, l: &Line, want: &Value) {
             push_vec(&mut v, t);
         }
         c.nums(&format!("end {i}"), &v, &w["v"]);
-        c.same(&format!("vertex at end {i}"), e.is_vertex(), w["vtx"].as_bool().unwrap());
+        c.same(
+            &format!("vertex at end {i}"),
+            e.is_vertex(),
+            w["vtx"].as_bool().unwrap(),
+        );
         let rst = w["rst"].as_array().unwrap();
         if c.same(&format!("restrictions at end {i}"), e.nb_point_on_rst(), rst.len()) {
             for (k, r) in rst.iter().enumerate() {
                 let p = e.point_on_rst(k + 1).unwrap();
-                let mine = [p.parameter_on_arc(), trans(p.transition_on_line()), trans(p.transition_on_arc())];
+                let mine = [
+                    p.parameter_on_arc(),
+                    trans(p.transition_on_line()),
+                    trans(p.transition_on_arc()),
+                ];
                 c.nums(&format!("restriction {k} at end {i}"), &mine, r);
             }
         }
@@ -222,8 +238,17 @@ fn check_approx(c: &mut Cmp, func: &mut dyn ApproxSweepFunction, a: f64, b: f64,
         return Ok(());
     }
     let (ud, vd, nu, nv, _, _) = s.surf_shape()?;
-    let shape: Vec<i64> = want["shape"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
-    if !c.same("degrees and poles", vec![i64::from(ud), i64::from(vd), nu as i64, nv as i64], shape) {
+    let shape: Vec<i64> = want["shape"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    if !c.same(
+        "degrees and poles",
+        vec![i64::from(ud), i64::from(vd), nu as i64, nv as i64],
+        shape,
+    ) {
         return Ok(());
     }
     let mut poles = Vec::new();
@@ -231,7 +256,12 @@ fn check_approx(c: &mut Cmp, func: &mut dyn ApproxSweepFunction, a: f64, b: f64,
     c.nums("poles", &poles, &want["poles"]);
     c.nums("weights", s.surf_weights()?, &want["weights"]);
     let mut knots = Vec::new();
-    for (k, m) in s.surf_u_knots()?.iter().zip(s.surf_u_mults()?).chain(s.surf_v_knots()?.iter().zip(s.surf_v_mults()?)) {
+    for (k, m) in s
+        .surf_u_knots()?
+        .iter()
+        .zip(s.surf_u_mults()?)
+        .chain(s.surf_v_knots()?.iter().zip(s.surf_v_mults()?))
+    {
         knots.extend([*k, f64::from(*m)]);
     }
     c.nums("knots", &knots, &want["knots"]);
@@ -269,8 +299,10 @@ fn between_surfaces(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         "evol_rad" | "evol_rad_s" => {
             let law = law(which, s.first, 0.5, s.last, 0.9);
             let ((a, b, c), (d, e, f)) = (g(), g());
-            let (mut q, mut i) =
-                (BlendFuncEvolRad::new(a, b, c, law.clone()), BlendFuncEvolRadInv::new(d, e, f, law));
+            let (mut q, mut i) = (
+                BlendFuncEvolRad::new(a, b, c, law.clone()),
+                BlendFuncEvolRadInv::new(d, e, f, law),
+            );
             q.set_choix(s.choix);
             q.set_section_shape(SectionShape::Rational);
             i.set_choix(s.choix);
@@ -292,7 +324,10 @@ fn between_surfaces(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         }
         _ => {
             let ((a, b, c), (d, e, f)) = (g(), g());
-            let (mut q, mut i) = (BlendFuncConstThroat::new(a, b, c), BlendFuncConstThroatInv::new(d, e, f));
+            let (mut q, mut i) = (
+                BlendFuncConstThroat::new(a, b, c),
+                BlendFuncConstThroatInv::new(d, e, f),
+            );
             q.set(0.5, 0.5, s.choix);
             i.set(0.5, 0.5, s.choix);
             (Box::new(q), Box::new(i))
@@ -303,14 +338,29 @@ fn between_surfaces(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     let mut sol = vector(&fs(&v["start"]));
     let (mut p1, mut p2) = (State::Unknown, State::Unknown);
     let ok = walker().perform_first_section(&mut *func, s.pdep, &mut sol, TOL3D, s.tolguide, &mut p1, &mut p2)?;
-    c.nums("first section", &[f64::from(ok as u8), p1 as i32 as f64, p2 as i32 as f64], &v["first"]);
+    c.nums(
+        "first section",
+        &[f64::from(ok as u8), p1 as i32 as f64, p2 as i32 as f64],
+        &v["first"],
+    );
     c.nums("first solution", sol.as_slice(), &v["sol"]);
     if !ok || v["done"].is_null() {
         return Ok(());
     }
     let mut w = walker();
     let step = (s.last - s.first) / if r == 2.1 { 20.0 } else { 8.0 };
-    w.perform(&mut *func, &mut *inv, s.pdep, s.last, step, TOL3D, s.tolguide, &sol, 0.02 * r, false)?;
+    w.perform(
+        &mut *func,
+        &mut *inv,
+        s.pdep,
+        s.last,
+        step,
+        TOL3D,
+        s.tolguide,
+        &sol,
+        0.02 * r,
+        false,
+    )?;
     if !c.same("done", w.is_done(), v["done"].as_bool().unwrap()) || !w.is_done() {
         return Ok(());
     }
@@ -411,7 +461,19 @@ fn on_restriction(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()
     let mut w = SurfRstLineBuilder::new(s1(), d1, s.s2.clone(), pc2, d2);
     let step = (s.last - s.first) / 8.0;
     w.perform(
-        &mut *func, &mut *inv, &mut *invp, &mut *invc, s.pdep, s.last, step, TOL3D, TOL2D, s.tolguide, &sol, 0.02 * r, true,
+        &mut *func,
+        &mut *inv,
+        &mut *invp,
+        &mut *invc,
+        s.pdep,
+        s.last,
+        step,
+        TOL3D,
+        TOL2D,
+        s.tolguide,
+        &sol,
+        0.02 * r,
+        true,
     )?;
     if !c.same("done", w.is_done(), v["done"].as_bool().unwrap()) || !w.is_done() {
         return Ok(());
@@ -437,7 +499,10 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
     let (pc1, pc2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
     let (fr1, fr2) = (solid.face(&v["refs"][0]), solid.face(&v["refs"][2]));
     let (sr1, sr2) = (surface(&fr1), surface(&fr2));
-    let (pcr1, pcr2) = (pcurve(&solid.edge(&v["refs"][1]), &fr1), pcurve(&solid.edge(&v["refs"][3]), &fr2));
+    let (pcr1, pcr2) = (
+        pcurve(&solid.edge(&v["refs"][1]), &fr1),
+        pcurve(&solid.edge(&v["refs"][3]), &fr2),
+    );
     let (hc1, hc2) = (on(&pc1, &s.s1), on(&pc2, &s.s2));
     let gd = || s.guide.clone();
     let lw = law("", s.first, r, s.last, 1.1 * r);
@@ -445,7 +510,11 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
     let mut x2 = CurvPointRadInv::new(gd(), hc1.clone());
     x1.set_choix(s.choix);
     x2.set_choix(s.choix);
-    type Three = (Box<dyn BlendRstRstFunction>, Box<dyn BlendSurfCurvFuncInv>, Box<dyn BlendSurfCurvFuncInv>);
+    type Three = (
+        Box<dyn BlendRstRstFunction>,
+        Box<dyn BlendSurfCurvFuncInv>,
+        Box<dyn BlendSurfCurvFuncInv>,
+    );
     let (c1, c2) = (pc1.curve().clone(), pc2.curve().clone());
     let (mut func, mut v1, mut v2): Three = if !evol {
         let mut q = RstRstConstRad::new(s.s1.clone(), c1, s.s2.clone(), c2, gd())?;
@@ -478,7 +547,19 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
     let step = (s.last - s.first) / 8.0;
     let (x1, x2): (&mut dyn BlendCurvPointFuncInv, &mut dyn BlendCurvPointFuncInv) = (&mut x1, &mut x2);
     w.perform(
-        &mut *func, &mut *v1, x1, &mut *v2, x2, s.pdep, s.last, step, TOL3D, s.tolguide, &sol, 0.02 * r, true,
+        &mut *func,
+        &mut *v1,
+        x1,
+        &mut *v2,
+        x2,
+        s.pdep,
+        s.last,
+        step,
+        TOL3D,
+        s.tolguide,
+        &sol,
+        0.02 * r,
+        true,
     )?;
     if !c.same("done", w.is_done(), v["done"].as_bool().unwrap()) || !w.is_done() {
         return Ok(());
@@ -486,7 +567,13 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
     w.complete(&mut *func, &mut *v1, x1, &mut *v2, x2, s.first)?;
     let mut line = w.line()?.clone();
     check_line(c, &line, v);
-    let lost = [w.decroch1_start(), w.decroch1_end(), w.decroch2_start(), w.decroch2_end()].map(|b| f64::from(b as u8));
+    let lost = [
+        w.decroch1_start(),
+        w.decroch1_end(),
+        w.decroch2_start(),
+        w.decroch2_end(),
+    ]
+    .map(|b| f64::from(b as u8));
     c.nums("contact lost", &lost, &v["lost"]);
     if c.bad.is_none() {
         let (a, b) = ends_of(&line);
@@ -518,7 +605,12 @@ fn domain_numbers(f: &Face) -> Vec<f64> {
 }
 
 fn run(file: &str) -> Report {
-    let mut rep = Report { ag: Agreement::default(), wrong: Vec::new(), cases: 0, good: 0 };
+    let mut rep = Report {
+        ag: Agreement::default(),
+        wrong: Vec::new(),
+        cases: 0,
+        good: 0,
+    };
     let mut solids: BTreeMap<String, Solid> = BTreeMap::new();
     let only = std::env::var("BLEND_CASE").ok().and_then(|s| s.parse::<usize>().ok());
     for (n, v) in golden(file).iter().enumerate() {
@@ -528,7 +620,11 @@ fn run(file: &str) -> Report {
             map_shapes(&shape, ShapeEnum::Face, &mut faces);
             map_shapes(&shape, ShapeEnum::Edge, &mut edges);
             let name = format!("#{n} domains of {}", v["name"].as_str().unwrap());
-            let mut c = Cmp { name, ag: &mut rep.ag, bad: None };
+            let mut c = Cmp {
+                name,
+                ag: &mut rep.ag,
+                bad: None,
+            };
             for (i, want) in v["domains"].as_array().unwrap().iter().enumerate() {
                 let f = Face::try_from(faces.find_key(i + 1).oriented(Orientation::Forward)).unwrap();
                 c.nums(&format!("face {}", i + 1), &domain_numbers(&f), want);
@@ -547,13 +643,19 @@ fn run(file: &str) -> Report {
         rep.cases += 1;
         let solid = &solids[v["solid"].as_str().unwrap()];
         let kind = v["kind"].as_str().unwrap();
-        let what = v["fn"].as_str().unwrap_or(if v["evol"] == true { "evol" } else { "const" });
+        let what = v["fn"]
+            .as_str()
+            .unwrap_or(if v["evol"] == true { "evol" } else { "const" });
         let name = format!("#{n} {kind} {} edge {} {what}", v["solid"].as_str().unwrap(), v["edge"]);
         let s = setup(solid, v);
         if std::env::var_os("BLEND_TRACE").is_some() {
             eprintln!("{name}");
         }
-        let mut c = Cmp { name, ag: &mut rep.ag, bad: None };
+        let mut c = Cmp {
+            name,
+            ag: &mut rep.ag,
+            bad: None,
+        };
         let r = match kind {
             "ss" => between_surfaces(&s, v, &mut c),
             "sr" => on_restriction(solid, &s, v, &mut c),
@@ -569,8 +671,14 @@ fn run(file: &str) -> Report {
             None => rep.good += 1,
         }
     }
-    eprintln!("{file}: {} of {} cases equal; {} of {} numbers", rep.good, rep.cases, rep.ag.exact, rep.ag.compared);
-    let show = std::env::var("BLEND_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(25);
+    eprintln!(
+        "{file}: {} of {} cases equal; {} of {} numbers",
+        rep.good, rep.cases, rep.ag.exact, rep.ag.compared
+    );
+    let show = std::env::var("BLEND_SHOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(25);
     rep.wrong.iter().take(show).for_each(|w| eprintln!("  {w}"));
     rep
 }

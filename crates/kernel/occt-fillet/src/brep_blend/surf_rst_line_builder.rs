@@ -6,7 +6,7 @@
 
 //! Port of `BRepBlend_SurfRstLineBuilder`. The sections of a blend between a surface and a restriction curve.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use occt_blend::blend::{
     raised, BlendFuncInv, BlendPoint, BlendStatus, BlendSurfCurvFuncInv, BlendSurfPointFuncInv, BlendSurfRstFunction,
@@ -106,8 +106,8 @@ impl SurfRstLineBuilder {
     ) -> Result<i32> {
         let mut index_sol = 0;
         let mut nbarc = 0;
-        let mut ok = false;
-        let mut byinter = (self.line.nb_points() as i32) != 0;
+        let mut ok;
+        let byinter = (self.line.nb_points() as i32) != 0;
         let mut okinter = false;
         let mut distmin = f64::MAX;
         let mut uprev = 0.0;
@@ -201,14 +201,13 @@ impl SurfRstLineBuilder {
         } else {
             self.sol = par_dep.clone();
         }
-        let mut state = self.test_arret(func, false, BlendStatus::Ok)?;
+        let state = self.test_arret(func, false, BlendStatus::Ok)?;
         if state != BlendStatus::Ok {
             return Ok(());
         }
         // Update the line.
         self.line.append(self.previous_p);
-        let (mut u, mut v) = self.previous_p.parameters_on_s()?;
-        //  W = previousP.ParameterOnC();
+        let (u, v) = self.previous_p.parameters_on_s()?;
         let mut ptf1 = Extremity::on_surface(
             self.previous_p.point_on_s(),
             u,
@@ -281,7 +280,7 @@ impl SurfRstLineBuilder {
         let mut vtxp: Option<HVertex> = None;
         let mut vtxrst: Option<HVertex> = None;
         let mut vtxs: Option<HVertex> = None;
-        let mut vtxc: Option<HVertex> = None;
+        let _vtxc: Option<HVertex> = None;
         let mut is_vtxp = false;
         let mut is_vtxrst = false;
         let mut is_vtxs = false;
@@ -300,11 +299,11 @@ impl SurfRstLineBuilder {
         }
         self.sol = rsnld.root()?.clone();
         let mut arc = self.rst.clone();
-        let mut recads = rec_s && self.recadre_curve(finv_c, &mut solinvs, &mut arc, &mut is_vtxs, &mut vtxs)?;
+        let recads = rec_s && self.recadre_curve(finv_c, &mut solinvs, &mut arc, &mut is_vtxs, &mut vtxs)?;
         if recads {
             ws = solinvs[1];
         }
-        let mut recadp = rec_p && self.recadre_point(finv_p, &mut solinvp, &mut is_vtxp, &mut vtxp)?;
+        let recadp = rec_p && self.recadre_point(finv_p, &mut solinvp, &mut is_vtxp, &mut vtxp)?;
         if recadp {
             wp = solinvp[1];
         }
@@ -317,13 +316,11 @@ impl SurfRstLineBuilder {
         }
         if recadp && recadrst {
             if self.sens * (wrst - wp) > self.tolgui {
-                // first one leaves the domain
+                // The domain is left first.
                 wrst = wp;
                 u = solinvp[2];
                 v = solinvp[3];
                 trst = BlendTool::parameter(vtxp.as_ref().ok_or(NULL)?, &self.rst)?;
-                is_vtxrst = is_vtxp;
-                vtxrst = vtxp.clone();
             } else {
                 u = solinvrst[3];
                 v = solinvrst[4];
@@ -334,8 +331,6 @@ impl SurfRstLineBuilder {
             u = solinvp[2];
             v = solinvp[3];
             trst = BlendTool::parameter(vtxp.as_ref().ok_or(NULL)?, &self.rst)?;
-            is_vtxrst = is_vtxp;
-            vtxrst = vtxp.clone();
             recadrst = true;
         } else if recadrst {
             u = solinvrst[3];
@@ -350,7 +345,7 @@ impl SurfRstLineBuilder {
                 self.sol[2] = v;
                 self.sol[3] = solinvs[2];
             } else if self.sens * (ws - wrst) < 0.0 {
-                // ground on surf
+                // Solution on the surface
                 state = BlendStatus::OnRst1;
                 self.param = ws;
                 (u, v) = arc.curve().value(solinvs[3])?.coord();
@@ -358,7 +353,7 @@ impl SurfRstLineBuilder {
                 self.sol[2] = v;
                 self.sol[3] = solinvs[2];
             } else {
-                // ground on rst
+                // Solution on the restriction
                 state = BlendStatus::OnRst2;
                 self.param = wrst;
                 self.sol[1] = u;
@@ -367,7 +362,7 @@ impl SurfRstLineBuilder {
             }
             func.set_param(self.param)?;
         } else if recads {
-            // ground on surf
+            // Solution on the surface
             state = BlendStatus::OnRst1;
             self.param = ws;
             (u, v) = arc.curve().value(solinvs[3])?.coord();
@@ -376,7 +371,7 @@ impl SurfRstLineBuilder {
             self.sol[3] = solinvs[2];
             func.set_param(self.param)?;
         } else if recadrst {
-            // ground on rst
+            // Solution on the restriction
             state = BlendStatus::OnRst2;
             self.param = wrst;
             self.sol[1] = u;
@@ -384,7 +379,7 @@ impl SurfRstLineBuilder {
             self.sol[3] = trst;
             func.set_param(self.param)?;
         }
-        state = self.test_arret(func, false, state)?;
+        self.test_arret(func, false, state)?;
         *psol = self.param;
         *par_sol = self.sol.clone();
         Ok(true)
@@ -427,9 +422,9 @@ impl SurfRstLineBuilder {
         bound: f64,
     ) -> Result<()> {
         let mut stepw = self.pasmax;
-        let mut nbp = self.line.nb_points() as i32;
+        let nbp = self.line.nb_points() as i32;
         if nbp >= 2 {
-            // The last step is reproduced if it is not too small.
+            // The last step is taken again if it is not too small.
             if self.sens < 0.0 {
                 stepw = self.line.point(2)?.parameter() - self.line.point(1)?.parameter();
             } else {
@@ -457,13 +452,12 @@ impl SurfRstLineBuilder {
         let mut vtxp: Option<HVertex> = None;
         let mut vtxrst: Option<HVertex> = None;
         let mut vtxs: Option<HVertex> = None;
-        let mut vtxc: Option<HVertex> = None;
+        let _vtxc: Option<HVertex> = None;
         let mut is_vtxp = false;
         let mut is_vtxrst = false;
         let mut is_vtxs = false;
         let mut extrst = Extremity::default();
         let mut exts = Extremity::default();
-        // IntSurf_Transition Tline,Tarc;
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
         func.get_bounds(&mut infbound, &mut supbound)?;
         let mut rsnld = FunctionSetRoot::with_tolerance(func, &tolerance, 30);
@@ -476,8 +470,6 @@ impl SurfRstLineBuilder {
         }
         while !arrive {
             let mut bonpoint = true;
-            // debdebdebdebdebdeb
-            // debdebdebdebdebdeb
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
             raised(func)?;
@@ -503,25 +495,25 @@ impl SurfRstLineBuilder {
                 let mut recadp = recadrst;
                 let mut echecrecad = false;
                 if situons == State::Out || situons == State::On {
-                    // pb inverse rst/rst
+                    // Inverse problem between two restrictions
                     recads = self.recadre_curve(finv_c, &mut solinvs, &mut arc, &mut is_vtxs, &mut vtxs)?;
                     if recads {
                         ws = solinvs[1];
-                        // It is necessary to reevaluate the deviation (BUC60360)
+                        // Whether the contact is lost has to be found again there.
                         func.set_param(ws)?;
                         (u, v) = arc.curve().value(solinvs[3])?.coord();
                         self.sol[1] = u;
                         self.sol[2] = v;
                         self.sol[3] = solinvs[2];
                         let contact = func.decroch(&self.sol)?;
-                        let (mut t, mut n) = (contact.1, contact.2);
+                        let (_t, _n) = (contact.1, contact.2);
                         decroch = contact.0;
                     } else {
                         echecrecad = true;
                     }
                 }
                 if situonc == State::Out || situonc == State::On {
-                    // pb inverse point/surf
+                    // Inverse problem between a point and a surface
                     recadp = self.recadre_point(finv_p, &mut solinvp, &mut is_vtxp, &mut vtxp)?;
                     if recadp {
                         wp = solinvp[1];
@@ -530,7 +522,7 @@ impl SurfRstLineBuilder {
                     }
                 }
                 if decroch {
-                    // pb inverse rst/surf
+                    // Inverse problem between a restriction and a surface
                     recadrst = self.recadre_rst(func, finv, &mut solinvrst, &mut is_vtxrst, &mut vtxrst)?;
                     if recadrst {
                         wrst = solinvrst[2];
@@ -545,7 +537,7 @@ impl SurfRstLineBuilder {
                 if !echecrecad {
                     if recadp && recadrst {
                         if self.sens * (wrst - wp) > self.tolgui {
-                            // first one leaves the domain
+                            // The domain is left first.
                             wrst = wp;
                             u = solinvp[2];
                             v = solinvp[3];
@@ -580,7 +572,7 @@ impl SurfRstLineBuilder {
                             self.sol[2] = v;
                             self.sol[3] = solinvs[3];
                         } else if self.sens * (ws - wrst) < 0.0 {
-                            // ground on surf
+                            // Solution on the surface
                             decroch = false;
                             state = BlendStatus::OnRst1;
                             self.param = ws;
@@ -589,7 +581,7 @@ impl SurfRstLineBuilder {
                             self.sol[2] = v;
                             self.sol[3] = solinvs[2];
                         } else {
-                            // ground on rst
+                            // Solution on the restriction
                             state = BlendStatus::OnRst2;
                             self.param = wrst;
                             self.sol[1] = u;
@@ -598,7 +590,7 @@ impl SurfRstLineBuilder {
                         }
                         func.set_param(self.param)?;
                     } else if recads {
-                        // ground on surf
+                        // Solution on the surface
                         state = BlendStatus::OnRst1;
                         self.param = ws;
                         (u, v) = arc.curve().value(solinvs[3])?.coord();
@@ -607,7 +599,7 @@ impl SurfRstLineBuilder {
                         self.sol[3] = solinvs[2];
                         func.set_param(self.param)?;
                     } else if recadrst {
-                        // ground on rst
+                        // Solution on the restriction
                         state = BlendStatus::OnRst2;
                         self.param = wrst;
                         self.sol[1] = u;
@@ -619,7 +611,7 @@ impl SurfRstLineBuilder {
                     }
                     state = self.test_arret(func, true, state)?;
                 } else {
-                    // Failed reframing. Leave with PointsConfondus
+                    // No solution on a restriction: the walk ends as if the points were the same.
                     state = BlendStatus::SamePoints;
                 }
             }
@@ -644,7 +636,6 @@ impl SurfRstLineBuilder {
                         );
                         self.make_extremity(&mut extrst, false, &self.rst.clone(), self.sol[3], is_vtxrst, &vtxrst)?;
                     } else {
-                        // Indicate end on Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -671,8 +662,7 @@ impl SurfRstLineBuilder {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // Indicate that one stops during the processing
-                        // no risk to exceed Bound.
+                        // This cannot go beyond the bound.
                         self.param = parprec + self.sens * stepw;
                     }
                 }
@@ -697,7 +687,6 @@ impl SurfRstLineBuilder {
                         );
                         self.make_extremity(&mut extrst, false, &self.rst.clone(), self.sol[3], is_vtxrst, &vtxrst)?;
                     } else {
-                        // Indicate end on Bound.
                         self.param = self.param + self.sens * stepw;
                         if self.sens * (self.param - bound) > -self.tolgui {
                             self.param = bound;
@@ -741,7 +730,7 @@ impl SurfRstLineBuilder {
                     arrive = true;
                 }
                 BlendStatus::SamePoints => {
-                    // Stop
+                    // The walk ends.
                     (u, v) = self.previous_p.parameters_on_s()?;
                     exts.set_value(
                         self.previous_p.point_on_s(),
@@ -801,9 +790,7 @@ impl SurfRstLineBuilder {
         let mut toler = Vector::new(1, 3);
         let mut infb = Vector::new(1, 3);
         let mut supb = Vector::new(1, 3);
-        // use reduced Tol argument value to pass testcase
-        // blend complex A6 with scale factor of model 0.1 (base scale = 1000)
-        // So, here we using 1.0e-5 rather than 1.0e-4 of tolerance of point in 3d
+        // A tenth of the tolerance: for models scaled down
         finv_c.get_tolerance(&mut toler, 0.1 * self.tolpoint3d)?;
         finv_c.get_bounds(&mut infb, &mut supb)?;
         solinv[1] = self.param;
@@ -818,8 +805,8 @@ impl SurfRstLineBuilder {
             *solinv = rsnld.root()?.clone();
             recadre = finv_c.is_solution(solinv, self.tolpoint3d)?;
         }
-        // In case of fail, it is checked if another arc
-        // can be useful (case of output at the proximity of a vertex)
+        // After a failure another arc
+        // may do: the line can go out next to a vertex.
         if !recadre {
             index_sol = self.arc_to_recadre(&self.sol.clone(), index_sol, &mut lastpt2d, &mut pt2d, &mut pmin)?;
             if index_sol == 0 {
@@ -848,7 +835,7 @@ impl SurfRstLineBuilder {
             }
         }
         if recadre {
-            let mut w = solinv[2];
+            let w = solinv[2];
             if w < self.rst.curve().first_parameter() - toler[2] || w > self.rst.curve().last_parameter() + toler[2] {
                 return Ok(false);
             }
@@ -898,8 +885,8 @@ impl SurfRstLineBuilder {
         }
         *solinv = rsnld.root()?.clone();
         if finv.is_solution(solinv, self.tolpoint3d)? {
-            let mut p2d = Pnt2d::new(solinv[3], solinv[4]);
-            let mut situ = self.domain1.classify(p2d, self.tolpoint2d, false)?;
+            let p2d = Pnt2d::new(solinv[3], solinv[4]);
+            let situ = self.domain1.classify(p2d, self.tolpoint2d, false)?;
             if (situ != State::In) && (situ != State::On) {
                 return Ok(false);
             }
@@ -919,8 +906,8 @@ impl SurfRstLineBuilder {
             if !self.domain2.more_vertex() {
                 *is_vtx = false;
             }
-            // The section is recalculated by direct resolution, otherwise
-            // incoherences between the parameter and the ground caused by yawn are returned.
+            // The section is solved again directly, or the parameters on the restriction
+            // and on the surface would not fit each other.
             let mut infbound = Vector::new(1, 3);
             let mut supbound = Vector::new(1, 3);
             let mut parinit = Vector::new(1, 3);
@@ -953,15 +940,15 @@ impl SurfRstLineBuilder {
         is_vtx: &mut bool,
         vtx: &mut Option<HVertex>,
     ) -> Result<bool> {
-        // Le point.
-        let mut firstrst = self.rst.curve().first_parameter();
-        let mut lastrst = self.rst.curve().last_parameter();
+        // The point
+        let firstrst = self.rst.curve().first_parameter();
+        let lastrst = self.rst.curve().last_parameter();
         let mut wpoint = firstrst;
         if (self.sol[3] - firstrst) > (lastrst - self.sol[3]) {
             wpoint = lastrst;
         }
-        let mut p2drst = self.rst.curve().value(wpoint)?;
-        let mut thepoint = self.surf2.value(p2drst.x(), p2drst.y())?;
+        let p2drst = self.rst.curve().value(wpoint)?;
+        let thepoint = self.surf2.value(p2drst.x(), p2drst.y())?;
         finv_p.set_point(thepoint)?;
         let mut toler = Vector::new(1, 3);
         let mut infb = Vector::new(1, 3);
@@ -979,8 +966,8 @@ impl SurfRstLineBuilder {
         }
         *solinv = rsnld.root()?.clone();
         if finv_p.is_solution(solinv, self.tolpoint3d)? {
-            let mut p2d = Pnt2d::new(solinv[2], solinv[3]);
-            let mut situ = self.domain1.classify(p2d, self.tolpoint2d, false)?;
+            let p2d = Pnt2d::new(solinv[2], solinv[3]);
+            let situ = self.domain1.classify(p2d, self.tolpoint2d, false)?;
             if (situ != State::In) && (situ != State::On) {
                 return Ok(false);
             }
@@ -1016,7 +1003,7 @@ impl SurfRstLineBuilder {
     ) -> Result<()> {
         let mut tline = Transition::default();
         let mut tarc = Transition::default();
-        let mut iter: HDomain;
+        let iter: HDomain;
         if on_first {
             extrem.set_value(
                 self.previous_p.point_on_s(),
@@ -1048,12 +1035,12 @@ impl SurfRstLineBuilder {
         } else {
             extrem.set_vertex(vtx.clone().ok_or(NULL)?);
             while iter.more() {
-                let mut arc_b = iter.value()?;
-                if !Arc::ptr_eq(&arc_b, &arc) {
+                let arc_b = iter.value()?;
+                if !Rc::ptr_eq(&arc_b, &arc) {
                     iter.init_vertex_iterator(&arc_b)?;
                     while iter.more_vertex() {
                         if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
-                            let mut prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
+                            let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
                             self.transition(on_first, &arc_b, prm, &mut tline, &mut tarc)?;
                             extrem.add_arc(arc_b.clone(), prm, tline, tarc);
                         }
@@ -1070,33 +1057,31 @@ impl SurfRstLineBuilder {
     }
 
     pub fn check_deflection_on_surf(&mut self, cur_point: BlendPoint) -> Result<BlendStatus> {
-        // Controls 3d of Blend_CSWalking.
-        // rule by tests in U4 corresponds to 11.478 d
-        let mut cos_ref3d = 0.98;
-        let mut cosi = 0.0;
-        let mut cosi2 = 0.0;
-        let mut curpointistangent = cur_point.is_tangency_point();
-        let mut prevpointistangent = self.previous_p.is_tangency_point();
-        let mut psurf = cur_point.point_on_s();
+        // Checks in space
+        // 11.478 degrees
+        let cos_ref3d = 0.98;
+        let mut cosi;
+        let mut cosi2;
+        let curpointistangent = cur_point.is_tangency_point();
+        let prevpointistangent = self.previous_p.is_tangency_point();
+        let psurf = cur_point.point_on_s();
         let mut tgsurf = Vec3::default();
         if !curpointistangent {
             tgsurf = cur_point.tangent_on_s()?;
         }
-        let mut prev_p = self.previous_p.point_on_s();
+        let prev_p = self.previous_p.point_on_s();
         let mut prev_tg = Vec3::default();
         if !prevpointistangent {
             prev_tg = self.previous_p.tangent_on_s()?;
         }
         let mut prev_norme = 0.0;
-        let mut corde = Vec3::from_points(&prev_p, &psurf);
-        let mut norme = corde.square_magnitude();
-        //  if(!curpointistangent) curNorme = Tgsurf.SquareMagnitude();
+        let corde = Vec3::from_points(&prev_p, &psurf);
+        let norme = corde.square_magnitude();
         if !prevpointistangent {
             prev_norme = prev_tg.square_magnitude();
         }
-        let mut toler3d = 0.01 * self.tolpoint3d;
+        let toler3d = 0.01 * self.tolpoint3d;
         if norme <= toler3d * toler3d {
-            // it can be necessary to force same point
             return Ok(BlendStatus::SamePoints);
         }
         if !prevpointistangent {
@@ -1105,7 +1090,7 @@ impl SurfRstLineBuilder {
             }
             cosi = (corde * self.sens).dot(&prev_tg);
             if cosi < 0.0 {
-                // angle 3d>pi/2. --> return back
+                // An angle above 90 degrees: the line goes back.
                 return Ok(BlendStatus::Backward);
             }
             cosi2 = cosi * cosi / prev_norme / norme;
@@ -1114,7 +1099,6 @@ impl SurfRstLineBuilder {
             }
         }
         if !curpointistangent {
-            // Check if it is necessary to control the sign of prevtg*Tgsurf
             cosi = (corde * self.sens).dot(&tgsurf);
             cosi2 = cosi * cosi / tgsurf.square_magnitude() / norme;
             if cosi2 < cos_ref3d || cosi < 0.0 {
@@ -1122,14 +1106,13 @@ impl SurfRstLineBuilder {
             }
         }
         if !curpointistangent && !prevpointistangent {
-            // Estimation of the current arrow
-            let mut fleche_courante =
+            // Estimate of the deflection
+            let fleche_courante =
                 (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
             if fleche_courante > self.fleche * self.fleche {
-                // not too great :
                 return Ok(BlendStatus::StepTooLarge);
             }
         }
@@ -1137,33 +1120,31 @@ impl SurfRstLineBuilder {
     }
 
     pub fn check_deflection_on_rst(&mut self, cur_point: BlendPoint) -> Result<BlendStatus> {
-        // Controls 3D of Blend_CSWalking.
-        // rule by tests in U4 corresponds to 11.478 d
-        let mut cos_ref3d = 0.98;
+        // Checks in space
+        // 11.478 degrees
+        let cos_ref3d = 0.98;
         let mut cosi: f64;
         let mut cosi2: f64;
-        let mut curpointistangent = cur_point.is_tangency_point();
-        let mut prevpointistangent = self.previous_p.is_tangency_point();
-        let mut psurf = cur_point.point_on_c();
+        let curpointistangent = cur_point.is_tangency_point();
+        let prevpointistangent = self.previous_p.is_tangency_point();
+        let psurf = cur_point.point_on_c();
         let mut tgsurf = Vec3::default();
         if !curpointistangent {
             tgsurf = cur_point.tangent_on_c()?;
         }
-        let mut prev_p = self.previous_p.point_on_c();
+        let prev_p = self.previous_p.point_on_c();
         let mut prev_tg = Vec3::default();
         if !prevpointistangent {
             prev_tg = self.previous_p.tangent_on_c()?;
         }
         let mut prev_norme = 0.0;
-        let mut corde = Vec3::from_points(&prev_p, &psurf);
-        let mut norme = corde.square_magnitude();
-        //  if(!curpointistangent) curNorme = Tgsurf.SquareMagnitude();
+        let corde = Vec3::from_points(&prev_p, &psurf);
+        let norme = corde.square_magnitude();
         if !prevpointistangent {
             prev_norme = prev_tg.square_magnitude();
         }
-        let mut toler3d = 0.01 * self.tolpoint3d;
+        let toler3d = 0.01 * self.tolpoint3d;
         if norme <= toler3d * toler3d {
-            // it can be necessary to force same point
             return Ok(BlendStatus::SamePoints);
         }
         if !prevpointistangent {
@@ -1172,7 +1153,7 @@ impl SurfRstLineBuilder {
             }
             cosi = (corde * self.sens).dot(&prev_tg);
             if cosi < 0.0 {
-                // angle 3d>pi/2. --> return back
+                // An angle above 90 degrees: the line goes back.
                 return Ok(BlendStatus::Backward);
             }
             cosi2 = cosi * cosi / prev_norme / norme;
@@ -1181,7 +1162,6 @@ impl SurfRstLineBuilder {
             }
         }
         if !curpointistangent {
-            // Check if it is necessary to control the sign of prevtg*Tgsurf
             cosi = (corde * self.sens).dot(&tgsurf);
             cosi2 = cosi * cosi / tgsurf.square_magnitude() / norme;
             if cosi2 < cos_ref3d || cosi < 0.0 {
@@ -1189,14 +1169,13 @@ impl SurfRstLineBuilder {
             }
         }
         if !curpointistangent && !prevpointistangent {
-            // Estimation of the current arrow
-            let mut fleche_courante =
+            // Estimate of the deflection
+            let fleche_courante =
                 (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
             if fleche_courante > self.fleche * self.fleche {
-                // not too great
                 return Ok(BlendStatus::StepTooLarge);
             }
         }
@@ -1212,13 +1191,13 @@ impl SurfRstLineBuilder {
         let mut tras = TypeTrans::Undecided;
         let mut trarst = TypeTrans::Undecided;
         if func.is_solution(&self.sol, self.tolpoint3d)? {
-            let mut curpointistangent = func.is_tangency_point();
-            let mut pts = func.point_on_s();
-            let mut ptrst = func.point_on_rst();
-            let mut pt2drst = func.pnt2d_on_rst();
+            let curpointistangent = func.is_tangency_point();
+            let pts = func.point_on_s();
+            let ptrst = func.point_on_rst();
+            let pt2drst = func.pnt2d_on_rst();
             let mut tgs = Vec3::default();
             let mut tg2drst = Vec2d::default();
-            let mut curpoint: BlendPoint;
+            let curpoint: BlendPoint;
             if curpointistangent {
                 curpoint = BlendPoint::new_scs(
                     pts,
@@ -1232,8 +1211,8 @@ impl SurfRstLineBuilder {
                 );
             } else {
                 tgs = func.tangent_on_s()?;
-                let mut tgrst = func.tangent_on_rst()?;
-                let mut tg2ds = func.tangent_2d_on_s()?;
+                let tgrst = func.tangent_on_rst()?;
+                let tg2ds = func.tangent_2d_on_s()?;
                 tg2drst = func.tangent_2d_on_rst()?;
                 curpoint = BlendPoint::new_scs_with_tg(
                     pts,
@@ -1272,7 +1251,7 @@ impl SurfRstLineBuilder {
             }
             if !self.comptra && !curpointistangent {
                 let contact = func.decroch(&self.sol)?;
-                let (mut nors, mut tgsecs) = (contact.1, contact.2);
+                let (mut nors, tgsecs) = (contact.1, contact.2);
                 nors.normalize()?;
                 let mut testra = tgsecs.dot(&nors.crossed(&tgs));
                 if testra.abs() > self.tolpoint3d {
@@ -1282,9 +1261,9 @@ impl SurfRstLineBuilder {
                         tras = TypeTrans::Out;
                     }
                     let r = self.rst.curve().d1(self.sol[3])?;
-                    let mut tg2drstref = r.d1;
+                    let tg2drstref = r.d1;
                     testra = tg2drst.dot(&tg2drstref);
-                    let mut or = self.domain2.orientation(&self.rst);
+                    let or = self.domain2.orientation(&self.rst);
                     if testra.abs() > 1.0e-8 {
                         if testra < 0.0 {
                             trarst = conv_or_to_tra(or.reverse());
@@ -1327,7 +1306,7 @@ impl SurfRstLineBuilder {
         let mut tolerance = Vector::new(1, 3);
         func.get_tolerance(&mut tolerance, self.tolpoint3d)?;
         // face pcurve.
-        let mut w = self.sol[3];
+        let w = self.sol[3];
         if w < self.rst.curve().first_parameter() - tolerance[3] || w > self.rst.curve().last_parameter() + tolerance[3]
         {
             *situ_on_c = State::Out;
@@ -1337,11 +1316,11 @@ impl SurfRstLineBuilder {
             *situ_on_c = State::On;
         }
         // face surface
-        let mut p2d = Pnt2d::new(self.sol[1], self.sol[2]);
+        let p2d = Pnt2d::new(self.sol[1], self.sol[2]);
         *situ_on_s = self.domain1.classify(p2d, self.tolpoint2d, false)?;
         // lost contact
         let contact = func.decroch(&self.sol)?;
-        let (mut tgs, mut nors) = (contact.1, contact.2);
+        let (_tgs, _nors) = (contact.1, contact.2);
         *decroch = contact.0;
         Ok(*situ_on_c == State::In && *situ_on_s == State::In && !*decroch)
     }

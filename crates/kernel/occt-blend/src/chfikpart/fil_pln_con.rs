@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1994-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -11,9 +10,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, Curve, SphericalSurface, Surface, ToroidalSurface};
-use occt_gp::{
-    elclib, elslib, precision, Ax22d, Ax3, Circ, Cone, Dir, Dir2d, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
-};
+use occt_gp::{elclib, elslib, precision, Ax22d, Ax3, Circ, Cone, Dir, Dir2d, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
@@ -65,7 +62,11 @@ pub fn make_fillet_pln_con(
         return Ok(false);
     }
     let c1 = c_int.circle(1)?;
-    let pv = elclib::circle_value(elclib::circle_parameter(c1.position(), &pt_sp), c1.position(), c1.radius());
+    let pv = elclib::circle_value(
+        elclib::circle_parameter(c1.position(), &pt_sp),
+        c1.position(),
+        c1.radius(),
+    );
     let dx = Dir::from_vec(Vec3::from_points(&c_pln, &pv))?;
     let dy = Dir::from_vec(d_sp)?;
 
@@ -153,11 +154,7 @@ pub fn make_fillet_pln_con(
             d_sp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             d_sp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
         )?;
-        let ax2d_pln = Ax22d::new(
-            c2d_pln,
-            Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?,
-            d2d,
-        );
+        let ax2d_pln = Ax22d::new(c2d_pln, Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?, d2d);
         let gc2d = Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?);
         circ_ax2.set_location(c_pln);
         let gc = Curve::Circle(Circle::new(circ_ax2, rad)?);

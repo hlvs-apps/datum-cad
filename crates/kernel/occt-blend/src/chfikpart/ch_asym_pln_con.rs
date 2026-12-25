@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1998-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -11,10 +10,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, ConicalSurface, Curve, CylindricalSurface, Surface};
-use occt_gp::{
-    elclib, elslib, precision, Ax22d, Ax3, Circ, Cone, Dir, Dir2d, Lin2d, Pln,
-    Pnt, Pnt2d, Vec2d, Vec3,
-};
+use occt_gp::{elclib, elslib, precision, Ax22d, Ax3, Circ, Cone, Dir, Dir2d, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
@@ -60,8 +56,7 @@ pub fn make_ch_asym_pln_con(
     let dx = Dir::from_vec(Vec3::from_points(&pt_pl, &pt_sp))?;
 
     let (u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt_sp);
-    let (_pt_con, deru, derv) =
-        elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
+    let (_pt_con, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
     let mut dcon = Dir::from_vec(deru.crossed(&derv))?;
     if or2 == Orientation::Reversed {
         dcon.reverse();
@@ -209,10 +204,7 @@ pub fn make_ch_asym_pln_con(
             dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
         )?;
         let vx = Dir2d::from_vec(&Vec2d::from_points(&pt2d_pln, &p2d_pln))?;
-        let g_cir2d_pln = Curve2d::Circle(Circle2d::from_ax22d(
-            Ax22d::new(pt2d_pln, vx, d2d),
-            chamf_rad,
-        )?);
+        let g_cir2d_pln = Curve2d::Circle(Circle2d::from_ax22d(Ax22d::new(pt2d_pln, vx, d2d), chamf_rad)?);
 
         let g_lin2d_ch1 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(0.0, 0.0), Dir2d::DX)));
         let norpl = pos_pl.x_direction().crossed(pos_pl.y_direction())?;
@@ -226,27 +218,15 @@ pub fn make_ch_asym_pln_con(
 
         let idx_pln = dstr.add_curve(Some(g_cir_pln));
         if plandab {
-            data.change_interference_on_s1().set_interference(
-                idx_pln,
-                trans,
-                Some(g_cir2d_pln),
-                Some(g_lin2d_ch1),
-            );
+            data.change_interference_on_s1()
+                .set_interference(idx_pln, trans, Some(g_cir2d_pln), Some(g_lin2d_ch1));
         } else {
-            data.change_interference_on_s2().set_interference(
-                idx_pln,
-                trans,
-                Some(g_cir2d_pln),
-                Some(g_lin2d_ch1),
-            );
+            data.change_interference_on_s2()
+                .set_interference(idx_pln, trans, Some(g_cir2d_pln), Some(g_lin2d_ch1));
         }
 
         // Conical face.
-        let rad = if dedans {
-            chamf_rad + dis
-        } else {
-            chamf_rad - dis
-        };
+        let rad = if dedans { chamf_rad + dis } else { chamf_rad - dis };
         cir_ax2.set_location(or_pt);
         let g_cir_con = Curve::Circle(Circle::new(cir_ax2, rad)?);
 
@@ -263,8 +243,7 @@ pub fn make_ch_asym_pln_con(
             or_pt.y() + rad * dx.y(),
             or_pt.z() + rad * dx.z(),
         );
-        let (mut u, v) =
-            elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt);
+        let (mut u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt);
         let tol = precision::p_confusion();
         if u >= 2.0 * PI - tol && u <= 2.0 * PI {
             u = 0.0;
@@ -278,8 +257,7 @@ pub fn make_ch_asym_pln_con(
         if u < fu || u > lu {
             u = elclib::in_period(u, fu, fu + 2.0 * PI);
         }
-        let (_pt, deru, derv) =
-            elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
+        let (_pt, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
         let d2d_con = if deru.dot(&dsp) <= 0.0 {
             Dir2d::DX.reversed()
         } else {
@@ -301,19 +279,11 @@ pub fn make_ch_asym_pln_con(
 
         let idx_con = dstr.add_curve(Some(g_cir_con));
         if plandab {
-            data.change_interference_on_s2().set_interference(
-                idx_con,
-                trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
-            );
+            data.change_interference_on_s2()
+                .set_interference(idx_con, trans, Some(g_lin2d_con), Some(g_lin2d_ch2));
         } else {
-            data.change_interference_on_s1().set_interference(
-                idx_con,
-                trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
-            );
+            data.change_interference_on_s1()
+                .set_interference(idx_con, trans, Some(g_lin2d_con), Some(g_lin2d_ch2));
         }
     } else {
         let mut gcon = ConicalSurface::new(chamf_ax3, semi_angl, chamf_rad)?;
@@ -403,11 +373,7 @@ pub fn make_ch_asym_pln_con(
         }
 
         // Conical face.
-        let rad = if dedans {
-            chamf_rad + dis
-        } else {
-            chamf_rad - dis
-        };
+        let rad = if dedans { chamf_rad + dis } else { chamf_rad - dis };
         cir_ax2.set_location(or_pt);
         let g_cir_con = Curve::Circle(Circle::new(cir_ax2, rad)?);
 
@@ -422,8 +388,7 @@ pub fn make_ch_asym_pln_con(
             or_pt.y() + rad * dx.y(),
             or_pt.z() + rad * dx.z(),
         );
-        let (mut u, v) =
-            elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt);
+        let (mut u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt);
         let tol = precision::p_confusion();
         if u >= 2.0 * PI - tol && u <= 2.0 * PI {
             u = 0.0;
@@ -437,8 +402,7 @@ pub fn make_ch_asym_pln_con(
         if u < fu || u > lu {
             u = elclib::in_period(u, fu, fu + 2.0 * PI);
         }
-        let (_pt, deru, derv) =
-            elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
+        let (_pt, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
         let d2d_con = if deru.dot(&dsp) <= 0.0 {
             Dir2d::DX.reversed()
         } else {
@@ -466,19 +430,11 @@ pub fn make_ch_asym_pln_con(
 
         let idx_con = dstr.add_curve(Some(g_cir_con));
         if plandab {
-            data.change_interference_on_s2().set_interference(
-                idx_con,
-                trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
-            );
+            data.change_interference_on_s2()
+                .set_interference(idx_con, trans, Some(g_lin2d_con), Some(g_lin2d_ch2));
         } else {
-            data.change_interference_on_s1().set_interference(
-                idx_con,
-                trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
-            );
+            data.change_interference_on_s1()
+                .set_interference(idx_con, trans, Some(g_lin2d_con), Some(g_lin2d_ch2));
         }
     }
 

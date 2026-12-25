@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -7,10 +6,10 @@
 
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/ChFiKPart/ChFiKPart_ComputeData_Fcts.{hxx,cxx}`.
 
-use occt_extrema::proj_lib::projected_curve::ProjectedCurve;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, Line2d};
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, Surface, SurfaceType};
 use occt_gp::{Pnt2d, Vec2d};
+use occt_projapprox::projected_curve::ProjectedCurve;
 
 use crate::error::{Error, Result};
 
@@ -76,26 +75,43 @@ pub fn pcurve(uv1: Pnt2d, uv2: Pnt2d, pardeb: f64, parfin: f64) -> Result<Curve2
     let knots = [pardeb, parfin];
     let mults = [2, 2];
     Ok(Curve2d::BSpline(BSplineCurve2d::new(
-        poles.to_vec(), knots.to_vec(), mults.to_vec(), 1, false,
+        poles.to_vec(),
+        knots.to_vec(),
+        mults.to_vec(),
+        1,
+        false,
     )?))
 }
 
-/// `ChFiKPart_ProjPC`: project a 3D curve onto an analytic surface for spherical corners.
+/// `ChFiKPart_ProjPC`: the projection of a circle on a surface, for the contours of a spherical corner that are no isos.
 pub fn proj_pc(cg: &GeomAdaptorCurve, sg: &Surface) -> Result<Curve2d> {
-    let s_adap = GeomAdaptorSurface::new(&std::sync::Arc::new(sg.clone()))?;
-    if (s_adap.get_type() as i32) < (SurfaceType::BezierSurface as i32) {
-        let proj = ProjectedCurve::with_default_tolerance(&s_adap, cg)?;
-        match proj.get_type() {
-            CurveType::Line => Ok(Curve2d::Line(Line2d::from_lin2d(&proj.line()?))),
-            CurveType::BezierCurve => Ok((*proj.bezier()?).clone()),
-            CurveType::BSplineCurve => Ok((*proj.bspline()?).clone()),
-            _ => Err(Error::NotImplemented("failed approximation of the pcurve")),
-        }
-    } else {
-        Err(Error::NotImplemented(
-            "approximate pcurve on the left surface",
-        ))
+    let sg = GeomAdaptorSurface::new(&std::sync::Arc::new(sg.clone()))?;
+    if (sg.get_type() as i32) >= (SurfaceType::BezierSurface as i32) {
+        return Err(Error::NotImplemented("approximate pcurve on the left surface"));
     }
+    let proj = ProjectedCurve::with_default_tolerance(&sg.into(), &cg.clone().into())?;
+    match proj.get_type() {
+        CurveType::Line => return Ok(Curve2d::Line(Line2d::from_lin2d(&proj.line()?))),
+        CurveType::BezierCurve => {
+            if let Some(c) = proj.bezier()? {
+                return Ok((*c).clone());
+            }
+        }
+        CurveType::BSplineCurve => {
+            if let Some(Curve2d::BSpline(b)) = proj.bspline()?.as_deref() {
+                // Built again from the poles: the result is not periodic, whatever the projection is.
+                let (poles, knots) = (b.poles().to_vec(), b.knots().to_vec());
+                let (mults, degree) = (b.multiplicities().to_vec(), b.degree());
+                return Ok(Curve2d::BSpline(if b.is_rational() {
+                    BSplineCurve2d::new_rational(poles, b.weights().to_vec(), knots, mults, degree, false)?
+                } else {
+                    BSplineCurve2d::new(poles, knots, mults, degree, false)?
+                }));
+            }
+        }
+        _ => {}
+    }
+    Err(Error::NotImplemented("failed approximation of the pcurve"))
 }
 
 /// Translate a `Curve2d` by `v` (used by `ChFiKPart_Sphere`).

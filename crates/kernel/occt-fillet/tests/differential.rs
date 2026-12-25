@@ -11,20 +11,20 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use occt_blend::blend::{BlendAppFunction, BlendPoint};
+use occt_blend::blend::BlendPoint;
 use occt_blend::blend_func::BlendFuncConstRad;
 use occt_blend::chfids::ChFiDSElSpine;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_brepbuilder::MakeFace;
 use occt_check::Analyzer;
 use occt_fillet::brep_blend::{
-    CurvPointRadInv, Extremity, Line, SurfPointConstRadInv, Walking,
+    CurvPointRadInv, Domain, Extremity, Line, SurfPointConstRadInv, Walking,
 };
 use occt_fillet::{MakeChamfer, MakeFillet};
 use occt_geom::{Curve, GeomAdaptorCurve, Line as GeomLine, Plane, Surface};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Lin, Pln, Pnt, Vec3};
 use occt_gprop::brep_gprop;
-use occt_math::{FunctionSet, FunctionSetWithDerivatives, Matrix, Vector};
+use occt_math::{Matrix, Vector};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_shapediff::{compare, Options};
 use occt_testkit::{f, fa, Agreement};
@@ -146,7 +146,7 @@ fn brep_blend_differential() {
             "ext_line" => {
                 let p = Pnt::new(1.0, 2.0, 3.0);
                 let t = Vec3::new(0.0, 1.0, 0.0);
-                let mut ext = Extremity::from_pnt(p, 1.5, 2.5, 0.25, 1e-4);
+                let mut ext = Extremity::on_surface(p, 1.5, 2.5, 0.25, 1e-4);
                 ext.set_tangent(t);
                 let mut line = Line::new();
                 line.set_start_points(ext.clone(), ext.clone());
@@ -173,18 +173,18 @@ fn brep_blend_differential() {
             "curv_point_rad_inv" => {
                 let lin = Lin::new(Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()));
                 let gc = Arc::new(Curve::Line(GeomLine::from_lin(&lin)));
-                let ca = Arc::new(CurveAdaptor::Geom(GeomAdaptorCurve::new(&gc).unwrap()));
+                let ca = CurveAdaptor::Geom(GeomAdaptorCurve::new(&gc).unwrap());
                 let mut inv = CurvPointRadInv::new(ca.clone(), ca);
                 inv.set_choix(1);
-                inv.set_point(Pnt::new(3.0, 0.0, 5.0));
+                inv.set_point(Pnt::new(3.0, 0.0, 5.0)).unwrap();
                 let mut x = Vector::new(1, 2);
                 let xv = fa::<2>(&c["x"]);
                 x[1] = xv[0];
                 x[2] = xv[1];
                 let mut fv = Vector::new(1, 2);
                 let mut dm = Matrix::new(1, 2, 1, 2);
-                let vok = inv.value(&x, &mut fv);
-                let dok = inv.derivatives(&x, &mut dm);
+                let vok = inv.value(&x, &mut fv).unwrap();
+                let dok = inv.derivatives(&x, &mut dm).unwrap();
                 assert_eq!(vok, c["vok"].as_bool().unwrap());
                 assert_eq!(dok, c["dok"].as_bool().unwrap());
                 agr.check_all("cp_inv.f", &[fv[1], fv[2]], &fa::<2>(&c["f"]));
@@ -197,15 +197,13 @@ fn brep_blend_differential() {
             "surf_point_const_rad_inv" => {
                 let pln = Pln::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::new(1.0, 0.0, 0.0).unwrap());
                 let gs = Arc::new(Surface::Plane(Plane::from_pln(&pln)));
-                let sa = Arc::new(SurfaceAdaptor::Geom(
-                    occt_geom::GeomAdaptorSurface::new(&gs).unwrap(),
-                ));
+                let sa = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::new(&gs).unwrap());
                 let lin = Lin::new(Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()));
                 let gc = Arc::new(Curve::Line(GeomLine::from_lin(&lin)));
-                let ca = Arc::new(CurveAdaptor::Geom(GeomAdaptorCurve::new(&gc).unwrap()));
+                let ca = CurveAdaptor::Geom(GeomAdaptorCurve::new(&gc).unwrap());
                 let mut inv = SurfPointConstRadInv::new(sa, ca);
-                inv.set_radius(2.0, 1);
-                inv.set_point(Pnt::new(0.0, 2.0, 5.0));
+                inv.set(2.0, 1);
+                inv.set_point(Pnt::new(0.0, 2.0, 5.0)).unwrap();
                 let mut x = Vector::new(1, 3);
                 let xv = fa::<3>(&c["x"]);
                 x[1] = xv[0];
@@ -213,8 +211,8 @@ fn brep_blend_differential() {
                 x[3] = xv[2];
                 let mut fv = Vector::new(1, 3);
                 let mut dm = Matrix::new(1, 3, 1, 3);
-                let vok = inv.value(&x, &mut fv);
-                let dok = inv.derivatives(&x, &mut dm);
+                let vok = inv.value(&x, &mut fv).unwrap();
+                let dok = inv.derivatives(&x, &mut dm).unwrap();
                 assert_eq!(vok, c["vok"].as_bool().unwrap());
                 assert_eq!(dok, c["dok"].as_bool().unwrap());
                 agr.check_all("sp_inv.f", &[fv[1], fv[2], fv[3]], &fa::<3>(&c["f"]));
@@ -272,16 +270,19 @@ fn brep_blend_differential() {
 
                 let mut func = BlendFuncConstRad::new(bs1.clone(), bs2.clone(), ca);
                 func.set(2.0, 1);
-                func.set_bounds(0.0, 10.0);
+                func.set_bounds(0.0, 10.0).unwrap();
 
-                let mut walk = Walking::new(Arc::new(bs1), Arc::new(bs2), Arc::new(hguide));
+                let dom1 = Domain::from_surface(Arc::new(bs1.clone())).unwrap();
+                let dom2 = Domain::from_surface(Arc::new(bs2.clone())).unwrap();
+                let mut walk = Walking::new(bs1, bs2, dom1, dom2, Arc::new(hguide));
                 let mut sol = Vector::new(1, 4);
                 sol[1] = 2.0;
                 sol[2] = 0.5;
                 sol[3] = 0.5;
                 sol[4] = 2.0;
-                let (ok, _, _) = walk
-                    .perform_first_section(&mut func, 0.5, &mut sol, 1e-4, 1e-4)
+                let (mut pos1, mut pos2) = (occt_topo::State::Unknown, occt_topo::State::Unknown);
+                let ok = walk
+                    .perform_first_section(&mut func, 0.5, &mut sol, 1e-4, 1e-4, &mut pos1, &mut pos2)
                     .unwrap();
                 assert_eq!(ok, c["ok"].as_bool().unwrap());
                 if ok {

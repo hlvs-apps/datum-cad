@@ -200,7 +200,8 @@ impl<'a, K: SectionUnknowns> AppFuncRoot<'a, K> {
 
         func.set_param(param)?;
         func.get_bounds(&mut self.x1, &mut self.x2)?;
-        self.solver.perform_bounded(func, &self.x_init, &self.x1, &self.x2, false);
+        self.solver
+            .perform_bounded(func, &self.x_init, &self.x1, &self.x2, false);
         raised(func)?;
         if !self.solver.is_done() {
             return Ok(false);
@@ -272,7 +273,10 @@ impl<K: SectionUnknowns> ApproxSweepFunction for AppFuncRoot<'_, K> {
         if !self.search_point(param).map_err(out)? {
             return Ok(false);
         }
-        self.func.get_mut().section_d0(&self.pnt, poles, poles2d, weights).map_err(out)?;
+        self.func
+            .get_mut()
+            .section_d0(&self.pnt, poles, poles2d, weights)
+            .map_err(out)?;
         Ok(true)
     }
 
@@ -293,7 +297,8 @@ impl<K: SectionUnknowns> ApproxSweepFunction for AppFuncRoot<'_, K> {
             return Ok(false);
         }
         let func = self.func.get_mut();
-        func.section_d1(&self.pnt, poles, dpoles, poles2d, dpoles2d, weights, dweights).map_err(out)
+        func.section_d1(&self.pnt, poles, dpoles, poles2d, dpoles2d, weights, dweights)
+            .map_err(out)
     }
 
     fn d2(
@@ -367,7 +372,10 @@ impl<K: SectionUnknowns> ApproxSweepFunction for AppFuncRoot<'_, K> {
     fn get_tolerance(&self, bound_tol: f64, surf_tol: f64, angle_tol: f64, tol3d: &mut [f64]) {
         let n = tol3d.len() as i32;
         let (mut v3d, mut v1d) = (Vector::new(1, n), Vector::new(1, n));
-        let r = self.func.borrow().get_tolerance_uv(bound_tol, surf_tol, angle_tol, &mut v3d, &mut v1d);
+        let r = self
+            .func
+            .borrow()
+            .get_tolerance_uv(bound_tol, surf_tol, angle_tol, &mut v3d, &mut v1d);
         self.keep(r, ());
         tol3d.copy_from_slice(v3d.as_slice());
     }

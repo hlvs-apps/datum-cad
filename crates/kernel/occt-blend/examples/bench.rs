@@ -9,7 +9,6 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 use std::time::Instant;
 
-use occt_blend::blend::BlendAppFunction;
 use occt_blend::blend_func::{
     BlendFuncChAsym, BlendFuncConstRad, BlendFuncEvolRad, SectionShape,
 };
@@ -21,7 +20,7 @@ use occt_geom::{
 };
 use occt_geomfill::law::{LawFunc, LawLinear};
 use occt_gp::{gp, Ax2, Ax3, Circ, Cylinder, Pln, Pnt};
-use occt_math::{FunctionSetWithDerivatives, Matrix, Vector};
+use occt_math::{Matrix, Vector};
 use occt_topo::Orientation;
 
 struct Rng(u64);
@@ -103,8 +102,8 @@ fn main() {
             *x.value_mut(2) = rng.uniform(-0.5, 0.5);
             *x.value_mut(3) = rng.uniform(-0.5, 0.5);
             *x.value_mut(4) = rng.uniform(0.2, 2.0);
-            cr.set_param(t);
-            cr.values(&x, &mut f, &mut d);
+            cr.set_param(t).unwrap();
+            cr.values(&x, &mut f, &mut d).unwrap();
             acc += f.value(1) + f.value(2) + f.value(3) + f.value(4) + d.value(1, 1) + d.value(4, 4);
         }
         acc
@@ -115,7 +114,7 @@ fn main() {
         let mut rng = Rng(0x0fed_cba9_8765_4321);
         let mut er = BlendFuncEvolRad::new(pl1.clone(), pl2.clone(), sp_lin.clone(), law.clone());
         er.set_section_shape(SectionShape::Rational);
-        er.set(1);
+        er.set_choix(1);
         let mut x = Vector::new(1, 4);
         let mut f = Vector::new(1, 4);
         let mut d = Matrix::new(1, 4, 1, 4);
@@ -126,8 +125,8 @@ fn main() {
             *x.value_mut(2) = rng.uniform(0.5, 9.5);
             *x.value_mut(3) = rng.uniform(0.5, 9.5);
             *x.value_mut(4) = rng.uniform(0.5, 3.5);
-            er.set_param(t);
-            er.values(&x, &mut f, &mut d);
+            er.set_param(t).unwrap();
+            er.values(&x, &mut f, &mut d).unwrap();
             acc += f.value(1) + f.value(2) + f.value(3) + f.value(4) + d.value(1, 1) + d.value(4, 4);
         }
         acc
@@ -148,8 +147,8 @@ fn main() {
             *x.value_mut(2) = rng.uniform(0.5, 9.5);
             *x.value_mut(3) = rng.uniform(0.5, 9.5);
             *x.value_mut(4) = rng.uniform(0.5, 3.5);
-            ca.set_param(t);
-            ca.values(&x, &mut f, &mut d);
+            ca.set_param(t).unwrap();
+            ca.values(&x, &mut f, &mut d).unwrap();
             acc += f.value(1) + f.value(2) + f.value(3) + f.value(4) + d.value(1, 1) + d.value(4, 4);
         }
         acc

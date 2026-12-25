@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1994-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -12,8 +11,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, Curve, CylindricalSurface, Line, SphericalSurface, Surface, ToroidalSurface};
 use occt_gp::{
-    elclib, elslib, precision, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln,
-    Pnt, Pnt2d, Vec2d, Vec3,
+    elclib, elslib, precision, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
 };
 use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
@@ -57,9 +55,7 @@ pub fn make_fillet_pln_cyl_lin(
     let plan_offset = pln.translated(&Vec3::from_xyz(nor_f.xyz()).multiplied(radius));
 
     let mut r_off = cyl.radius();
-    if (or2 == Orientation::Forward && cyl.direct())
-        || (or2 == Orientation::Reversed && !cyl.direct())
-    {
+    if (or2 == Orientation::Forward && cyl.direct()) || (or2 == Orientation::Reversed && !cyl.direct()) {
         r_off += radius;
     } else if radius < r_off {
         r_off -= radius;
@@ -330,11 +326,7 @@ pub fn make_fillet_pln_cyl_circ(
             d_sp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             d_sp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
         )?;
-        let ax2d_pln = Ax22d::new(
-            c2d_pln,
-            Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?,
-            d2d,
-        );
+        let ax2d_pln = Ax22d::new(c2d_pln, Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?, d2d);
         let gc2d = Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?);
         circ_ax2.set_location(c_pln);
         let gc = Curve::Circle(Circle::new(circ_ax2, rad)?);

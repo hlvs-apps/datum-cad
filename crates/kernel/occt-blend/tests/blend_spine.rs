@@ -32,8 +32,13 @@ fn numbers(edges: &IndexedMapOfShape, chain: &[(usize, bool)], c: &Value) -> Res
     }
     let mut sp = ChFiDSFilSpine::with_tol(1.0e-4);
     for (i, reversed) in &used {
-        let or = if *reversed { Orientation::Reversed } else { Orientation::Forward };
-        sp.spine.set_edges(Edge::try_from(edges.find_key(*i).oriented(or)).unwrap());
+        let or = if *reversed {
+            Orientation::Reversed
+        } else {
+            Orientation::Forward
+        };
+        sp.spine
+            .set_edges(Edge::try_from(edges.find_key(*i).oriented(or)).unwrap());
     }
     if closed {
         sp.spine.set_first_status(State::Closed);
@@ -44,7 +49,11 @@ fn numbers(edges: &IndexedMapOfShape, chain: &[(usize, bool)], c: &Value) -> Res
     let total = sp.spine.last_parameter();
     z.extend([sp.spine.first_parameter(), total]);
     for i in 1..=count {
-        z.extend([sp.spine.first_parameter_of(i)?, sp.spine.last_parameter_of(i)?, sp.spine.length(i)?]);
+        z.extend([
+            sp.spine.first_parameter_of(i)?,
+            sp.spine.last_parameter_of(i)?,
+            sp.spine.length(i)?,
+        ]);
     }
     let ext = take();
     if !closed && ext > 0.5 {
@@ -100,6 +109,7 @@ fn numbers(edges: &IndexedMapOfShape, chain: &[(usize, bool)], c: &Value) -> Res
         z.push(f64::from(sp.is_constant_on_edge(i)? as u8));
     }
     z.push(f64::from(sp.is_constant() as u8));
+    #[allow(clippy::arc_with_non_send_sync)]
     let raised = laws(&mut sp, Arc::new(el), a, b, &mut z).is_err();
     Ok((z, raised))
 }
@@ -129,11 +139,21 @@ fn laws(sp: &mut ChFiDSFilSpine, el: Arc<ChFiDSElSpine>, a: f64, b: f64, z: &mut
 fn run(file: &str) {
     let mut ag = Agreement::default();
     let cases = golden(file);
-    let shape = occt_topo::brep_tools::read(cases[0]["brep"].as_str().unwrap()).unwrap().shape;
+    let shape = occt_topo::brep_tools::read(cases[0]["brep"].as_str().unwrap())
+        .unwrap()
+        .shape;
     let mut edges = IndexedMapOfShape::new();
     map_shapes(&shape, ShapeEnum::Edge, &mut edges);
-    let ids = cases[0]["chain"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize);
-    let turned = cases[0]["reversed"].as_array().unwrap().iter().map(|v| v.as_bool().unwrap());
+    let ids = cases[0]["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize);
+    let turned = cases[0]["reversed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_bool().unwrap());
     let chain: Vec<(usize, bool)> = ids.zip(turned).collect();
     for (i, c) in cases.iter().enumerate().skip(1) {
         let mut c = c.clone();

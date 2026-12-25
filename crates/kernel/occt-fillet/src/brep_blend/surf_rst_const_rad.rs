@@ -118,13 +118,13 @@ impl SurfRstConstRad {
     pub fn value(&mut self, x: &Vector, f: &mut Vector) -> Result<bool> {
         let r = self.surf.d1(x[1], x[2])?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
         self.ptrst = self.cons.value(x[3])?;
         f[1] = self.nplan.xyz().dot(self.pts.xyz()) + self.the_d;
         f[2] = self.nplan.xyz().dot(self.ptrst.xyz()) + self.the_d;
         let mut ns = d1u1.crossed(&d1v1);
-        let mut norm = self.nplan.crossed(&ns).magnitude();
+        let norm = self.nplan.crossed(&ns).magnitude();
         ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let mut vref = linear1_plus(self.ray, ns, Vec3::from_points(&self.ptrst, &self.pts));
         vref.divide(self.ray);
@@ -135,24 +135,24 @@ impl SurfRstConstRad {
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
         let r = self.surf.d2(x[1], x[2])?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
-        let mut d2u1 = r.d2u;
-        let mut d2v1 = r.d2v;
-        let mut d2uv1 = r.d2uv;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
         let r = self.cons.d1(x[3])?;
         self.ptrst = r.p;
-        let mut d1 = r.d1;
+        let d1 = r.d1;
         d[(1, 1)] = self.nplan.dot(&d1u1);
         d[(1, 2)] = self.nplan.dot(&d1v1);
         d[(1, 3)] = 0.0;
         d[(2, 1)] = 0.0;
         d[(2, 2)] = 0.0;
         d[(2, 3)] = self.nplan.dot(&d1);
-        let mut ns = d1u1.crossed(&d1v1);
-        let mut ncrossns = self.nplan.crossed(&ns);
-        let mut norm = ncrossns.magnitude();
-        let mut ndotns = self.nplan.dot(&ns);
+        let ns = d1u1.crossed(&d1v1);
+        let ncrossns = self.nplan.crossed(&ns);
+        let norm = ncrossns.magnitude();
+        let ndotns = self.nplan.dot(&ns);
         let mut vref = linear2(ndotns, self.nplan, -1.0, ns);
         vref.divide(norm);
         vref = linear1_plus(self.ray, vref, Vec3::from_points(&self.ptrst, &self.pts));
@@ -192,14 +192,14 @@ impl SurfRstConstRad {
     pub fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
         let r = self.surf.d2(x[1], x[2])?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
-        let mut d2u1 = r.d2u;
-        let mut d2v1 = r.d2v;
-        let mut d2uv1 = r.d2uv;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
         let r = self.cons.d1(x[3])?;
         self.ptrst = r.p;
-        let mut d1 = r.d1;
+        let d1 = r.d1;
         f[1] = self.nplan.xyz().dot(self.pts.xyz()) + self.the_d;
         f[2] = self.nplan.xyz().dot(self.ptrst.xyz()) + self.the_d;
         d[(1, 1)] = self.nplan.dot(&d1u1);
@@ -208,15 +208,14 @@ impl SurfRstConstRad {
         d[(2, 1)] = 0.0;
         d[(2, 2)] = 0.0;
         d[(2, 3)] = self.nplan.dot(&d1);
-        let mut ns = d1u1.crossed(&d1v1);
-        let mut ncrossns = self.nplan.crossed(&ns);
-        let mut norm = ncrossns.magnitude();
-        let mut ndotns = self.nplan.dot(&ns);
+        let ns = d1u1.crossed(&d1v1);
+        let ncrossns = self.nplan.crossed(&ns);
+        let norm = ncrossns.magnitude();
+        let ndotns = self.nplan.dot(&ns);
         let mut vref = linear2(ndotns, self.nplan, -1.0, ns);
         vref.divide(norm);
         vref = linear1_plus(self.ray, vref, Vec3::from_points(&self.ptrst, &self.pts));
         let mut temp = vref.divided(self.ray);
-        //  F(3) = vref.SquareMagnitude() - ray*ray;
         // more stable numerically
         f[3] = (temp.square_magnitude() - 1.0) * self.ray * self.ray;
         // Derivative by u1
@@ -267,8 +266,8 @@ impl SurfRstConstRad {
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
         self.nplan.set_xyz(self.d1gui.normalized()?.xyz());
-        let mut nplan_xyz = self.nplan.xyz();
-        let mut ptgui_xyz = self.ptgui.xyz();
+        let nplan_xyz = self.nplan.xyz();
+        let ptgui_xyz = self.ptgui.xyz();
         self.the_d = nplan_xyz.dot(ptgui_xyz);
         self.the_d = self.the_d * (-1.0);
         Ok(())
@@ -294,12 +293,12 @@ impl SurfRstConstRad {
         sup_bound[2] = self.surf.last_v_parameter();
         sup_bound[3] = self.cons.last_parameter();
         if !precision::is_infinite(inf_bound[1]) && !precision::is_infinite(sup_bound[1]) {
-            let mut range = sup_bound[1] - inf_bound[1];
+            let range = sup_bound[1] - inf_bound[1];
             inf_bound[1] -= range;
             sup_bound[1] += range;
         }
         if !precision::is_infinite(inf_bound[2]) && !precision::is_infinite(sup_bound[2]) {
-            let mut range = sup_bound[2] - inf_bound[2];
+            let range = sup_bound[2] - inf_bound[2];
             inf_bound[2] -= range;
             sup_bound[2] += range;
         }
@@ -312,18 +311,18 @@ impl SurfRstConstRad {
         let mut gradsol = Matrix::new(1, 3, 1, 3);
         self.values(sol, &mut valsol, &mut gradsol)?;
         if valsol[1].abs() <= tol && valsol[2].abs() <= tol && valsol[3].abs() <= 2.0 * tol * self.ray.abs() {
-            // Calculation of tangents
+            // Tangents
             self.pt2ds = Pnt2d::new(sol[1], sol[2]);
             self.prmrst = sol[3];
             self.pt2drst = self.rst.value(self.prmrst)?;
             let r = self.surf.d1(sol[1], sol[2])?;
             self.pts = r.p;
-            let mut d1u1 = r.d1u;
-            let mut d1v1 = r.d1v;
+            let d1u1 = r.d1u;
+            let d1v1 = r.d1v;
             let r = self.cons.d1(sol[3])?;
             self.ptrst = r.p;
-            let mut d1 = r.d1;
-            let mut dnplan = linear2(
+            let d1 = r.d1;
+            let dnplan = linear2(
                 1.0 / self.normtg,
                 self.d2gui,
                 -1.0 / self.normtg * (self.nplan.dot(&self.d2gui)),
@@ -335,10 +334,10 @@ impl SurfRstConstRad {
             temp.set_xyz(self.ptrst.xyz() - self.ptgui.xyz());
             secmember[2] = self.normtg - dnplan.dot(&temp);
             let mut ns = d1u1.crossed(&d1v1);
-            let mut ncrossns = self.nplan.crossed(&ns);
-            let mut ndotns = self.nplan.dot(&ns);
-            let mut norm = ncrossns.magnitude();
-            let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
+            let ncrossns = self.nplan.crossed(&ns);
+            let ndotns = self.nplan.dot(&ns);
+            let norm = ncrossns.magnitude();
+            let grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
             temp = linear3(
                 self.ray / norm * (dnplan.dot(&ns) - grosterme * ndotns),
                 self.nplan,
@@ -348,7 +347,7 @@ impl SurfRstConstRad {
                 ns,
             );
             ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-            let mut resul = linear1_plus(self.ray, ns, Vec3::from_points(&self.ptrst, &self.pts));
+            let resul = linear1_plus(self.ray, ns, Vec3::from_points(&self.ptrst, &self.pts));
             secmember[3] = -2.0 * (temp.dot(&resul));
             let resol = Gauss::new(&gradsol, 1.0e-20)?;
             if resol.is_done() {
@@ -357,7 +356,7 @@ impl SurfRstConstRad {
             } else {
                 let mut sing_rs = Svd::new(&gradsol);
                 if sing_rs.is_done() {
-                    let mut dedt = secmember.clone();
+                    let dedt = secmember.clone();
                     sing_rs.solve(&dedt, &mut secmember, 1.0e-6)?;
                     self.istangent = false;
                 } else {
@@ -369,20 +368,20 @@ impl SurfRstConstRad {
                 self.tgrst = d1 * secmember[3];
                 self.tg2ds.set_coord(secmember[1], secmember[2]);
                 let r = self.surfrst.d1(self.pt2drst.x(), self.pt2drst.y())?;
-                let mut d1urst = r.d1u;
-                let mut d1vrst = r.d1v;
-                let (mut a, mut b) = t3d_to_2d(self.tgrst, d1urst, d1vrst)?;
+                let d1urst = r.d1u;
+                let d1vrst = r.d1v;
+                let (a, b) = t3d_to_2d(self.tgrst, d1urst, d1vrst)?;
                 self.tg2drst.set_coord(a, b);
             }
-            // update of maxang
+            // Update of the greatest angle
             if self.ray > 0.0 {
                 ns.reverse();
             }
-            let mut ns2 = -resul.normalized()?;
-            let mut cosa = ns.dot(&ns2);
+            let ns2 = -resul.normalized()?;
+            let cosa = ns.dot(&ns2);
             let mut sina = self.nplan.dot(&ns.crossed(&ns2));
             if self.choix % 2 != 0 {
-                // nplan is changed to -nplan
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             let mut angle = cosa.acos();
@@ -459,14 +458,12 @@ impl SurfRstConstRad {
     }
 
     pub fn decroch(&self, sol: &Vector) -> Result<(bool, Vec3, Vec3)> {
-        let mut ns = Vec3::default();
-        let mut tg_s = Vec3::default();
         let r = self.surf.d1(sol[1], sol[2])?;
         let mut bid = r.p;
         let mut d1u = r.d1u;
         let mut d1v = r.d1v;
         let mut ns_in_plane = d1u.crossed(&d1v);
-        ns = ns_in_plane;
+        let ns = ns_in_plane;
         let mut norm = self.nplan.crossed(&ns).magnitude();
         let mut unsurnorm = 1.0 / norm;
         ns_in_plane = linear2(self.nplan.dot(&ns) * unsurnorm, self.nplan, -unsurnorm, ns);
@@ -475,20 +472,20 @@ impl SurfRstConstRad {
         if self.choix > 2 {
             ns_in_plane.reverse();
         }
-        tg_s = self.nplan.crossed(&Vec3::from_points(&center, &bid));
+        let mut tg_s = self.nplan.crossed(&Vec3::from_points(&center, &bid));
         if self.choix % 2 == 1 {
             tg_s.reverse();
         }
-        let (mut u, mut v) = self.rstref.as_ref().ok_or(NULL)?.value(sol[3])?.coord();
+        let (u, v) = self.rstref.as_ref().ok_or(NULL)?.value(sol[3])?.coord();
         let r = self.surfref.as_ref().ok_or(NULL)?.d1(u, v)?;
         bid = r.p;
         d1u = r.d1u;
         d1v = r.d1v;
-        let mut n_rst = d1u.crossed(&d1v);
+        let n_rst = d1u.crossed(&d1v);
         norm = self.nplan.crossed(&n_rst).magnitude();
         unsurnorm = 1.0 / norm;
         let mut n_rst_in_plane = linear2(self.nplan.dot(&n_rst) * unsurnorm, self.nplan, -unsurnorm, n_rst);
-        let mut centptrst = Vec3::from_points(&center, &bid);
+        let centptrst = Vec3::from_points(&center, &bid);
         if centptrst.dot(&n_rst_in_plane) < 0.0 {
             n_rst_in_plane.reverse();
         }
@@ -533,11 +530,11 @@ impl SurfRstConstRad {
         let mut np = self.d1gui.normalized()?;
         let r = self.surf.d1(u, v)?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
         self.ptrst = self.cons.value(w)?;
         let mut ns = d1u1.crossed(&d1v1);
-        let mut norm = self.nplan.crossed(&ns).magnitude();
+        let norm = self.nplan.crossed(&ns).magnitude();
         ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
@@ -550,10 +547,9 @@ impl SurfRstConstRad {
             np.reverse();
         }
         c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns)?)?);
-        // ElCLib::Parameter(C,pts);
-        let mut pdeb = 0.0;
+        let pdeb = 0.0;
         let mut pfin = elclib::circle_parameter(c.position(), &self.ptrst);
-        // Test negative and almost null angles : Special case
+        // Negative and almost null angles
         if pfin > 1.5 * PI {
             np.reverse();
             c.set_position(Ax2::new(center, Dir::from_vec(np)?, Dir::from_vec(ns)?)?);
@@ -588,10 +584,10 @@ impl SurfRstConstRad {
     }
 
     pub fn get_shape(&mut self) -> Result<(i32, i32, i32, i32)> {
-        let mut nb_poles: i32;
-        let mut nb_knots: i32;
-        let mut degree: i32;
-        let mut nb_poles2d = 2;
+        let nb_poles: i32;
+        let nb_knots: i32;
+        let degree: i32;
+        let nb_poles2d = 2;
         (nb_poles, nb_knots, degree, self.my_t_conv) = get_shape(self.my_s_shape, self.maxang, self.my_t_conv);
         Ok((nb_poles, nb_knots, degree, nb_poles2d))
     }
@@ -604,9 +600,9 @@ impl SurfRstConstRad {
         tol3d: &mut Vector,
         tol1d: &mut Vector,
     ) -> Result<()> {
-        let mut low = tol3d.lower();
-        let mut up = tol3d.upper();
-        let mut tol =
+        let low = tol3d.lower();
+        let up = tol3d.upper();
+        let tol =
             geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
@@ -634,28 +630,25 @@ impl SurfRstConstRad {
         poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        //,,d1;
-        //,temp,np2;
-        let mut prm = p.parameter();
+        let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
         let r = self.tguide.d1(prm)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
         self.nplan = self.d1gui.normalized()?;
-        let (mut u1, mut v1) = p.parameters_on_s()?;
-        // jlr : point on curve not on surface
-        let mut w = p.parameter_on_c()?;
-        let mut pt2d = self.rst.value(w)?;
+        let (u1, v1) = p.parameters_on_s()?;
+        let w = p.parameter_on_c()?;
+        let pt2d = self.rst.value(w)?;
         let r = self.surf.d1(u1, v1)?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
         self.ptrst = self.cons.value(w)?;
         self.distmin = std_min(self.distmin, self.pts.distance(&self.ptrst));
         poles2d[0].set_coord(u1, v1);
         poles2d[poles2d.len() - 1].set_coord(pt2d.x(), pt2d.y());
-        // Linear Case
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts;
             poles[upp] = self.ptrst;
@@ -664,11 +657,11 @@ impl SurfRstConstRad {
             return Ok(());
         }
         let mut ns = d1u1.crossed(&d1v1);
-        let mut norm = self.nplan.crossed(&ns).magnitude();
+        let norm = self.nplan.crossed(&ns).magnitude();
         ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
-        let mut ns2 = Vec3::from_points(&center, &self.ptrst).normalized()?;
+        let ns2 = Vec3::from_points(&center, &self.ptrst).normalized()?;
         if self.ray > 0.0 {
             ns.reverse();
         }
@@ -700,18 +693,17 @@ impl SurfRstConstRad {
         weights: &mut [f64],
         d_weights: &mut [f64],
     ) -> Result<bool> {
-        //,np2,dnp2;
-        let mut ns2: Vec3;
+        let ns2: Vec3;
         let mut dn2w = Vec3::default();
         let mut tgct = Vec3::default();
         let mut sol = Vector::new(1, 3);
         let mut valsol = Vector::new(1, 3);
         let mut secmember = Vector::new(1, 3);
         let mut gradsol = Matrix::new(1, 3, 1, 3);
-        let mut prm = p.parameter();
+        let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
-        let mut istgt: bool;
+        let istgt: bool;
         let r = self.tguide.d2(prm)?;
         self.ptgui = r.p;
         self.d1gui = r.d1;
@@ -731,28 +723,28 @@ impl SurfRstConstRad {
         self.values(&sol, &mut valsol, &mut gradsol)?;
         let r = self.surf.d2(sol[1], sol[2])?;
         self.pts = r.p;
-        let mut d1u1 = r.d1u;
-        let mut d1v1 = r.d1v;
-        let mut d2u1 = r.d2u;
-        let mut d2v1 = r.d2v;
-        let mut d2uv1 = r.d2uv;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
         let r = self.cons.d1(sol[3])?;
         self.ptrst = r.p;
-        let mut d1 = r.d1;
+        let d1 = r.d1;
         let mut temp = Vec3::default();
         temp.set_xyz(self.pts.xyz() - self.ptgui.xyz());
         secmember[1] = self.normtg - dnplan.dot(&temp);
         temp.set_xyz(self.ptrst.xyz() - self.ptgui.xyz());
         secmember[2] = self.normtg - dnplan.dot(&temp);
         let mut ns = d1u1.crossed(&d1v1);
-        let mut ncrossns = self.nplan.crossed(&ns);
-        let mut ndotns = self.nplan.dot(&ns);
+        let ncrossns = self.nplan.crossed(&ns);
+        let ndotns = self.nplan.dot(&ns);
         let mut norm = ncrossns.magnitude();
         if norm < 1.0e-15 {
-            // Not enough, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm = 1.0;
         }
-        // Derivative of n1 corresponding to w
+        // Derivative of n1 by w
         let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
         let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
@@ -763,7 +755,7 @@ impl SurfRstConstRad {
             ns,
         );
         temp = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-        let mut resul = linear1_plus(self.ray, temp, Vec3::from_points(&self.ptrst, &self.pts));
+        let resul = linear1_plus(self.ray, temp, Vec3::from_points(&self.ptrst, &self.pts));
         secmember[3] = dnw.dot(&resul);
         secmember[3] = -2.0 * self.ray * secmember[3];
         let resol = Gauss::new(&gradsol, 1.0e-9)?;
@@ -773,7 +765,7 @@ impl SurfRstConstRad {
         } else {
             let mut sing_rs = Svd::new(&gradsol);
             if sing_rs.is_done() {
-                let mut dedt = secmember.clone();
+                let dedt = secmember.clone();
                 sing_rs.solve(&dedt, &mut secmember, 1.0e-6)?;
                 istgt = false;
             } else {
@@ -783,10 +775,10 @@ impl SurfRstConstRad {
         if !istgt {
             self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
             self.tgrst = d1 * secmember[3];
-            // Derivative of n1 corresponding to u1
+            // Derivative of n1 by u1
             temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-            let mut resulu = linear3(
+            let resulu = linear3(
                 -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
                 self.nplan,
                 grosterme / norm,
@@ -794,10 +786,10 @@ impl SurfRstConstRad {
                 -1.0 / norm,
                 temp,
             );
-            // Derivative of n1 corresponding to v1
+            // Derivative of n1 by v1
             temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-            let mut resulv = linear3(
+            let resulv = linear3(
                 -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
                 self.nplan,
                 grosterme / norm,
@@ -816,18 +808,18 @@ impl SurfRstConstRad {
             ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
             ns2 = -resul.normalized()?;
         }
-        // Tops 2D
+        // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);
         poles2d[poles2d.len() - 1].set_coord(self.pt2drst.x(), self.pt2drst.y());
         if !istgt {
             d_poles2d[0].set_coord(secmember[1], secmember[2]);
             let r = self.surfrst.d1(self.pt2drst.x(), self.pt2drst.y())?;
-            let mut d1urst = r.d1u;
-            let mut d1vrst = r.d1v;
-            let (mut a, mut b) = t3d_to_2d(self.tgrst, d1urst, d1vrst)?;
+            let d1urst = r.d1u;
+            let d1vrst = r.d1v;
+            let (a, b) = t3d_to_2d(self.tgrst, d1urst, d1vrst)?;
             d_poles2d[poles2d.len() - 1].set_coord(a, b);
         }
-        // Linear Case
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts;
             poles[upp] = self.ptrst;
@@ -898,23 +890,23 @@ impl SurfRstConstRad {
 
     pub fn section_d2(
         &mut self,
-        a0: &BlendPoint,
-        a1: &mut [Pnt],
-        a2: &mut [Vec3],
-        a3: &mut [Vec3],
-        a4: &mut [Pnt2d],
-        a5: &mut [Vec2d],
-        a6: &mut [Vec2d],
-        a7: &mut [f64],
-        a8: &mut [f64],
-        a9: &mut [f64],
+        _a0: &BlendPoint,
+        _a1: &mut [Pnt],
+        _a2: &mut [Vec3],
+        _a3: &mut [Vec3],
+        _a4: &mut [Pnt2d],
+        _a5: &mut [Vec2d],
+        _a6: &mut [Vec2d],
+        _a7: &mut [f64],
+        _a8: &mut [f64],
+        _a9: &mut [f64],
     ) -> Result<bool> {
         Ok(false)
     }
 
     pub fn resolution(&self, ic2d: i32, tol: f64) -> Result<(f64, f64)> {
-        let mut tol_u: f64;
-        let mut tol_v: f64;
+        let tol_u: f64;
+        let tol_v: f64;
         if ic2d == 1 {
             tol_u = self.surf.u_resolution(tol)?;
             tol_v = self.surf.v_resolution(tol)?;

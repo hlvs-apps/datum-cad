@@ -16,9 +16,11 @@ occt-topo = { path = "../occt-topo" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
 occt-intana = { path = "../occt-intana" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-geomfill = { path = "../occt-geomfill" }
+occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }

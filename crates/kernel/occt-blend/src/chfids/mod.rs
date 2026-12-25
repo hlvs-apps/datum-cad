@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1993-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -219,9 +218,7 @@ impl ChFiDSCommonPoint {
         if !self.isvtx {
             return Err(Error::DomainError("CommonPoint not on Vertex"));
         }
-        self.vtx
-            .as_ref()
-            .ok_or(Error::DomainError("CommonPoint vertex unset"))
+        self.vtx.as_ref().ok_or(Error::DomainError("CommonPoint vertex unset"))
     }
 
     pub fn is_on_arc(&self) -> bool {
@@ -232,9 +229,7 @@ impl ChFiDSCommonPoint {
         if !self.isonarc {
             return Err(Error::DomainError("CommonPoint not on Arc"));
         }
-        self.arc
-            .as_ref()
-            .ok_or(Error::DomainError("CommonPoint arc unset"))
+        self.arc.as_ref().ok_or(Error::DomainError("CommonPoint arc unset"))
     }
 
     pub fn transition_on_arc(&self) -> Result<Orientation> {

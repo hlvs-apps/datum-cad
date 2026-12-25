@@ -25,7 +25,12 @@ pub struct PointOnRst {
 impl PointOnRst {
     /// `BRepBlend_PointOnRst(A, Param, TLine, TArc)`.
     pub fn new(arc: HArc, param: f64, t_line: Transition, t_arc: Transition) -> Self {
-        Self { arc, traline: t_line, traarc: t_arc, prm: param }
+        Self {
+            arc,
+            traline: t_line,
+            traarc: t_arc,
+            prm: param,
+        }
     }
 
     pub fn arc(&self) -> &HArc {
@@ -63,17 +68,39 @@ pub struct Extremity {
 impl Extremity {
     /// `BRepBlend_Extremity(P, U, V, Param, Tol)`.
     pub fn on_surface(p: Pnt, u: f64, v: f64, param: f64, tol: f64) -> Self {
-        Self { pt: p, param, u, v, tol, ..Self::default() }
+        Self {
+            pt: p,
+            param,
+            u,
+            v,
+            tol,
+            ..Self::default()
+        }
     }
 
     /// `BRepBlend_Extremity(P, U, V, Param, Tol, Vtx)`.
     pub fn on_vertex(p: Pnt, u: f64, v: f64, param: f64, tol: f64, vtx: HVertex) -> Self {
-        Self { vtx: Some(vtx), pt: p, param, u, v, tol, isvtx: true, ..Self::default() }
+        Self {
+            vtx: Some(vtx),
+            pt: p,
+            param,
+            u,
+            v,
+            tol,
+            isvtx: true,
+            ..Self::default()
+        }
     }
 
     /// `BRepBlend_Extremity(P, W, Param, Tol)`: on a curve, at its parameter `w`.
     pub fn on_curve(p: Pnt, w: f64, param: f64, tol: f64) -> Self {
-        Self { pt: p, param, u: w, tol, ..Self::default() }
+        Self {
+            pt: p,
+            param,
+            u: w,
+            tol,
+            ..Self::default()
+        }
     }
 
     /// `SetValue(P, U, V, Param, Tol)`.
@@ -270,7 +297,10 @@ impl Line {
 
     /// `Point(Index)`, from 1.
     pub fn point(&self, index: usize) -> Result<&BlendPoint> {
-        index.checked_sub(1).and_then(|i| self.seqpt.get(i)).ok_or(Error::OutOfRange("BRepBlend_Line::Point"))
+        index
+            .checked_sub(1)
+            .and_then(|i| self.seqpt.get(i))
+            .ok_or(Error::OutOfRange("BRepBlend_Line::Point"))
     }
 
     /// All sections in order.

@@ -45,7 +45,11 @@ pub(super) fn line_direction(previous: &BlendPoint, line: &Line, sens: f64, on_f
             Vec3::from_points(&before.point_on_s2(), &previous.point_on_s2())
         }));
     }
-    Ok(Some(if on_first { previous.tangent_on_s1()? } else { previous.tangent_on_s2()? }))
+    Ok(Some(if on_first {
+        previous.tangent_on_s1()?
+    } else {
+        previous.tangent_on_s2()?
+    }))
 }
 
 /// How the normal of the surface is found.

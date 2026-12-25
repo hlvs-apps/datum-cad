@@ -45,18 +45,34 @@ impl<'a> AppSurface<'a> {
             let mut p2d = vec![Pnt2d::default(); nb2d];
             let ([w0, w1, w2], [v1, v2], [v2d1, v2d2]) = (&mut w, &mut v, &mut v2d);
             if continuity == GeomAbsShape::C2
-                && !func.d2(first, first, last, &mut p, v1, v2, &mut p2d, v2d1, v2d2, w0, w1, w2).map_err(ext)?
+                && !func
+                    .d2(first, first, last, &mut p, v1, v2, &mut p2d, v2d1, v2d2, w0, w1, w2)
+                    .map_err(ext)?
             {
                 continuity = GeomAbsShape::C1;
             }
             if continuity == GeomAbsShape::C1
-                && !func.d1(first, first, last, &mut p, v1, &mut p2d, v2d1, w0, w1).map_err(ext)?
+                && !func
+                    .d1(first, first, last, &mut p, v1, &mut p2d, v2d1, w0, w1)
+                    .map_err(ext)?
             {
                 continuity = GeomAbsShape::C0;
             }
         }
         let mut approx = SweepApproximation::new(func);
-        approx.perform(first, last, tol3d, tol3d, tol2d, tol_angular, continuity, degmax, segmax).map_err(ext)?;
+        approx
+            .perform(
+                first,
+                last,
+                tol3d,
+                tol3d,
+                tol2d,
+                tol_angular,
+                continuity,
+                degmax,
+                segmax,
+            )
+            .map_err(ext)?;
         Ok(Self { approx })
     }
 
@@ -74,7 +90,14 @@ impl<'a> AppSurface<'a> {
     /// `SurfShape`: `(UDegree, VDegree, NbUPoles, NbVPoles, NbUKnots, NbVKnots)`.
     pub fn surf_shape(&self) -> Result<(i32, i32, usize, usize, usize, usize)> {
         let a = self.done()?;
-        Ok((a.u_degree(), a.v_degree(), a.nb_u_poles(), a.nb_v_poles(), a.u_knots().len(), a.v_knots().len()))
+        Ok((
+            a.u_degree(),
+            a.v_degree(),
+            a.nb_u_poles(),
+            a.nb_v_poles(),
+            a.u_knots().len(),
+            a.v_knots().len(),
+        ))
     }
 
     pub fn u_degree(&self) -> Result<i32> {
@@ -121,7 +144,11 @@ impl<'a> AppSurface<'a> {
     /// `Curves2dShape`: `(Degree, NbPoles, NbKnots)`.
     pub fn curves2d_shape(&self) -> Result<(i32, usize, usize)> {
         let a = self.done()?;
-        let nb_poles = if a.nb_curves_2d() == 0 { 0 } else { a.curve_2d_poles(0).len() };
+        let nb_poles = if a.nb_curves_2d() == 0 {
+            0
+        } else {
+            a.curve_2d_poles(0).len()
+        };
         Ok((a.curves_2d_degree(), nb_poles, a.curves_2d_knots().len()))
     }
 

@@ -199,7 +199,7 @@ impl BlendFuncConstRadInv {
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         ns1 = linear2(nplan.dot(&ns1) / norm1, nplan, -1.0 / norm1, ns1);
@@ -311,16 +311,16 @@ impl BlendFuncConstRadInv {
         let mut norm1 = ncrossns1.magnitude();
         let mut norm2 = ncrossns2.magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         let ndotns1 = nplan.dot(&ns1);
         let ndotns2 = nplan.dot(&ns2);
-        // Derived compared to u1
+        // Derivative by u1
         temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul1 = linear3_plus(
@@ -332,7 +332,7 @@ impl BlendFuncConstRadInv {
             temp,
             d1u1,
         );
-        // Derived compared to v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul2 = linear3_plus(
@@ -356,8 +356,8 @@ impl BlendFuncConstRadInv {
             d[(3, 4)] = resul2.y();
             d[(4, 4)] = resul2.z();
         }
-        // derived compared to w (parameter on guideline)
-        // It is assumed that the radius is constant
+        // Derivative by w, the parameter of the guide
+        // The radius is constant.
         grosterme = ncrossns1.dot(&dnplan.crossed(&ns1)) / norm1 / norm1;
         resul1 = linear3(
             -self.ray1 / norm1 * (grosterme * ndotns1 - dnplan.dot(&ns1)),
@@ -379,7 +379,7 @@ impl BlendFuncConstRadInv {
         d[(2, 2)] = resul1.x() + resul2.x();
         d[(3, 2)] = resul1.y() + resul2.y();
         d[(4, 2)] = resul1.z() + resul2.z();
-        // Derived compared to u2
+        // Derivative by u2
         temp = d2u2.crossed(&d1v2).added(&d1u2.crossed(&d2uv2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul1 = linear3(
@@ -391,7 +391,7 @@ impl BlendFuncConstRadInv {
             temp,
         );
         resul1.subtract(&d1u2);
-        // Derived compared to v2
+        // Derivative by v2
         temp = d2uv2.crossed(&d1v2).added(&d1u2.crossed(&d2v2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul2 = linear3(
@@ -514,11 +514,11 @@ impl BlendFuncConstRadInv {
         let mut norm1 = ncrossns1.magnitude();
         let mut norm2 = ncrossns2.magnitude();
         if norm1 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm1 = 1.0;
         }
         if norm2 < 1.0e-15 {
-            // Unsatisfactory, but it is not necessary to stop
+            // Unsatisfactory, but no reason to stop.
             norm2 = 1.0;
         }
         let ndotns1 = nplan.dot(&ns1);
@@ -530,7 +530,7 @@ impl BlendFuncConstRadInv {
         f[2] = resul1.x();
         f[3] = resul1.y();
         f[4] = resul1.z();
-        // Derived compared to u1
+        // Derivative by u1
         temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         resul1 = linear3_plus(
@@ -542,7 +542,7 @@ impl BlendFuncConstRadInv {
             temp,
             d1u1,
         );
-        // Derived compared to v1
+        // Derivative by v1
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns1.dot(&nplan.crossed(&temp)) / norm1 / norm1;
         let mut resul2 = linear3_plus(
@@ -566,8 +566,8 @@ impl BlendFuncConstRadInv {
             d[(3, 4)] = resul2.y();
             d[(4, 4)] = resul2.z();
         }
-        // derived compared to w (parameter on guideline)
-        // It is assumed that the raduis is constant
+        // Derivative by w, the parameter of the guide
+        // The radius is constant.
         grosterme = ncrossns1.dot(&dnplan.crossed(&ns1)) / norm1 / norm1;
         resul1 = linear3(
             -self.ray1 / norm1 * (grosterme * ndotns1 - dnplan.dot(&ns1)),
@@ -589,7 +589,7 @@ impl BlendFuncConstRadInv {
         d[(2, 2)] = resul1.x() + resul2.x();
         d[(3, 2)] = resul1.y() + resul2.y();
         d[(4, 2)] = resul1.z() + resul2.z();
-        // Derived compared to u2
+        // Derivative by u2
         temp = d2u2.crossed(&d1v2).added(&d1u2.crossed(&d2uv2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul1 = linear3(
@@ -601,7 +601,7 @@ impl BlendFuncConstRadInv {
             temp,
         );
         resul1.subtract(&d1u2);
-        // Derived compared to v2
+        // Derivative by v2
         temp = d2uv2.crossed(&d1v2).added(&d1u2.crossed(&d2v2));
         grosterme = ncrossns2.dot(&nplan.crossed(&temp)) / norm2 / norm2;
         resul2 = linear3(

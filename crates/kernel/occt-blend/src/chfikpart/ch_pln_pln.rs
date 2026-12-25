@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -76,8 +75,7 @@ pub fn make_chamfer_pln_pln(
         let a_dis2 = the_dis1.max(the_dis2);
         let dis1dis1 = a_dis1 * a_dis1;
         let dis2dis2 = a_dis2 * a_dis2;
-        let sin_alpha = alpha.sin();
-        let cos_alpha = alpha.cos();
+        let (sin_alpha, cos_alpha) = occt_gp::elclib::sin_cos(alpha);
         let cotan_alpha = cos_alpha / sin_alpha;
         dis1 = (dis2dis2 - dis1dis1).sqrt() - a_dis1 * cotan_alpha;
         let cos_beta = (1.0 - dis1dis1 / dis2dis2).sqrt() * cos_alpha + a_dis1 / a_dis2 * sin_alpha;

@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1998-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -12,8 +11,8 @@ use std::f64::consts::PI;
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, ConicalSurface, Curve, Line, Plane, Surface};
 use occt_gp::{
-    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin,
-    Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3, XYZ,
+    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
+    XYZ,
 };
 use occt_topo::Orientation;
 
@@ -84,12 +83,8 @@ pub fn make_ch_asym_pln_cyl_circ(
         or_pt.z() + dis2 * dpl.z(),
     );
 
-    let vec1 = Dir::new(
-        or_pt.x() - pt_pl.x(),
-        or_pt.y() - pt_pl.y(),
-        or_pt.z() - pt_pl.z(),
-    )?;
-    let pt = Pnt::new(
+    let vec1 = Dir::new(or_pt.x() - pt_pl.x(), or_pt.y() - pt_pl.y(), or_pt.z() - pt_pl.z())?;
+    let mut pt = Pnt::new(
         or_pt.x() + dis1 * pos_pl.x_direction().x(),
         or_pt.y() + dis1 * pos_pl.x_direction().y(),
         or_pt.z() + dis1 * pos_pl.x_direction().z(),
@@ -129,7 +124,9 @@ pub fn make_ch_asym_pln_cyl_circ(
 
     data.change_surf(dstr.add_surface(Surface::Cone(gcon)));
 
-    let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
+    // The point on the cone takes the place of the one that gave the angle.
+    let (deru, derv);
+    (pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
     let mut nor_con = Dir::from_vec(deru.crossed(&derv))?;
     *data.change_orientation() = if nor_con.dot(&norf) <= 0.0 {
         Orientation::Reversed
@@ -276,18 +273,12 @@ pub fn make_ch_asym_pln_cyl_lin(
     // Faithful OCCT quirk (`ChAsymPlnCyl.cxx:416`): `gp_XYZ::Multiplied(const gp_XYZ&)` is
     // elementwise multiplication, NOT dot product. Preserved verbatim for 0-ULP parity.
     let d = ax_cyl.direction().xyz();
-    let elem = XYZ::new(
-        loc_sp.x() * d.x(),
-        loc_sp.y() * d.y(),
-        loc_sp.z() * d.z(),
-    );
+    let elem = XYZ::new(loc_sp.x() * d.x(), loc_sp.y() * d.y(), loc_sp.z() * d.z());
     let temp = XYZ::new(d.x() * elem.x(), d.y() * elem.y(), d.z() * elem.z());
     let or_cyl = Pnt::from_xyz(loc.xyz() + temp);
 
     let mut tmp = Vec3::from_points(&or_spine, &or_cyl);
-    if (or2 == Orientation::Forward && cyl.direct())
-        || (or2 == Orientation::Reversed && !cyl.direct())
-    {
+    if (or2 == Orientation::Forward && cyl.direct()) || (or2 == Orientation::Reversed && !cyl.direct()) {
         tmp.reverse();
     }
 
@@ -308,8 +299,7 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     if is_dis_on_p {
         dis1 = dis;
-        let sin_al = angle.sin();
-        let cos_al = angle.cos();
+        let (sin_al, cos_al) = occt_gp::elclib::sin_cos(angle);
         let h = dis1 * sin_al;
         let cos_ah_oc = cos_a1 * sin_al + sin_a1 * cos_al;
         let mut sin_ah_oc = sin_a1 * sin_al - cos_a1 * cos_al;
@@ -341,13 +331,12 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     let p_on_cyl = Pnt::from_xyz(or_cyl.xyz() + vec_temp.xyz());
     let (u_on_cyl, v_on_cyl) = elslib::cylinder_parameters(ax_cyl, cyl.radius(), &p_on_cyl);
-    let (p_on_cyl, du_on_cyl, dv_on_cyl) =
-        elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
+    let (p_on_cyl, du_on_cyl, dv_on_cyl) = elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
 
     if !is_dis_on_p {
         let mut corde = Vec3::from_points(&p_on_cyl, &or_spine);
         let t_cyl = du_on_cyl.crossed(&dv_on_cyl);
-        let mut t_cyl = Vec3::from_xyz(xdir.xyz()).crossed(&t_cyl);
+        let mut t_cyl = Vec3::from_dir(&xdir.crossed(&Dir::from_vec(t_cyl)?)?);
         t_cyl.normalize()?;
         corde.normalize()?;
         let cos_cor_tan = t_cyl.dot(&corde);
@@ -376,7 +365,7 @@ pub fn make_ch_asym_pln_cyl_lin(
     if !plandab {
         ydir.reverse();
     }
-    let zdir = Dir::from_vec(Vec3::from_xyz(xdir.xyz()).crossed(&ydir))?;
+    let zdir = xdir.crossed(&Dir::from_vec(ydir)?)?;
     let ax_ch = Ax3::new(p_on_pln, zdir, xdir)?;
 
     let chamfer = Plane::new(ax_ch);
@@ -399,11 +388,7 @@ pub fn make_ch_asym_pln_cyl_lin(
         toreverse = !toreverse;
     }
 
-    *data.change_orientation() = if toreverse {
-        ofpl.reverse()
-    } else {
-        ofpl
-    };
+    *data.change_orientation() = if toreverse { ofpl.reverse() } else { ofpl };
 
     let mut trans = Orientation::Forward;
     if (!plandab && toreverse) || (plandab && !toreverse) {

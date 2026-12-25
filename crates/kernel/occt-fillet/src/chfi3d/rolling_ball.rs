@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use occt_approx::bspl_compute_line::ParametrizationType;
 use occt_approx::points_to_bspline_surface;
-use occt_blend::blend::BlendAppFunction;
 use occt_blend::blend_func::BlendFuncConstRad;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_brepbuilder::{MakeEdge, MakeSolid};

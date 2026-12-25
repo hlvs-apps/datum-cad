@@ -281,16 +281,7 @@ impl BlendPoint {
 
     /// Creates a point on a surface and a curve on surface, without tangents.
     #[allow(clippy::too_many_arguments)]
-    pub fn new_scs(
-        pt1: Pnt,
-        pt2: Pnt,
-        param: f64,
-        u1: f64,
-        v1: f64,
-        u2: f64,
-        v2: f64,
-        pc: f64,
-    ) -> Self {
+    pub fn new_scs(pt1: Pnt, pt2: Pnt, param: f64, u1: f64, v1: f64, u2: f64, v2: f64, pc: f64) -> Self {
         Self {
             pt1,
             pt2,
@@ -352,17 +343,7 @@ impl BlendPoint {
 
     /// Creates a point on two curves on surfaces, without tangents.
     #[allow(clippy::too_many_arguments)]
-    pub fn new_rst_rst(
-        pt1: Pnt,
-        pt2: Pnt,
-        param: f64,
-        u1: f64,
-        v1: f64,
-        u2: f64,
-        v2: f64,
-        pc1: f64,
-        pc2: f64,
-    ) -> Self {
+    pub fn new_rst_rst(pt1: Pnt, pt2: Pnt, param: f64, u1: f64, v1: f64, u2: f64, v2: f64, pc1: f64, pc2: f64) -> Self {
         Self {
             pt1,
             pt2,
@@ -383,15 +364,7 @@ impl BlendPoint {
     }
 
     /// Creates a point on two curves, with tangents.
-    pub fn new_cc_with_tg(
-        pt1: Pnt,
-        pt2: Pnt,
-        param: f64,
-        pc1: f64,
-        pc2: f64,
-        tg1: Vec3,
-        tg2: Vec3,
-    ) -> Self {
+    pub fn new_cc_with_tg(pt1: Pnt, pt2: Pnt, param: f64, pc1: f64, pc2: f64, tg1: Vec3, tg2: Vec3) -> Self {
         Self {
             pt1,
             pt2,
@@ -462,16 +435,7 @@ impl BlendPoint {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set_value_ss(
-        &mut self,
-        p1: Pnt,
-        p2: Pnt,
-        param: f64,
-        u1: f64,
-        v1: f64,
-        u2: f64,
-        v2: f64,
-    ) {
+    pub fn set_value_ss(&mut self, p1: Pnt, p2: Pnt, param: f64, u1: f64, v1: f64, u2: f64, v2: f64) {
         self.pt1 = p1;
         self.pt2 = p2;
         self.prm = param;
@@ -568,17 +532,7 @@ impl BlendPoint {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set_value_scs(
-        &mut self,
-        p1: Pnt,
-        p2: Pnt,
-        param: f64,
-        u1: f64,
-        v1: f64,
-        u2: f64,
-        v2: f64,
-        pc: f64,
-    ) {
+    pub fn set_value_scs(&mut self, p1: Pnt, p2: Pnt, param: f64, u1: f64, v1: f64, u2: f64, v2: f64, pc: f64) {
         self.pt1 = p1;
         self.pt2 = p2;
         self.prm = param;

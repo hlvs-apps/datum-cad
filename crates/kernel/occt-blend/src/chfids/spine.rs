@@ -1246,7 +1246,11 @@ impl ChFiDSFilSpine {
                 max_rad = p.y();
             }
         }
-        for law in &mut self.laws {
+        for (law, els) in self.laws.iter_mut().zip(&self.spine.elspines) {
+            if law.is_periodic() && law.bounds()?.0 <= -1.0e100 {
+                // The C++ would move the parameter -1e100 into the period step by step, for ever.
+                law.value(els.first_parameter())?;
+            }
             let (fpar, lpar) = law.bounds()?;
             let delta = (lpar - fpar) * 0.2;
             for i in 0..=4 {

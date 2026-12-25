@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1993-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -49,13 +48,16 @@ pub enum ComputeSpine<'a> {
     Chamfer(&'a mut ChFiDSChamfSpine),
 }
 
-/// Port of `ChFiKPart_ComputeData::Compute`.
+/// Port of `ChFiKPart_ComputeData::Compute`. `or_face1` and `or_face2` are the orientations of the faces, which the C++
+/// reads from the `BRepAdaptor_Surface`; forward for a surface without a face.
 #[allow(clippy::too_many_arguments)]
 pub fn compute(
     dstr: &mut ChFiKPartDS,
     data: &mut ChFiDSSurfData,
     s1: &SurfaceAdaptor,
     s2: &SurfaceAdaptor,
+    or_face1: Orientation,
+    or_face2: Orientation,
     or1: Orientation,
     or2: Orientation,
     sp: ComputeSpine<'_>,
@@ -64,9 +66,6 @@ pub fn compute(
     let wref = 0.0;
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
-
-    let or_face1 = Orientation::Forward;
-    let or_face2 = Orientation::Forward;
 
     match sp {
         ComputeSpine::Fillet(spine) => {
@@ -615,13 +614,10 @@ pub fn compute_corner_torus(
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
     if typ1 != SurfaceType::Plane {
-        return Err(Error::ConstructionError(
-            "la face du conge torique doit etre plane",
-        ));
+        return Err(Error::ConstructionError("la face du conge torique doit etre plane"));
     }
 
-    let (cyl, circ, first, last) =
-        corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
+    let (cyl, circ, first, last) = corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
     let (cyl, fu, lu) = if typ2 == SurfaceType::Cylinder {
         (s2.cylinder()?, p1s2.x(), p2s2.x())
     } else {
@@ -647,14 +643,10 @@ pub fn compute_corner_torus(
             data.change_interference_on_s2()
                 .set_pcurve_on_face(Some(pcurve(p1s2, p2s2, first, last)?));
         }
-        data.vertex_mut(true, 1)
-            .set_point(s1.value(p1s1.x(), p1s1.y())?);
-        data.vertex_mut(false, 1)
-            .set_point(s1.value(p2s1.x(), p2s1.y())?);
-        data.vertex_mut(true, 2)
-            .set_point(s2.value(p1s2.x(), p1s2.y())?);
-        data.vertex_mut(false, 2)
-            .set_point(s2.value(p2s2.x(), p2s2.y())?);
+        data.vertex_mut(true, 1).set_point(s1.value(p1s1.x(), p1s1.y())?);
+        data.vertex_mut(false, 1).set_point(s1.value(p2s1.x(), p2s1.y())?);
+        data.vertex_mut(true, 2).set_point(s2.value(p1s2.x(), p1s2.y())?);
+        data.vertex_mut(false, 2).set_point(s2.value(p2s2.x(), p2s2.y())?);
         data.change_interference_on_s1().set_first_parameter(first);
         data.change_interference_on_s1().set_last_parameter(last);
         data.change_interference_on_s2().set_first_parameter(first);
@@ -680,9 +672,7 @@ pub fn compute_corner_sphere(
     p1s2: Pnt2d,
     p2s2: Pnt2d,
 ) -> Result<bool> {
-    make_sphere(
-        dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2,
-    )
+    make_sphere(dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2)
 }
 
 /// Port of `ChFiKPart_ComputeData::ComputeCorner` (torus joint / rotule between 3 planes).

@@ -1,0 +1,281 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! `ChFiKPart_ComputeData` against `oracle/blend_kpart.cpp`: fillets and chamfers between planes, cylinders and cones on
+//! the edges of solids, with every orientation, and the three kinds of corner.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use occt_blend::chfids::{ChFiDSChamfSpine, ChFiDSFaceInterference, ChFiDSFilSpine, ChFiDSSurfData, ChamfMode};
+use occt_blend::chfikpart::{
+    compute, compute_corner_rotule, compute_corner_sphere, compute_corner_torus, ChFiKPartDS, ComputeSpine,
+};
+use occt_blend::error::Result;
+use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
+use occt_geom::geom2d::{Curve2d, GeomCurve2d};
+use occt_geom::{CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, Plane, Surface};
+use occt_gp::{Ax3, Dir, Pnt, Pnt2d, Vec3};
+use occt_testkit::{fs, golden, Agreement};
+use occt_topo::top_abs::{Orientation, ShapeEnum};
+use occt_topo::top_exp::map_shapes;
+use occt_topo::top_tools::IndexedMapOfShape;
+use occt_topo::{Edge, Face};
+use serde_json::Value;
+
+fn push(v: &mut Vec<f64>, p: Pnt) {
+    v.extend([p.x(), p.y(), p.z()]);
+}
+fn push_vec(v: &mut Vec<f64>, p: Vec3) {
+    v.extend([p.x(), p.y(), p.z()]);
+}
+
+fn curve2d(v: &mut Vec<f64>, c: Option<&Curve2d>) {
+    let Some(c) = c else { return v.push(0.0) };
+    v.extend([1.0, c.first_parameter(), c.last_parameter()]);
+    for t in [0.2, 1.1] {
+        let r = c.d1(t).unwrap();
+        v.extend([r.p.x(), r.p.y(), r.d1.x(), r.d1.y()]);
+    }
+}
+
+fn side(v: &mut Vec<f64>, ds: &ChFiKPartDS, i: &ChFiDSFaceInterference) {
+    v.extend([
+        f64::from(i.line_index()),
+        i.transition() as i32 as f64,
+        i.first_parameter(),
+        i.last_parameter(),
+    ]);
+    if let Some(c) = ds.curve(i.line_index()) {
+        for t in [0.2, 1.1] {
+            let r = c.d1(t).unwrap();
+            push(v, r.p);
+            push_vec(v, r.d1);
+        }
+    }
+    curve2d(v, i.p_curve_on_face());
+    curve2d(v, i.p_curve_on_surf());
+}
+
+fn dump(ds: &ChFiKPartDS, d: &ChFiDSSurfData, ok: bool) -> Vec<f64> {
+    if !ok {
+        return vec![0.0];
+    }
+    let mut v = vec![1.0, d.orientation() as i32 as f64];
+    let s = ds.surface(d.surf()).unwrap();
+    for t in [0.3, 1.9] {
+        let r = s.d1(t, 0.4 - t).unwrap();
+        push(&mut v, r.p);
+        push_vec(&mut v, r.d1u);
+        push_vec(&mut v, r.d1v);
+    }
+    side(&mut v, ds, d.interference_on_s1());
+    side(&mut v, ds, d.interference_on_s2());
+    for first in [true, false] {
+        for on in 1..=2 {
+            let c = d.vertex(first, on);
+            push(&mut v, *c.point());
+            v.extend([c.tolerance(), f64::from(c.is_on_arc() as u8)]);
+        }
+    }
+    v
+}
+
+fn turn(b: bool) -> Orientation {
+    if b {
+        Orientation::Reversed
+    } else {
+        Orientation::Forward
+    }
+}
+
+fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
+    let c = v["c"].as_u64().unwrap();
+    let (o1, o2, of, what) = (c & 2 != 0, c & 4 != 0, c & 8 != 0, c >> 4);
+    let surf = |i: usize| {
+        let f = Face::try_from(faces.find_key(v["faces"][i].as_u64().unwrap() as usize).clone()).unwrap();
+        BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
+    };
+    let e = edges
+        .find_key(v["edge"].as_u64().unwrap() as usize)
+        .oriented(turn(v["reversed"].as_bool().unwrap()));
+    let e = Edge::try_from(e).unwrap();
+    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (mut fil, mut chamf) = (ChFiDSFilSpine::new(), ChFiDSChamfSpine::new());
+    let sp = if what < 2 {
+        fil.spine.set_edges(e);
+        fil.spine.load()?;
+        fil.set_radius_const(if what == 0 { 0.7 } else { 1.4 })?;
+        ComputeSpine::Fillet(&mut fil)
+    } else {
+        chamf.spine.set_edges(e);
+        chamf.spine.load()?;
+        match what {
+            2 => chamf.set_dist(0.8),
+            3 => chamf.set_dists(0.6, 1.1),
+            4 => chamf.set_dist_angle(0.7, 0.6),
+            5 => chamf.set_dist_angle(0.5, 1.0),
+            6 => {
+                chamf.set_dist(0.5);
+                chamf.set_mode(ChamfMode::ConstThroatChamfer);
+            }
+            _ => {
+                chamf.set_dists(0.5, 0.9);
+                chamf.set_mode(ChamfMode::ConstThroatWithPenetrationChamfer);
+            }
+        }
+        ComputeSpine::Chamfer(&mut chamf)
+    };
+    // The second face is turned with the first orientation, as in the oracle.
+    let ok = compute(
+        &mut ds,
+        &mut d,
+        &surf(0),
+        &surf(1),
+        turn(of),
+        turn(o1),
+        turn(o1),
+        turn(o2),
+        sp,
+        1,
+    )?;
+    Ok(dump(&ds, &d, ok))
+}
+
+fn corner_case(v: &Value) -> Result<Vec<f64>> {
+    let x = fs(&v["in"]);
+    let ax = |i: usize| {
+        let a = &x[9 * i..9 * i + 9];
+        Ax3::new(
+            Pnt::new(a[0], a[1], a[2]),
+            Dir::new(a[3], a[4], a[5])?,
+            Dir::new(a[6], a[7], a[8])?,
+        )
+    };
+    let on = |s: Surface| -> Result<SurfaceAdaptor> { Ok(GeomAdaptorSurface::new(&Arc::new(s))?.into()) };
+    let plane = |i: usize| -> Result<SurfaceAdaptor> { on(Surface::Plane(Plane::new(ax(i)?))) };
+    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let ok = match v["what"].as_u64().unwrap() {
+        0 => {
+            let r = &x[9..];
+            let bits = r[4] as i32;
+            let ori = |b: i32| turn(bits >> b & 1 != 0);
+            let c = Arc::new(Surface::Cylinder(CylindricalSurface::new(ax(0)?, r[0])?));
+            let s2 = GeomAdaptorSurface::with_bounds(&c, 0.0, 2.0 * std::f64::consts::PI, -5.0, 5.0, 0.0, 0.0)?.into();
+            let p = |i: usize| Pnt2d::new(r[i], r[i + 1]);
+            let (q1, q2) = (Pnt2d::new(r[2], r[1]), Pnt2d::new(r[3], r[1]));
+            compute_corner_torus(
+                &mut ds,
+                &mut d,
+                &plane(0)?,
+                &s2,
+                ori(0),
+                Orientation::Forward,
+                ori(1),
+                ori(2),
+                r[1],
+                r[5],
+                p(6),
+                p(8),
+                q1,
+                q2,
+            )?
+        }
+        1 => {
+            let r = &x[18..];
+            let bits = r[1] as i32;
+            let ori = |b: i32| turn(bits >> b & 1 != 0);
+            let p = |i: usize| Pnt2d::new(r[i], r[i + 1]);
+            compute_corner_sphere(
+                &mut ds,
+                &mut d,
+                &plane(0)?,
+                &plane(1)?,
+                ori(0),
+                ori(1),
+                ori(2),
+                ori(3),
+                r[0],
+                p(2),
+                p(4),
+                p(6),
+            )?
+        }
+        _ => {
+            let (r, bits) = (x[27], x[28] as i32);
+            let ori = |b: i32| turn(bits >> b & 1 != 0);
+            let (a, b, c) = (plane(0)?, plane(1)?, plane(2)?);
+            compute_corner_rotule(&mut ds, &mut d, &a, &b, &c, ori(0), ori(1), ori(2), ori(3), r)?
+        }
+    };
+    Ok(dump(&ds, &d, ok))
+}
+
+fn run(file: &str) {
+    let mut ag = Agreement::default();
+    let mut solids = BTreeMap::new();
+    let (mut n, mut wrong) = (0, Vec::new());
+    for (i, v) in golden(file).iter().enumerate() {
+        if v["kind"] == "solid" {
+            let shape = occt_topo::brep_tools::read(v["brep"].as_str().unwrap()).unwrap().shape;
+            let (mut faces, mut edges) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+            map_shapes(&shape, ShapeEnum::Face, &mut faces);
+            map_shapes(&shape, ShapeEnum::Edge, &mut edges);
+            solids.insert(v["name"].as_str().unwrap().to_string(), (faces, edges));
+            continue;
+        }
+        n += 1;
+        let (r, name) = if v["kind"] == "edge" {
+            let name = v["solid"].as_str().unwrap();
+            let (faces, edges) = &solids[name];
+            (
+                edge_case(faces, edges, v),
+                format!("#{i} {name} edge {} faces {} c {}", v["edge"], v["faces"], v["c"]),
+            )
+        } else {
+            (corner_case(v), format!("#{i} corner {}", v["what"]))
+        };
+        // Where a direction has no length the C++ goes on with numbers that are none.
+        let raised = v["out"] == "raised" || v["out"].as_array().is_some_and(|a| a.iter().any(|x| x == "nan"));
+        match r {
+            Err(_) if raised => {}
+            Err(e) => wrong.push(format!("{name}: error {e}")),
+            Ok(_) if v["out"] == "raised" => wrong.push(format!("{name}: OCCT raises")),
+            Ok(r) => {
+                let want = fs(&v["out"]);
+                if r.len() != want.len() {
+                    wrong.push(format!("{name}: {} numbers, OCCT {}", r.len(), want.len()));
+                    continue;
+                }
+                if let Some(k) = (0..r.len()).find(|k| r[*k] != want[*k] && !(r[*k].is_nan() && want[*k].is_nan())) {
+                    wrong.push(format!("{name}: [{k}] {:e}, OCCT {:e}", r[k], want[k]));
+                }
+                ag.check_all(&name, &r, &want);
+            }
+        }
+    }
+    eprintln!(
+        "{file}: {} of {n} cases equal, {} of {} numbers",
+        n - wrong.len(),
+        ag.exact,
+        ag.compared
+    );
+    let show = std::env::var("BLEND_SHOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(40);
+    wrong.iter().take(show).for_each(|w| eprintln!("  {w}"));
+    assert!(wrong.is_empty(), "{}", wrong[0]);
+}
+
+#[test]
+fn known_parts_and_corners() {
+    run("blend_kpart");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_known_parts_and_corners() {
+    run("blend_kpart_all");
+}

@@ -1,4 +1,3 @@
-// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -12,8 +11,7 @@ use std::f64::consts::PI;
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, ConicalSurface, Curve, Line, Plane, Surface};
 use occt_gp::{
-    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin,
-    Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
+    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
 };
 use occt_topo::Orientation;
 
@@ -85,12 +83,8 @@ pub fn make_chamfer_pln_cyl_circ(
         or_pt.z() + dis2 * dpl.z(),
     );
 
-    let vec1 = Dir::new(
-        or_pt.x() - pt_pl.x(),
-        or_pt.y() - pt_pl.y(),
-        or_pt.z() - pt_pl.z(),
-    )?;
-    let pt = Pnt::new(
+    let vec1 = Dir::new(or_pt.x() - pt_pl.x(), or_pt.y() - pt_pl.y(), or_pt.z() - pt_pl.z())?;
+    let mut pt = Pnt::new(
         or_pt.x() + dis1 * pos_pl.x_direction().x(),
         or_pt.y() + dis1 * pos_pl.x_direction().y(),
         or_pt.z() + dis1 * pos_pl.x_direction().z(),
@@ -123,10 +117,6 @@ pub fn make_chamfer_pln_cyl_circ(
         con_ax3 = *gcon.position();
         semi_angl = gcon.semi_angle();
     }
-    if con_ax3.y_direction().dot(&dy) <= 0.0 {
-        // Check YDirection dot DSp (exact match to OCCT ConAx3.YDirection().Dot(DSp))
-        let _ = dsp;
-    }
     if Vec3::from_xyz(con_ax3.y_direction().xyz()).dot(&dsp) <= 0.0 {
         con_ax3.y_reverse();
         gcon.set_position(con_ax3);
@@ -134,7 +124,9 @@ pub fn make_chamfer_pln_cyl_circ(
 
     data.change_surf(dstr.add_surface(Surface::Cone(gcon)));
 
-    let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
+    // The point on the cone takes the place of the one that gave the angle.
+    let (deru, derv);
+    (pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
     let mut nor_con = Dir::from_vec(deru.crossed(&derv))?;
 
     *data.change_orientation() = if nor_con.dot(&norf) <= 0.0 {
@@ -154,7 +146,10 @@ pub fn make_chamfer_pln_cyl_circ(
 
         let (u, v) = elslib::plane_parameters(pos_pl, &pt);
         let p2d_pln = Pnt2d::new(u, v);
-        let d2d = Dir2d::new(dsp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())), dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())))?;
+        let d2d = Dir2d::new(
+            dsp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
+            dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
+        )?;
         let vx = Dir2d::from_vec(&Vec2d::from_points(&pt2d_pln, &p2d_pln))?;
         let ax2d_pln = Ax22d::new(pt2d_pln, vx, d2d);
         g_cir2d_pln = Some(Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?));
@@ -191,7 +186,7 @@ pub fn make_chamfer_pln_cyl_circ(
     let g_cir_cyl = Curve::Circle(Circle::new(cir_ax2, con_rad)?);
 
     let p2dch = Pnt2d::new(0.0, 0.0);
-    let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
+    let (_, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
     let g_lin2d_ch2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(p2dch, Dir2d::DX)));
 
     nor_con = Dir::from_vec(deru.crossed(&derv))?;
@@ -285,9 +280,7 @@ pub fn make_chamfer_pln_cyl_lin(
     let or_cyl = Pnt::from_xyz(ax_loc + ax_dir * parameter);
 
     let mut tmp = Vec3::from_points(&or_spine, &or_cyl);
-    if (or2 == Orientation::Forward && cyl.direct())
-        || (or2 == Orientation::Reversed && !cyl.direct())
-    {
+    if (or2 == Orientation::Forward && cyl.direct()) || (or2 == Orientation::Reversed && !cyl.direct()) {
         tmp.reverse();
     }
 
@@ -318,7 +311,7 @@ pub fn make_chamfer_pln_cyl_lin(
     if !plandab {
         ydir.reverse();
     }
-    let zdir = Dir::from_vec(Vec3::from_xyz(xdir.xyz()).crossed(&ydir))?;
+    let zdir = xdir.crossed(&Dir::from_vec(ydir)?)?;
     let ax_ch = Ax3::new(p_on_pln, zdir, xdir)?;
 
     let chamfer = Plane::new(ax_ch);
@@ -340,11 +333,7 @@ pub fn make_chamfer_pln_cyl_lin(
         toreverse = !toreverse;
     }
 
-    *data.change_orientation() = if toreverse {
-        ofpl.reverse()
-    } else {
-        ofpl
-    };
+    *data.change_orientation() = if toreverse { ofpl.reverse() } else { ofpl };
 
     let mut trans = Orientation::Forward;
     if (!plandab && toreverse) || (plandab && !toreverse) {

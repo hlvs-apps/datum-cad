@@ -8,25 +8,24 @@
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use occt_blend::blend::{BlendAppFunction, BlendFuncInv, BlendFunction, BlendPoint};
+use occt_blend::blend::{BlendFuncInv, BlendFunction, BlendPoint};
 use occt_blend::blend_func::{
-    compute_d_normal, compute_normal, get_minimal_weights, get_shape, BlendFuncCSCircular,
-    BlendFuncCSConstRad, BlendFuncChAsym, BlendFuncChAsymInv, BlendFuncChamfInv, BlendFuncChamfer,
-    BlendFuncConstRad, BlendFuncConstRadInv, BlendFuncConstThroat, BlendFuncConstThroatInv,
-    BlendFuncConstThroatWithPenetration, BlendFuncConstThroatWithPenetrationInv, BlendFuncCorde,
-    BlendFuncEvolRad, BlendFuncEvolRadInv, BlendFuncRuled, BlendFuncRuledInv, BlendFuncTensor,
-    SectionShape,
+    compute_d_normal, compute_normal, get_minimal_weights, get_shape, BlendFuncCSCircular, BlendFuncCSConstRad,
+    BlendFuncChAsym, BlendFuncChAsymInv, BlendFuncChamfInv, BlendFuncChamfer, BlendFuncConstRad, BlendFuncConstRadInv,
+    BlendFuncConstThroat, BlendFuncConstThroatInv, BlendFuncConstThroatWithPenetration,
+    BlendFuncConstThroatWithPenetrationInv, BlendFuncCorde, BlendFuncEvolRad, BlendFuncEvolRadInv, BlendFuncRuled,
+    BlendFuncRuledInv, BlendFuncTensor, SectionShape,
 };
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{Curve2d, Line2d};
 use occt_geom::{
-    Circle, Curve, CylindricalSurface, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface,
-    Line, Plane, SphericalSurface, Surface,
+    Circle, Curve, CylindricalSurface, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, Line, Plane,
+    SphericalSurface, Surface,
 };
 use occt_geomfill::law::{LawConstant, LawFunc, LawLinear};
 use occt_gp::{gp, Ax2, Ax3, Dir2d, Lin2d, Pnt, Pnt2d, Vec2d, Vec3};
-use occt_math::{FunctionSet, FunctionSetWithDerivatives, Matrix, Vector};
+use occt_math::{Matrix, Vector};
 use occt_testkit::{fs, golden, Agreement};
 use serde_json::Value;
 
@@ -116,8 +115,17 @@ fn check_func(
     ag.check_all(&format!("{name}.d2"), &mat_to_vec(&d2), &fs(&c["d2"]));
 
     let (np, nk, deg, nc) = fn_obj.get_shape().unwrap();
-    let exp_shape: Vec<i64> = c["shape"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
-    assert_eq!([np as i64, nk as i64, deg as i64, nc as i64], exp_shape.as_slice(), "{name}: shape");
+    let exp_shape: Vec<i64> = c["shape"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        [np as i64, nk as i64, deg as i64, nc as i64],
+        exp_shape.as_slice(),
+        "{name}: shape"
+    );
 
     let mut knots = vec![0.0; nk as usize];
     let mut mults = vec![0i32; nk as usize];
@@ -150,7 +158,17 @@ fn check_func(
             ag.check_all(&format!("{name}.tg2d1"), &[tg2d1.x(), tg2d1.y()], &fs(&c["tg2d1"]));
             ag.check_all(&format!("{name}.tg2d2"), &[tg2d2.x(), tg2d2.y()], &fs(&c["tg2d2"]));
             BlendPoint::new_ss_with_tg(
-                p1, p2, t, x.value(1), x.value(2), x.value(3), x.value(4), tg1, tg2, tg2d1, tg2d2,
+                p1,
+                p2,
+                t,
+                x.value(1),
+                x.value(2),
+                x.value(3),
+                x.value(4),
+                tg1,
+                tg2,
+                tg2d1,
+                tg2d2,
             )
         };
         if do_sec && c.get("sec0_poles").is_some() {
@@ -167,7 +185,9 @@ fn check_func(
             let mut dpoles = vec![Vec3::default(); np as usize];
             let mut dp2d = vec![Vec2d::default(); 2];
             let mut dw = vec![0.0; np as usize];
-            let sd1 = fn_obj.section_d1(&bp, &mut poles, &mut dpoles, &mut p2d, &mut dp2d, &mut w, &mut dw).unwrap();
+            let sd1 = fn_obj
+                .section_d1(&bp, &mut poles, &mut dpoles, &mut p2d, &mut dp2d, &mut w, &mut dw)
+                .unwrap();
             assert_eq!(sd1, c["sec1_ok"].as_bool().unwrap(), "{name}: sec1_ok");
             if sd1 {
                 let dpv: Vec<f64> = dpoles.iter().flat_map(|p| [p.x(), p.y(), p.z()]).collect();
@@ -193,7 +213,7 @@ fn check_func(
                     &mut d2w,
                 );
                 let sd2 = sd2.unwrap();
-        assert_eq!(sd2, c["sec2_ok"].as_bool().unwrap(), "{name}: sec2_ok");
+                assert_eq!(sd2, c["sec2_ok"].as_bool().unwrap(), "{name}: sec2_ok");
                 if sd2 {
                     let d2pv: Vec<f64> = d2poles.iter().flat_map(|p| [p.x(), p.y(), p.z()]).collect();
                     let d2p2v: Vec<f64> = d2p2d.iter().flat_map(|p| [p.x(), p.y()]).collect();
@@ -259,10 +279,19 @@ fn differential_blend_func() {
         let si = c["si"].as_u64().unwrap() as usize;
         let ci = c["ci"].as_u64().unwrap() as usize;
         let (np, nk, deg, tc) = get_shape(shapes[si], FRAC_PI_2, convs[ci]);
-        let exp: Vec<i64> = c["shape"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
-        assert_eq!([np as i64, nk as i64, deg as i64], exp.as_slice(), "shape si={si} ci={ci}");
+        let exp: Vec<i64> = c["shape"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(
+            [np as i64, nk as i64, deg as i64],
+            exp.as_slice(),
+            "shape si={si} ci={ci}"
+        );
         let mut mw = vec![0.0; np as usize];
-        get_minimal_weights(shapes[si], tc, 0.0, FRAC_PI_2, &mut mw);
+        get_minimal_weights(shapes[si], tc, 0.0, FRAC_PI_2, &mut mw).unwrap();
         ag.check_all(&format!("shape_{si}_{ci}.minw"), &mw, &fs(&c["minw"]));
     }
 
@@ -272,9 +301,9 @@ fn differential_blend_func() {
         let sph = sph_adaptor(5.0);
         let p2d = Pnt2d::new(0.4, 0.3);
         let mut n = Vec3::default();
-    assert!(compute_normal(&sph, p2d, &mut n).unwrap());
+        assert!(compute_normal(&sph, p2d, &mut n).unwrap());
         let (mut n2, mut dnu, mut dnv) = (Vec3::default(), Vec3::default(), Vec3::default());
-    assert!(compute_d_normal(&sph, p2d, &mut n2, &mut dnu, &mut dnv).unwrap());
+        assert!(compute_d_normal(&sph, p2d, &mut n2, &mut dnu, &mut dnv).unwrap());
         ag.check_all("normal.n", &[n.x(), n.y(), n.z()], &fs(&c["n"]));
         ag.check_all("normal.n2", &[n2.x(), n2.y(), n2.z()], &fs(&c["n2"]));
         ag.check_all("normal.dnu", &[dnu.x(), dnu.y(), dnu.z()], &fs(&c["dnu"]));
@@ -339,17 +368,50 @@ fn differential_blend_func() {
         let mut cr = BlendFuncConstRad::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         cr.set_section_shape(SectionShape::Rational);
         cr.set(1.5, 1);
-        check_func(&mut ag, find("func", Some("constrad_plpl_sol")), &mut cr, 2.0, &vec_from(&[1.5, 2.0, 2.0, 1.5]), 1e-6, true, true);
-        check_func(&mut ag, find("func", Some("constrad_plpl_off")), &mut cr, 2.0, &vec_from(&[1.7, 2.2, 1.8, 1.2]), 1e-6, false, false);
+        check_func(
+            &mut ag,
+            find("func", Some("constrad_plpl_sol")),
+            &mut cr,
+            2.0,
+            &vec_from(&[1.5, 2.0, 2.0, 1.5]),
+            1e-6,
+            true,
+            true,
+        );
+        check_func(
+            &mut ag,
+            find("func", Some("constrad_plpl_off")),
+            &mut cr,
+            2.0,
+            &vec_from(&[1.7, 2.2, 1.8, 1.2]),
+            1e-6,
+            false,
+            false,
+        );
 
         let mut cr2 = BlendFuncConstRad::new(pl1.clone(), cyl.clone(), spine_circ.clone());
         cr2.set_section_shape(SectionShape::QuasiAngular);
         cr2.set(1.0, 2);
-        check_func(&mut ag, find("func", Some("constrad_plcyl")), &mut cr2, 0.0, &vec_from(&[6.0, 0.0, 0.0, 1.0]), 1e-6, true, true);
+        check_func(
+            &mut ag,
+            find("func", Some("constrad_plcyl")),
+            &mut cr2,
+            0.0,
+            &vec_from(&[6.0, 0.0, 0.0, 1.0]),
+            1e-6,
+            true,
+            true,
+        );
 
         let mut crinv = BlendFuncConstRadInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         crinv.set(1.5, 1);
-        check_inv(&mut ag, find("inv", Some("constrad_inv")), &mut crinv, &c2d, &vec_from(&[1.7, 2.2, 1.8, 1.2]));
+        check_inv(
+            &mut ag,
+            find("inv", Some("constrad_inv")),
+            &mut crinv,
+            &c2d,
+            &vec_from(&[1.7, 2.2, 1.8, 1.2]),
+        );
     }
 
     // 5. EvolRad & Inv
@@ -358,23 +420,62 @@ fn differential_blend_func() {
         let mut er = BlendFuncEvolRad::new(pl1.clone(), pl2.clone(), spine_lin.clone(), law.clone());
         er.set_section_shape(SectionShape::Rational);
         er.set_choix(1);
-        check_func(&mut ag, find("func", Some("evolrad_plpl_sol")), &mut er, 2.0, &vec_from(&[1.4, 2.0, 2.0, 1.4]), 1e-6, true, true);
-        check_func(&mut ag, find("func", Some("evolrad_plpl_off")), &mut er, 2.0, &vec_from(&[1.8, 2.3, 1.9, 1.3]), 1e-6, false, false);
+        check_func(
+            &mut ag,
+            find("func", Some("evolrad_plpl_sol")),
+            &mut er,
+            2.0,
+            &vec_from(&[1.4, 2.0, 2.0, 1.4]),
+            1e-6,
+            true,
+            true,
+        );
+        check_func(
+            &mut ag,
+            find("func", Some("evolrad_plpl_off")),
+            &mut er,
+            2.0,
+            &vec_from(&[1.8, 2.3, 1.9, 1.3]),
+            1e-6,
+            false,
+            false,
+        );
 
         let mut erinv = BlendFuncEvolRadInv::new(pl1.clone(), pl2.clone(), spine_lin.clone(), law);
         erinv.set_choix(1);
-        check_inv(&mut ag, find("inv", Some("evolrad_inv")), &mut erinv, &c2d, &vec_from(&[1.8, 2.3, 1.9, 1.3]));
+        check_inv(
+            &mut ag,
+            find("inv", Some("evolrad_inv")),
+            &mut erinv,
+            &c2d,
+            &vec_from(&[1.8, 2.3, 1.9, 1.3]),
+        );
     }
 
     // 6. Chamfer & Inv
     {
         let mut ch = BlendFuncChamfer::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ch.set(1.2, 2.4, 1);
-        check_func(&mut ag, find("func", Some("chamfer_plpl_sol")), &mut ch, 2.0, &vec_from(&[1.2, 2.0, 2.0, 2.4]), 1e-6, true, false);
+        check_func(
+            &mut ag,
+            find("func", Some("chamfer_plpl_sol")),
+            &mut ch,
+            2.0,
+            &vec_from(&[1.2, 2.0, 2.0, 2.4]),
+            1e-6,
+            true,
+            false,
+        );
 
         let mut chinv = BlendFuncChamfInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         chinv.set(1.2, 2.4, 1);
-        check_inv(&mut ag, find("inv", Some("chamfer_inv")), &mut chinv, &c2d, &vec_from(&[1.5, 2.1, 1.9, 2.2]));
+        check_inv(
+            &mut ag,
+            find("inv", Some("chamfer_inv")),
+            &mut chinv,
+            &c2d,
+            &vec_from(&[1.5, 2.1, 1.9, 2.2]),
+        );
     }
 
     // 7. ChAsym & Inv
@@ -382,7 +483,16 @@ fn differential_blend_func() {
         let mut ca = BlendFuncChAsym::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ca.set(1.5, 0.7, 1);
         let xoff = vec_from(&[1.5, 2.0, 2.0, 1.2]);
-        check_func(&mut ag, find("func", Some("chasym_plpl")), &mut ca, 2.0, &xoff, 1e-6, false, false);
+        check_func(
+            &mut ag,
+            find("func", Some("chasym_plpl")),
+            &mut ca,
+            2.0,
+            &xoff,
+            1e-6,
+            false,
+            false,
+        );
 
         let mut cainv = BlendFuncChAsymInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         cainv.set(1.5, 0.7, 1);
@@ -394,11 +504,26 @@ fn differential_blend_func() {
         let mut ct = BlendFuncConstThroat::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ct.set(1.5, 1.5, 1);
         let d_eq = 1.5 * 2.0_f64.sqrt();
-        check_func(&mut ag, find("func", Some("constthroat_sol")), &mut ct, 2.0, &vec_from(&[d_eq, 2.0, 2.0, d_eq]), 1e-6, true, false);
+        check_func(
+            &mut ag,
+            find("func", Some("constthroat_sol")),
+            &mut ct,
+            2.0,
+            &vec_from(&[d_eq, 2.0, 2.0, d_eq]),
+            1e-6,
+            true,
+            false,
+        );
 
         let mut ctinv = BlendFuncConstThroatInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ctinv.set(1.5, 1.5, 1);
-        check_inv(&mut ag, find("inv", Some("constthroat_inv")), &mut ctinv, &c2d, &vec_from(&[1.5, 2.1, 1.9, 1.8]));
+        check_inv(
+            &mut ag,
+            find("inv", Some("constthroat_inv")),
+            &mut ctinv,
+            &c2d,
+            &vec_from(&[1.5, 2.1, 1.9, 1.8]),
+        );
     }
 
     // 9. ConstThroatWithPenetration & Inv
@@ -406,20 +531,50 @@ fn differential_blend_func() {
         let mut ctp = BlendFuncConstThroatWithPenetration::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ctp.set(1.2, 2.0, 1);
         let xoff = vec_from(&[1.6, 2.0, 2.0, 2.2]);
-        check_func(&mut ag, find("func", Some("constthroatpen_off")), &mut ctp, 2.0, &xoff, 1e-6, false, false);
+        check_func(
+            &mut ag,
+            find("func", Some("constthroatpen_off")),
+            &mut ctp,
+            2.0,
+            &xoff,
+            1e-6,
+            false,
+            false,
+        );
 
         let mut ctpinv = BlendFuncConstThroatWithPenetrationInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
         ctpinv.set(1.2, 2.0, 1);
-        check_inv(&mut ag, find("inv", Some("constthroatpen_inv")), &mut ctpinv, &c2d, &xoff);
+        check_inv(
+            &mut ag,
+            find("inv", Some("constthroatpen_inv")),
+            &mut ctpinv,
+            &c2d,
+            &xoff,
+        );
     }
 
     // 10. Ruled & Inv
     {
         let mut rl = BlendFuncRuled::new(pl1.clone(), pl2.clone(), spine_lin.clone());
-        check_func(&mut ag, find("func", Some("ruled_plpl")), &mut rl, 2.0, &vec_from(&[1.5, 2.0, 2.0, 1.5]), 1e-6, false, false);
+        check_func(
+            &mut ag,
+            find("func", Some("ruled_plpl")),
+            &mut rl,
+            2.0,
+            &vec_from(&[1.5, 2.0, 2.0, 1.5]),
+            1e-6,
+            false,
+            false,
+        );
 
         let mut rlinv = BlendFuncRuledInv::new(pl1.clone(), pl2.clone(), spine_lin.clone());
-        check_inv(&mut ag, find("inv", Some("ruled_inv")), &mut rlinv, &c2d, &vec_from(&[1.5, 2.1, 1.9, 1.3]));
+        check_inv(
+            &mut ag,
+            find("inv", Some("ruled_inv")),
+            &mut rlinv,
+            &c2d,
+            &vec_from(&[1.5, 2.1, 1.9, 1.3]),
+        );
     }
 
     // 11. CSConstRad & CSCircular
@@ -432,7 +587,7 @@ fn differential_blend_func() {
         let mut cscr = BlendFuncCSConstRad::new(pl1.clone(), spine_lin.clone(), spine_circ.clone());
         cscr.set_section_shape(SectionShape::Rational);
         cscr.set(1.5, 1);
-        cscr.set_param(2.0);
+        cscr.set_param(2.0).unwrap();
         let vok = cscr.value(&x, &mut fval);
         let dok = cscr.derivatives(&x, &mut dval);
         let iss = cscr.is_solution(&x, 1e-6);
@@ -446,7 +601,7 @@ fn differential_blend_func() {
         let mut csc = BlendFuncCSCircular::new(pl1, spine_lin, spine_circ, LawFunc::from_constant(LawConstant::new()));
         csc.set_section_shape(SectionShape::Rational);
         csc.set(1.5, 1);
-        csc.set_param(2.0);
+        csc.set_param(2.0).unwrap();
         let vok = csc.value(&x, &mut fval);
         let dok = csc.derivatives(&x, &mut dval);
         let iss = csc.is_solution(&x, 1e-6);

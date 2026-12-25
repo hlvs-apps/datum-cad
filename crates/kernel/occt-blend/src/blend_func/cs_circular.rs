@@ -146,7 +146,7 @@ impl BlendFuncCSCircular {
         let mut gradsol = Matrix::new(1, 2, 1, 2);
         self.values(sol, &mut valsol, &mut gradsol)?;
         if valsol[1].abs() <= tol && valsol[2].abs() <= tol * tol {
-            // Calcul des tangentes
+            // Tangents
             self.pt2d = Pnt2d::new(sol[1], sol[2]);
             let r = self.surf.d1(sol[1], sol[2])?;
             self.pts = r.p;
@@ -194,7 +194,7 @@ impl BlendFuncCSCircular {
             } else {
                 self.istangent = true;
             }
-            // mise a jour de maxang
+            // Update of the greatest angle
             if self.ray > 0.0 {
                 ns.reverse();
             }
@@ -202,7 +202,7 @@ impl BlendFuncCSCircular {
             let cosa = ns.dot(&nc);
             let mut sina = self.nplan.dot(&ns.crossed(&nc));
             if self.choix % 2 != 0 {
-                // nplan est change en -nplan
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             let mut angle = cosa.acos();
@@ -262,7 +262,7 @@ impl BlendFuncCSCircular {
         let ndotns = self.nplan.dot(&ns);
         let nsov = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let vref = linear1_plus(self.ray, nsov, Vec3::from_points(&self.ptc, &self.pts));
-        // Derivee par rapport a u de Ps + ray*ns
+        // Derivative of Ps + ray * ns by u
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         let mut resul = linear3_plus(
@@ -275,7 +275,7 @@ impl BlendFuncCSCircular {
             d1u1,
         );
         d[(2, 1)] = 2.0 * (resul.dot(&vref));
-        // Derivee par rapport a v
+        // Derivative by v
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         resul = linear3_plus(
@@ -315,7 +315,7 @@ impl BlendFuncCSCircular {
         f[2] = vref.square_magnitude() - self.ray * self.ray;
         d[(1, 1)] = self.nplan.dot(&d1u1);
         d[(1, 2)] = self.nplan.dot(&d1v1);
-        // Derivee par rapport a u
+        // Derivative by u
         let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
         let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         let mut resul = linear3_plus(
@@ -328,7 +328,7 @@ impl BlendFuncCSCircular {
             d1u1,
         );
         d[(2, 1)] = 2.0 * (resul.dot(&vref));
-        // Derivee par rapport a v
+        // Derivative by v
         temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
         grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
         resul = linear3_plus(
@@ -405,7 +405,6 @@ impl BlendFuncCSCircular {
     }
 
     pub fn section_circ(&mut self, param: f64, u: f64, v: f64, w: f64) -> Result<(f64, f64, Circ)> {
-        //,temp;
         let r = self.guide.d1(param)?;
         self.d1gui = r.d1;
         self.nplan = self.d1gui.normalized()?;
@@ -469,7 +468,6 @@ impl BlendFuncCSCircular {
         }
         let lowp = 1;
         let lowv = 1;
-        //,d1u2,d1v2;
         let mut angle = 0.0;
         let mut dangle = 0.0;
         let mut sol = Vector::new(1, 2);
@@ -501,7 +499,7 @@ impl BlendFuncCSCircular {
         temp.set_xyz(self.pts.xyz() - self.ptc.xyz());
         secmember[1] = self.dprmc * (self.nplan.dot(&d1c)) - dnplan.dot(&temp);
         let mut ns2 = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-        // Derivee de n1 par rapport a w (param sur ligne guide)
+        // Derivative of n1 by w, the parameter of the guide
         let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
         let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
@@ -522,7 +520,7 @@ impl BlendFuncCSCircular {
             resol.solve_in_place(&mut secmember)?;
             self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
             self.tgc = d1c * self.dprmc;
-            // Derivee de n1 par rapport a u1
+            // Derivative of n1 by u1
             temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulu = linear3(
@@ -533,7 +531,7 @@ impl BlendFuncCSCircular {
                 -1.0 / norm,
                 temp,
             );
-            // Derivee de n1 par rapport a v1
+            // Derivative of n1 by v1
             temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulv = linear3(
@@ -665,8 +663,6 @@ impl BlendFuncCSCircular {
         poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        //,d1;
-        //,temp,np2;
         let prm = p.parameter();
         let low = 0;
         let upp = poles.len() - 1;
@@ -678,7 +674,7 @@ impl BlendFuncCSCircular {
         let d1v1 = r.d1v;
         self.ptc = self.curv.value(self.prmc)?;
         poles2d[0].set_coord(u1, v1);
-        // Cas Linear
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
             poles[low] = self.pts;
             poles[upp] = self.ptc;
@@ -723,7 +719,6 @@ impl BlendFuncCSCircular {
         weights: &mut [f64],
         d_weights: &mut [f64],
     ) -> Result<bool> {
-        //,np2,dnp2;
         let mut dn2w = Vec3::default();
         let mut tgct = Vec3::default();
         let mut sol = Vector::new(1, 2);
@@ -760,7 +755,7 @@ impl BlendFuncCSCircular {
         let mut temp = Vec3::default();
         temp.set_xyz(self.pts.xyz() - self.ptc.xyz());
         secmember[1] = self.dprmc * (self.nplan.dot(&d1)) - dnplan.dot(&temp);
-        // Derivee de n1 par rapport a w
+        // Derivative of n1 by w
         let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
         let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
@@ -779,7 +774,7 @@ impl BlendFuncCSCircular {
             resol.solve_in_place(&mut secmember)?;
             self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
             self.tgc = d1 * self.dprmc;
-            // Derivee de n1 par rapport a u1
+            // Derivative of n1 by u1
             temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulu = linear3(
@@ -790,7 +785,7 @@ impl BlendFuncCSCircular {
                 -1.0 / norm,
                 temp,
             );
-            // Derivee de n1 par rapport a v1
+            // Derivative of n1 by v1
             temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
             grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
             let resulv = linear3(
@@ -814,7 +809,7 @@ impl BlendFuncCSCircular {
             ns2 = -resul.normalized()?;
             istgt = true;
         }
-        // Les poles 2d
+        // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);
         if !istgt {
             d_poles2d[0].set_coord(secmember[1], secmember[2]);
@@ -832,7 +827,7 @@ impl BlendFuncCSCircular {
             }
             return Ok(!istgt);
         }
-        // Cas du cercle
+        // Case of the circle
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
         if !istgt {
