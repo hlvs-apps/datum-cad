@@ -8,6 +8,7 @@
 
 use crate::adv_approx::{ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec};
 use crate::error::{Error, Result};
+use crate::iso_curve::iso_curve;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_bspl::bsplclib;
 use occt_convert::conic::ParameterisationType;
@@ -496,7 +497,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.u_iso(param)?;
+        let iso = iso_curve(&surf, true, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), av1, av2, true, true)?) } else { iso };
     } else {
         let mut au1 = cmin(f2d.x(), l2d.x());
@@ -516,7 +517,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.v_iso(param)?;
+        let iso = iso_curve(&surf, false, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), au1, au2, true, true)?) } else { iso };
     }
     let mut bs = occt_convert::geom_convert::curve_to_bspline_curve(&c3d, ParameterisationType::QuasiAngular)?;
