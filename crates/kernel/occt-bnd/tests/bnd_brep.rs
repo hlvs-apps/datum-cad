@@ -30,8 +30,7 @@ fn bnd_brep() {
                 let mut v = Vec::new();
                 raw3(&mut v, &b);
                 let occt = fs(&c["r"]);
-                // A line of the file that begins with 5 is a ring among its surfaces.
-                if text.split("\nSurfaces ").nth(1).is_some_and(|s| s.lines().any(|l| l.starts_with("5 "))) {
+                if occt_testkit::has_ring(text) {
                     let_ring_reach_farther(&mut v, &occt);
                 }
                 t.check(op, i, &v, &occt);

@@ -69,6 +69,12 @@ pub fn ulps(a: f64, b: f64) -> u64 {
     key(a).abs_diff(key(b))
 }
 
+/// Whether a shape written by `BRepTools::Write` has a face on a ring: a line that begins with 5 among its surfaces.
+pub fn has_ring(brep: &str) -> bool {
+    let surfaces = brep.split("\nSurfaces ").nth(1).and_then(|s| s.split("\nTriangulations").next());
+    surfaces.is_some_and(|s| s.lines().any(|l| l.starts_with("5 ")))
+}
+
 /// The box of a patch of a ring: OCCT's may be too small (DEPARTURES.md). Where the port's reaches farther, it gets
 /// OCCT's number, so that only the rest is compared. `sides` are the places of the least and the greatest x, y and z.
 pub fn let_ring_box_reach_farther(port: &mut [f64], occt: &[f64], sides: [(usize, usize); 3]) {
