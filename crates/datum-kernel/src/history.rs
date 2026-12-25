@@ -153,7 +153,11 @@ impl OcctCtx {
                 FaceHist::Table(table) => tell(table),
                 FaceHist::Piece(of, index) => {
                     let whole = self.at(*of)?;
-                    tell(&piece(shape, *of, index.get_or_init(|| occt_parallel::aside(|| faces_of(whole)))))
+                    tell(&piece(
+                        shape,
+                        *of,
+                        index.get_or_init(|| occt_parallel::aside(|| faces_of(whole))),
+                    ))
                 }
                 FaceHist::Shared(of) => {
                     let parts = of.iter().map(|&h| Ok((h, self.at(h)?.clone())));

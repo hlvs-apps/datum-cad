@@ -150,7 +150,10 @@ pub(crate) fn private_copy(s: &Shape) -> Answer<Shape> {
 
 /// The number of faces and edges, as often as they are used.
 fn pieces_of(s: &Shape) -> usize {
-    [ShapeEnum::Face, ShapeEnum::Edge].map(|kind| Explorer::find(s, kind).count()).iter().sum()
+    [ShapeEnum::Face, ShapeEnum::Edge]
+        .map(|kind| Explorer::find(s, kind).count())
+        .iter()
+        .sum()
 }
 
 impl OcctCtx {

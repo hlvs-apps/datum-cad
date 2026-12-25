@@ -80,6 +80,10 @@ fn along_helix(face: &Shape, radius: f64, pitch: f64, turns: f64) -> Answer<Shap
     if !positive(&[radius, pitch, turns]) {
         fail!("degenerate helix parameters");
     }
+    // Every half turn is a copy of the profile and two faces. (The sweep through profiles takes as many.)
+    if turns > 10000.0 {
+        fail!("a helix takes at most 10000 turns");
+    }
     let path = Around {
         radius,
         pitch: Some(pitch),

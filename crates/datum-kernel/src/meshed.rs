@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::{Pnt, Pnt2d, XYZ};
 use occt_mesh::{IncrementalMesh, Parameters};
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{HTriangulation, Triangulation};
 use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors};
@@ -313,6 +314,7 @@ impl Border {
 
     /// Whether all of this has one of `sides` beside it that does not run its way.
     fn is_met(&self, sides: &[Border]) -> bool {
+        work::ticks(sides.len() / 16 + 1);
         // (How far a point is from a side has no greatest value between two points.)
         let met = sides.iter().any(|other| {
             let way = (self.to - self.from).dot(other.to - other.from);
@@ -321,7 +323,10 @@ impl Border {
                 && other.distance(self.to) <= GAP
         });
         let middle = (self.from + self.to) * 0.5;
+        // Far from the origin a short side has no point between its ends: halving it would not end.
         met || (self.length() > 0.01 * GAP
+            && middle != self.from
+            && middle != self.to
             && Border {
                 to: middle,
                 ..*self
