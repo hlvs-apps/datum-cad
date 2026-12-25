@@ -10,6 +10,8 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
+    "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
+    "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},

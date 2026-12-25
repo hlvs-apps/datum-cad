@@ -36,5 +36,8 @@ occt-shapediff = { path = "../occt-shapediff" }
 occt-parallel = { path = "../occt-parallel" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
+[dev-dependencies]
+occt-testkit = { path = "../occt-testkit" }
+
 [lints]
 workspace = true
