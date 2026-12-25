@@ -7,6 +7,8 @@
 //! `DAMAGED_CASE="step 17"` (or `"call 17"`) runs one of them here, `DAMAGED_KEEP=<dir>` keeps its file,
 //! `DAMAGED_JOBS` sets how many run at once.
 #![cfg(all(feature = "kernel", target_os = "linux"))]
+// The sizes are on purpose near a full and a quarter turn, not the constants.
+#![allow(clippy::approx_constant)]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
