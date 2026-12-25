@@ -22,7 +22,7 @@ pub struct AppSurface<'a> {
 
 impl<'a> AppSurface<'a> {
     /// `BRepBlend_AppSurface(Func, First, Last, Tol3d, Tol2d, TolAngular, Continuity, Degmax, Segmax)`. The continuity is
-    /// lowered as far as the function has no derivatives at `first`.
+    /// lowered as far as the function has no derivatives at `first`. No piece gets shorter than `shortest`: 0 as in OCCT.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         func: &'a mut dyn ApproxSweepFunction,
@@ -34,6 +34,7 @@ impl<'a> AppSurface<'a> {
         continuity: GeomAbsShape,
         degmax: i32,
         segmax: i32,
+        shortest: f64,
     ) -> Result<Self> {
         let mut continuity = continuity;
         if continuity != GeomAbsShape::C0 {
@@ -61,6 +62,7 @@ impl<'a> AppSurface<'a> {
             }
         }
         let mut approx = SweepApproximation::new(func);
+        approx.set_shortest_piece(shortest);
         approx
             .perform(
                 first,

@@ -311,7 +311,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
     Line { verdict, repaired, text: json!([b["n"], i, b["name"], c[0], c[1], c[2], verdict, repaired, name, theirs[5], right, volume, theirs[3], took, took2, note, c[3], tol, plain]) }
 }
 
-fn run(name: &str) -> Vec<Line> {
+fn run(name: &str, bodies: Option<&[u64]>) -> Vec<Line> {
     let cases = match std::env::var("FILE") {
         Ok(f) => serde_json::from_str::<Value>(&std::fs::read_to_string(f).unwrap()).unwrap()["cases"].as_array().unwrap().clone(),
         Err(_) => occt_testkit::golden(name),
@@ -319,7 +319,7 @@ fn run(name: &str) -> Vec<Line> {
     let env = |k: &str| std::env::var(k).ok().map(|n| n.parse::<u64>().unwrap());
     let (only, one) = (env("ONLY"), env("CALL"));
     let mut jobs = vec![];
-    for b in &cases {
+    for b in cases.iter().filter(|b| bodies.is_none_or(|l| b["n"].as_u64().is_some_and(|n| l.contains(&n)))) {
         for i in 0..b["calls"].as_array().unwrap().len() {
             if only.is_none_or(|o| b["n"] == o) && one.is_none_or(|o| o == i as u64) {
                 jobs.push(json!([b["n"], i]));
@@ -342,7 +342,7 @@ fn run(name: &str) -> Vec<Line> {
 /// How many calls the plain port may end in another way than OCCT: where that throws in the projection of a curve
 /// (DEPARTURES.md, `has_seam`), or reads what it never wrote.
 fn check(name: &str, known: usize) {
-    let lines = run(name);
+    let lines = run(name, None);
     let list = |bad: &dyn Fn(&Line) -> bool| lines.iter().filter(|l| bad(l)).map(|l| l.text.to_string()).collect::<Vec<_>>();
     let other = list(&|l| !matches!(l.verdict, "same" | "other text" | "no answer of OCCT"));
     let wrong = list(&|l| l.verdict == "panic" || matches!(l.repaired, "panic" | "wrong"));
@@ -359,9 +359,8 @@ fn hard_bodies_in_all_ways() {
 
 /// Calls that OCCT and the plain port make sound, on these bodies: the operation as it is given out must make them, too.
 fn made_in_spite_of_the_repairs(bodies: &[u64]) {
-    let lost: Vec<String> = run("fchk_lost")
+    let lost: Vec<String> = run("fchk_lost", Some(bodies))
         .iter()
-        .filter(|l| l.text[0].as_u64().is_some_and(|n| bodies.contains(&n)))
         .inspect(|l| assert!(l.verdict == "same" && l.text[9] == 1, "{}", l.text))
         .filter(|l| !matches!(l.repaired, "sound" | "right"))
         .map(|l| l.text.to_string())
@@ -369,31 +368,30 @@ fn made_in_spite_of_the_repairs(bodies: &[u64]) {
     assert!(lost.is_empty(), "{} lost:\n  {}", lost.len(), lost.join("\n  "));
 }
 
-/// The last ones are parts of 110 and 190 mm with rounds of 1 and 1.5 mm.
+/// The steps are small beside the length of the contour, but the walk ends at the next face after a few of them. The last
+/// ones are parts of 110 and 190 mm with rounds of 1 and 1.5 mm.
 #[test]
-#[ignore = "fault: MOST_STEPS counts the steps to the end of the contour, but the walk ends at the next face after a few"]
 fn fillets_that_need_a_few_small_steps() {
     made_in_spite_of_the_repairs(&[653, 1495, 300_037, 300_044]);
 }
 
 /// Chamfers of 0.2 to 2 mm along the rims of an engraved letter and of two holes with a spline as outline, whose radius is
-/// larger than the chamfer everywhere. The guide of the first hole bends with 0.02 mm where it is closed, the edge with
-/// 0.8 mm; that of the letter with 0.8 mm for 1.4 mm. OCCT is 0.01 to 0.3 mm3 off the formula at the holes.
+/// larger than the chamfer everywhere. The guide must not bend sharper than the edge: that of OCCT goes through 101
+/// points of the outline of a hole, and two edges of the letter meet at an angle of 1.7 degrees.
 #[test]
-#[ignore = "fault: smooth_knot takes a curve that keeps within 1e-4 mm of the edge, but bends far sharper than the edge"]
 fn chamfers_along_rims_whose_curvature_jumps() {
     made_in_spite_of_the_repairs(&[442, 100_446, 100_608]);
 }
 
-/// A ring with the radii 104.5 and 33.25 mm, cut by a plane: a chamfer of 0.2 mm on the rim.
+/// A ring with the radii 104.5 and 33.25 mm, cut by a plane: a chamfer of 0.2 mm on the rim. Its line on the ring crosses the
+/// seam 0.06 mm beside the end of that, and has to end there.
 #[test]
-#[ignore = "fault: with the guide of a repaired chamfer the wire on the ring is not closed"]
 fn a_chamfer_on_a_cut_ring() {
     made_in_spite_of_the_repairs(&[300_123]);
 }
 
+/// Fillets that run into a face without an end: their lines go faster and faster there.
 #[test]
-#[ignore = "fault: MOST_PIECES gives up surfaces that OCCT makes of 17000 and 65000 pieces in a sound body"]
 fn fillets_with_surfaces_of_many_pieces() {
     made_in_spite_of_the_repairs(&[1084, 300_170]);
 }
