@@ -47,6 +47,17 @@ fn is_filled(text: &Text) -> Option<&str> {
     text.as_deref().filter(|t| !t.is_empty())
 }
 
+/// Whether a name is that of a STEP file, by its end.
+pub fn names_step(name: &str) -> bool {
+    let end = name.rsplit_once('.').map_or("", |n| n.1);
+    ["stp", "step", "p21"].iter().any(|e| e.eq_ignore_ascii_case(end))
+}
+
+/// The name that a file has itself.
+fn own_name(file: Option<&DocumentFile>) -> Option<&str> {
+    is_filled(&file?.id).or_else(|| is_filled(&file?.name))
+}
+
 impl ExternRefs {
     /// `Clear`.
     pub fn clear(&mut self) {
@@ -103,9 +114,9 @@ impl ExternRefs {
 
     /// `FileName`: the name of the file. `num` counts from 0 on, as in the other functions. Empty: there is none.
     ///
-    /// OCCT looks whether there is such a file, and takes other names of it in turn. Here nobody looks: the name is the one
-    /// that OCCT gives back if it finds no file at all.
-    pub fn file_name(&self, ws: &mut WorkSession, num: usize) -> String {
+    /// The file may have two names, and the second one counts if there is no file with the first. `exists`: whether there is
+    /// one with this name. If there is none with either, the name is the first one.
+    pub fn file_name(&self, ws: &mut WorkSession, num: usize, exists: &mut dyn FnMut(&str) -> bool) -> String {
         let (model, graph) = (&ws.model, &*ws.tp.graph);
         let Some(reference) = self.refs.get(num) else { return String::new() };
         let doc_file = if reference.doc_file.is_some() {
@@ -134,12 +145,23 @@ impl ExternRefs {
             }
         }
         let file = doc_file.map(|f| &model[f]);
-        let name = name.or_else(|| is_filled(&file?.id)).or_else(|| is_filled(&file?.name));
-        let Some(name) = name.map(String::from) else { return String::new() };
+        let of_file = own_name(file);
+        let there = [name, of_file].into_iter().flatten().find(|name| exists(name)).map(String::from);
+        let Some(first) = name.or(of_file).map(String::from) else { return String::new() };
         if let Some(file) = doc_file {
-            ws.tp.add_fail(file, format!("Can not read external file {name}"));
+            match &there {
+                None => ws.tp.add_fail(file, format!("Can not read external file {first}")),
+                Some(other) if *other != first => ws.tp.add_warning(
+                    file,
+                    format!(
+                        "External file with name from entity AEIA ({first}) not existed => use file name from \
+                         DocumentFile entity - {other}"
+                    ),
+                ),
+                Some(_) => {}
+            }
         }
-        name
+        there.unwrap_or(first)
     }
 
     /// `ProdDef`.
@@ -157,6 +179,12 @@ impl ExternRefs {
         let reference = self.refs.get(num).filter(|r| r.is_ap214)?;
         let items = &model[model[reference.format?].used_representation?].items;
         items.iter().find_map(|&i| model.get::<DescriptiveRepresentationItem>(i))?.description.as_deref()
+    }
+
+    /// Whether the file is said to be a STEP file. `None`: it is said to be something else.
+    pub fn is_step(&self, model: &StepModel, num: usize) -> Option<bool> {
+        let Some(format) = self.format(model, num) else { return Some(false) };
+        ["STEP AP203", "STEP AP214"].iter().any(|f| f.eq_ignore_ascii_case(format)).then_some(true)
     }
 
     /// `AddExternRef`: makes a reference. What comes back is how many there are.

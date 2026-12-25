@@ -16,7 +16,7 @@ mod validation_props;
 
 pub use assembly::{Assembly, Placing};
 pub use context_tool::ContextTool;
-pub use extern_refs::ExternRefs;
+pub use extern_refs::{names_step, ExternRefs};
 pub use part::Part;
 pub use rendering_properties::RenderingProperties;
 pub use styles::{ColorMap, StyleColours, Styles};
