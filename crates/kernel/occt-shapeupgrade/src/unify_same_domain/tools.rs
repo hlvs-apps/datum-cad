@@ -45,6 +45,23 @@ pub(super) fn need_pcurve(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, a, b) = pcurve(e, f);
     Ok((c.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no pcurve"))?, a, b))
 }
+/// The pcurve of an edge as BRepAdaptor_Curve2d takes it. An edge whose curve cannot be laid on the plane of the face, or
+/// whose range runs backwards, is an error.
+fn try_adapted_pcurve(e: &Edge, f: &Face) -> Result<Option<(HCurve2d, f64, f64)>> {
+    let (Some(c), a, b) = pcurve(e, f) else {
+        let (s, l) = bt::surface(f);
+        bt::curve_on_plane(e, s.as_ref(), &l).map_err(occt_extrema2::Error::from)?;
+        return Ok(None);
+    };
+    if a > b + CONFUSION {
+        return Err(Error::InvalidInput("Geom2dAdaptor_Curve::Load: the range runs backwards"));
+    }
+    Ok(Some((c, a, b)))
+}
+/// `try_adapted_pcurve` of an edge that must have a pcurve.
+fn adapted_pcurve(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+    try_adapted_pcurve(e, f)?.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no pcurve"))
+}
 /// The X or Y of a point: 0 and 1.
 pub(super) fn coord(p: &Pnt2d, i: usize) -> f64 {
     if i == 0 {
@@ -93,7 +110,7 @@ impl PCurveMap {
 
 /// IsUiso: does the pcurve begin more along V than along U?
 pub(super) fn is_uiso(e: &Edge, f: &Face) -> Result<bool> {
-    let (c, a, _) = need_pcurve(e, f)?;
+    let (c, a, _) = adapted_pcurve(e, f)?;
     let v = c.d1(a)?.d1;
     Ok(v.y().abs() > v.x().abs())
 }
@@ -228,7 +245,7 @@ pub(super) fn min_edge_size(edges: &[Shape], ref_face: &Face, edges_map: &mut Ma
         let e = as_e(x);
         edges_map.add(x);
         let (v1, v2) = top_exp::vertices(&e, false);
-        let (Some(c), a, b) = pcurve(&e, ref_face) else { continue };
+        let Some((c, a, b)) = try_adapted_pcurve(&e, ref_face)? else { continue };
         let first = c.value(a)?;
         let to = if v1.is_same(&v2) && !bt::degenerated(&e) { c.value((a + b) / 2.)? } else { c.value(b)? };
         size = min(size, first.square_distance(&to));
@@ -305,7 +322,7 @@ pub(super) fn find_coord_bounds(
 
 /// getCurveParams: begin and end of an edge on the face, as the edge runs.
 fn curve_ends(e: &Edge, f: &Face) -> Result<(Pnt2d, Pnt2d)> {
-    let (c, a, b) = need_pcurve(e, f)?;
+    let (c, a, b) = adapted_pcurve(e, f)?;
     let (a, b) = if is_forward(e) { (a, b) } else { (b, a) };
     Ok((c.value(a)?, c.value(b)?))
 }
@@ -407,7 +424,7 @@ pub(super) fn relocate_pcurves(
 pub(super) fn insert_wires_into_faces(wires: &[Shape], faces: &[Shape], ref_face: &Face) -> Result<()> {
     for w in wires {
         let Some(e) = first_child(w) else { continue };
-        let (c, a, b) = need_pcurve(&as_e(&e), ref_face)?;
+        let (c, a, b) = adapted_pcurve(&as_e(&e), ref_face)?;
         let p = c.value((a + b) / 2.)?;
         for f in faces {
             if FClass2d::new(&as_f(f), CONFUSION)?.perform(&p, true)? == State::In {
