@@ -128,7 +128,7 @@ pub struct CheckSmallFace {
     status_twisted: i32,
     status_split_vert: i32,
     status_pin_face: i32,
-    /// Negative: the tolerances of the vertices count.
+    /// Negative: the tolerances of the vertices count. The C++ leaves it unset until SetTolerance.
     precision: f64,
 }
 

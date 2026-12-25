@@ -105,7 +105,10 @@ static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
     return f.FixShape();
   }
   if (op == "splitfaces") {
-    ShapeFix_FixSmallFace f;
+    // ShapeAnalysis_CheckSmallFace leaves its precision unset: here it finds -1, which means that of the vertices.
+    static double room[sizeof(ShapeFix_FixSmallFace) / sizeof(double) + 1];
+    std::fill(std::begin(room), std::end(room), -1.);
+    ShapeFix_FixSmallFace &f = *new (room) ShapeFix_FixSmallFace;
     f.Init(s); f.SetContext(ctx);
     return f.FixSplitFace(s);
   }
