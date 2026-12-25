@@ -132,7 +132,7 @@ fn make(d: &DataStructure, r: &mut Rng, c: &Contour, ef: &ChFiDSMap, body: &Shap
         let f = [f0, f1];
         let mut sd = ChFiDSSurfData::new();
         *sd.change_orientation() = side(r);
-        let kind = pick(r, 3);
+        let kind = pick(r, 4);
         let loc = Pnt::from_xyz(r.three(5.0));
         let ax = Ax3::from_pnt_dir(loc, Dir::from_xyz(r.three(1.0)).unwrap());
         let (mut uv, mut us) = ([[Pnt2d::default(); 2]; 2], [[Pnt2d::default(); 2]; 2]);
@@ -165,7 +165,7 @@ fn make(d: &DataStructure, r: &mut Rng, c: &Contour, ef: &ChFiDSMap, body: &Shap
             for s in 0..2 {
                 for k in 0..2 {
                     let off = if pick(r, 3) != 0 { 0.0 } else { 0.5 };
-                    us[s][k] = if kind == 1 {
+                    us[s][k] = if kind != 2 {
                         Pnt2d::new(if s != 0 { b } else { a }, 4.0 * k as f64 + off)
                     } else {
                         Pnt2d::new(if k != 0 { b } else { a }, 1.0 + s as f64 + off)
@@ -174,6 +174,8 @@ fn make(d: &DataStructure, r: &mut Rng, c: &Contour, ef: &ChFiDSMap, body: &Shap
             }
             let surf: HSurface = if kind == 1 {
                 Arc::new(CylindricalSurface::new(ax, 2.0).unwrap().into())
+            } else if kind == 3 {
+                Arc::new(Plane::new(ax).into())
             } else {
                 Arc::new(ToroidalSurface::new(ax, 6.0, 1.5).unwrap().into())
             };

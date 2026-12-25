@@ -118,6 +118,8 @@ fn body(t: &mut Tally, c: &Value, small: bool) {
             rs.push(range(-0.05, 0.8, false, Cont::C3, false));
             rs.push(range(-0.4, -0.1, false, Cont::C1, false));
             rs.push(range(1.05, 1.5, false, Cont::C1, false));
+            rs.push(range(-0.3, 0.0, false, Cont::C1, false));
+            rs.push(range(1.0, 1.4, false, Cont::C1, false));
         }
         let mut runs = L::new();
         for g in &rs {

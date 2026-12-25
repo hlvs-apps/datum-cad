@@ -13,7 +13,10 @@
 #include <ChFiDS_Spine.hxx>
 #include <ChFiDS_Stripe.hxx>
 #include <ChFiDS_SurfData.hxx>
+#include <ElCLib.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom2d_Line.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <TopOpeBRepDS_DataStructure.hxx>
@@ -92,6 +95,38 @@ inline void curve(L &l, const Curve2 &c) {
   l.raw(o.str());
 }
 
+/// A body between a plane and a cylinder that touch: its faces fold back at the line where they do.
+inline TopoDS_Shape cusp() {
+  gp_Circ k(gp_Ax2(gp_Pnt(0, 20, 0), gp_Dir(0, 0, 1), gp_Dir(0, -1, 0)), 20);
+  double a = std::asin(10. / 20.);
+  gp_Pnt q = ElCLib::Value(a, k);
+  BRepBuilderAPI_MakeWire w;
+  w.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0)));
+  w.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(10, 0, 0), q));
+  w.Add(BRepBuilderAPI_MakeEdge(k, gp_Pnt(0, 0, 0), q));
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(w.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+}
+/// Two cylinders that touch in a line, which is the seam of both.
+inline TopoDS_Shape twoSeams() {
+  BRep_Builder B;
+  TopoDS_Edge e = BRepBuilderAPI_MakeEdge(gp_Pnt(5, 0, 0), gp_Pnt(5, 0, 10));
+  TopoDS_Shell sh;
+  B.MakeShell(sh);
+  for (int i = 0; i < 2; ++i) {
+    Surf s = new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(i ? 10 : 0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(i ? -1 : 1, 0, 0)), 5);
+    TopoDS_Face f;
+    B.MakeFace(f, s, 1e-7);
+    B.UpdateEdge(e, new Geom2d_Line(gp_Pnt2d(2 * M_PI, 0), gp_Dir2d(0, 1)), new Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(0, 1)), f, 1e-7);
+    TopoDS_Wire w;
+    B.MakeWire(w);
+    B.Add(w, e);
+    B.Add(w, e.Reversed());
+    B.Add(f, w);
+    B.Add(sh, f);
+  }
+  return sh;
+}
+
 inline std::vector<std::pair<const char *, std::function<TopoDS_Shape()>>> moreMakers() {
   auto taper = [] {
     return loft({square(0, 35), square(30, 42)}, true, true);
@@ -104,6 +139,8 @@ inline std::vector<std::pair<const char *, std::function<TopoDS_Shape()>>> moreM
       {"cone_boss", [] { return BRepAlgoAPI_Fuse(box(-15, -15, -5, 30, 30, 5), BRepPrimAPI_MakeCone(8, 4, 12).Shape()).Shape(); }},
       {"sphere_cut", [] { return cut(BRepPrimAPI_MakeSphere(10).Shape(), box(-20, -20, 4, 40, 40, 20)); }},
       {"skew_cut", [] { return cut(cyl(0, 0, 0, 6, 25), moved(box(-20, -20, 0, 40, 40, 30), 0, 0, 16, 0.4)); }},
+      {"cusp", cusp},
+      {"two_seams", twoSeams},
       {"moved_round", [] { return moved(fillet(box(0, 0, 0, 40, 30, 20), 5, {1, 3}), 5, -7, 11, 1.1); }},
   };
 }
