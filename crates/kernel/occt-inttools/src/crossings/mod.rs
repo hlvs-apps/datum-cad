@@ -156,19 +156,13 @@ impl<'a> Search<'a> {
                 continue;
             }
             let small = p.reach < least && q.reach < least;
-            if let Some(at) = std::env::var_os("DBG") {
-                let at: Vec<f64> = at.to_str().unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect();
-                if (0..2).all(|i| (at[i] - pp.middle[i]).abs() <= pp.half[i] && (at[i + 2] - qq.middle[i]).abs() <= qq.half[i]) {
-                    eprintln!("PAIR {:?} {:?} | {:?} {:?} | {:.2e} {:.2e} {:?}", pp.middle, pp.half, qq.middle, qq.half, p.reach, q.reach, judge((p, pp), (q, qq), self.tol));
-                }
-            }
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
-                Verdict::Single if self.look((p, pp), (q, qq)) || small => {}
+                Verdict::Single(_) if self.look((p, pp), (q, qq)) || small => {}
                 Verdict::Open(_) if small => self.lost.specks += 1,
                 verdict => {
                     let (first, across) = match verdict {
-                        Verdict::Open(Some(cut)) => cut,
+                        Verdict::Open(Some(cut)) | Verdict::Single(Some(cut)) => cut,
                         // The one that is bent more, unless it is much smaller already.
                         _ => {
                             let first = if p.reach > 4.0 * q.reach {

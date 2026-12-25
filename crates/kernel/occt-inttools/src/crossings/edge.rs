@@ -53,7 +53,7 @@ pub(crate) fn places(edge: &Part, face: &Part, range: [f64; 2], known: &[[f64; 2
         let small = p.reach < least && q.reach < least;
         let cut = match judge_edge((p, pp), (q, qq), tol) {
             Verdict::Apart | Verdict::Contact => continue,
-            Verdict::Single => {
+            Verdict::Single(cut) => {
                 let (Some(c), Some(s)) = (edge.sheet(pp), face.sheet(qq)) else { continue };
                 match settle((c, pp), (s, qq), tol)? {
                     Settled::At(x) => {
@@ -64,7 +64,7 @@ pub(crate) fn places(edge: &Part, face: &Part, range: [f64; 2], known: &[[f64; 2
                         continue;
                     }
                     Settled::Beside => continue,
-                    Settled::Unknown => None,
+                    Settled::Unknown => cut,
                 }
             }
             Verdict::Open(cut) => cut,

@@ -11,11 +11,13 @@ pub(super) enum Verdict {
     /// One of them stays on one side of the other, but for the tolerance: they touch, or lie in one place.
     Contact,
     /// They cross in one line at most, which begins and ends at the borders of the pieces.
-    Single,
-    /// Not known: cut the pieces. If that can be told, which cut says the most: whether of the first, and across which
-    /// parameter.
-    Open(Option<(bool, usize)>),
+    Single(Option<Cut>),
+    /// Not known: cut the pieces.
+    Open(Option<Cut>),
 }
+
+/// Which cut says the most, if that can be told: whether of the first piece, and across which parameter.
+pub(super) type Cut = (bool, usize);
 
 /// How far the second derivatives of a piece are off those of its middle: for the piece, and for its first derivatives.
 struct Rest {
@@ -108,19 +110,24 @@ pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict
     // sin(x + y) for the two cones.
     let cones = wide_m * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide_m * wide_m).sqrt();
     let narrow = wide_m * wide_m + wide_n * wide_n < 1.0;
-    if narrow && sine > cones {
-        return Verdict::Single;
-    }
+    let once = narrow && sine > cones;
     if sine > 0.7 || wide_m > 0.7 || wide_n > 0.7 {
-        return Verdict::Open(None);
+        return if once { Verdict::Single(None) } else { Verdict::Open(None) };
     }
-    if a.0.reach <= b.0.reach {
+    let verdict = if a.0.reach <= b.0.reach {
         side_by_side(a, b, tol)
     } else {
         match side_by_side(b, a, tol) {
-            Verdict::Open(Some((first, across))) => Verdict::Open(Some((!first, across))),
+            Verdict::Open(cut) => Verdict::Open(cut.map(|(first, across)| (!first, across))),
+            Verdict::Single(cut) => Verdict::Single(cut.map(|(first, across)| (!first, across))),
             verdict => verdict,
         }
+    };
+    // (Two neighbours on two surfaces that lie nearly in one place have their common border alone.)
+    match verdict {
+        Verdict::Open(cut) if once => Verdict::Single(cut),
+        Verdict::Contact if once => Verdict::Single(None),
+        verdict => verdict,
     }
 }
 
@@ -141,7 +148,7 @@ pub(super) fn judge_edge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Ve
     let (sine, wide) = (dot(along, n).abs() / size, turn / size);
     let cones = wide * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide * wide).sqrt();
     if wide * wide + wide_n * wide_n < 1.0 && sine > cones {
-        return Verdict::Single;
+        return Verdict::Single(None);
     }
     if sine > 0.7 || wide_n > 0.7 {
         return Verdict::Open(None);
@@ -153,9 +160,9 @@ pub(super) fn judge_edge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Ve
 }
 
 /// The largest of the parts of `a` and `b` by their parameters: which to cut.
-fn largest(a: [f64; 2], b: [f64; 2]) -> Verdict {
+fn largest(a: [f64; 2], b: [f64; 2]) -> Option<Cut> {
     let all = [(a[0], (true, 0)), (a[1], (true, 1)), (b[0], (false, 0)), (b[1], (false, 1))];
-    Verdict::Open(all.into_iter().filter(|x| x.0 > 0.0).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1))
+    all.into_iter().filter(|x| x.0 > 0.0).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
 }
 
 /// Whether a distance with the slope `g` in the middle, `h` as its second derivatives and `wrong` as the error of its slope
@@ -185,7 +192,7 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let by = |[uu, uv, vv]: [f64; 3]| [0.5 * (uu + uv), 0.5 * (vv + uv)];
     let (off_a, off_b) = (by(a.1.bend.most), by(b.1.bend.most));
     if shift.iter().any(|s| *s > 1.0) {
-        return largest(off_a, off_b);
+        return Verdict::Open(largest(off_a, off_b));
     }
     let (rest_a, rest_b) = (Rest::of(a.1), Rest::of(b.1));
     let [ka, kb] = [a.1.second.map(|x| dot(n, x)), b.1.second.map(|x| dot(n, x))];
@@ -222,8 +229,15 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
             e
         })
     });
+    // What is not known of the distance, by what each cut would make smaller.
+    let bent = steep[0].max(steep[1]) * sizes[0].max(sizes[1]) * (1.0 + shift[0].max(shift[1]));
+    let unknown = |rest: [f64; 3], off: [f64; 2]| {
+        let rest = by(rest);
+        [0, 1].map(|i| 4.0 * (rest[i] + bent * off[i]))
+    };
+    let (mut own, others) = (unknown(a.1.bend.change, off_a), unknown(b.1.bend.change, off_b));
     if wrong.is_some_and(|wrong| falls_one_way(g, h, wrong)) {
-        return Verdict::Single;
+        return Verdict::Single(largest(own, others));
     }
     if low - error > -tol || high + error < tol {
         return Verdict::Contact;
@@ -246,15 +260,9 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
             return Verdict::Open(Some((true, usize::from(length(a1) > length(a0)))));
         }
     }
-    // Either what is not known of the distance is the largest, or how it changes along `a`.
-    let bent = steep[0].max(steep[1]) * sizes[0].max(sizes[1]) * (1.0 + shift[0].max(shift[1]));
-    let unknown = |rest: [f64; 3], off: [f64; 2]| {
-        let rest = by(rest);
-        [0, 1].map(|i| 4.0 * (rest[i] + bent * off[i]))
-    };
-    let mut own = unknown(a.1.bend.change, off_a);
+    // Or how it changes along `a` is more than that.
     for i in 0..2 {
         own[i] = own[i].max(g[i].abs() + 0.5 * h[2 * i].abs() + 0.5 * h[1].abs());
     }
-    largest(own, unknown(b.1.bend.change, off_b))
+    Verdict::Open(largest(own, others))
 }
