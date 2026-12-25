@@ -14,7 +14,7 @@ use occt_geom::GeomCurve;
 use occt_gp::precision;
 use occt_topo::brep::tool as bt;
 use occt_topo::{
-    top_exp, topods, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State,
+    top_exp, topods, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, State,
 };
 
 use crate::build::{
@@ -31,10 +31,8 @@ use crate::tool::{ShapeClassifier, ShapeExplorer};
 /// Splits the shapes of a data structure at the new geometry and puts the parts together.
 ///
 /// `STATIC_SOLIDINDEX`, `GLOBAL_issp` and `GLOBAL_faces2d` of the C++ are members. Members that only the parts for two
-/// bodies use (`KPart`, the section curves, `FuseFace`) are left out.
+/// bodies use (`KPart`, the list of the section, the shapes to avoid, `FuseFace`) are left out.
 pub struct Builder {
-    pub(crate) state1: State,
-    pub(crate) state2: State,
     pub(crate) shape1: Shape,
     pub(crate) shape2: Shape,
     pub(crate) data_structure: Option<Rc<HDataStructure>>,
@@ -53,25 +51,10 @@ pub struct Builder {
     pub(crate) merged_out: DataMapOfShapeListOfShapeOn1State,
     /// What the C++ hands out for a list that is not there. A caller may change it, and the next one sees that.
     pub(crate) empty_shape_list: Vec<Shape>,
-    pub(crate) section_done: bool,
     pub(crate) split_section_edges_done: bool,
-    pub(crate) section: Vec<Shape>,
-    pub(crate) solid_reference: Solid,
-    pub(crate) solid_to_fill: Solid,
-    pub(crate) face_avoid: Vec<Shape>,
     pub(crate) face_reference: Face,
-    pub(crate) face_to_fill: Face,
-    pub(crate) edge_avoid: Vec<Shape>,
     pub(crate) edge_reference: Edge,
-    pub(crate) edge_to_fill: Edge,
-    pub(crate) vertex_avoid: Vec<Shape>,
-    pub(crate) map1: IndexedMapOfShape,
-    pub(crate) map2: IndexedMapOfShape,
-    pub(crate) is_k_part: i32,
-    pub(crate) classify_def: bool,
-    pub(crate) classify_val: bool,
     pub(crate) shape_classifier: ShapeClassifier,
-    pub(crate) process_on: bool,
     /// `STATIC_SOLIDINDEX`.
     pub(crate) solid_index: i32,
     /// The faces against which the edges of a face are classified while it is filled.
@@ -111,8 +94,6 @@ impl Builder {
     /// `TopOpeBRepBuild_Builder(BT)`.
     pub fn new(bt: &BuildTool) -> Self {
         Self {
-            state1: State::Unknown,
-            state2: State::Unknown,
             shape1: Shape::default(),
             shape2: Shape::default(),
             data_structure: None,
@@ -127,25 +108,10 @@ impl Builder {
             merged_on: DataMapOfShapeListOfShapeOn1State::new(),
             merged_out: DataMapOfShapeListOfShapeOn1State::new(),
             empty_shape_list: Vec::new(),
-            section_done: false,
             split_section_edges_done: false,
-            section: Vec::new(),
-            solid_reference: Solid::default(),
-            solid_to_fill: Solid::default(),
-            face_avoid: Vec::new(),
             face_reference: Face::default(),
-            face_to_fill: Face::default(),
-            edge_avoid: Vec::new(),
             edge_reference: Edge::default(),
-            edge_to_fill: Edge::default(),
-            vertex_avoid: Vec::new(),
-            map1: IndexedMapOfShape::new(),
-            map2: IndexedMapOfShape::new(),
-            is_k_part: 0,
-            classify_def: false,
-            classify_val: true,
             shape_classifier: ShapeClassifier::new(),
-            process_on: false,
             solid_index: 0,
             list_of_face: Vec::new(),
             issp: State::Unknown,
@@ -179,7 +145,6 @@ impl Builder {
         self.split_eviso_on_periodic_f()?;
         self.build_edges(hds)?;
         self.build_faces(hds)?;
-        self.is_k_part = 0;
         self.init_section();
         self.split_section_edges()?;
         Filter::new(hds, Some(&mut self.shape_classifier)).process_face_interferences(&self.split_on)?;
@@ -285,10 +250,9 @@ impl Builder {
 
     /// `ShapePosition(S, LS)`: the state of `S` in the first shape of the list that does not leave it outside.
     pub fn shape_position(&mut self, s: &Shape, ls: &[Shape]) -> Result<State> {
-        let avoid = if s.shape_type() == ShapeEnum::Face { self.edge_avoid.as_slice() } else { &[] };
         let mut state = State::Unknown;
         for sls in ls {
-            state = self.shape_classifier.state_shape_shape_avoiding_list(s, avoid, sls)?;
+            state = self.shape_classifier.state_shape_shape_avoiding_list(s, &[], sls)?;
             if state != State::Out && state != State::Unknown {
                 return Ok(state);
             }
@@ -325,21 +289,6 @@ impl Builder {
         Ok(())
     }
 
-    pub fn map_shapes(&mut self, s1: &Shape, s2: &Shape) {
-        self.clear_maps();
-        if !s1.is_null() {
-            top_exp::map_shapes_all(s1, &mut self.map1, true, true);
-        }
-        if !s2.is_null() {
-            top_exp::map_shapes_all(s2, &mut self.map2, true, true);
-        }
-    }
-
-    pub fn clear_maps(&mut self) {
-        self.map1.clear();
-        self.map2.clear();
-    }
-
     /// `SplitEdge(E, ToBuild1, ToBuild2)`.
     pub fn split_edge(&mut self, e: &Shape, to_build1: State, to_build2: State) -> Result<()> {
         self.split_edge1(e, to_build1, to_build2)
@@ -348,11 +297,6 @@ impl Builder {
     /// `SplitFace(F, ToBuild1, ToBuild2)`.
     pub fn split_face(&mut self, f: &Shape, to_build1: State, to_build2: State) -> Result<()> {
         self.split_face1(f, to_build1, to_build2)
-    }
-
-    /// `IsKPart()` (`TopOpeBRepBuild_KPart.cxx`): 0 after `Perform(HDS)`. The other values are for two bodies.
-    pub fn is_k_part(&self) -> i32 {
-        self.is_k_part
     }
 }
 

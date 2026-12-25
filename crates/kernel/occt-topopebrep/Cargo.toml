@@ -22,6 +22,10 @@ occt-check = { path = "../occt-check" }
 occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-projapprox = { path = "../occt-projapprox" }
+occt-bspl = { path = "../occt-bspl" }
+occt-gce = { path = "../occt-gce" }
+occt-geomint = { path = "../occt-geomint" }
+occt-intss = { path = "../occt-intss" }
 
 [dev-dependencies]
 occt-prim = { path = "../occt-prim" }

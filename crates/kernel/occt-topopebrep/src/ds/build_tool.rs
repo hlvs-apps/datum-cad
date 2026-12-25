@@ -12,7 +12,7 @@ use occt_extrema2::gen_ext_ps::ExtAlgo;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, OffsetCurve2d, TrimmedCurve2d};
 use occt_geom::trimmed_curve::TrimmedCurve;
 use occt_geom::{Curve as GCurve, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, HSurface, Surface as GSurface};
-use occt_gp::{elclib, precision, Dir2d, Pnt2d, Vec2d};
+use occt_gp::{elclib, precision, D2d, Dir2d, Pnt2d, Vec2d};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{
     top_exp, topods, Builder as BRepBuilder, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex,
@@ -151,7 +151,7 @@ pub fn fun_make_uiso_line_on_sphe(f: &Face, c3d: &HCurve, pc_new: &mut HCurve2d,
     }
 
     let isvgrowing = vsup - vinf > -tol;
-    let vdir = if isvgrowing { Dir2d::DY } else { Dir2d::DY.reversed() };
+    let vdir = Dir2d::from_d(if isvgrowing { D2d::Y } else { D2d::NY });
 
     let mut origin = Pnt2d::new(uinf, vinf);
     origin.translate(&Vec2d::from_dir(&vdir).scaled(p3df - par3dinf));

@@ -150,8 +150,6 @@ fn face_edges(bds: &DataStructure, ff: &Shape) -> Vec<FaceEdge> {
 impl Builder {
     /// `InitSection()`.
     pub fn init_section(&mut self) {
-        self.section_done = false;
-        self.section.clear();
         self.split_section_edges_done = false;
         self.split_on.clear();
     }
