@@ -12,7 +12,7 @@ use occt_geom::geom2d::BSplineCurve2d;
 use occt_geom::{Circle, CylindricalSurface, Line, OffsetCurve, OffsetSurface, Plane};
 use occt_gp::{Ax2, Ax3, Dir, Trsf};
 use occt_shapeanalysis::prelude::*;
-use occt_shapeanalysis::shape_analysis::{ShapeAnalysisEdge, ShapeAnalysisShell, ShapeContents};
+use occt_shapeanalysis::shape_analysis::{ShapeAnalysisEdge, ShapeAnalysisShell, ShapeAnalysisSurface, ShapeContents};
 use occt_shapediff::read_text;
 use occt_shapefix::{ShapeFixEdge, ShapeFixFace, ShapeFixWireVertex};
 use occt_shapeupgrade::UnifySameDomain;
@@ -71,6 +71,13 @@ fn first_far(want: &str, got: &str) -> Option<String> {
     (a.len() != b.len()).then(|| format!("{} words, OCCT {}", b.len(), a.len()))
 }
 
+/// A body of a golden.
+fn body(golden_name: &str, name: &str) -> Shape {
+    let cases = golden(golden_name);
+    let c = cases.iter().find(|c| c["body"] == name).unwrap();
+    read_text(c["text"].as_str().unwrap()).unwrap()
+}
+
 const FAULTS: &str = "heal_check_faults";
 
 #[test]
@@ -80,7 +87,7 @@ fn random_designs() {
 
 #[test]
 fn small_classes() {
-    replay("heal_check_units", true, |g, _| !matches!(g, "edges" | "overlap" | "counts"));
+    replay("heal_check_units", true, |_, _| true);
 }
 
 #[test]
@@ -89,60 +96,55 @@ fn many_random_designs() {
     replay("heal_check_many", false, |_, _| true);
 }
 
-/// ShapeFix_Edge::FixReversed2d looks for the pcurve with the location of the face, not with what is left of it after
-/// that of the edge: no reversed pcurve of a placed body is found, and its vertices swell by millimetres.
+/// ShapeFix_Edge::FixReversed2d finds the pcurve of an edge that has a place of its own.
 #[test]
-#[ignore = "fault: FixReversed2d does nothing on edges with a location"]
 fn reversed_pcurves_of_placed_bodies() {
     replay(FAULTS, false, |_, on| on.ends_with("_placed_smooth"));
 }
 
-/// BRepLib::SameParameter returns NotImplemented for a C0 pcurve, and ShapeFix_Edge::FixSameParameter takes that for
-/// "could not be done": the pcurve stays, and the tolerance grows to the distance of the wrong points.
+/// BRepLib::SameParameter of pcurves that are only C0.
 #[test]
-#[ignore = "fault: a refused SameParameter becomes a tolerance of tenths of a millimetre"]
 fn pcurves_with_kinks_at_another_speed() {
     replay(FAULTS, false, |_, on| on.ends_with("_speed"));
 }
 
 #[test]
-#[ignore = "fault: faces at an edge on an offset curve are not joined"]
 fn unify_across_offset_curves() {
     replay(FAULTS, false, |_, on| on.ends_with("_offset_curves"));
 }
 
+/// Canonical forms where the centre of an ellipse is far away, a half cone whose wire runs the wrong way, offset curves on a
+/// mirrored plane, and a range that runs backwards.
 #[test]
-#[ignore = "fault: a face without wires on an offset surface is refused"]
+fn degenerate_and_mirrored_bodies() {
+    replay("heal_check_repairs", false, |_, _| true);
+}
+
+#[test]
 fn bare_face_on_an_offset_surface() {
     replay(FAULTS, false, |_, on| on.ends_with("_bare"));
 }
 
 #[test]
-#[ignore = "fault: one straight edge without length makes UnifySameDomain give up"]
 fn unify_with_an_edge_without_length() {
     replay(FAULTS, false, |op, on| op == "unify" && on.ends_with("_numbers"));
 }
 
 #[test]
-#[ignore = "fault: panics, index out of bounds in Svd::solve"]
 fn a_curve_range_far_out() {
     replay(FAULTS, false, |op, _| op == "projaux");
 }
 
-/// OCCT crashes on this body too, but the port must not panic on an input.
+/// OCCT crashes on this body. Here it is an answer or an error.
 #[test]
-#[ignore = "fault: panics, null edge in ShapeAnalysis_Wire::CheckTail"]
 fn tails_of_a_wire_with_doubled_edges() {
-    let cases = golden(FAULTS);
-    let body = cases.iter().find(|c| c["body"] == "solids5_small_twice").unwrap();
-    let s = read_text(body["text"].as_str().unwrap()).unwrap();
-    let _ = ops::run("shape_all", &s, &mut String::new());
+    let _ = ops::run("shape_all", &body(FAULTS, "solids5_small_twice"), &mut String::new());
 }
 
+/// Vertices as large as their faces: the faces are cut at them without end. OCCT crashes, here it is an error.
 #[test]
-#[ignore = "fault: CheckSameParameter, CheckOverlapping, ShapeContents and CheckOrientedShells differ from OCCT"]
-fn small_classes_that_differ() {
-    replay("heal_check_units", true, |g, _| matches!(g, "edges" | "overlap" | "counts"));
+fn faces_that_are_cut_without_end() {
+    assert!(ops::run("splitfaces", &body("heal_check_repairs", "ribs3_mirrored_swallow"), &mut String::new()).is_err());
 }
 
 // ---- answers without a kernel ----
@@ -178,7 +180,6 @@ fn straight(p: Pnt2d, q: Pnt2d, a: f64, b: f64) -> HCurve2d {
 
 /// An arc on a cylinder whose pcurve is the same arc over 0..5 instead of 0..1. The curves lie on each other.
 #[test]
-#[ignore = "fault: CheckSameParameter measures between equal parameters where OCCT projects"]
 fn deviation_of_a_pcurve_over_another_range() {
     let (e, f) = (arc(5., 0., 1.), Builder.make_face_loc(Some(cylinder(5.)), &Location::default(), CONFUSION));
     // at another speed: slow at first, quick at the end
@@ -195,7 +196,6 @@ fn deviation_of_a_pcurve_over_another_range() {
 
 /// A pcurve that runs against its curve, on a face and an edge that were moved together.
 #[test]
-#[ignore = "fault: FixReversed2d does nothing on edges with a location"]
 fn a_reversed_pcurve_turns_also_after_a_move() {
     for by in [0., 30.] {
         let (e, f) = (arc(5., 0., 1.), Builder.make_face_loc(Some(cylinder(5.)), &Location::default(), CONFUSION));
@@ -210,7 +210,6 @@ fn a_reversed_pcurve_turns_also_after_a_move() {
 }
 
 #[test]
-#[ignore = "fault: CheckOverlapping forgets the location of the edge"]
 fn moved_edges_overlap() {
     let line = |z: f64| edge_on(Curve::Line(Line::from_pnt_dir(Pnt::new(0., 0., z), Dir::DX)), 0., 10.);
     let up = as_e(&moved(&line(0.), 0., 0., 5.));
@@ -232,7 +231,6 @@ fn plane_face(edges: [Edge; 4]) -> Face {
 
 /// ShapeContents counts the same in a body and in the body moved.
 #[test]
-#[ignore = "fault: ShapeContents loses the pcurves of faces with a location"]
 fn contents_of_a_moved_body() {
     let e = arc(5., 0., 1.);
     let f = Builder.make_face_loc(Some(cylinder(5.)), &Location::default(), CONFUSION);
@@ -249,7 +247,6 @@ fn contents_of_a_moved_body() {
 
 /// Two faces on one side of an edge that both run the same way: the shell is badly oriented, asked once or twice.
 #[test]
-#[ignore = "fault: CheckOrientedShells says no for a shell that was loaded before"]
 fn bad_shell_is_told_twice() {
     let line = |a: [f64; 2], b: [f64; 2]| {
         let (p, q) = (Pnt::new(a[0], a[1], 0.), Pnt::new(b[0], b[1], 0.));
@@ -269,7 +266,6 @@ fn bad_shell_is_told_twice() {
 
 /// Two half discs in one plane, their outer arcs circles or offsets of smaller circles: one disc.
 #[test]
-#[ignore = "fault: a plane face loses its rim when that lies on offset curves"]
 fn half_discs_become_a_disc() {
     use std::f64::consts::PI;
     for as_offset in [false, true] {
@@ -307,18 +303,16 @@ fn half_discs_become_a_disc() {
 
 /// A face on a whole ball, given as the offset of a smaller one, gets its natural bounds.
 #[test]
-#[ignore = "fault: a face without wires on an offset surface is refused"]
 fn natural_bounds_on_an_offset_surface() {
     let s = Surface::Offset(OffsetSurface::new(Arc::new(Surface::Sphere(occt_geom::SphericalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 4.).unwrap())), 1., false).unwrap());
     let f = Builder.make_face_loc(Some(Arc::new(s)), &Location::default(), CONFUSION);
-    let mut q = ShapeFixFace::from_face(&f);
+    let mut q = ShapeFixFace::from_face(&f).unwrap();
     q.perform().unwrap();
     assert!(Explorer::find(q.result(), ShapeEnum::Edge).count() > 0);
 }
 
 /// A wire that takes an edge there and back, as every face with a seam has one: its ends are put together.
 #[test]
-#[ignore = "fault: ShapeFix_WireVertex::Fix gives up when an edge stands twice in the wire"]
 fn ends_of_a_wire_with_a_seam() {
     let e = edge_on(Curve::Line(Line::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DX)), 0., 10.);
     let w = Builder.make_wire();
@@ -332,10 +326,54 @@ fn ends_of_a_wire_with_a_seam() {
 /// Geom2dConvert::C0BSplineToC1BSplineCurve with a tolerance larger than the curve: an answer or an error. OCCT divides
 /// by zero here too, and dies.
 #[test]
-#[ignore = "fault: panics, a remainder with a divisor of zero in BSplCLib::RemoveKnot"]
 fn smoothing_with_a_tolerance_larger_than_the_curve() {
     let poles = vec![Pnt2d::new(0., 0.), Pnt2d::new(0.1, 0.), Pnt2d::new(0.2, 0.)];
     let c = BSplineCurve2d::new(poles, vec![1., 2., 3.], vec![2, 1, 2], 1, false).unwrap();
     assert!(occt_convert::concat::c0_bspline_to_c1(&c, 1e-7).is_ok());
     let _ = occt_convert::concat::c0_bspline_to_c1(&c, 2.);
+}
+
+/// Half a cone whose wire has the face on its right. The pcurves are closed over the tip, and the area is half of that of the
+/// cone.
+#[test]
+fn half_a_cone_whose_wire_runs_the_wrong_way() {
+    use std::f64::consts::PI;
+    let (h, r) = (4., 3.);
+    let slant = 5.;
+    let cone = occt_geom::ConicalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), (r / h as f64).atan(), 0.).unwrap();
+    let vertex = |p: Pnt| Builder.make_vertex(&p, CONFUSION);
+    let (tip, p, q) = (vertex(Pnt::new(0., 0., 0.)), vertex(Pnt::new(r, 0., h)), vertex(Pnt::new(-r, 0., h)));
+    let join = |c: Curve, b: f64, from: &Vertex, to: &Vertex| {
+        let e = Builder.make_edge(Some(Arc::new(c)), CONFUSION);
+        Builder.add(&e, &from.oriented(Orientation::Forward)).unwrap();
+        Builder.add(&e, &to.oriented(Orientation::Reversed)).unwrap();
+        Builder.range(&e, 0., b, false).unwrap();
+        e
+    };
+    let side = |x: f64| Curve::Line(Line::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::new(x, 0., h).unwrap()));
+    let rim = Curve::Circle(Circle::new(Ax2::new(Pnt::new(0., 0., h), Dir::DZ, Dir::DX).unwrap(), r).unwrap());
+    let f = Builder.make_face_loc(Some(Arc::new(Surface::Cone(cone))), &Location::default(), CONFUSION);
+    let w = Builder.make_wire();
+    Builder.add(&w, &join(side(r), slant, &tip, &p)).unwrap();
+    Builder.add(&w, &join(rim, PI, &p, &q)).unwrap();
+    Builder.add(&w, &join(side(-r), slant, &tip, &q).reversed()).unwrap();
+    Builder.add(&f, &w).unwrap();
+    let mut fix = ShapeFixFace::from_face(&f).unwrap();
+    fix.perform().unwrap();
+    let area = occt_gprop::brep_gprop::surface_properties(fix.result(), false).unwrap().mass();
+    assert!((area.abs() - PI * r * slant / 2.).abs() < 1e-6, "{area}");
+}
+
+/// Points of a ball that is given as the offset of a smaller one: the latitude stays between the poles.
+#[test]
+fn parameters_on_the_offset_of_a_ball() {
+    use std::f64::consts::PI;
+    let ball = Surface::Sphere(occt_geom::SphericalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 4.).unwrap());
+    let s: HSurface = Arc::new(Surface::Offset(OffsetSurface::new(Arc::new(ball), 1., false).unwrap()));
+    let mut q = ShapeAnalysisSurface::new(s).unwrap();
+    for (u, v) in [(0.3f64, -0.2f64), (2., 1.), (4., -1.3), (6., 0.)] {
+        let p = Pnt::new(5. * u.cos() * v.cos(), 5. * u.sin() * v.cos(), 5. * v.sin());
+        let at = q.value_of_uv(p, 1e-7).unwrap();
+        assert!(at.y().abs() <= PI / 2. && (at.y() - v).abs() < 1e-7 && (at.x() - u).abs() < 1e-7, "({u}, {v}): {at:?}");
+    }
 }
