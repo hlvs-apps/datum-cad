@@ -290,14 +290,33 @@ fn entities(text: &str) -> Vec<u64> {
     all
 }
 
+/// The products without a name have a number, which OCCT counts on from one file to the next.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = ["Product ", "translator 8.0 "].iter().filter_map(|n| rest.find(n).map(|i| i + n.len())).min() {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    }
+    out + rest
+}
+
 /// The representations with styles stand in the file in the order of the addresses of their shapes, if OCCT writes it.
-fn text_difference(rust: &str, occt: &str) -> Option<String> {
+/// `one_of_several`: a file for one product, where OCCT also has the styles of the products before it.
+fn text_difference(rust: &str, occt: &str, one_of_several: bool) -> Option<String> {
     if rust == occt {
         return None;
     }
-    let several = occt.matches("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION").count() > 1;
-    if several && entities(rust) == entities(occt) {
+    let nb_styles = occt.matches("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION").count();
+    let (r, o) = (entities(&without_numbers(rust)), entities(&without_numbers(occt)));
+    if r == o && (nb_styles > 1 || one_of_several) {
         return None;
+    }
+    if one_of_several && nb_styles > 0 {
+        let mut left = o.iter();
+        if r.iter().all(|e| left.any(|x| x == e)) {
+            return None;
+        }
     }
     let line = (1..).zip(rust.lines().zip(occt.lines())).find(|(_, (a, b))| a != b);
     Some(format!("{} and {} lines, first: {line:?}", rust.lines().count(), occt.lines().count()))
@@ -328,12 +347,12 @@ fn compare(name: &str) {
         wrong.add("document", &case, difference(&Tree::new(&doc).json(), &case["document"], ""));
         match write(&case, &doc) {
             Ok((text, files)) => {
-                wrong.add("text", &case, text_difference(&text, case["text"].as_str().unwrap()));
+                wrong.add("text", &case, text_difference(&text, case["text"].as_str().unwrap(), !files.is_empty()));
                 let occt = case["files"].as_object().unwrap();
                 wrong.add("files", &case, (!occt.keys().eq(files.keys())).then(|| format!("{:?}", files.keys())));
                 for (file, text) in &files {
                     if let Some(occt) = occt.get(file) {
-                        wrong.add("file", &case, text_difference(text, occt.as_str().unwrap()));
+                        wrong.add("file", &case, text_difference(text, occt.as_str().unwrap(), true));
                     }
                 }
             }

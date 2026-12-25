@@ -458,6 +458,7 @@ static std::string make(uint64_t seed) {
     if (c.one_in(4)) hide(shuo->Label(), "\"style\"");
   }
 
+  STEPCAFControl_Writer writer;  // The parameters are there once there was one.
   DESTEP_Parameters params;
   params.InitFromStatic();
   const int schemas[] = {4, 4, 4, 1, 2, 5};
@@ -468,7 +469,6 @@ static std::string make(uint64_t seed) {
   params.WriteSurfaceCurMode = c.one_in(5) ? false : true;
   const bool multi = c.one_in(8);
 
-  STEPCAFControl_Writer writer;
   writer.SetDimTolMode(false);
   writer.SetMaterialMode(false);
   writer.SetPropsMode(false);

@@ -305,7 +305,7 @@ impl Writer {
         }
 
         // OCCT keeps the styles of the products before this one, and so writes these into its file, too.
-        let mut writer = step_control::Writer::default();
+        let mut writer = step_control::Writer { time_stamp: self.writer.time_stamp.clone(), ..Default::default() };
         writer.new_model(Parameters { write_assembly: WriteAssembly::Off, ..Parameters::default() });
         std::mem::swap(&mut writer, &mut self.writer);
         let styles = std::mem::take(&mut self.comp_mdgpr);
