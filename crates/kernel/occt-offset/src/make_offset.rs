@@ -2745,16 +2745,16 @@ pub fn get_enlarged_faces(
 
 /// `BuildShellsCompleteInter`: the shells round the volume that the faces enclose, or nothing when there is none.
 pub fn build_shells_complete_inter(the_lf: &[Shape], the_image: &mut Image) -> Result<Option<Shape>> {
-    let make_volume = |lf: Vec<Shape>, intersect: bool| -> Result<MakerVolume> {
+    let make_volume = |lf: Vec<Shape>, intersect: bool| -> MakerVolume {
         let mut mv = MakerVolume::new();
         mv.builder.set_arguments(lf);
         mv.set_intersect(intersect);
         mv.set_avoid_internal_shapes(true);
-        mv.perform()?;
-        Ok(mv)
+        mv.perform();
+        mv
     };
     // The faces are intersected because some of them may be tangent.
-    let mv1 = make_volume(the_lf.to_vec(), true)?;
+    let mv1 = make_volume(the_lf.to_vec(), true);
     if mv1.builder.has_errors() {
         return Ok(None);
     }
@@ -2781,7 +2781,7 @@ pub fn build_shells_complete_inter(the_lf: &[Shape], the_image: &mut Image) -> R
         return Ok(None);
     }
     let lf: Vec<Shape> = dmfs.iter().filter(|(_, ls)| ls.len() == 1).map(|(f, _)| f.clone()).collect();
-    let mv2 = make_volume(lf, false)?;
+    let mv2 = make_volume(lf, false);
     if mv2.builder.has_errors() {
         return Ok(None);
     }
@@ -2804,7 +2804,7 @@ pub fn build_shells_complete_inter(the_lf: &[Shape], the_image: &mut Image) -> R
             }
         }
     }
-    let mv3 = make_volume(lf, false)?;
+    let mv3 = make_volume(lf, false);
     if mv3.builder.has_errors() {
         return Ok(None);
     }

@@ -1895,7 +1895,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut mv = MakerVolume::new();
         mv.builder.set_arguments(ls);
         mv.set_intersect(true);
-        mv.perform()?;
+        mv.perform();
         if mv.builder.has_errors() {
             return Ok(());
         }
