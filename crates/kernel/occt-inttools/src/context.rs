@@ -1,8 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_Context.{hxx,cxx}` (OCCT 8.0.2).
 
-use std::collections::HashMap;
-use std::sync::Arc;
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
@@ -14,7 +12,7 @@ use occt_extrema2::brep_bnd;
 use occt_extrema2::ext_ps::{ExtPS, ProjectPointOnSurf};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_extrema2::locate_ext_pc::LocateExtPC;
-use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
+use occt_geom::{Geom2dAdaptorCurve, Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{elclib, precision, Cone, Cylinder, Pln, Pnt, Pnt2d, Sphere, Torus};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
@@ -25,7 +23,8 @@ use occt_topo::{
 use crate::curve::Curve3d;
 use crate::error::Result;
 use crate::fclass2d::FClass2d;
-use crate::helpers::cmax;
+use crate::hatch::{Hatcher, Intersector};
+use occt_gp::cmax;
 use crate::range_sample::SurfaceRangeLocalizeData;
 use crate::tools::Tools;
 
@@ -78,13 +77,12 @@ pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
-    proj_pc_map: IndexedDataMapOfShape<ProjectPointOnCurve>,
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
-    proj_pt_map: HashMap<usize, ProjectPointOnCurve>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
+    hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
 }
 
@@ -100,13 +98,12 @@ impl Context {
             fclass2d_map: IndexedDataMapOfShape::new(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
-            proj_pc_map: IndexedDataMapOfShape::new(),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
-            proj_pt_map: HashMap::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
+            hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
         }
     }
@@ -155,6 +152,15 @@ impl Context {
         Ok(self.fclass2d_map.find_from_index(idx))
     }
 
+    /// Makes the classifier of a face anew, after wires were added to it.
+    pub fn renew_fclass2d(&mut self, f: &Face, tol: f64) -> Result<()> {
+        if self.fclass2d_map.find_index(f.as_shape()) == 0 {
+            self.fclass2d(f)?;
+        }
+        let idx = self.fclass2d_map.find_index(f.as_shape());
+        self.fclass2d_map.change_from_index(idx).init(f, tol)
+    }
+
     pub fn surface_adaptor(&mut self, f: &Face) -> Result<&BRepAdaptorSurface> {
         let idx = self.surf_adaptor_map.find_index(f.as_shape());
         if idx == 0 {
@@ -174,6 +180,28 @@ impl Context {
             sa.first_v_parameter(),
             sa.last_v_parameter(),
         ))
+    }
+
+    /// The hatcher over the edges of a face, for `BOPTools_AlgoTools3D::PointInFace`.
+    pub fn hatcher(&mut self, f: &Face) -> Result<&mut Hatcher> {
+        let mut idx = self.hatcher_map.find_index(f.as_shape());
+        if idx == 0 {
+            let mut hatcher = Hatcher::new(Intersector::new(1.0e-10, 1.0e-10), 1.0e-8, 1.0e-8, true, false);
+            let mut ff = f.clone();
+            ff.set_orientation(Orientation::Forward);
+            let mut exp = Explorer::find(ff.as_shape(), ShapeEnum::Edge);
+            while exp.more() {
+                let e = Edge::from_shape_unchecked(exp.current().clone());
+                exp.next();
+                let (Some(c2d), u1, u2, _) = bt::curve_on_surface(&e, &ff) else { continue };
+                if (u1 - u2).abs() < precision::p_confusion() {
+                    continue;
+                }
+                hatcher.add_element(Geom2dAdaptorCurve::with_bounds(&c2d, u1, u2)?, e.orientation());
+            }
+            idx = self.hatcher_map.add(ff.as_shape(), hatcher);
+        }
+        Ok(self.hatcher_map.change_from_index(idx))
     }
 
     pub fn surface_data(&mut self, f: &Face) -> &mut SurfaceRangeLocalizeData {
@@ -443,27 +471,22 @@ impl Context {
         Ok(Some((c.clone(), *f, *l)))
     }
 
-    pub fn proj_pc(&mut self, e: &Edge) -> Result<&mut ProjectPointOnCurve> {
-        let idx = self.proj_pc_map.find_index(e.as_shape());
-        if idx == 0 {
-            let (c_opt, f, l) = bt::curve_transformed(e)?;
-            let c = c_opt.ok_or(crate::error::Error::NoSuchObject("ProjPC: null curve"))?;
-            let pc = ProjectPointOnCurve::with_range(&Pnt::default(), &c, f, l)?;
-            let idx = self.proj_pc_map.add(e.as_shape(), pc);
-            return Ok(self.proj_pc_map.change_from_index(idx));
-        }
-        Ok(self.proj_pc_map.change_from_index(idx))
+    /// The point of the edge's curve nearest to `p`, as `ProjPC` finds it.
+    pub fn nearest_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<Pnt>> {
+        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
+            return Ok(None);
+        };
+        let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
+        Ok(if proj.nb_points() > 0 { Some(proj.nearest_point()?) } else { None })
     }
 
-    pub fn proj_pt(&mut self, c3d: &HCurve) -> Result<&mut ProjectPointOnCurve> {
-        let key = Arc::as_ptr(c3d) as usize;
-        if let std::collections::hash_map::Entry::Vacant(e) = self.proj_pt_map.entry(key) {
-            let f = c3d.first_parameter();
-            let l = c3d.last_parameter();
-            let pc = ProjectPointOnCurve::with_range(&Pnt::default(), c3d, f, l)?;
-            e.insert(pc);
-        }
-        Ok(self.proj_pt_map.get_mut(&key).unwrap())
+    /// The parameter of that point (`ProjPC`, `LowerDistanceParameter`).
+    pub fn nearest_parameter_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<f64>> {
+        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
+            return Ok(None);
+        };
+        let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
+        Ok(if proj.nb_points() > 0 { Some(proj.lower_distance_parameter()?) } else { None })
     }
 
     /// Port of `IntTools_Context::ComputePE`.

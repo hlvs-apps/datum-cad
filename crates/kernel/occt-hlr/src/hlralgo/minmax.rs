@@ -2,6 +2,7 @@
 //! Port of `HLRAlgo.{hxx,cxx}` and `HLRAlgo_EdgesBlock::MinMaxIndices`.
 
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 /// `HLRAlgo_EdgesBlock::MinMaxIndices`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,42 +37,31 @@ impl MinMaxIndices {
     }
 }
 
+impl MinMaxIndices {
+    /// Do the encoded boxes `self` and `o` overlap in every direction? The last of `max` is the depth: only what lies
+    /// behind `o` is ruled out there, not what lies before it.
+    pub fn meets(&self, o: &MinMaxIndices) -> bool {
+        const SIGNS: i32 = 0x80008000_u32 as i32;
+        (0..8).all(|i| self.max[i].wrapping_sub(o.min[i]) & SIGNS == 0)
+            && (0..7).all(|i| o.max[i].wrapping_sub(self.min[i]) & SIGNS == 0)
+    }
+}
+
+/// The seven directions of the plane in which the boxes are measured: cos and sin of i * PI / 14.
+static DIRECTIONS: LazyLock<[(f64, f64); 7]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let a = i as f64 * PI / 14.0;
+        (a.cos(), a.sin())
+    })
+});
+
 /// `HLRAlgo::UpdateMinMax`.
 pub fn update_min_max(x: f64, y: f64, z: f64, min: &mut [f64; 16], max: &mut [f64; 16]) {
-    let cosu0 = (0.0 * PI / 14.0).cos();
-    let sinu0 = (0.0 * PI / 14.0).sin();
-    let cosu1 = (1.0 * PI / 14.0).cos();
-    let sinu1 = (1.0 * PI / 14.0).sin();
-    let cosu2 = (2.0 * PI / 14.0).cos();
-    let sinu2 = (2.0 * PI / 14.0).sin();
-    let cosu3 = (3.0 * PI / 14.0).cos();
-    let sinu3 = (3.0 * PI / 14.0).sin();
-    let cosu4 = (4.0 * PI / 14.0).cos();
-    let sinu4 = (4.0 * PI / 14.0).sin();
-    let cosu5 = (5.0 * PI / 14.0).cos();
-    let sinu5 = (5.0 * PI / 14.0).sin();
-    let cosu6 = (6.0 * PI / 14.0).cos();
-    let sinu6 = (6.0 * PI / 14.0).sin();
-
-    let d = [
-        cosu0 * x + sinu0 * y,
-        sinu0 * x - cosu0 * y,
-        cosu1 * x + sinu1 * y,
-        sinu1 * x - cosu1 * y,
-        cosu2 * x + sinu2 * y,
-        sinu2 * x - cosu2 * y,
-        cosu3 * x + sinu3 * y,
-        sinu3 * x - cosu3 * y,
-        cosu4 * x + sinu4 * y,
-        sinu4 * x - cosu4 * y,
-        cosu5 * x + sinu5 * y,
-        sinu5 * x - cosu5 * y,
-        cosu6 * x + sinu6 * y,
-        sinu6 * x - cosu6 * y,
-        z,
-        z,
-    ];
-
+    let mut d = [z; 16];
+    for (d, (cosu, sinu)) in d.chunks_exact_mut(2).zip(DIRECTIONS.iter()) {
+        d[0] = cosu * x + sinu * y;
+        d[1] = sinu * x - cosu * y;
+    }
     for i in 0..16 {
         if min[i] > d[i] {
             min[i] = d[i];

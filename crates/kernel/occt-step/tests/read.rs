@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What the reader makes of whole files: the same roots, shapes and messages as OCCT (`oracle/step_read.cpp`).
 
-use occt_shapediff::{brep_write, compare, read_text, Options, Verdict};
+use occt_shapediff::{compare, read_text, Options, Verdict};
 use occt_step::destep::{AssemblyLevel, Parameters, ShapeRepr, SurfaceCurveMode, Tessellated};
 use occt_step::interface::Check;
 use occt_step::step_control::Reader;
@@ -205,7 +205,7 @@ fn read_golden(name: &str, allowed: usize) {
         }
         for (k, brep) in case["brep"].as_array().unwrap().iter().enumerate() {
             let shape = shapes.get(k).cloned().unwrap_or_default();
-            let here = if shape.is_null() { String::new() } else { brep_write::write(&shape) };
+            let here = if shape.is_null() { String::new() } else { occt_topo::brep_tools::write(&shape) };
             if let Some(d) = difference(&here, brep.as_str().unwrap()) {
                 text += &format!("shape {k}: {d}\n");
             }

@@ -8,8 +8,13 @@
 //! mapping, and determinism. They assert measured geometry (edge counts, volumes), never
 //! bytes (OCCT geometry is not bit-reproducible across platforms).
 
+mod common;
+
+use common::splines::{plate, Spline};
+use common::tessellated::read;
 use datum_core::geom::{lower, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
+use datum_core::text::{Area, Edge, Loop, LoopVertex};
 use datum_occt::OcctBackend;
 
 /// A 40×30×20 block with a 20×6×15 slot cut into its top (open at z = 20): the slot spans
@@ -152,6 +157,23 @@ fn an_empty_selection_names_the_edges_poking_out_of_the_region() {
         "{}",
         err.message
     );
+}
+
+// Value: protects=every edge of a part that lies in a region is found, also where the region is a pin rounded
+// by more than half its radius that stands askew; fails_when=what lies outside the kernel's box of the
+// region counts as outside of it: 4 of 12 edges were rounded, without a word; why_new=no other region
+// has a surface whose box the kernel makes too small; seam=add_box, load_region_solids; no_claim=none
+#[test]
+fn a_rounded_pin_that_stands_askew_holds_what_lies_in_it() {
+    let mut b = OcctBackend::new();
+    let part = b.box3(1.0, 1.0, 1.0).expect("part");
+    let part = b.translate(part, 16.5, -0.5, 23.6).expect("placed");
+    let pin = b.cylinder(20.0, 30.0).expect("pin");
+    let pin = b.fillet(pin, 6.0).expect("rounded");
+    let region = b
+        .locate(pin, [0.0, 1.0, 0.0], 45f64.to_radians(), [0.0; 3])
+        .expect("askew");
+    assert_eq!(b.edges_in_region(part, region).expect("told"), 12);
 }
 
 #[test]
@@ -417,6 +439,151 @@ fn an_edge_leaving_a_notched_region_between_samples_is_not_selected() {
     );
 }
 
+/// The cubic curve from (0, 0) to (100, 0) with these two poles between.
+type Bend = [(f64, f64); 2];
+
+fn at(bend: Bend, t: f64) -> (f64, f64) {
+    let s = 1.0 - t;
+    let of = |p: f64, q: f64, end: f64| 3.0 * s * s * t * p + 3.0 * s * t * t * q + t * t * t * end;
+    let [first, second] = bend;
+    (of(first.0, second.0, 100.0), of(first.1, second.1, 0.0))
+}
+
+/// The plate over y = 0..40 with that curve for its edge at y = 0, 10 mm thick.
+fn plate_with_a_bent_edge(b: &mut OcctBackend, [first, second]: Bend) -> Handle {
+    let vertex = |at, edge| LoopVertex { at, edge };
+    let outer = Loop {
+        vertices: vec![
+            vertex((0.0, 0.0), Edge::Cubic { first, second }),
+            vertex((100.0, 0.0), Edge::Line),
+            vertex((100.0, 40.0), Edge::Line),
+            vertex((0.0, 40.0), Edge::Line),
+        ],
+    };
+    let holes = Vec::new();
+    let face = b.profile_area(&Area { outer, holes }).expect("face");
+    b.extrude(face, 10.0).expect("plate")
+}
+
+/// A bar round the bent top edge of that plate, without the notch over `x` and `y`. It has a small hole
+/// with a spline wall far from the edge.
+fn notched_bar(b: &mut OcctBackend, x: [f64; 2], y: [f64; 2]) -> Handle {
+    let bar = b.box3(110.0, 65.0, 2.0).expect("bar");
+    let bar = b.translate(bar, -5.0, -30.0, 9.0).expect("placed");
+    let notch = b.box3(x[1] - x[0], y[1] - y[0], 4.0).expect("notch");
+    let notch = b.translate(notch, x[0], y[0], 8.0).expect("placed");
+    let round = [(51.0, 32.0), (50.0, 33.0), (48.5, 32.0), (50.0, 31.0)];
+    let hole = b.profile_spline(&round).expect("outline");
+    let hole = b.extrude(hole, 20.0).expect("hole");
+    let tools = b.compound(&[notch, hole]).expect("tools");
+    b.cut(bar, tools).expect("region")
+}
+
+// Value: protects=an edge that bends out of a region with a free-form face is not taken for one inside, nor
+// one inside for one that leaves; fails_when=the edge is replaced by chords that lie beside it: an S whose
+// middle is on its chord is one chord to the kernel, and the edge was rounded across a slot 2.9 mm away
+// from that; why_new=the notch above is met by a straight edge; seam=edge_stays_inside, Chords::ends;
+// no_claim=none
+#[test]
+fn a_bent_edge_that_leaves_a_free_form_region_is_not_selected() {
+    let random = |k: u32, from: f64, to: f64| {
+        from + (to - from) * f64::from(k.wrapping_mul(2_654_435_761) >> 8) / f64::from(1u32 << 24)
+    };
+    // The S with a notch on its first bend and one beside it, a curve that is nearly straight and runs much
+    // faster at one end, and some others with a small notch about one of their places.
+    let s = [(33.0, 10.0), (67.0, -10.0)];
+    let mut bends = vec![
+        (s, [20.0, 21.5], [1.0, 9.0]),
+        (s, [20.0, 21.5], [-9.0, 1.0]),
+        ([(3.0, 0.004), (10.0, 0.01)], [40.0, 40.5], [-1.0, 1.0]),
+    ];
+    for k in 0..40 {
+        let part = |i: u32, from, to| random(8 * k + i + 1, from, to);
+        let bend = [
+            (part(0, 5.0, 60.0), part(1, -25.0, 25.0)),
+            (part(2, 40.0, 95.0), part(3, -25.0, 25.0)),
+        ];
+        let wide = part(4, 0.3, 2.0);
+        let (x, y) = at(bend, part(5, 0.05, 0.95));
+        let (x, y) = (x + part(6, -wide, wide), y + 1.5 * part(7, -wide, wide));
+        bends.push((bend, [x, x + wide], [y, y + wide]));
+    }
+    let (mut inside, mut outside) = (0, 0);
+    for (bend, x, y) in bends {
+        // How deep the curve runs into the notch, by its formula.
+        let deepest = (0..=20_000)
+            .map(|i| {
+                let (u, v) = at(bend, f64::from(i) / 20_000.0);
+                (u - x[0]).min(x[1] - u).min(v - y[0]).min(y[1] - v)
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        if deepest.abs() < 0.01 {
+            continue; // too close to say
+        }
+        let mut b = OcctBackend::new();
+        let plate = plate_with_a_bent_edge(&mut b, bend);
+        let region = notched_bar(&mut b, x, y);
+        let selected = b.edges_in_region(plate, region).expect("told");
+        assert_eq!(
+            selected,
+            usize::from(deepest < 0.0),
+            "poles {bend:?}, a notch over {x:?} {y:?}, {deepest} mm deep in it"
+        );
+        *(if deepest < 0.0 {
+            &mut inside
+        } else {
+            &mut outside
+        }) += 1;
+    }
+    assert!(inside >= 10 && outside >= 10, "{inside} and {outside}");
+}
+
+// Value: protects=an edge of high degree that winds between the places where it meets its chord is seen to
+// leave the region there; fails_when=the chord is taken for the edge where the ends, the middle and the
+// quarters of a piece lie on it: the edge was rounded across a notch 0.05 mm away from the chord; why_new=a
+// cubic edge has no such piece; seam=edge_stays_inside, Chords::off; no_claim=none
+#[test]
+fn an_edge_that_winds_about_its_chord_is_seen_to_leave_the_region() {
+    // y = 0.04 (1 - t)^12 (32t)(32t - 1)..(32t - 4) over x = 100t: on the chord at every 32nd up to an
+    // eighth, and nearly 0.1 mm beside it at t = 1/64. As a Bezier curve: products of its factors' poles.
+    let mut y = vec![0.04];
+    let times = |y: &[f64], [a, b]: [f64; 2]| -> Vec<f64> {
+        let n = y.len();
+        (0..=n)
+            .map(|k| {
+                let share = k as f64 / n as f64;
+                let old = if k < n { (1.0 - share) * a * y[k] } else { 0.0 };
+                old + if k > 0 { share * b * y[k - 1] } else { 0.0 }
+            })
+            .collect()
+    };
+    for k in 0..5 {
+        y = times(&y, [f64::from(-k), f64::from(32 - k)]);
+    }
+    for _ in 0..12 {
+        y = times(&y, [1.0, 0.0]);
+    }
+    let n = (y.len() - 1) as f64;
+    let poles = (y.iter().enumerate())
+        .map(|(i, y)| [100.0 * i as f64 / n, *y, 1.0])
+        .collect();
+    let edge = Spline {
+        poles,
+        inner: Vec::new(),
+    };
+    assert!((0..=4).all(|k| edge.at(f64::from(k) / 32.0)[1].abs() < 1e-9));
+    assert!(edge.at(1.0 / 64.0)[1] > 0.08);
+
+    let mut b = OcctBackend::new();
+    let body = read(&mut b, &plate(&edge, 40.0, 10.0));
+    // (Between the next two of those places it lies on the other side.)
+    for (x, leaves) in [([1.4, 1.7], true), ([4.5, 4.8], false)] {
+        let region = notched_bar(&mut b, x, [0.04, 3.0]);
+        let selected = b.edges_in_region(body, region).expect("told");
+        assert_eq!(selected, usize::from(!leaves), "a notch over {x:?}");
+    }
+}
+
 #[test]
 fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
     // A prism whose roof bends by only 4° at a ridge (two 2° slopes): BRepFilletAPI treats
@@ -454,6 +621,29 @@ fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
         .fillet_in(prism, both, 1.0)
         .expect("round the sharp corner only");
     assert!(b.volume(rounded).unwrap() < b.volume(prism).unwrap());
+}
+
+// Value: protects=a round that the kernel cannot make is an error of ours, also where it has dropped the
+// chain that fails; fails_when=its status is asked for by the number 0: the program crashed while it wrote
+// the message; why_new=in the other failures the chain has a number; seam=kernel_fault_detail; no_claim=why
+// the kernel cannot round the bracket
+#[test]
+fn a_failed_round_whose_chain_the_kernel_dropped_is_an_error() {
+    let src = r#"
+        fn main() { process fdm; emit bracket(); }
+        fn bracket() -> Solid {
+            let u = cut(box(50mm, 30mm, 40mm), move(box(40mm, 32mm, 40mm), 5mm, -1mm, 5mm));
+            return fillet_in(u, 3mm, move(box(41mm, 31mm, 1mm), 4.5mm, -0.5mm, 4.5mm));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let err = lower(result.design.as_ref().unwrap(), &mut backend).expect_err("no round");
+    assert!(
+        err.iter().any(|d| d.code.as_deref() == Some("E0430")),
+        "{err:?}"
+    );
 }
 
 /// A 60×30×20 block with a roomy slot (x 5..25, y 10..20, 10 deep) and a NARROW 2×1 slot

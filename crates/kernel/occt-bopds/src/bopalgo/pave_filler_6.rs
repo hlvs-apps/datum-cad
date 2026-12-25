@@ -1,38 +1,39 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `BOPAlgo_PaveFiller_6.cxx` (OCCT 8.0.2): Face/Face intersections,
-//! section curve paving, `MakeBlocks`, `PostTreatFF`, `UpdateFaceInfo`,
-//! `UpdateBlocksWithSharedVertices`, and `RemoveMicroEdges`.
+//! Port of `BOPAlgo_PaveFiller_6.cxx` (OCCT 8.0.2), first part: the intersection of faces (`PerformFF`), the section
+//! edges (`MakeBlocks`) and the vertices on the intersection curves. The second part is `pave_filler_6_post.rs`.
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use crate::shape_ext::ShapeExt;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorSurface;
+use occt_brepbuilder2::brep_lib::find_valid_range;
 use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_extrema2::brep_bnd;
-use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, Surface, SurfaceType};
-use occt_gp::{precision, Pnt, Vec3};
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, HSurface, Surface, SurfaceType};
+use occt_gp::{gp, precision, Dir, Pnt, Trsf, Vec3};
 use occt_inttools::tools::Tools as IntTools;
 use occt_inttools::{Context, Curve3d, FaceFace};
+use occt_intss::intsurf::PntOn2S;
 use occt_topo::brep::tool as bt;
-use occt_topo::Builder;
-use occt_topo::{Face, ShapeEnum};
+use occt_topo::nc_map::{IntMap, IntSet};
+use occt_topo::{Builder, Edge, Face, IndexedMapOfShape, Location, ShapeEnum, Vertex};
 
 use crate::bopalgo::pave_filler::{GlueEnum, PaveFiller};
-use crate::bopalgo::pave_filler_6_post::{
-    DmExEdges, Mscpb, Mvi, PbFacesMap, ShapeKey,
-};
-use crate::bopds::{
-    CoupleOfPaveBlocks, Curve, IndexedPbSet, InterfFF, Pave, PaveBlockHandle, Point, ShapeInfo,
-};
-use crate::boptools::parallel::{is_flat, is_simple_face};
+use crate::bopalgo::pave_filler_6_post::{append_vertex, Section};
+use crate::bopalgo::tools::AlgoToolsBOP;
+use crate::bopds::{CoupleOfPaveBlocks, Curve, IndexedPbSet, InterfFF, Pair, Pave, PaveBlockHandle, Point};
 use crate::boptools::algo_tools_3d::AlgoTools3D;
-use crate::boptools::box_tree::{BoxTree, BvhBox3};
+use crate::boptools::box_tree::BoxTree;
+use crate::boptools::parallel::{is_flat, is_simple_face};
 use crate::boptools::AlgoTools;
+use crate::error::{Error, Result};
+use crate::shape_ext::ShapeExt;
 
-fn is_plane_ff(s: &occt_geom::HSurface) -> bool {
+/// `IsPlaneFF`.
+fn is_plane_ff(s: &HSurface) -> bool {
     match s.as_ref() {
         Surface::Plane(_) => true,
         Surface::Offset(off) => matches!(off.basis_surface().as_ref(), Surface::Plane(_)),
@@ -41,175 +42,219 @@ fn is_plane_ff(s: &occt_geom::HSurface) -> bool {
     }
 }
 
+/// The surface of a face with its place, and whether it is a plane.
+struct Ground {
+    surface: Option<HSurface>,
+    location: Location,
+    is_plane: bool,
+}
+
+impl Ground {
+    fn new(f: &Face) -> Self {
+        let (surface, location) = bt::surface(f);
+        let is_plane = surface.as_ref().is_some_and(is_plane_ff);
+        Self { surface, location, is_plane }
+    }
+
+    /// `IsClosedFF`: whether the edge is a seam of the surface. Meshes do not lie in the shapes, so a seam that only a
+    /// mesh knows is not asked for.
+    fn is_seam(&self, e: &Edge) -> bool {
+        !self.is_plane && bt::is_closed_on_surface(e, self.surface.as_ref(), &self.location)
+    }
+}
+
+/// `ToleranceFF`.
 fn tolerance_ff(bas1: &BRepAdaptorSurface, bas2: &BRepAdaptorSurface) -> f64 {
-    let mut tol_ff = bas1.tolerance().max(bas2.tolerance());
-    let is_ana = |t: SurfaceType| {
+    let tol_ff = bas1.tolerance().max(bas2.tolerance());
+    let is_ana = |b: &BRepAdaptorSurface| {
         matches!(
-            t,
-            SurfaceType::Plane
-                | SurfaceType::Cylinder
-                | SurfaceType::Cone
-                | SurfaceType::Sphere
-                | SurfaceType::Torus
+            b.get_type(),
+            SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus
         )
     };
-    let t1 = bas1.get_type();
-    let t2 = bas2.get_type();
-    if !is_ana(t1) || !is_ana(t2) {
-        tol_ff = tol_ff.max(5.0e-6);
+    if !is_ana(bas1) || !is_ana(bas2) {
+        tol_ff.max(5.0e-6)
+    } else {
+        tol_ff
     }
-    tol_ff
+}
+
+/// What `BOPAlgo_FaceFace` is given.
+struct FfTask {
+    nf1: i32,
+    nf2: i32,
+    f1: Face,
+    f2: Face,
+    box1: BndBox,
+    box2: BndBox,
+    tol_ff: f64,
+    points: Vec<PntOn2S>,
+}
+
+struct FfResult {
+    tangent_faces: bool,
+    /// The curves long enough for an edge, with their boxes; `nb_curves` counts all.
+    curves: Vec<(Curve3d, BndBox, f64)>,
+    nb_curves: usize,
+    points: Vec<Pnt>,
+}
+
+/// One vertex's place on a curve, for `FilterPavesOnCurves`.
+struct PaveBlockDist {
+    pb: PaveBlockHandle,
+    square_dist: f64,
+    /// Sine of the angle between the way from the vertex to the curve and the curve.
+    sin_angle: f64,
+    tolerance: f64,
 }
 
 impl PaveFiller {
+    pub(crate) fn vertex(&self, nv: i32) -> Result<Vertex> {
+        self.ds().shape(nv).as_vertex().ok_or(Error::NoSuchObject("BOPDS_DS::Shape: no vertex"))
+    }
+    pub(crate) fn edge(&self, ne: i32) -> Result<Edge> {
+        self.ds().shape(ne).as_edge().ok_or(Error::NoSuchObject("BOPDS_DS::Shape: no edge"))
+    }
+    pub(crate) fn face(&self, nf: i32) -> Result<Face> {
+        self.ds().shape(nf).as_face().ok_or(Error::NoSuchObject("BOPDS_DS::Shape: no face"))
+    }
+
     /// `BOPAlgo_PaveFiller::PerformFF`.
-    pub(crate) fn perform_ff(&mut self) {
+    pub(crate) fn perform_ff(&mut self) -> Result<()> {
         let pairs = {
             let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) else {
-                return;
+                return Ok(());
             };
             iter.collect_pairs(ds, ShapeEnum::Face, ShapeEnum::Face)
         };
-
-        let mut mi_fence: BTreeSet<i32> = BTreeSet::new();
+        // The faces to bring up to date: those that meet others, and those that something was found on before.
+        let mut mi_fence = IntSet::new();
         for &(nf1, nf2) in &pairs {
             mi_fence.insert(nf1);
             mi_fence.insert(nf2);
         }
-        {
-            let ds = self.ds();
-            for i in 0..ds.nb_source_shapes() as i32 {
-                let si = ds.shape_info(i);
-                if si.shape_type() == ShapeEnum::Face && si.has_reference() {
-                    mi_fence.insert(i);
-                }
+        for i in 0..self.ds().nb_source_shapes() as i32 {
+            let si = self.ds().shape_info(i);
+            if si.shape_type() == ShapeEnum::Face && si.has_reference() {
+                mi_fence.insert(i);
             }
         }
         self.ds_mut().update_face_info_on_set(&mi_fence);
         self.ds_mut().update_face_info_in_set(&mi_fence);
-
         if pairs.is_empty() {
-            return;
+            return Ok(());
         }
 
-        let b_approx = self.section_attribute.approximation;
-        let b_c2d1 = self.section_attribute.pcurve_on_s1;
-        let b_c2d2 = self.section_attribute.pcurve_on_s2;
+        let approx = self.section_attribute.approximation;
+        let (c2d1, c2d2) = (self.section_attribute.pcurve_on_s1, self.section_attribute.pcurve_on_s2);
         let approx_tol = 1.0e-7;
-        let fuzz = self.options.fuzzy_value();
 
-        struct FfTask {
-            nf1: i32,
-            nf2: i32,
-            f1: Face,
-            f2: Face,
-            tol_ff: f64,
+        // The new vertices of each pair of edges.
+        let mut ee_map: HashMap<Pair, Vec<i32>> = HashMap::new();
+        for ee in self.ds().interf_ee() {
+            if let Some(nv) = ee.get_index_new() {
+                ee_map.entry(Pair::from_indices(ee.index1(), ee.index2())).or_default().push(nv);
+            }
         }
-        struct FfResult {
-            tangent_faces: bool,
-            interferes: bool,
-            curves: Vec<(Curve3d, BndBox, f64)>,
-            nb_curves: usize,
-            points: Vec<Pnt>,
-        }
+
         let mut tasks: Vec<FfTask> = Vec::new();
-
         for (nf1, nf2) in pairs {
+            let mut nothing = InterfFF::default();
+            nothing.set_indices(nf1, nf2);
             if self.glue != GlueEnum::Off {
-                let mut ff = InterfFF::default();
-                ff.set_indices(nf1, nf2);
-                ff.set_tangent_faces(false);
-                self.ds_mut().change_interf_ff().push(ff);
+                self.ds_mut().change_interf_ff().push(nothing);
                 continue;
             }
-            let (Some(f1), Some(f2)) = (
-                self.ds().shape(nf1).as_face(),
-                self.ds().shape(nf2).as_face(),
-            ) else {
-                continue;
-            };
-            let (Ok(bas1), Ok(bas2)) = (
-                self.context.surface_adaptor(&f1).cloned(),
-                self.context.surface_adaptor(&f2).cloned(),
-            ) else {
-                continue;
-            };
-            let st1 = bas1.get_type();
-            let st2 = bas2.get_type();
-            if st1 == SurfaceType::Plane && st2 == SurfaceType::Plane && !self.check_planes(nf1, nf2)
-            {
-                let mut ff = InterfFF::default();
-                ff.set_indices(nf1, nf2);
-                self.ds_mut().change_interf_ff().push(ff);
+            let (f1, f2) = (self.face(nf1)?, self.face(nf2)?);
+            let bas1 = self.context.surface_adaptor(&f1)?.clone();
+            let bas2 = self.context.surface_adaptor(&f2)?.clone();
+            let planes = [&bas1, &bas2].map(|b| b.get_type() == SurfaceType::Plane);
+            if planes == [true, true] && !self.check_planes(nf1, nf2) {
+                self.ds_mut().change_interf_ff().push(nothing);
                 continue;
             }
-            let _ = is_plane_ff;
-            let tol_ff = tolerance_ff(&bas1, &bas2);
+            let (moved1, moved2, shift) = if planes == [true, true] {
+                (f1.clone(), f2.clone(), 0.0)
+            } else {
+                self.shift_to_seam(&f1, &f2, &ee_map)?
+            };
+            let points = self.get_ef_pnts(nf1, nf2)?;
             tasks.push(FfTask {
                 nf1,
                 nf2,
-                f1,
-                f2,
-                tol_ff,
+                f1: moved1,
+                f2: moved2,
+                box1: *self.ds().shape_info(nf1).bnd_box(),
+                box2: *self.ds().shape_info(nf2).bnd_box(),
+                tol_ff: shift.max(tolerance_ff(&bas1, &bas2)),
+                points,
             });
         }
 
-        // The pairs do not depend on each other. Each thread has its own context, as in BOPTools_Parallel; this one
-        // keeps what it already holds.
-        let run_parallel = self.options.run_parallel();
+        let fuzz = self.options.fuzzy_value();
         let simple = |a: &Face, b: &Face| is_flat(a) && is_simple_face(b);
         let long = !tasks.iter().all(|t| simple(&t.f1, &t.f2) || simple(&t.f2, &t.f1));
-        let results = occt_parallel::map_mut(run_parallel, long, &mut tasks, &mut self.context, Context::new, |ctx, _, task| {
-            let mut ff_algo = FaceFace::new();
-            ff_algo.set_parameters(b_approx, b_c2d1, b_c2d2, approx_tol);
-            ff_algo.set_fuzzy_value(fuzz);
-
-            if ff_algo
-                .perform(&task.f1, &task.f2, ctx)
-                .is_err()
-                || !ff_algo.is_done()
-            {
-                return None;
-            }
-
-            let tangent_faces = ff_algo.tangent_faces();
-            let _ = ff_algo.prepare_lines3d(false);
-            let curves_in = ff_algo.lines().map(|s| s.to_vec()).unwrap_or_default();
-            let points_in = ff_algo.points().to_vec();
-
-            let interferes = !curves_in.is_empty() || !points_in.is_empty();
-
-            let mut box_expand = task.tol_ff;
-            if !curves_in.is_empty() {
-                let max_v_tol = bt::max_tolerance(task.f1.as_shape(), ShapeEnum::Vertex)
-                    .max(bt::max_tolerance(task.f2.as_shape(), ShapeEnum::Vertex));
-                box_expand += max_v_tol;
-            }
-
-            let nb_curves = curves_in.len();
-            let mut curves = Vec::with_capacity(nb_curves);
-            for ic in curves_in {
-                let mut bx = BndBox::new();
-                if IntTools::check_curve(&ic, &mut bx).unwrap_or(false) {
-                    let tol_ic = ic.tolerance().max(task.tol_ff);
-                    bx.enlarge(box_expand);
-                    curves.push((ic, bx, tol_ic));
+        let results = occt_parallel::map_mut(
+            self.options.run_parallel(),
+            long,
+            &mut tasks,
+            &mut self.context,
+            Context::new,
+            |ctx, _, task| -> Result<FfResult> {
+                let mut ff = FaceFace::new();
+                ff.set_list(std::mem::take(&mut task.points));
+                ff.set_parameters(approx, c2d1, c2d2, approx_tol);
+                ff.set_fuzzy_value(fuzz);
+                // Faces far from the origin are intersected near it.
+                let trsf = AlgoToolsBOP::trsf_to_point(&task.box1, &task.box2);
+                match &trsf {
+                    Some(t) => {
+                        let l = Location::new(t);
+                        ff.perform(&task.f1.moved(&l), &task.f2.moved(&l), ctx)?;
+                    }
+                    None => ff.perform(&task.f1, &task.f2, ctx)?,
                 }
-            }
-
-            let points = points_in.iter().map(|pi| *pi.p1().pnt()).collect();
-            Some(FfResult { tangent_faces, interferes, curves, nb_curves, points })
-        });
+                if !ff.is_done() {
+                    return Err(Error::NotDone("IntTools_FaceFace"));
+                }
+                ff.prepare_lines3d(false)?;
+                // Without a move too: gp_Ax2::Transform computes the main direction of a conic again.
+                ff.transform(&trsf.map_or(Ok(Trsf::default()), |t| t.inverted())?)?;
+                let lines = ff.lines()?;
+                let mut box_expand = task.tol_ff;
+                if !lines.is_empty() {
+                    // The curve may extend beyond the box of the face by the size of its vertices.
+                    box_expand += bt::max_tolerance(task.f1.as_shape(), ShapeEnum::Vertex)
+                        .max(bt::max_tolerance(task.f2.as_shape(), ShapeEnum::Vertex));
+                }
+                let mut curves = Vec::with_capacity(lines.len());
+                for ic in lines {
+                    let mut bx = BndBox::new();
+                    if IntTools::check_curve(ic, &mut bx)? {
+                        bx.enlarge(box_expand);
+                        curves.push((ic.clone(), bx, ic.tolerance().max(task.tol_ff)));
+                    }
+                }
+                Ok(FfResult {
+                    tangent_faces: ff.tangent_faces(),
+                    curves,
+                    nb_curves: lines.len(),
+                    points: ff.points().iter().map(|p| *p.p1().pnt()).collect(),
+                })
+            },
+        );
 
         for (task, res) in tasks.iter().zip(results) {
             let mut ff = InterfFF::default();
             ff.set_indices(task.nf1, task.nf2);
-            let Some(res) = res else {
+            let Ok(res) = res else {
                 self.ds_mut().change_interf_ff().push(ff);
-                self.add_intersection_failed_warning();
+                let shape = |n: i32| self.ds().shape(n).clone();
+                let (f1, f2) = (shape(task.nf1), shape(task.nf2));
+                self.add_intersection_failed_warning(&f1, &f2);
                 continue;
             };
-            if res.interferes {
+            if res.nb_curves > 0 || !res.points.is_empty() {
                 self.ds_mut().add_interf(task.nf1, task.nf2);
             }
             ff.set_tangent_faces(res.tangent_faces);
@@ -228,280 +273,164 @@ impl PaveFiller {
             }
             self.ds_mut().change_interf_ff().push(ff);
         }
+        Ok(())
     }
 
-    /// `BOPAlgo_PaveFiller::CheckPlanes`.
-    fn check_planes(&mut self, nf1: i32, nf2: i32) -> bool {
-        let (mv_in1, mv_on1): (BTreeSet<i32>, BTreeSet<i32>) = {
-            let fi1 = self.ds_mut().change_face_info(nf1);
-            (fi1.vertices_in().clone(), fi1.vertices_on().clone())
+    /// The part of `PerformFF` that moves a face whose seam crosses an edge of the other face a little beside it, so
+    /// that the intersection line goes through the vertex between the two. The faces, and how far one was moved.
+    fn shift_to_seam(&mut self, f1: &Face, f2: &Face, ee_map: &HashMap<Pair, Vec<i32>>) -> Result<(Face, Face, f64)> {
+        let (mut shifted1, mut shifted2, mut shift) = (f1.clone(), f2.clone(), 0.0);
+        let edges = |f: &Face| -> Vec<Edge> {
+            let wires = f.as_shape().children(true, true);
+            wires.iter().flat_map(|w| w.children(true, true)).filter_map(|e| e.as_edge()).collect()
         };
-        let (mv_in2, mv_on2): (BTreeSet<i32>, BTreeSet<i32>) = {
-            let fi2 = self.ds_mut().change_face_info(nf2);
-            (fi2.vertices_in().clone(), fi2.vertices_on().clone())
-        };
-        let mut cnt = 0;
-        for vset in [&mv_in2, &mv_on2] {
-            for &nv2 in vset {
-                if mv_in1.contains(&nv2) || mv_on1.contains(&nv2) {
-                    cnt += 1;
-                    if cnt > 1 {
-                        return true;
+        let (ground1, ground2) = (Ground::new(f1), Ground::new(f2));
+        let (edges1, edges2) = (edges(f1), edges(f2));
+        let seams2: Vec<bool> = edges2.iter().map(|e| ground2.is_seam(e)).collect();
+        if ee_map.is_empty() {
+            return Ok((shifted1, shifted2, shift));
+        }
+        for e1 in &edges1 {
+            let (ne1, closed1) = (self.ds().index(e1.as_shape()), ground1.is_seam(e1));
+            for (e2, &closed2) in edges2.iter().zip(&seams2) {
+                if !closed1 && !closed2 {
+                    continue;
+                }
+                let ne2 = self.ds().index(e2.as_shape());
+                let Some(vertices) = ee_map.get(&Pair::from_indices(ne1, ne2)) else {
+                    continue;
+                };
+                let mut found = false;
+                for &nv in vertices {
+                    let v = self.vertex(nv)?;
+                    let p = bt::pnt(&v);
+                    let mut nearest = |e: &Edge| -> Result<Option<Pnt>> { Ok(self.context.nearest_on_edge(&p, e)?) };
+                    let (p1, p2) = (nearest(e1)?, nearest(e2)?);
+                    if p1.is_none() && p2.is_none() {
+                        continue;
                     }
+                    let (p1, p2) = (p1.unwrap_or(p), p2.unwrap_or(p));
+                    let dist = p1.distance(&p2);
+                    if dist > bt::tolerance_vertex(&v) {
+                        let mut t = Trsf::default();
+                        t.set_translation(&if closed1 { Vec3::from_points(&p1, &p2) } else { Vec3::from_points(&p2, &p1) });
+                        let shifted = if closed1 { &mut shifted1 } else { &mut shifted2 };
+                        *shifted = shifted.moved(&Location::new(&t));
+                        shift = dist;
+                        found = true;
+                    }
+                }
+                if found {
+                    return Ok((shifted1, shifted2, shift));
                 }
             }
         }
-        false
+        Ok((shifted1, shifted2, shift))
+    }
+
+    /// `BOPAlgo_PaveFiller::CheckPlanes`: whether two planes share two vertices.
+    fn check_planes(&mut self, nf1: i32, nf2: i32) -> bool {
+        self.ds_mut().change_face_info(nf1);
+        self.ds_mut().change_face_info(nf2);
+        let ds = self.ds();
+        let (Some(fi1), Some(fi2)) = (ds.face_info(nf1), ds.face_info(nf2)) else {
+            return false;
+        };
+        let shared = fi2.vertices_in().iter().chain(fi2.vertices_on().iter());
+        shared.filter(|nv| fi1.vertices_in().contains(nv) || fi1.vertices_on().contains(nv)).nth(1).is_some()
+    }
+
+    /// `BOPAlgo_PaveFiller::GetEFPnts`: where the edges of either face cross the other, as start points for the
+    /// intersection of the two.
+    fn get_ef_pnts(&mut self, nf1: i32, nf2: i32) -> Result<Vec<PntOn2S>> {
+        let mut mi = IntSet::new();
+        self.get_full_shape_map(nf1, &mut mi);
+        self.get_full_shape_map(nf2, &mut mi);
+        let hits: Vec<(i32, i32, f64)> = self
+            .ds()
+            .interf_ef()
+            .iter()
+            .filter(|ef| ef.get_index_new().is_some() && mi.contains(&ef.index1()) && mi.contains(&ef.index2()))
+            .map(|ef| (ef.index1(), ef.index2(), ef.common_part().vertex_parameter1()))
+            .collect();
+        let mut out = Vec::new();
+        for (ne, nf_opposite, par) in hits {
+            let (e, f_opposite) = (self.edge(ne)?, self.face(nf_opposite)?);
+            let nf = if nf_opposite == nf1 { nf2 } else { nf1 };
+            let f = self.face(nf)?;
+            let point = AlgoTools::point_on_edge(&e, par)?;
+            let on_own = match bt::curve_on_surface(&e, &f).0 {
+                Some(pc) => {
+                    let p2d = pc.value(par)?;
+                    Some((p2d.x(), p2d.y()))
+                }
+                None => self.context.project_point_on_face(&point, &f)?.map(|(u, v, _, _)| (u, v)),
+            };
+            let on_opposite = self.context.project_point_on_face(&point, &f_opposite)?;
+            if let (Some((u1, v1)), Some((u2, v2, _, _))) = (on_own, on_opposite) {
+                let mut p = PntOn2S::new();
+                if nf == nf1 {
+                    p.set_params(u1, v1, u2, v2);
+                } else {
+                    p.set_params(u2, v2, u1, v1);
+                }
+                out.push(p);
+            }
+        }
+        Ok(out)
     }
 
     /// `BOPAlgo_PaveFiller::MakeBlocks`.
-    pub(crate) fn make_blocks(&mut self) {
-        if self.glue != GlueEnum::Off {
-            return;
+    pub(crate) fn make_blocks(&mut self) -> Result<()> {
+        if self.glue != GlueEnum::Off || self.ds().interf_ff().is_empty() {
+            return Ok(());
         }
-        let nb_ff_init = self.ds().interf_ff().len();
-        if nb_ff_init == 0 {
-            return;
-        }
-
-        let mut ff_to_recheck: Vec<usize> = Vec::new();
-        let mut total_ff = nb_ff_init;
-        let mut mscpb: Mscpb = Mscpb::new();
-        let mut mvi: Mvi = Mvi::new();
-        let mut micro_pb: Vec<PaveBlockHandle> = Vec::new();
-        let mut dm_vlv: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-        let mut dm_new_sd: BTreeMap<i32, i32> = BTreeMap::new();
-        let mut dm_ex_edges: DmExEdges = DmExEdges::new();
-        let mut pb_faces_map: PbFacesMap = PbFacesMap::new();
+        let mut s = Section::default();
+        // The pave blocks of edges that take the place of section edges.
         let mut mpb_add: HashSet<u64> = HashSet::new();
-        let mut verts_on_rejected_pb: Vec<occt_topo::Shape> = Vec::new();
-        let mut verts_on_rejected_set: HashSet<ShapeKey> = HashSet::new();
+        let mut micro_pb = IndexedPbSet::new();
+        let mut dm_vlv: IntMap<Vec<i32>> = IntMap::new();
+        let mut verts_on_rejected_pb = IndexedMapOfShape::new();
 
-        // Pre-index VV/VE/EE/VF/EF stick interferences once (O(total_interfs)) instead of
-        // scanning all interferences on every FF pair (which was O(N_ff * N_ef)).
-        let mut stick_adj: HashMap<i32, Vec<(i32, i32, bool)>> = HashMap::new();
-        let mut self_rank_sticks: Vec<(i32, i32, i32, bool)> = Vec::new();
-        {
-            let ds = self.ds();
-            let mut push_stick = |i1: i32, i2: i32, nv: i32, is_ef: bool| {
-                let sd = ds.get_same_domain_index(nv);
-                stick_adj.entry(i1).or_default().push((i2, sd, is_ef));
-                if i2 != i1 {
-                    stick_adj.entry(i2).or_default().push((i1, sd, is_ef));
-                }
-                if ds.rank(i1) == ds.rank(i2) {
-                    self_rank_sticks.push((i1, i2, sd, is_ef));
-                }
-            };
-            for vv in ds.interf_vv() {
-                if let Some(nv) = vv.get_index_new() {
-                    push_stick(vv.index1(), vv.index2(), nv, false);
-                }
-            }
-            for ve in ds.interf_ve() {
-                if let Some(nv) = ve.get_index_new() {
-                    push_stick(ve.index1(), ve.index2(), nv, false);
-                }
-            }
-            for ee in ds.interf_ee() {
-                if let Some(nv) = ee.get_index_new() {
-                    push_stick(ee.index1(), ee.index2(), nv, false);
-                }
-            }
-            for vf in ds.interf_vf() {
-                if let Some(nv) = vf.get_index_new() {
-                    push_stick(vf.index1(), vf.index2(), nv, false);
-                }
-            }
-            for ef in ds.interf_ef() {
-                if let Some(nv) = ef.get_index_new() {
-                    push_stick(ef.index1(), ef.index2(), nv, true);
-                }
-            }
-        }
-
-        // Per-face BVH caches for large faces (e.g. a plate face with thousands of IN vertices/edges),
-        // turning O(N_ff * N_v) copies & scans into O(N_ff * log N_v) spatial queries.
-        const LARGE_FACE_THRESH: usize = 64;
-        let mut face_v_cache: HashMap<i32, (Vec<i32>, BoxTree)> = HashMap::new();
-        let mut face_pb_cache: HashMap<i32, (Vec<PaveBlockHandle>, BoxTree)> = HashMap::new();
-        let mut v_sel_buf: Vec<i32> = Vec::new();
-        let mut pb_sel_buf: Vec<i32> = Vec::new();
-        let fuzz_global = self.options.fuzzy_value();
-
+        let nb_ff = self.ds().interf_ff().len();
+        let mut order: Vec<usize> = (0..nb_ff).collect();
         let mut i = 0;
-        while i < total_ff {
-            let cur_ind = if i < nb_ff_init {
-                i
-            } else {
-                ff_to_recheck[i - nb_ff_init]
-            };
+        while i < order.len() {
+            let cur = order[i];
+            let first_time = i < nb_ff;
             i += 1;
-
             let (nf1, nf2, nb_p, nb_c) = {
-                let ff = &self.ds().interf_ff()[cur_ind];
+                let ff = &self.ds().interf_ff()[cur];
                 (ff.index1(), ff.index2(), ff.points().len(), ff.curves().len())
             };
             if nb_p == 0 && nb_c == 0 {
                 continue;
             }
-            let (Some(f1), Some(f2)) = (
-                self.ds().shape(nf1).as_face(),
-                self.ds().shape(nf2).as_face(),
-            ) else {
-                continue;
-            };
+            let (f1, f2) = (self.face(nf1)?, self.face(nf2)?);
             let tol_ff = bt::tolerance_face(&f1).max(bt::tolerance_face(&f2));
-            let _ = self.ds_mut().change_face_info(nf1);
-            let _ = self.ds_mut().change_face_info(nf2);
+            self.ds_mut().change_face_info(nf1);
+            self.ds_mut().change_face_info(nf2);
 
-            let mut mv_on_in = BTreeSet::new();
-            let mut mv_common = BTreeSet::new();
-            let mut mpb_on_in = IndexedPbSet::new();
-            let mut mpb_common = HashSet::new();
-
-            let (n1_v, n1_pb, n2_v, n2_pb) = {
-                let ds = self.ds();
-                let (fi1, fi2) = (ds.face_info(nf1).unwrap(), ds.face_info(nf2).unwrap());
-                (
-                    fi1.vertices_on().len() + fi1.vertices_in().len(),
-                    fi1.pave_blocks_on().len() + fi1.pave_blocks_in().len(),
-                    fi2.vertices_on().len() + fi2.vertices_in().len(),
-                    fi2.pave_blocks_on().len() + fi2.pave_blocks_in().len(),
-                )
-            };
-
-            if n1_v <= LARGE_FACE_THRESH
-                && n2_v <= LARGE_FACE_THRESH
-                && n1_pb <= LARGE_FACE_THRESH
-                && n2_pb <= LARGE_FACE_THRESH
-            {
-                self.ds().sub_shapes_on_in(
-                    nf1,
-                    nf2,
-                    &mut mv_on_in,
-                    &mut mv_common,
-                    &mut mpb_on_in,
-                    &mut mpb_common,
-                );
-            } else {
-                // Build union bounding box of this FF pair's curves and points.
-                let mut pair_box = BndBox::new();
-                {
-                    let ff = &self.ds().interf_ff()[cur_ind];
-                    for nc in ff.curves() {
-                        pair_box.add(nc.bnd_box());
-                    }
-                    for pt in ff.points() {
-                        pair_box.add_pnt(pt.pnt());
-                    }
-                }
-                pair_box.enlarge(tol_ff + fuzz_global + 1.0e-4);
-                let pair_bvh = BvhBox3::from_bnd(&pair_box);
-
-                let ds = self.ds();
-                let fi1 = ds.face_info(nf1).unwrap();
-                let fi2 = ds.face_info(nf2).unwrap();
-
-                // Common vertices: iterate the smaller face's vertices.
-                let (fi_vs, fi_vb) = if n1_v <= n2_v { (fi1, fi2) } else { (fi2, fi1) };
-                for vs in [fi_vs.vertices_on(), fi_vs.vertices_in()] {
-                    for &nv in vs {
-                        if fi_vb.vertices_on().contains(&nv) || fi_vb.vertices_in().contains(&nv) {
-                            mv_common.insert(nv);
-                            mv_on_in.insert(nv);
-                        }
-                    }
-                }
-                // Common pave blocks: iterate the smaller face's pave blocks.
-                let (fi_ps, fi_pb) = if n1_pb <= n2_pb { (fi1, fi2) } else { (fi2, fi1) };
-                for pbs in [fi_ps.pave_blocks_on(), fi_ps.pave_blocks_in()] {
-                    for pb in pbs.iter() {
-                        if fi_pb.pave_blocks_on().contains(pb) || fi_pb.pave_blocks_in().contains(pb) {
-                            mpb_common.insert(pb.clone());
-                            mpb_on_in.add(pb.clone());
-                        }
-                    }
-                }
-
-                // Collect local vertices & pave blocks from each face (using cached BVH for large faces).
-                for (nf, nv_cnt, npb_cnt) in [(nf1, n1_v, n1_pb), (nf2, n2_v, n2_pb)] {
-                    let fi = ds.face_info(nf).unwrap();
-                    if nv_cnt <= LARGE_FACE_THRESH {
-                        for vs in [fi.vertices_on(), fi.vertices_in()] {
-                            mv_on_in.extend(vs.iter().copied());
-                        }
-                    } else if let Some(ref qbox) = pair_bvh {
-                        let (v_list, v_tree) = face_v_cache.entry(nf).or_insert_with(|| {
-                            let mut vl = Vec::with_capacity(nv_cnt);
-                            let mut vt = BoxTree::with_capacity(nv_cnt);
-                            for vs in [fi.vertices_on(), fi.vertices_in()] {
-                                for &nv in vs {
-                                    let idx = vl.len() as i32;
-                                    vl.push(nv);
-                                    vt.add_bnd(idx, ds.shape_info(nv).bnd_box());
-                                }
-                            }
-                            vt.build();
-                            (vl, vt)
-                        });
-                        v_sel_buf.clear();
-                        v_tree.select_box(qbox, &mut v_sel_buf);
-                        for &k in &v_sel_buf {
-                            mv_on_in.insert(v_list[k as usize]);
-                        }
-                    }
-
-                    if npb_cnt <= LARGE_FACE_THRESH {
-                        for pbs in [fi.pave_blocks_on(), fi.pave_blocks_in()] {
-                            for pb in pbs.iter() {
-                                mpb_on_in.add(pb.clone());
-                            }
-                        }
-                    } else if let Some(ref qbox) = pair_bvh {
-                        let (pb_list, pb_t) = face_pb_cache.entry(nf).or_insert_with(|| {
-                            let mut pl = Vec::with_capacity(npb_cnt);
-                            let mut pt = BoxTree::with_capacity(npb_cnt);
-                            for pbs in [fi.pave_blocks_on(), fi.pave_blocks_in()] {
-                                for pb in pbs.iter() {
-                                    let ne = pb.borrow().edge();
-                                    let orig = pb.borrow().original_edge();
-                                    let idx = pl.len() as i32;
-                                    pl.push(pb.clone());
-                                    if ne >= 0 {
-                                        pt.add_bnd(idx, ds.shape_info(ne).bnd_box());
-                                    } else if orig >= 0 {
-                                        pt.add_bnd(idx, ds.shape_info(orig).bnd_box());
-                                    }
-                                }
-                            }
-                            pt.build();
-                            (pl, pt)
-                        });
-                        pb_sel_buf.clear();
-                        pb_t.select_box(qbox, &mut pb_sel_buf);
-                        for &k in &pb_sel_buf {
-                            mpb_on_in.add(pb_list[k as usize].clone());
-                        }
-                    }
-                }
-            }
+            let (mut mv_on_in, mut mv_common) = (IntSet::new(), IntSet::new());
+            let (mut mpb_on_in, mut mpb_common) = (IndexedPbSet::new(), HashSet::new());
+            self.ds().sub_shapes_on_in(nf1, nf2, &mut mv_on_in, &mut mv_common, &mut mpb_on_in, &mut mpb_common);
             let mut lse = Vec::new();
             self.ds().shared_edges(nf1, nf2, &mut lse);
 
-            // 1. Treat intersection points
+            // 1. The points where the faces only touch.
             for j in 0..nb_p {
-                let p = *self.ds().interf_ff()[cur_ind].points()[j].pnt();
-                if !self.is_existing_vertex(&p, tol_ff, &mv_on_in) {
-                    let vn = AlgoTools::make_new_vertex_pnt(&p, tol_ff);
+                let p = *self.ds().interf_ff()[cur].points()[j].pnt();
+                if !self.is_existing_vertex(&p, tol_ff, &mv_on_in)? {
                     let mut cpb = CoupleOfPaveBlocks::new();
-                    cpb.set_index_interf(cur_ind as i32);
+                    // OCCT gives the number of the turn here, which is no number of an interference when a pair of
+                    // faces comes for the second time.
+                    cpb.set_index_interf(cur as i32);
                     cpb.set_index(j as i32);
-                    mscpb.add(vn.into_shape(), cpb);
+                    s.shapes.add(AlgoTools::make_new_vertex_pnt(&p, tol_ff).as_shape(), cpb);
                 }
             }
 
-            // Rebuild mv_on_in with common vertices and endpoints of ON/IN pave blocks
+            // 2. The vertices on the curves. For them only the vertices of the edges count, and the shared ones.
             mv_on_in.clear();
             mv_on_in.extend(mv_common.iter().copied());
             for pb in mpb_on_in.iter() {
@@ -509,1320 +438,837 @@ impl PaveFiller {
                 mv_on_in.insert(v1);
                 mv_on_in.insert(v2);
             }
+            let (mut mv_stick, mut mv_ef, mut mi) = (IntSet::new(), IntSet::new(), IntSet::new());
+            self.get_stick_vertices(nf1, nf2, &mut mv_stick, &mut mv_ef, &mut mi);
 
-            // 2. Treat curves
-            let mut mv_stick = BTreeSet::new();
-            let mut mv_ef = BTreeSet::new();
-            let mut mi = BTreeSet::new();
-            self.get_stick_vertices_indexed(
-                nf1,
-                nf2,
-                &stick_adj,
-                &self_rank_sticks,
-                &mut mv_stick,
-                &mut mv_ef,
-                &mut mi,
-            );
-
-            let mut mv_tol: BTreeMap<i32, f64> = BTreeMap::new();
+            let mut mv_tol: IntMap<f64> = IntMap::new();
             for j in 0..nb_c {
-                let nc_box_tol = {
-                    let ff = &mut self.ds_mut().change_interf_ff()[cur_ind];
-                    let nc = &mut ff.change_curves()[j];
-                    nc.init_pave_block1();
-                    let pb1 = nc.pave_block1().clone();
-                    let ic = nc.curve().clone();
-                    let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
-                    (*nc.bnd_box(), pb1, ic, tol_r3d)
-                };
-                self.put_paves_on_curve(
-                    &mv_on_in,
-                    &mv_common,
-                    &nc_box_tol.0,
-                    &nc_box_tol.1,
-                    &nc_box_tol.2,
-                    nc_box_tol.3,
-                    &mi,
-                    &mv_ef,
-                    &mut mv_tol,
-                    &mut dm_vlv,
-                );
+                self.ds_mut().change_interf_ff()[cur].change_curves()[j].init_pave_block1();
+                let nc = self.ds().interf_ff()[cur].curves()[j].clone();
+                self.put_paves_on_curve(&mv_on_in, &mv_common, &nc, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv)?;
             }
+            // The curves share their pave blocks with the data structure, so these copies stay up to date.
+            let vnc = self.ds().interf_ff()[cur].curves().to_vec();
+            self.filter_paves_on_curves(&vnc, &mv_tol)?;
 
-            self.filter_paves_on_curves(cur_ind, &mv_tol);
-
-            let mut mv_bounds: BTreeSet<i32> = BTreeSet::new();
-            let mut dmbv: BTreeMap<usize, Vec<i32>> = BTreeMap::new();
-            for j in 0..nb_c {
-                self.put_stick_paves_on_curve(
-                    &f1,
-                    &f2,
-                    &mi,
-                    cur_ind,
-                    j,
-                    &mv_stick,
-                    &mut mv_tol,
-                    &mut dm_vlv,
-                );
+            let mut dmbv: IntMap<Vec<i32>> = IntMap::new();
+            let mut mv_bounds = IntSet::new();
+            for (j, nc) in vnc.iter().enumerate() {
+                self.put_stick_paves_on_curve(&f1, &f2, &mi, &vnc, nc, &mv_stick, &mut mv_tol, &mut dm_vlv)?;
                 if nb_c == 1 {
-                    self.put_ef_paves_on_curve(cur_ind, j, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv);
+                    self.put_ef_paves_on_curve(&vnc, nc, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv)?;
                 }
-                let has_bounds = self.ds().interf_ff()[cur_ind].curves()[j]
-                    .curve()
-                    .has_bounds();
-                if has_bounds {
-                    let lbv = self.put_bound_pave_on_curve(&f1, &f2, cur_ind, j);
-                    mv_bounds.extend(lbv.iter().copied());
+                if nc.curve().has_bounds() {
+                    let lbv = self.put_bound_pave_on_curve(&f1, &f2, nc)?;
                     if !lbv.is_empty() {
-                        dmbv.insert(j, lbv);
+                        mv_bounds.extend(lbv.iter().copied());
+                        dmbv.insert(j as i32, lbv);
                     }
                 }
             }
-
-            for j in 0..nb_c {
-                self.put_closing_pave_on_curve(cur_ind, j);
+            for nc in &vnc {
+                self.put_closing_pave_on_curve(nc)?;
             }
 
-            // Build BVH for ON/IN pave blocks
+            // 3. The section edges.
             let mut pb_tree = BoxTree::with_capacity(mpb_on_in.len());
-            for ipb in 0..mpb_on_in.len() {
-                let pb = mpb_on_in.get(ipb);
-                let ne = pb.borrow().edge();
-                let orig = pb.borrow().original_edge();
-                if ne < 0 || orig < 0 || self.ds().shape_info(orig).has_flag() {
-                    continue;
+            for (ipb, pb) in mpb_on_in.iter().enumerate() {
+                let pb = pb.borrow();
+                if pb.has_edge() && !self.ds().shape_info(pb.original_edge()).has_flag() {
+                    pb_tree.add_bnd(ipb as i32, self.ds().shape_info(pb.edge()).bnd_box());
                 }
-                pb_tree.add_bnd(ipb as i32, self.ds().shape_info(ne).bnd_box());
             }
             pb_tree.build();
 
-            let mut is_to_recheck = nb_c > 0 && i <= nb_ff_init;
-
-            // 3. Make section edges
-            for j in 0..nb_c {
-                let (ic, tol_r3d, pb1) = {
-                    let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-                    (
-                        nc.curve().clone(),
-                        nc.tolerance().max(nc.tangential_tolerance()),
-                        nc.pave_block1().clone(),
-                    )
-                };
-                let mut lpb_gen: Vec<PaveBlockHandle> = Vec::new();
-                pb1.borrow_mut().update(&mut lpb_gen, false);
-                if !lpb_gen.is_empty() {
+            let mut is_to_recheck = nb_c > 0 && first_time;
+            for (j, nc) in vnc.iter().enumerate() {
+                let ic = nc.curve();
+                let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
+                let mut lpb = Vec::new();
+                nc.pave_block1().borrow_mut().update(&mut lpb, false);
+                if !lpb.is_empty() {
                     is_to_recheck = false;
                 }
-
-                let mut accepted: Vec<PaveBlockHandle> = Vec::new();
-                for pb in lpb_gen {
-                    let (nv1, nv2) = pb.borrow().indices();
-                    let (t1, t2) = pb.borrow().range();
+                for pb in lpb {
+                    let ((nv1, nv2), (t1, t2)) = (pb.borrow().indices(), pb.borrow().range());
                     if (t1 - t2).abs() < precision::p_confusion() {
                         continue;
                     }
-                    let valid_2d = self
-                        .context
-                        .is_valid_block_for_faces(t1, t2, &ic, &f1, &f2, tol_r3d)
-                        .unwrap_or(false);
-                    if !valid_2d {
+                    if !self.context.is_valid_block_for_faces(t1, t2, ic, &f1, &f2, tol_r3d)? {
                         continue;
                     }
-                    if let Some((ne_out, tol_new)) = self.is_existing_pave_block_lse(&pb, &ic, &lse)
-                    {
+                    if let Some((ne_out, tol_new)) = self.is_existing_shared_edge(&pb, nc, &lse)? {
                         self.update_edge_tolerance(ne_out, tol_new);
                         self.update_saved_tolerance(ne_out, tol_new, &mut mv_tol);
                         continue;
                     }
-                    let (Some(v1), Some(v2)) = (
-                        self.ds().shape(nv1).as_vertex(),
-                        self.ds().shape(nv2).as_vertex(),
-                    ) else {
+                    let (v1, v2) = (self.vertex(nv1)?, self.vertex(nv2)?);
+                    let c3d = ic.curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?;
+                    let has_range = find_valid_range(
+                        &GeomAdaptorCurve::new(c3d)?.into(),
+                        tol_r3d,
+                        t1,
+                        &bt::pnt(&v1),
+                        tol_r3d.max(bt::tolerance_vertex(&v1)),
+                        t2,
+                        &bt::pnt(&v2),
+                        tol_r3d.max(bt::tolerance_vertex(&v2)),
+                    );
+                    if has_range.is_none() {
+                        // Too short for an edge, but its ends have to become one vertex.
+                        if !mv_bounds.contains(&nv1) && !mv_bounds.contains(&nv2) {
+                            micro_pb.add(pb);
+                            s.vertices.add(v1.as_shape());
+                            s.vertices.add(v2.as_shape());
+                        }
                         continue;
-                    };
-
-                    // Check valid range (vertex tolerance spheres don't swallow whole curve)
-                    let p1_v = bt::pnt(&v1);
-                    let p2_v = bt::pnt(&v2);
-                    let r1_v = tol_r3d.max(bt::tolerance_vertex(&v1));
-                    let r2_v = tol_r3d.max(bt::tolerance_vertex(&v2));
-                    let chord = p1_v.distance(&p2_v);
-                    if chord <= (r1_v + r2_v) {
-                        if let Some(c3d) = ic.curve() {
-                            let tm = IntTools::intermediate_point(t1, t2);
-                            let mid_far = c3d
-                                .d0(tm)
-                                .ok()
-                                .map(|pm| pm.distance(&p1_v) > r1_v && pm.distance(&p2_v) > r2_v)
-                                .unwrap_or(false);
-                            if !mid_far {
-                                if !mv_bounds.contains(&nv1) && !mv_bounds.contains(&nv2) {
-                                    micro_pb.push(pb);
-                                    mvi.insert(ShapeKey(v1.into_shape()), nv1);
-                                    mvi.insert(ShapeKey(v2.into_shape()), nv2);
-                                }
-                                continue;
+                    }
+                    let found = self.is_existing_pave_block(&pb, nc, tol_r3d, &mpb_on_in, &pb_tree, &mpb_common)?;
+                    if let Some((pb_out, mut tol_new)) = found {
+                        let (in1, in2) = (self.is_on_or_in(&pb_out, nf1), self.is_on_or_in(&pb_out, nf2));
+                        if in1 && in2 {
+                            continue;
+                        }
+                        let ne = pb_out.borrow().edge();
+                        let tol_e = bt::tolerance_edge(&self.edge(ne)?);
+                        if tol_new < nc.tolerance() {
+                            tol_new = nc.tolerance();
+                        }
+                        if tol_new > tol_e {
+                            self.update_edge_tolerance(ne, tol_new);
+                            self.update_saved_tolerance(ne, tol_new, &mut mv_tol);
+                        }
+                        s.add_face_of(&pb_out, if in1 { nf2 } else { nf1 });
+                        // The section edge is not made: its vertices still have to be met by the other edges.
+                        let (nv_out1, nv_out2) = pb_out.borrow().indices();
+                        for (nv, v) in [(nv1, &v1), (nv2, &v2)] {
+                            if nv != nv_out1 && nv != nv_out2 && !mv_bounds.contains(&nv) {
+                                verts_on_rejected_pb.add(v.as_shape());
                             }
                         }
-                    }
-
-                    // Check existing ON/IN pave block
-                    if let Some((pb_out, mut tol_new)) = self.is_existing_pave_block_tree(
-                        &pb, &ic, tol_r3d, &mpb_on_in, &pb_tree,
-                    ) {
-                        let in_f1 = self
-                            .ds()
-                            .face_info(nf1)
-                            .map(|fi| {
-                                fi.pave_blocks_on().contains(&pb_out)
-                                    || fi.pave_blocks_in().contains(&pb_out)
-                            })
-                            .unwrap_or(false);
-                        let in_f2 = self
-                            .ds()
-                            .face_info(nf2)
-                            .map(|fi| {
-                                fi.pave_blocks_on().contains(&pb_out)
-                                    || fi.pave_blocks_in().contains(&pb_out)
-                            })
-                            .unwrap_or(false);
-                        if !in_f1 || !in_f2 {
-                            let ne = pb_out.borrow().edge();
-                            let nc_tol = self.ds().interf_ff()[cur_ind].curves()[j].tolerance();
-                            if tol_new < nc_tol {
-                                tol_new = nc_tol;
-                            }
-                            if ne >= 0 {
-                                let tol_e = self
-                                    .ds()
-                                    .shape(ne)
-                                    .as_edge()
-                                    .map(|e| bt::tolerance_edge(&e))
-                                    .unwrap_or(0.0);
-                                if tol_new > tol_e {
-                                    self.update_edge_tolerance(ne, tol_new);
-                                    self.update_saved_tolerance(ne, tol_new, &mut mv_tol);
-                                }
-                            }
-                            let nf_miss = if in_f1 { nf2 } else { nf1 };
-                            let entry = pb_faces_map.entry(pb_out.id()).or_default();
-                            if !entry.contains(&nf_miss) {
-                                entry.push(nf_miss);
-                            }
-                            let (nv_out1, nv_out2) = pb_out.borrow().indices();
-                            if nv1 != nv_out1 && nv1 != nv_out2 && !mv_bounds.contains(&nv1) {
-                                let s = v1.as_shape().clone();
-                                if verts_on_rejected_set.insert(ShapeKey(s.clone())) {
-                                    verts_on_rejected_pb.push(s);
-                                }
-                            }
-                            if nv2 != nv_out1 && nv2 != nv_out2 && !mv_bounds.contains(&nv2) {
-                                let s = v2.as_shape().clone();
-                                if verts_on_rejected_set.insert(ShapeKey(s.clone())) {
-                                    verts_on_rejected_pb.push(s);
-                                }
-                            }
-                            if mpb_add.insert(pb_out.id()) {
-                                self.prepare_post_treat_ff(
-                                    cur_ind,
-                                    j,
-                                    &pb_out,
-                                    &mut mscpb,
-                                    &mut mvi,
-                                    &mut accepted,
-                                );
-                            }
+                        if mpb_add.insert(pb_out.id()) {
+                            self.prepare_post_treat_ff(cur, j, &pb_out, &mut s)?;
                         }
                         continue;
                     }
 
-                    // Make section edge + pcurves
-                    let Ok(es) = AlgoTools::make_edge(&ic, &v1, t1, &v2, t2, tol_r3d) else {
-                        continue;
-                    };
-                    let _ = AlgoTools::make_pcurve(
+                    let es = AlgoTools::make_edge(ic, &v1, t1, &v2, t2, tol_r3d)?;
+                    AlgoTools::make_pcurve(
                         &es,
                         &f1,
                         &f2,
-                        &ic,
+                        ic,
                         self.section_attribute.pcurve_on_s1,
                         self.section_attribute.pcurve_on_s2,
                         &mut self.context,
-                    );
-                    accepted.push(pb.clone());
+                    )?;
+                    self.ds_mut().change_interf_ff()[cur].change_curves()[j].change_pave_blocks().push(pb.clone());
                     let mut cpb = CoupleOfPaveBlocks::new();
-                    cpb.set_index_interf(cur_ind as i32);
+                    cpb.set_index_interf(cur as i32);
                     cpb.set_index(j as i32);
                     cpb.set_pave_block1(Some(pb));
-                    mscpb.add(es.clone().into_shape(), cpb);
-                    mvi.insert(ShapeKey(v1.into_shape()), nv1);
-                    mvi.insert(ShapeKey(v2.into_shape()), nv2);
+                    s.shapes.add(es.as_shape(), cpb);
+                    s.vertices.add(v1.as_shape());
+                    s.vertices.add(v2.as_shape());
                     mv_tol.remove(&nv1);
                     mv_tol.remove(&nv2);
-
-                    // Add existing pave blocks for post treatment
-                    self.process_existing_pave_blocks_se(
-                        cur_ind,
-                        j,
-                        nf1,
-                        nf2,
-                        &es,
-                        &mpb_on_in,
-                        &pb_tree,
-                        &mut mscpb,
-                        &mut mvi,
-                        &mut accepted,
-                        &mut pb_faces_map,
-                        &mut mpb_add,
-                    );
+                    self.process_existing_pave_blocks(cur, j, nf1, nf2, &es, &mpb_on_in, &pb_tree, &mut s, &mut mpb_add)?;
                 }
-
-                // Store accepted section pave blocks (removing placeholder pb1)
-                let nc = &mut self.ds_mut().change_interf_ff()[cur_ind].change_curves()[j];
-                nc.set_pave_blocks(accepted);
+                // The block that held the vertices goes; what stands behind it are the section edges.
+                self.ds_mut().change_interf_ff()[cur].change_curves()[j].change_pave_blocks().remove(0);
             }
-
             if is_to_recheck {
-                ff_to_recheck.push(cur_ind);
-                total_ff += 1;
+                order.push(cur);
             }
 
-            // Restore unused vertex tolerances
-            for (nv, tol) in mv_tol {
-                if let Some(v) = self.ds().shape(nv).as_vertex() {
-                    let _ = Builder.update_vertex(&v, &bt::pnt(&v), tol);
-                    let mut bx = BndBox::new();
-                    let _ = brep_bnd::add(v.as_shape(), &mut bx);
-                    let gap = bx.get_gap();
-                    bx.set_gap(gap + precision::confusion());
-                    self.ds_mut().change_shape_info(nv).set_box(bx);
-                }
+            // 4. The tolerances of vertices that no section edge has used go back to what they were.
+            for (&nv, &tol) in &mv_tol {
+                let v = self.vertex(nv)?;
+                Builder.set_vertex_tolerance(&v, tol);
+                let mut bx = BndBox::new();
+                brep_bnd::add(v.as_shape(), &mut bx)?;
+                bx.set_gap(bx.get_gap() + precision::confusion());
+                self.ds_mut().change_shape_info(nv).set_box(bx);
                 dm_vlv.remove(&nv);
             }
-
-            // Check existing pave blocks touched by bound vertices
-            self.process_existing_pave_blocks_bv(
-                cur_ind,
-                nf1,
-                nf2,
-                &mpb_on_in,
-                &pb_tree,
-                &dmbv,
-                &mut mscpb,
-                &mut mvi,
-                &mut pb_faces_map,
-                &mut mpb_add,
-            );
+            self.process_existing_pave_blocks_on_bounds(cur, nf1, nf2, &mpb_on_in, &pb_tree, &dmbv, &mut s, &mut mpb_add)?;
         }
 
-        let prof_mb = std::env::var_os("BOP_PROFILE").is_some();
-        let t_mb0 = std::time::Instant::now();
-        // Remove micro section edges
-        self.remove_micro_section_edges(&mut mscpb, &mut micro_pb);
-        let t_mb1 = std::time::Instant::now();
-
-        // Post treatment matching OCCT BOPAlgo_PaveFiller_6.cxx:1128-1151
-        self.make_sd_vertices_ff(&dm_vlv, &mut dm_new_sd);
-        let t_mb2 = std::time::Instant::now();
-        self.post_treat_ff(
-            &mscpb,
-            &mut dm_ex_edges,
-            &mut dm_new_sd,
-            &micro_pb,
-            &verts_on_rejected_pb,
-            &stick_adj,
-            &self_rank_sticks,
-        );
-        let t_mb3 = std::time::Instant::now();
+        self.remove_micro_section_edges(&mut s, &mut micro_pb)?;
+        let mut dm_new_sd = self.make_sd_vertices_ff(&dm_vlv);
+        let mut dm_ex_edges = self.post_treat_ff(&s, &mut dm_new_sd, &micro_pb, &verts_on_rejected_pb)?;
         if self.has_errors() {
-            return;
+            return Ok(());
         }
-        self.update_face_info(&mut dm_ex_edges, &dm_new_sd, &pb_faces_map);
-        let t_mb4 = std::time::Instant::now();
-        self.update_pave_blocks(&dm_new_sd);
-        let t_mb5 = std::time::Instant::now();
-        self.put_se_in_other_faces();
-        let t_mb6 = std::time::Instant::now();
-        if prof_mb && (t_mb6 - t_mb0).as_secs_f64() * 1e3 >= 5.0 {
-            eprintln!(
-                "    [MB post] micro={:.1}ms sd_v={:.1}ms post_ff={:.1}ms upd_fi={:.1}ms upd_pb={:.1}ms put_se={:.1}ms",
-                (t_mb1 - t_mb0).as_secs_f64() * 1e3,
-                (t_mb2 - t_mb1).as_secs_f64() * 1e3,
-                (t_mb3 - t_mb2).as_secs_f64() * 1e3,
-                (t_mb4 - t_mb3).as_secs_f64() * 1e3,
-                (t_mb5 - t_mb4).as_secs_f64() * 1e3,
-                (t_mb6 - t_mb5).as_secs_f64() * 1e3,
-            );
-        }
+        self.correct_tolerance_of_se()?;
+        self.update_face_info(&mut dm_ex_edges, &dm_new_sd, &s)?;
+        self.update_pave_blocks(&dm_new_sd)?;
+        self.put_se_in_other_faces()
     }
 
-    fn update_saved_tolerance(
-        &self,
-        ne: i32,
-        tol_new: f64,
-        mv_tol: &mut BTreeMap<i32, f64>,
-    ) {
-        for &nv in self.ds().shape_info(ne).sub_shapes() {
-            if let Some(saved) = mv_tol.get_mut(&nv) {
-                if *saved < tol_new {
-                    *saved = tol_new;
-                }
+    /// Whether a pave block lies on the bounds of a face or inside it.
+    pub(crate) fn is_on_or_in(&self, pb: &PaveBlockHandle, nf: i32) -> bool {
+        self.ds().face_info(nf).is_some_and(|fi| fi.pave_blocks_on().contains(pb) || fi.pave_blocks_in().contains(pb))
+    }
+
+    /// `UpdateSavedTolerance`.
+    fn update_saved_tolerance(&self, ne: i32, tol_new: f64, mv_tol: &mut IntMap<f64>) {
+        for nv in self.ds().shape_info(ne).sub_shapes() {
+            if let Some(saved) = mv_tol.get_mut(nv).filter(|saved| **saved < tol_new) {
+                *saved = tol_new;
             }
         }
     }
 
-    fn is_existing_vertex(&self, p: &Pnt, tol_r3d: f64, mv_on_in: &BTreeSet<i32>) -> bool {
+    /// `BOPAlgo_PaveFiller::IsExistingVertex`.
+    fn is_existing_vertex(&self, p: &Pnt, tol_r3d: f64, mv_on_in: &IntSet) -> Result<bool> {
         let tol_check = tol_r3d + self.options.fuzzy_value();
-        let mut bx_p = BndBox::new();
-        bx_p.add_pnt(p);
-        bx_p.enlarge(tol_r3d);
-        let ds = self.ds();
+        let mut bx = BndBox::new();
+        bx.add_pnt(p);
+        bx.enlarge(tol_r3d);
         for &nv in mv_on_in {
-            let si = ds.shape_info(nv);
-            if bx_p.is_out(si.bnd_box()) {
-                continue;
-            }
-            if let Some(v) = si.shape().and_then(|s| s.as_vertex()) {
-                if AlgoTools::compute_vv_pnt(&v, p, tol_check) == 0 {
-                    return true;
-                }
+            if !bx.is_out(self.ds().shape_info(nv).bnd_box())
+                && AlgoTools::compute_vv_pnt(&self.vertex(nv)?, p, tol_check) == 0
+            {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
-    fn is_existing_pave_block_lse(
-        &mut self,
-        pb: &PaveBlockHandle,
-        ic: &Curve3d,
-        lse: &[i32],
-    ) -> Option<(i32, f64)> {
+    /// `BOPAlgo_PaveFiller::IsExistingPaveBlock` with the edges that both faces have: the edge along which the block
+    /// runs, and how far off.
+    fn is_existing_shared_edge(&mut self, pb: &PaveBlockHandle, nc: &Curve, lse: &[i32]) -> Result<Option<(i32, f64)>> {
         if lse.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let (t1, t2) = pb.borrow().range();
-        let (nv1, nv2) = pb.borrow().indices();
-        let tol = {
-            let ds = self.ds();
-            let t_v1: f64 = ds
-                .shape(nv1)
-                .as_vertex()
-                .map(|v| bt::tolerance_vertex(&v))
-                .unwrap_or(0.0);
-            let t_v2: f64 = ds
-                .shape(nv2)
-                .as_vertex()
-                .map(|v| bt::tolerance_vertex(&v))
-                .unwrap_or(0.0);
-            t_v1.max(t_v2)
+        let ((t1, t2), (nv1, nv2)) = (pb.borrow().range(), pb.borrow().indices());
+        let tol = bt::tolerance_vertex(&self.vertex(nv1)?).max(bt::tolerance_vertex(&self.vertex(nv2)?));
+        let Some(pm) = nc.curve().d0(IntTools::intermediate_point(t1, t2))? else {
+            return Ok(None);
         };
-        let tm = IntTools::intermediate_point(t1, t2);
-        let pm = ic.curve()?.d0(tm).ok()?;
-        let mut bx_pm = BndBox::new();
-        bx_pm.add_pnt(&pm);
-        bx_pm.enlarge(tol);
-        let fuzz = self.options.fuzzy_value();
-
-        for &ne in lse {
-            if ne < 0 {
+        let mut bx = BndBox::new();
+        bx.add_pnt(&pm);
+        bx.enlarge(tol);
+        for &ne in lse.iter().filter(|ne| **ne >= 0) {
+            if self.ds().shape_info(ne).bnd_box().is_out(&bx) {
                 continue;
             }
-            let (bx_e, e_opt) = {
-                let si = self.ds().shape_info(ne);
-                (
-                    *si.bnd_box(),
-                    si.shape().and_then(|s| s.as_edge()),
-                )
-            };
-            if bx_e.is_out(&bx_pm) {
-                continue;
-            }
-            if let Some(e) = e_opt {
-                let tol_e = bt::tolerance_edge(&e);
-                let tol_check = tol_e.max(tol) + fuzz;
-                if let Ok((0, _, dist)) = self.context.compute_pe(&pm, tol_check, &e) {
-                    return Some((ne, dist));
-                }
+            let e = self.edge(ne)?;
+            let tol_check = bt::tolerance_edge(&e).max(tol) + self.options.fuzzy_value();
+            let (flag, _, dist) = self.context.compute_pe(&pm, tol_check, &e)?;
+            if flag == 0 {
+                return Ok(Some((ne, dist)));
             }
         }
-        None
+        Ok(None)
     }
 
-    fn is_existing_pave_block_tree(
+    /// `BOPAlgo_PaveFiller::IsExistingPaveBlock` with the edges on and in the faces: the pave block that the section
+    /// edge would double, and the tolerance it needs.
+    fn is_existing_pave_block(
         &mut self,
         pb: &PaveBlockHandle,
-        ic: &Curve3d,
+        nc: &Curve,
         tol_r3d: f64,
         mpb_on_in: &IndexedPbSet,
         pb_tree: &BoxTree,
-    ) -> Option<(PaveBlockHandle, f64)> {
-        let (t1, t2) = pb.borrow().range();
-        let (nv11, nv12) = pb.borrow().indices();
-        let c3d_ref = ic.curve()?;
-        let p1 = c3d_ref.d0(t1).ok()?;
-        let p2 = c3d_ref.d0(t2).ok()?;
-        let tm = IntTools::intermediate_point(t1, t2);
-        let pm = c3d_ref.d0(tm).ok()?;
-
-        let tol_v11: f64 = self
-            .ds()
-            .shape(nv11)
-            .as_vertex()
-            .map(|v| bt::tolerance_vertex(&v))
-            .unwrap_or(0.0);
-        let _tol_v12: f64 = self
-            .ds()
-            .shape(nv12)
-            .as_vertex()
-            .map(|v| bt::tolerance_vertex(&v))
-            .unwrap_or(0.0);
-        let mut bx_p1 = BndBox::new();
-        bx_p1.add_pnt(&p1);
-        bx_p1.enlarge(tol_v11);
-        let qbox = BvhBox3::from_bnd(&bx_p1)?;
-
-        let mut selected = Vec::new();
-        pb_tree.select_box(&qbox, &mut selected);
-        if selected.is_empty() {
-            return None;
-        }
-
+        mpb_common: &HashSet<PaveBlockHandle>,
+    ) -> Result<Option<(PaveBlockHandle, f64)>> {
+        let ic = nc.curve();
+        let c3d = ic.curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?.clone();
+        let ((t1, t2), (nv11, nv12)) = (pb.borrow().range(), pb.borrow().indices());
         let fuzz = self.options.fuzzy_value();
+
+        let p1 = c3d.d0(t1)?;
+        let tol_v11 = bt::tolerance_vertex(&self.vertex(nv11)?);
+        let mut box_p1 = BndBox::new();
+        box_p1.add_pnt(&p1);
+        box_p1.enlarge(tol_v11);
+        let selected = pb_tree.select(&box_p1);
+        if selected.is_empty() {
+            return Ok(None);
+        }
+
+        let middle = c3d.d1(IntTools::intermediate_point(t1, t2))?;
+        let pm = middle.p;
+        let mut box_pm = BndBox::new();
+        box_pm.add_pnt(&pm);
+        let tgt1 = if middle.d1.square_magnitude() > gp::resolution() { Some(middle.d1.normalized()?) } else { None };
+
+        let p2 = c3d.d0(t2)?;
+        let tol_v12 = bt::tolerance_vertex(&self.vertex(nv12)?);
+        let mut box_p2 = BndBox::new();
+        box_p2.add_pnt(&p2);
+        box_p2.enlarge(tol_v12);
+
+        let tol_v1 = tol_v11.max(tol_v12) + fuzz;
         let tol_check = tol_r3d + fuzz;
+        // How much more tolerance an edge may be given to take the section edge in.
+        let max_tol_add = 0.001_f64.min(10.0 * tol_check);
+
         let mut best: Option<(PaveBlockHandle, f64)> = None;
-
-        for sel in selected {
-            let cand = mpb_on_in.get(sel as usize);
-            let (cv1, cv2) = cand.borrow().indices();
-            if !((cv1 == nv11 && cv2 == nv12) || (cv1 == nv12 && cv2 == nv11)) {
-                continue;
-            }
+        for at in selected {
+            let cand = mpb_on_in.get(at as usize);
+            let (nv21, nv22) = cand.borrow().indices();
+            let tol_v21 = bt::tolerance_vertex(&self.vertex(nv21)?);
+            let tol_v22 = bt::tolerance_vertex(&self.vertex(nv22)?);
+            let tol_v2 = tol_v21.max(tol_v22) + fuzz;
             let ne = cand.borrow().edge();
-            if ne < 0 {
-                continue;
-            }
-            let Some(e) = self.ds().shape(ne).as_edge() else {
-                continue;
+            let sp = self.edge(ne)?;
+            let box_sp = *self.ds().shape_info(ne).bnd_box();
+
+            // 2: the ends are one vertex; 1: they may lie on the edge.
+            let mut flag1 = if nv11 == nv21 || nv11 == nv22 { 2 } else { 1 };
+            let mut flag2 = if nv12 == nv21 || nv12 == nv22 {
+                2
+            } else {
+                i32::from(!box_sp.is_out(&box_p2))
             };
-            let tol_e = bt::tolerance_edge(&e).max(tol_check);
-            if let Ok((0, _, dist)) = self.context.compute_pe(&pm, tol_e, &e) {
-                let _ = &p2;
-                match best {
-                    None => best = Some((cand.clone(), dist)),
-                    Some((_, bd)) if dist < bd => best = Some((cand.clone(), dist)),
-                    _ => {}
-                }
+            if flag2 == 0 {
+                continue;
             }
-        }
-        best
-    }
-
-    pub(crate) fn get_stick_vertices_indexed(
-        &self,
-        nf1: i32,
-        nf2: i32,
-        stick_adj: &HashMap<i32, Vec<(i32, i32, bool)>>,
-        self_rank_sticks: &[(i32, i32, i32, bool)],
-        mv_stick: &mut BTreeSet<i32>,
-        mv_ef: &mut BTreeSet<i32>,
-        mi: &mut BTreeSet<i32>,
-    ) {
-        let ds = self.ds();
-        mi.clear();
-        let mut s1 = Vec::with_capacity(1 + ds.shape_info(nf1).sub_shapes().len());
-        s1.push(nf1);
-        s1.extend_from_slice(ds.shape_info(nf1).sub_shapes());
-        let mut s2 = Vec::with_capacity(1 + ds.shape_info(nf2).sub_shapes().len());
-        s2.push(nf2);
-        s2.extend_from_slice(ds.shape_info(nf2).sub_shapes());
-        for &s in &s1 {
-            mi.insert(s);
-        }
-        for &s in &s2 {
-            mi.insert(s);
-        }
-
-        let deg1: usize = s1
-            .iter()
-            .map(|s| stick_adj.get(s).map_or(0, Vec::len))
-            .sum();
-        let deg2: usize = s2
-            .iter()
-            .map(|s| stick_adj.get(s).map_or(0, Vec::len))
-            .sum();
-
-        let smaller = if deg1 <= deg2 { &s1 } else { &s2 };
-        for &s in smaller {
-            if let Some(neigh) = stick_adj.get(&s) {
-                for &(other, sd, is_ef) in neigh {
-                    if mi.contains(&other) {
-                        mv_stick.insert(sd);
-                        if is_ef {
-                            mv_ef.insert(sd);
+            let mut coeff = 1.0;
+            let mut dist_middle = 0.0;
+            let mut status = 1;
+            let mut real_tol = tol_check;
+            if self.ds().is_common_block(cand) {
+                real_tol = real_tol.max(tol_v1.max(tol_v2));
+                if mpb_common.contains(cand) {
+                    real_tol *= 2.0;
+                }
+            } else if flag1 == 2 && flag2 == 2 && (nv11 == nv12) == (nv21 == nv22) {
+                if let Some(tgt1) = &tgt1 {
+                    let bac2 = occt_brepadaptor::BRepAdaptorCurve::new(&sp)?;
+                    if ic.curve_type()? != CurveType::Line || bac2.get_type() != CurveType::Line {
+                        let tol_add = 2.0 * max_tol_add.min(real_tol.max(tol_v1.max(tol_v2)));
+                        let (st, t, d) = self.context.compute_pe(&pm, tol_add, &sp)?;
+                        (status, dist_middle) = (st, d);
+                        if status == 0 {
+                            let tgt2 = bac2.d1(t)?.d1;
+                            // Nearly parallel: less than 25 degrees between the two.
+                            if tgt2.square_magnitude() > gp::resolution() && tgt1.dot(&tgt2.normalized()?).abs() >= 0.9063 {
+                                real_tol = tol_add;
+                                coeff = 2.0;
+                            }
                         }
                     }
                 }
             }
-        }
-        for &(i1, i2, sd, is_ef) in self_rank_sticks {
-            if mi.contains(&i1) && mi.contains(&i2) {
-                mv_stick.insert(sd);
-                if is_ef {
-                    mv_ef.insert(sd);
+            let mut box_tmp = box_pm;
+            box_tmp.enlarge(real_tol);
+            let mut dist_to_sp = 0.0;
+            if box_sp.is_out(&box_tmp) || status < 0 {
+                continue;
+            } else if status == 0 {
+                dist_to_sp = dist_middle;
+            } else if status == 1 {
+                let (st, _, d) = self.context.compute_pe(&pm, real_tol, &sp)?;
+                dist_to_sp = d;
+                if st < 0 {
+                    continue;
                 }
             }
+            for (flag, p) in [(&mut flag1, &p1), (&mut flag2, &p2)] {
+                if *flag == 1 {
+                    let (st, _, d) = self.context.compute_pe(p, real_tol, &sp)?;
+                    *flag = i32::from(st == 0);
+                    if st == 0 && dist_to_sp < d {
+                        dist_to_sp = d;
+                    }
+                }
+            }
+            if flag1 != 0 && flag2 != 0 && best.as_ref().is_none_or(|b| dist_to_sp < b.1) {
+                best = Some((cand.clone(), coeff * dist_to_sp));
+            }
         }
+        Ok(best)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn get_stick_vertices(
-        &self,
-        nf1: i32,
-        nf2: i32,
-        mv_stick: &mut BTreeSet<i32>,
-        mv_ef: &mut BTreeSet<i32>,
-        mi: &mut BTreeSet<i32>,
-    ) {
-        let ds = self.ds();
-        mi.clear();
-        for nf in [nf1, nf2] {
-            mi.insert(nf);
-            for &s in ds.shape_info(nf).sub_shapes() {
-                mi.insert(s);
+    /// `getBoundPaves`: the vertices at the two ends of the curve, -1 where none is there.
+    fn get_bound_paves(&self, nc: &Curve) -> Result<[i32; 2]> {
+        let mut nv = [-1, -1];
+        let (mut tmin, mut tmax) = (f64::MAX, -f64::MAX);
+        for pave in nc.pave_block1().borrow().ext_paves() {
+            let (n, t) = pave.contents();
+            if t < tmin {
+                (nv[0], tmin) = (n, t);
+            }
+            if t > tmax {
+                (nv[1], tmax) = (n, t);
             }
         }
-        for vv in ds.interf_vv() {
-            if let Some(nv) = vv.get_index_new() {
-                if mi.contains(&vv.index1()) && mi.contains(&vv.index2()) {
-                    mv_stick.insert(ds.get_same_domain_index(nv));
-                }
+        if nv == [-1, -1] {
+            return Ok(nv);
+        }
+        // Whether they are really there: OCCT looks at the ends of the curve, which a curve without bounds does not have.
+        let Some((_, _, pf, pl)) = nc.curve().bounds()? else {
+            return Ok(nv);
+        };
+        let tol = nc.tolerance().max(nc.tangential_tolerance()) + precision::confusion();
+        for (n, p) in nv.iter_mut().zip([pf, pl]) {
+            if AlgoTools::compute_vv_pnt(&self.vertex(*n)?, &p, tol) != 0 {
+                *n = -1;
             }
         }
-        for ve in ds.interf_ve() {
-            if let Some(nv) = ve.get_index_new() {
-                if mi.contains(&ve.index1()) && mi.contains(&ve.index2()) {
-                    mv_stick.insert(ds.get_same_domain_index(nv));
-                }
-            }
-        }
-        for ee in ds.interf_ee() {
-            if let Some(nv) = ee.get_index_new() {
-                if mi.contains(&ee.index1()) && mi.contains(&ee.index2()) {
-                    mv_stick.insert(ds.get_same_domain_index(nv));
-                }
-            }
-        }
-        for vf in ds.interf_vf() {
-            if let Some(nv) = vf.get_index_new() {
-                if mi.contains(&vf.index1()) && mi.contains(&vf.index2()) {
-                    mv_stick.insert(ds.get_same_domain_index(nv));
-                }
-            }
-        }
-        for ef in ds.interf_ef() {
-            if let Some(nv) = ef.get_index_new() {
-                if mi.contains(&ef.index1()) && mi.contains(&ef.index2()) {
-                    let sd = ds.get_same_domain_index(nv);
-                    mv_stick.insert(sd);
-                    mv_ef.insert(sd);
-                }
-            }
-        }
+        Ok(nv)
     }
 
+    /// `BOPAlgo_PaveFiller::PutBoundPaveOnCurve`: new vertices at the ends of the curve that have none.
+    fn put_bound_pave_on_curve(&mut self, f1: &Face, f2: &Face, nc: &Curve) -> Result<Vec<i32>> {
+        let mut lvb = Vec::new();
+        let ic = nc.curve();
+        let Some((tf, tl, pf, pl)) = ic.bounds()? else {
+            return Ok(lvb);
+        };
+        let (t, p) = ([tf, tl], [pf, pl]);
+        let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
+        let bnd_nv = self.get_bound_paves(nc)?;
+        let is_closed = p[1].is_equal(&p[0], precision::confusion());
+        if is_closed && (bnd_nv[0] > 0 || bnd_nv[1] > 0) {
+            return Ok(lvb);
+        }
+        for j in 0..2 {
+            if bnd_nv[j] >= 0 || (j == 1 && is_closed) {
+                continue;
+            }
+            if !self.context.is_valid_point_for_faces(&p[j], f1, f2, tol_r3d)? {
+                continue;
+            }
+            let vn = AlgoTools::make_new_vertex_pnt(&p[j], tol_r3d);
+            AlgoTools::update_vertex_ct(ic, t[j], &vn)?;
+            let nvn = append_vertex(self, vn.as_shape())?;
+            nc.pave_block1().borrow_mut().append_ext_pave(Pave::from(nvn, t[j]));
+            lvb.push(nvn);
+        }
+        Ok(lvb)
+    }
+
+    /// `BOPAlgo_PaveFiller::PutPavesOnCurve`.
+    #[allow(clippy::too_many_arguments)]
     fn put_paves_on_curve(
         &mut self,
-        mv_on_in: &BTreeSet<i32>,
-        mv_common: &BTreeSet<i32>,
-        box_c: &BndBox,
-        pb: &PaveBlockHandle,
-        ic: &Curve3d,
-        tol_r3d: f64,
-        mi: &BTreeSet<i32>,
-        mv_ef: &BTreeSet<i32>,
-        mv_tol: &mut BTreeMap<i32, f64>,
-        dm_vlv: &mut BTreeMap<i32, Vec<i32>>,
-    ) {
+        mv_on_in: &IntSet,
+        mv_common: &IntSet,
+        nc: &Curve,
+        mi: &IntSet,
+        mv_ef: &IntSet,
+        mv_tol: &mut IntMap<f64>,
+        dm_vlv: &mut IntMap<Vec<i32>>,
+    ) -> Result<()> {
+        let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
+        // The points of the edge/face intersections first.
         for &nv in mv_ef {
-            self.put_pave_on_curve(nv, tol_r3d, pb, ic, mi, mv_tol, dm_vlv, 2);
+            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, 2)?;
         }
         for &nv in mv_on_in {
             if mv_ef.contains(&nv) {
                 continue;
             }
-            if !mv_common.contains(&nv) {
-                let si = self.ds().shape_info(nv);
-                if box_c.is_out(si.bnd_box()) || !self.ds().is_new_shape(nv) {
-                    continue;
-                }
-            }
-            self.put_pave_on_curve(nv, tol_r3d, pb, ic, mi, mv_tol, dm_vlv, 1);
-        }
-    }
-
-    fn put_pave_on_curve(
-        &mut self,
-        nv: i32,
-        tol_r3d: f64,
-        pb: &PaveBlockHandle,
-        ic: &Curve3d,
-        mi: &BTreeSet<i32>,
-        mv_tol: &mut BTreeMap<i32, f64>,
-        dm_vlv: &mut BTreeMap<i32, Vec<i32>>,
-        check_extend: i32,
-    ) {
-        let Some(av) = self.ds().shape(nv).as_vertex() else {
-            return;
-        };
-        let mut tol_v = mv_tol
-            .get(&nv)
-            .copied()
-            .unwrap_or_else(|| bt::tolerance_vertex(&av));
-        let fuzz = self.options.fuzzy_value();
-
-        let mut on_line = self
-            .context
-            .is_vertex_on_line_tol(&av, tol_v, ic, tol_r3d + fuzz)
-            .ok()
-            .flatten();
-        if on_line.is_none() && check_extend != 0 && !self.verts_to_avoid_extension.contains(&nv) {
-            let mut extra_tol = tol_v;
-            if self.extended_tolerance(nv, mi, &mut extra_tol, check_extend) {
-                if let Ok(Some(t)) =
-                    self.context
-                        .is_vertex_on_line_tol(&av, extra_tol, ic, tol_r3d + fuzz)
-                {
-                    if let Some(c3d_tmp) = ic.curve() {
-                        if let Ok(p_on_c) = c3d_tmp.d0(t) {
-                            tol_v = p_on_c.distance(&bt::pnt(&av));
-                        }
-                    }
-                    on_line = Some(t);
-                }
-            }
-        }
-
-        let Some(at) = on_line else {
-            return;
-        };
-        let Some(c3d) = ic.curve() else {
-            return;
-        };
-        let Ok(gac) = GeomAdaptorCurve::new(c3d) else {
-            return;
-        };
-        let p_tol = gac.resolution(tol_r3d.max(tol_v));
-        let d_tol = AlgoTools::d_tolerance();
-
-        let existing = pb.borrow().contains_parameter(at, p_tol);
-        if let Some(nv_used) = existing {
-            let entry = dm_vlv.entry(nv_used).or_insert_with(|| {
-                if let std::collections::btree_map::Entry::Vacant(e) = mv_tol.entry(nv_used) {
-                    if let Some(vu) = self.ds().shape(nv_used).as_vertex() {
-                        e.insert(bt::tolerance_vertex(&vu));
-                    }
-                }
-                vec![nv_used]
-            });
-            if !entry.contains(&nv) {
-                entry.push(nv);
-            }
-            mv_tol.entry(nv).or_insert_with(|| bt::tolerance_vertex(&av));
-        } else {
-            pb.borrow_mut().append_ext_pave(Pave::from(nv, at));
-            if let Ok(p1) = c3d.value(at) {
-                let tol_cur = bt::tolerance_vertex(&av);
-                let dist = p1.distance(&bt::pnt(&av));
-                if tol_cur < dist + d_tol {
-                    let _ = Builder.update_vertex_tol(&av, dist + d_tol);
-                    mv_tol.entry(nv).or_insert(tol_cur);
-                    let mut bx = *self.ds().shape_info(nv).bnd_box();
-                    let _ = brep_bnd::add(av.as_shape(), &mut bx);
-                    let gap = bx.get_gap();
-                    bx.set_gap(gap + precision::confusion());
-                    self.ds_mut().change_shape_info(nv).set_box(bx);
-                }
-            }
-        }
-    }
-
-    fn extended_tolerance(&self, nv: i32, mi: &BTreeSet<i32>, tol_ext: &mut f64, kind: i32) -> bool {
-        let ds = self.ds();
-        if !ds.is_new_shape(nv) {
-            return false;
-        }
-        let Some(v) = ds.shape(nv).as_vertex() else {
-            return false;
-        };
-        let pv = bt::pnt(&v);
-        let check_cp = |cp: &occt_inttools::CommonPrt, tol_ext: &mut f64| {
-            if let Some(e1) = cp.edge1() {
-                let (t11, t12) = cp.range1().range();
-                if let (Ok(p11), Ok(p12)) = (
-                    AlgoTools::point_on_edge(e1, t11),
-                    AlgoTools::point_on_edge(e1, t12),
-                ) {
-                    let d = pv.distance(&p11).max(pv.distance(&p12));
-                    if d > *tol_ext {
-                        *tol_ext = d;
-                    }
-                    return true;
-                }
-            }
-            false
-        };
-        if kind != 2 {
-            for ee in ds.interf_ee() {
-                if ee.get_index_new() == Some(nv)
-                    && mi.contains(&ee.index1())
-                    && mi.contains(&ee.index2())
-                {
-                    if check_cp(ee.common_part(), tol_ext) {
-                        return true;
-                    }
-                }
-            }
-        }
-        if kind != 1 {
-            for ef in ds.interf_ef() {
-                if ef.get_index_new() == Some(nv)
-                    && mi.contains(&ef.index1())
-                    && mi.contains(&ef.index2())
-                {
-                    if check_cp(ef.common_part(), tol_ext) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    fn filter_paves_on_curves(&mut self, cur_ind: usize, mv_tol: &BTreeMap<i32, f64>) {
-        struct PaveDist {
-            pb: PaveBlockHandle,
-            sq_dist: f64,
-            sin_angle: f64,
-            tol: f64,
-        }
-        let eps = precision::REAL_SMALL;
-        let mut vert_order: Vec<i32> = Vec::new();
-        let mut vert_pbs: HashMap<i32, Vec<PaveDist>> = HashMap::new();
-
-        {
-            let ds = self.ds();
-            let curves = ds.interf_ff()[cur_ind].curves();
-            for nc in curves {
-                let ic = nc.curve();
-                let Some(c3d) = ic.curve() else {
-                    continue;
-                };
-                let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
-                let pb = nc.pave_block1().clone();
-                let paves: Vec<Pave> = pb.borrow().ext_paves().to_vec();
-                for pave in paves {
-                    let nv = pave.index();
-                    let Some(v) = ds.shape(nv).as_vertex() else {
-                        continue;
-                    };
-                    let pv = bt::pnt(&v);
-                    let Ok(d1_res) = c3d.d1(pave.parameter()) else {
-                        continue;
-                    };
-                    let (p_on_c, d1) = (d1_res.p, d1_res.d1);
-                    let proj_vec = Vec3::from_points(&pv, &p_on_c);
-                    let sq_dist = proj_vec.square_magnitude();
-                    let sq_d1 = d1.square_magnitude();
-                    let mut sin_a = proj_vec.crossed(&d1).square_magnitude();
-                    if sq_dist > eps && sq_d1 > eps {
-                        sin_a = (sin_a / sq_dist / sq_d1).sqrt();
-                    }
-                    let entry = vert_pbs.entry(nv).or_insert_with(|| {
-                        vert_order.push(nv);
-                        Vec::new()
-                    });
-                    entry.push(PaveDist {
-                        pb: pb.clone(),
-                        sq_dist,
-                        sin_angle: sin_a,
-                        tol: tol_r3d,
-                    });
-                }
-            }
-        }
-
-        const SIN_MIN: f64 = 0.5;
-        for nv in vert_order {
-            let Some(list) = vert_pbs.get(&nv) else {
+            if !mv_common.contains(&nv)
+                && (nc.bnd_box().is_out(self.ds().shape_info(nv).bnd_box()) || !self.ds().is_new_shape(nv))
+            {
                 continue;
-            };
-            let min_dist = list
-                .iter()
-                .map(|p| p.sq_dist)
-                .fold(f64::INFINITY, f64::min);
-            let mut max_kept = -1.0_f64;
-            let mut removed = false;
-            for pbd in list {
-                let check_dist = 100.0 * (pbd.tol * pbd.tol).max(min_dist);
-                if pbd.sq_dist > check_dist && pbd.sin_angle < SIN_MIN {
-                    pbd.pb.borrow_mut().remove_ext_pave(nv);
-                    removed = true;
-                } else if pbd.sq_dist > max_kept {
-                    max_kept = pbd.sq_dist;
+            }
+            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, 1)?;
+        }
+        Ok(())
+    }
+
+    /// `BOPAlgo_PaveFiller::FilterPavesOnCurves`: takes vertices off curves that pass much farther from them than
+    /// another curve does.
+    fn filter_paves_on_curves(&mut self, vnc: &[Curve], mv_tol: &IntMap<f64>) -> Result<()> {
+        let eps = gp::resolution();
+        let mut order: Vec<i32> = Vec::new();
+        let mut vert_pbs: HashMap<i32, Vec<PaveBlockDist>> = HashMap::new();
+        for nc in vnc {
+            let tolerance = nc.tolerance().max(nc.tangential_tolerance());
+            let c3d = nc.curve().curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?;
+            let gac = GeomAdaptorCurve::new(c3d)?;
+            let pb = nc.pave_block1();
+            for pave in pb.borrow().ext_paves() {
+                let nv = pave.index();
+                let on_curve = gac.d1(pave.parameter())?;
+                let proj_vec = Vec3::from_points(&bt::pnt(&self.vertex(nv)?), &on_curve.p);
+                let square_dist = proj_vec.square_magnitude();
+                let sq_d1_mod = on_curve.d1.square_magnitude();
+                let mut sin_angle = proj_vec.cross_square_magnitude(&on_curve.d1);
+                if square_dist > eps && sq_d1_mod > eps {
+                    sin_angle = (sin_angle / square_dist / sq_d1_mod).sqrt();
+                }
+                let list = vert_pbs.entry(nv).or_insert_with(|| {
+                    order.push(nv);
+                    Vec::new()
+                });
+                list.push(PaveBlockDist { pb: pb.clone(), square_dist, sin_angle, tolerance });
+            }
+        }
+        const SIN_ANGLE_MIN: f64 = 0.5;
+        for nv in order {
+            let list = &vert_pbs[&nv];
+            let min_dist = list.iter().fold(f64::MAX, |m, d| if d.square_dist < m { d.square_dist } else { m });
+            let (mut max_dist_kept, mut is_removed) = (-1.0, false);
+            for d in list {
+                let check_dist = 100.0 * (d.tolerance * d.tolerance).max(min_dist);
+                if d.square_dist > check_dist && d.sin_angle < SIN_ANGLE_MIN {
+                    d.pb.borrow_mut().remove_ext_pave(nv);
+                    is_removed = true;
+                } else if d.square_dist > max_dist_kept {
+                    max_dist_kept = d.square_dist;
                 }
             }
-            if removed && max_kept > 0.0 {
-                if let Some(&tol_saved) = mv_tol.get(&nv) {
-                    if let Some(v) = self.ds().shape(nv).as_vertex() {
-                        let real_tol = tol_saved.max(max_kept.sqrt() + precision::confusion());
-                        let _ = Builder.update_vertex_tol(&v, real_tol);
-                    }
+            if is_removed && max_dist_kept > 0.0 {
+                if let Some(tol) = mv_tol.get(&nv) {
+                    let real_tol = tol.max(max_dist_kept.sqrt() + precision::confusion());
+                    let v = self.vertex(nv)?;
+                    Builder.set_vertex_tolerance(&v, real_tol);
                 }
             }
         }
+        Ok(())
     }
 
-    fn get_bound_paves(&self, cur_ind: usize, j: usize) -> [i32; 2] {
-        let mut res = [-1, -1];
-        let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-        let ic = nc.curve();
-        let Ok(Some((t0, t1, _, _))) = ic.bounds() else {
-            return res;
+    /// `BOPAlgo_PaveFiller::ExtendedTolerance`: how large the tolerance of a vertex between two of the shapes would be
+    /// if it held the whole common part. `kind`: 1 for edge/edge, 2 for edge/face, 0 for both.
+    fn extended_tolerance(&self, nv: i32, mi: &IntSet, tol_ext: &mut f64, kind: i32) -> Result<bool> {
+        if !self.ds().is_new_shape(nv) {
+            return Ok(false);
+        }
+        let pv = bt::pnt(&self.vertex(nv)?);
+        let ds = self.ds();
+        let meant = |(new, i1, i2): (Option<i32>, i32, i32)| new == Some(nv) && mi.contains(&i1) && mi.contains(&i2);
+        let ee = ds.interf_ee().iter().filter(|_| kind != 2);
+        let ef = ds.interf_ef().iter().filter(|_| kind != 1);
+        let part = ee
+            .filter(|x| meant((x.get_index_new(), x.index1(), x.index2())))
+            .map(|x| x.common_part())
+            .chain(ef.filter(|x| meant((x.get_index_new(), x.index1(), x.index2()))).map(|x| x.common_part()))
+            .next();
+        let Some(part) = part else {
+            return Ok(false);
         };
-        let ts = [t0, t1];
-        for pave in nc.pave_block1().borrow().ext_paves() {
-            let tc = pave.parameter();
-            for m in 0..2 {
-                if (tc - ts[m]).abs() < precision::p_confusion() {
-                    res[m] = pave.index();
-                }
-            }
+        let e1 = part.edge1().ok_or(Error::NoSuchObject("IntTools_CommonPrt::Edge1"))?;
+        let (t11, t12) = part.range1_bounds();
+        let d1 = pv.distance(&AlgoTools::point_on_edge(e1, t11)?);
+        let d2 = pv.distance(&AlgoTools::point_on_edge(e1, t12)?);
+        let d = if d1 > d2 { d1 } else { d2 };
+        if d > *tol_ext {
+            *tol_ext = d;
         }
-        res
+        Ok(true)
     }
 
-    pub(crate) fn remove_used_vertices(&self, cur_ind: usize, mv: &mut BTreeSet<i32>) {
-        if mv.is_empty() {
-            return;
+    /// `BOPAlgo_PaveFiller::PutEFPavesOnCurve`: the points of edge/face intersections go on a free-form curve even if
+    /// it passes them at a distance.
+    fn put_ef_paves_on_curve(
+        &mut self,
+        vnc: &[Curve],
+        nc: &Curve,
+        mi: &IntSet,
+        mv_ef: &IntSet,
+        mv_tol: &mut IntMap<f64>,
+        dm_vlv: &mut IntMap<Vec<i32>>,
+    ) -> Result<()> {
+        if mv_ef.is_empty() || !matches!(nc.curve().curve_type()?, CurveType::BezierCurve | CurveType::BSplineCurve) {
+            return Ok(());
         }
-        for nc in self.ds().interf_ff()[cur_ind].curves() {
-            for pb in nc.pave_blocks() {
-                for p in pb.borrow().ext_paves() {
-                    mv.remove(&p.index());
-                }
+        let mut mv = mv_ef.clone();
+        remove_used_vertices(vnc, &mut mv);
+        let c3d = nc.curve().curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?.clone();
+        for &nv in &mv {
+            let pv = bt::pnt(&self.vertex(nv)?);
+            let proj = ProjectPointOnCurve::with_range(&pv, &c3d, c3d.first_parameter(), c3d.last_parameter())?;
+            if proj.nb_points() > 0 {
+                self.put_pave_on_curve(nv, proj.lower_distance()?, nc, mi, mv_tol, dm_vlv, 0)?;
             }
         }
+        Ok(())
     }
 
+    /// `BOPAlgo_PaveFiller::PutStickPavesOnCurve`: vertices between the faces that lie near an end of the curve, where
+    /// the two surfaces touch.
+    #[allow(clippy::too_many_arguments)]
     fn put_stick_paves_on_curve(
         &mut self,
         f1: &Face,
         f2: &Face,
-        mi: &BTreeSet<i32>,
-        cur_ind: usize,
-        j: usize,
-        mv_stick: &BTreeSet<i32>,
-        mv_tol: &mut BTreeMap<i32, f64>,
-        dm_vlv: &mut BTreeMap<i32, Vec<i32>>,
-    ) {
-        let bnd_nv = self.get_bound_paves(cur_ind, j);
+        mi: &IntSet,
+        vnc: &[Curve],
+        nc: &Curve,
+        mv_stick: &IntSet,
+        mv_tol: &mut IntMap<f64>,
+        dm_vlv: &mut IntMap<Vec<i32>>,
+    ) -> Result<()> {
+        let bnd_nv = self.get_bound_paves(nc)?;
         if bnd_nv[0] >= 0 && bnd_nv[1] >= 0 {
-            return;
+            return Ok(());
         }
         let mut mv = mv_stick.clone();
-        self.remove_used_vertices(cur_ind, &mut mv);
+        remove_used_vertices(vnc, &mut mv);
         if mv.is_empty() {
-            return;
+            return Ok(());
         }
-        let (Ok(Some(s1)), Ok(Some(s2))) = (bt::surface_transformed(f1), bt::surface_transformed(f2))
-        else {
-            return;
+        let ic = nc.curve();
+        let (Some(c2d1), Some(c2d2)) = (ic.first_curve2d(), ic.second_curve2d()) else {
+            return Ok(());
         };
-        let (ic, pb, tol_r3d) = {
-            let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-            (
-                nc.curve().clone(),
-                nc.pave_block1().clone(),
-                nc.tolerance().max(nc.tangential_tolerance()),
-            )
+        let (Some(s1), Some(s2)) = (bt::surface_transformed(f1)?, bt::surface_transformed(f2)?) else {
+            return Ok(());
         };
-        let (Some(c2d0), Some(c2d1)) = (ic.first_curve2d(), ic.second_curve2d()) else {
-            return;
+        let Some((tf, tl, pf, pl)) = ic.bounds()? else {
+            return Ok(());
         };
-        let Ok(Some((tc0, tc1, pc0, pc1))) = ic.bounds() else {
-            return;
-        };
-        let tcs = [tc0, tc1];
-        let pcs = [pc0, pc1];
-        let dt2 = 2.0e-7;
-        let dsc_pr = 5.0e-9;
-
-        for nv in mv {
-            let Some(pv) = self.ds().shape(nv).as_vertex().map(|v| bt::pnt(&v)) else {
-                continue;
-            };
+        const DT2: f64 = 2e-7;
+        const DSC_PR: f64 = 5e-9;
+        let (tc, pc) = ([tf, tl], [pf, pl]);
+        for &nv in &mv {
+            let pv = bt::pnt(&self.vertex(nv)?);
             for m in 0..2 {
                 if bnd_nv[m] >= 0 {
                     continue;
                 }
-                let d2 = pcs[m].square_distance(&pv);
-                if d2 > dt2 {
+                let d2 = pc[m].square_distance(&pv);
+                if d2 > DT2 {
                     continue;
                 }
-                let Ok(p20) = occt_geom::geom2d::GeomCurve2d::value(c2d0.as_ref(), tcs[m]) else {
-                    continue;
+                // The normals of the surfaces must be nearly parallel.
+                let normal = |s: &HSurface, c: &occt_geom::geom2d::HCurve2d| -> Result<Dir> {
+                    let p2d = c.d0(tc[m])?;
+                    Ok(AlgoTools3D::get_normal_to_surface(s, p2d.x(), p2d.y()).unwrap_or_default())
                 };
-                let Ok(p21) = occt_geom::geom2d::GeomCurve2d::value(c2d1.as_ref(), tcs[m]) else {
-                    continue;
-                };
-                let Some(dn0) = AlgoTools3D::get_normal_to_surface(&s1, p20.x(), p20.y()) else {
-                    continue;
-                };
-                let Some(dn1) = AlgoTools3D::get_normal_to_surface(&s2, p21.x(), p21.y()) else {
-                    continue;
-                };
-                let mut sc = dn0.dot(&dn1);
-                if sc < 0.0 {
-                    sc = -sc;
+                let sc_pr = 1.0 - normal(&s1, c2d1)?.dot(&normal(&s2, c2d2)?).abs();
+                if sc_pr <= DSC_PR {
+                    self.put_pave_on_curve(nv, d2.sqrt(), nc, mi, mv_tol, dm_vlv, 0)?;
                 }
-                if 1.0 - sc > dsc_pr {
-                    continue;
-                }
-                let _ = tol_r3d;
-                self.put_pave_on_curve(nv, d2.sqrt(), &pb, &ic, mi, mv_tol, dm_vlv, 1);
             }
         }
+        Ok(())
     }
 
-    fn put_ef_paves_on_curve(
-        &mut self,
-        cur_ind: usize,
-        j: usize,
-        mi: &BTreeSet<i32>,
-        mv_ef: &BTreeSet<i32>,
-        mv_tol: &mut BTreeMap<i32, f64>,
-        dm_vlv: &mut BTreeMap<i32, Vec<i32>>,
-    ) {
-        if mv_ef.is_empty() {
-            return;
-        }
-        let (ic, pb) = {
-            let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-            (nc.curve().clone(), nc.pave_block1().clone())
-        };
-        let Ok(ct) = ic.curve_type() else {
-            return;
-        };
-        if !matches!(ct, CurveType::BezierCurve | CurveType::BSplineCurve) {
-            return;
-        }
-        let mut mv = mv_ef.clone();
-        self.remove_used_vertices(cur_ind, &mut mv);
-        if mv.is_empty() {
-            return;
-        }
-        let Some(c3d) = ic.curve() else {
-            return;
-        };
-        let (f, l) = (c3d.first_parameter(), c3d.last_parameter());
-        for nv in mv {
-            let Some(pv) = self.ds().shape(nv).as_vertex().map(|v| bt::pnt(&v)) else {
-                continue;
-            };
-            if let Ok(proj) = ProjectPointOnCurve::with_range(&pv, c3d, f, l) {
-                if proj.nb_points() > 0 {
-                    if let Ok(dist) = proj.lower_distance() {
-                        self.put_pave_on_curve(nv, dist, &pb, &ic, mi, mv_tol, dm_vlv, 1);
+    /// `BOPAlgo_PaveFiller::GetStickVertices`: the vertices that intersections between the two faces and their bounds
+    /// have given (`mv_stick`), those of them between an edge and a face (`mv_ef`), and the faces' own shapes (`mi`).
+    pub(crate) fn get_stick_vertices(&self, nf1: i32, nf2: i32, mv_stick: &mut IntSet, mv_ef: &mut IntSet, mi: &mut IntSet) {
+        mi.clear();
+        self.get_full_shape_map(nf1, mi);
+        self.get_full_shape_map(nf2, mi);
+        let ds = self.ds();
+        let mut add = |base: &crate::bopds::InterfBase, is_ef: bool| {
+            if let Some(nv) = base.get_index_new() {
+                if mi.contains(&base.index1()) && mi.contains(&base.index2()) {
+                    let nv = ds.get_same_domain_index(nv);
+                    mv_stick.insert(nv);
+                    if is_ef {
+                        mv_ef.insert(nv);
                     }
                 }
             }
-        }
+        };
+        ds.interf_vv().iter().for_each(|x| add(&x.base, false));
+        ds.interf_ve().iter().for_each(|x| add(&x.base, false));
+        ds.interf_ee().iter().for_each(|x| add(&x.base, false));
+        ds.interf_vf().iter().for_each(|x| add(&x.base, false));
+        ds.interf_ef().iter().for_each(|x| add(&x.base, true));
     }
 
-    fn put_bound_pave_on_curve(
+    /// `BOPAlgo_PaveFiller::GetFullShapeMap`.
+    fn get_full_shape_map(&self, nf: i32, mi: &mut IntSet) {
+        mi.insert(nf);
+        mi.extend(self.ds().shape_info(nf).sub_shapes().iter().copied());
+    }
+
+    /// `BOPAlgo_PaveFiller::PutPaveOnCurve`. `check_extend`: which common parts may widen the vertex (see
+    /// `extended_tolerance`), 0 for none.
+    #[allow(clippy::too_many_arguments)]
+    fn put_pave_on_curve(
         &mut self,
-        f1: &Face,
-        f2: &Face,
-        cur_ind: usize,
-        j: usize,
-    ) -> Vec<i32> {
-        let mut out = Vec::new();
-        let (ic, pb, tol_r3d) = {
-            let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-            (
-                nc.curve().clone(),
-                nc.pave_block1().clone(),
-                nc.tolerance().max(nc.tangential_tolerance()),
-            )
-        };
-        let Ok(Some((t0, t1, p0, p1))) = ic.bounds() else {
-            return out;
-        };
-        let bnd_nv = self.get_bound_paves(cur_ind, j);
-        let is_closed = p1.distance(&p0) <= precision::confusion();
-        if is_closed && (bnd_nv[0] > 0 || bnd_nv[1] > 0) {
-            return out;
-        }
-        let ts = [t0, t1];
-        let ps = [p0, p1];
-        for m in 0..2 {
-            if bnd_nv[m] >= 0 || (m == 1 && is_closed) {
-                continue;
-            }
-            let valid = self
-                .context
-                .is_valid_point_for_faces(&ps[m], f1, f2, tol_r3d)
-                .unwrap_or(false);
-            if !valid {
-                continue;
-            }
-            let vn = AlgoTools::make_new_vertex_pnt(&ps[m], tol_r3d);
-            let _ = AlgoTools::update_vertex_ct(&ic, ts[m], &vn);
-            let mut bx = BndBox::new();
-            let _ = brep_bnd::add(vn.as_shape(), &mut bx);
-            let gap = bx.get_gap();
-            bx.set_gap(gap + precision::confusion());
-            let mut si = ShapeInfo::new();
-            si.set_shape_type(ShapeEnum::Vertex);
-            si.set_shape(vn.into_shape());
-            si.set_box(bx);
-            let n_vn = self.ds_mut().append_shape_info(si);
-            pb.borrow_mut().append_ext_pave(Pave::from(n_vn, ts[m]));
-            out.push(n_vn);
-        }
-        out
-    }
-
-    fn put_closing_pave_on_curve(&mut self, cur_ind: usize, j: usize) {
-        let (ic, pb, tol_r3d) = {
-            let nc = &self.ds().interf_ff()[cur_ind].curves()[j];
-            (
-                nc.curve().clone(),
-                nc.pave_block1().clone(),
-                nc.tolerance().max(nc.tangential_tolerance()),
-            )
-        };
-        if ic.curve().is_none() || !ic.has_bounds() {
-            return;
-        }
-        let Ok(Some((t0, t1, p0, p1))) = ic.bounds() else {
-            return;
-        };
-        let ts = [t0, t1];
-        let ps = [p0, p1];
-        let mut found: Option<(i32, f64, Pnt)> = None;
-        for pave in pb.borrow().ext_paves() {
-            let tc = pave.parameter();
-            for m in 0..2 {
-                if (tc - ts[m]).abs() < precision::p_confusion() {
-                    found = Some((pave.index(), ts[1 - m], ps[1 - m]));
-                    break;
+        nv: i32,
+        tol_r3d: f64,
+        nc: &Curve,
+        mi: &IntSet,
+        mv_tol: &mut IntMap<f64>,
+        dm_vlv: &mut IntMap<Vec<i32>>,
+        check_extend: i32,
+    ) -> Result<()> {
+        let v = self.vertex(nv)?;
+        let (pb, ic) = (nc.pave_block1(), nc.curve());
+        let mut tol_v = mv_tol.get(&nv).copied().unwrap_or_else(|| bt::tolerance_vertex(&v));
+        let tol_line = tol_r3d + self.options.fuzzy_value();
+        let mut on_line = self.context.is_vertex_on_line_tol(&v, tol_v, ic, tol_line)?;
+        if on_line.is_none() && check_extend != 0 && !self.verts_to_avoid_extension.contains(&nv) {
+            let mut extra_tol = tol_v;
+            if self.extended_tolerance(nv, mi, &mut extra_tol, check_extend)? {
+                on_line = self.context.is_vertex_on_line_tol(&v, extra_tol, ic, tol_line)?;
+                if let Some(p) = on_line.map(|t| ic.d0(t)).transpose()?.flatten() {
+                    tol_v = p.distance(&bt::pnt(&v));
                 }
             }
-            if found.is_some() {
-                break;
+        }
+        let Some(t) = on_line else {
+            return Ok(());
+        };
+        let c3d = ic.curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?;
+        let gac = GeomAdaptorCurve::new(c3d)?;
+        let p_tol = gac.resolution(tol_r3d.max(tol_v));
+        let used = pb.borrow().contains_parameter(t, p_tol);
+        if let Some(nv_used) = used {
+            // Another vertex is there already: the two will be one.
+            if !dm_vlv.contains_key(&nv_used) {
+                dm_vlv.insert(nv_used, vec![nv_used]);
+                if !mv_tol.contains_key(&nv_used) {
+                    mv_tol.insert(nv_used, bt::tolerance_vertex(&self.vertex(nv_used)?));
+                }
+            }
+            let list = dm_vlv.or_default(nv_used);
+            if !list.contains(&nv) {
+                list.push(nv);
+            }
+            if !mv_tol.contains_key(&nv) {
+                mv_tol.insert(nv, bt::tolerance_vertex(&v));
+            }
+        } else {
+            pb.borrow_mut().append_ext_pave(Pave::from(nv, t));
+            let tol_v = bt::tolerance_vertex(&v);
+            let dist = gac.value(t)?.distance(&bt::pnt(&v));
+            let d_tol = AlgoTools::d_tolerance();
+            if tol_v < dist + d_tol {
+                Builder.update_vertex_tol(&v, dist + d_tol)?;
+                if !mv_tol.contains_key(&nv) {
+                    mv_tol.insert(nv, tol_v);
+                }
+                let bx = self.ds_mut().change_shape_info(nv).change_box();
+                brep_bnd::add(v.as_shape(), bx)?;
+                bx.set_gap(bx.get_gap() + precision::confusion());
             }
         }
-        let Some((mut nv, t_op, p_op)) = found else {
-            return;
+        Ok(())
+    }
+
+    /// `BOPAlgo_PaveFiller::PutClosingPaveOnCurve`: a closed curve that has a vertex at one end gets it at the other
+    /// end too.
+    fn put_closing_pave_on_curve(&mut self, nc: &Curve) -> Result<()> {
+        let ic = nc.curve();
+        let (Some(c3d), Some((tf, tl, pf, pl))) = (ic.curve(), ic.bounds()?) else {
+            return Ok(());
         };
-        let Some(v) = self.ds().shape(nv).as_vertex() else {
-            return;
+        let pb = nc.pave_block1();
+        let at_end = pb.borrow().ext_paves().iter().find_map(|pave| {
+            let near = |t: f64| (pave.parameter() - t).abs() < precision::p_confusion();
+            if near(tf) {
+                Some((pave.index(), tl, pl))
+            } else if near(tl) {
+                Some((pave.index(), tf, pf))
+            } else {
+                None
+            }
+        });
+        let Some((mut nv, t_op, p_op)) = at_end else {
+            return Ok(());
         };
+        let v = self.vertex(nv)?;
         let tol_v = bt::tolerance_vertex(&v);
+        let tol_p = nc.tolerance().max(nc.tangential_tolerance()) + precision::confusion();
         let dist_vp = bt::pnt(&v).distance(&p_op);
-        if dist_vp > tol_v + tol_r3d + precision::confusion() {
-            return;
+        if dist_vp > tol_v + tol_p {
+            return Ok(());
         }
+        // An edge from the vertex to itself must have a part outside of it.
         let new_tol_v = tol_v.max(dist_vp + AlgoTools::d_tolerance());
+        let gac = GeomAdaptorCurve::new(c3d)?.into();
+        if find_valid_range(&gac, ic.tolerance(), tf, &pf, new_tol_v, tl, &pl, new_tol_v).is_none() {
+            return Ok(());
+        }
         if new_tol_v > tol_v {
             nv = self.update_vertex(nv, new_tol_v);
         }
-        pb.borrow_mut().append_ext_pave1(Pave::from(nv, t_op));
+        pb.borrow_mut().change_ext_paves().push(Pave::from(nv, t_op));
+        Ok(())
+    }
+
+    /// `BOPAlgo_PaveFiller::MakeSDVerticesFF`: one vertex for each group that lies at one place of a curve.
+    fn make_sd_vertices_ff(&mut self, dm_vlv: &IntMap<Vec<i32>>) -> IntMap<i32> {
+        let mut dm_new_sd = IntMap::new();
+        for list in dm_vlv.values() {
+            let n_sd = self.make_sd_vertices(list, false);
+            list.iter().for_each(|nv| {
+                dm_new_sd.insert(*nv, n_sd);
+            });
+        }
+        dm_new_sd
     }
 
     /// `BOPAlgo_PaveFiller::UpdateBlocksWithSharedVertices`.
-    pub(crate) fn update_blocks_with_shared_vertices(&mut self) {
+    pub(crate) fn update_blocks_with_shared_vertices(&mut self) -> Result<()> {
         if !self.non_destructive {
-            return;
+            return Ok(());
         }
         let nb_ff = self.ds().interf_ff().len();
-        if nb_ff == 0 {
-            return;
-        }
-        let mut mf: HashSet<i32> = HashSet::new();
+        let mut mf = IntSet::new();
         for i in 0..nb_ff {
-            let (nf1, nf2, curves_data): (i32, i32, Vec<(Curve3d, f64)>) = {
-                let ff = &self.ds().interf_ff()[i];
-                let cd = ff
-                    .curves()
-                    .iter()
-                    .map(|nc| {
-                        (
-                            nc.curve().clone(),
-                            nc.tolerance().max(nc.tangential_tolerance()),
-                        )
-                    })
-                    .collect();
-                (ff.index1(), ff.index2(), cd)
-            };
-            if curves_data.is_empty() {
+            let ff = &self.ds().interf_ff()[i];
+            if ff.curves().is_empty() {
                 continue;
             }
-            if mf.insert(nf1) {
-                self.ds_mut().update_face_info_on(nf1);
+            let ((nf1, nf2), curves) = ((ff.index1(), ff.index2()), ff.curves().to_vec());
+            for nf in [nf1, nf2] {
+                if mf.insert(nf) {
+                    self.ds_mut().update_face_info_on(nf);
+                }
+                self.ds_mut().change_face_info(nf);
             }
-            if mf.insert(nf2) {
-                self.ds_mut().update_face_info_on(nf2);
-            }
-
-            let mut mi = BTreeSet::new();
-            {
-                let ds = self.ds();
-                let (Some(fi1), Some(fi2)) = (ds.face_info(nf1), ds.face_info(nf2)) else {
-                    continue;
-                };
-                let (fi_s, fi_b) = if fi1.vertices_on().len() + fi1.vertices_in().len()
-                    <= fi2.vertices_on().len() + fi2.vertices_in().len()
-                {
-                    (fi1, fi2)
-                } else {
-                    (fi2, fi1)
-                };
-                for vs in [fi_s.vertices_on(), fi_s.vertices_in()] {
-                    for &nv in vs {
-                        if !ds.is_new_shape(nv)
-                            && (fi_b.vertices_on().contains(&nv) || fi_b.vertices_in().contains(&nv))
-                        {
-                            mi.insert(nv);
-                        }
+            // The old vertices that both faces have.
+            let mut mi = IntSet::new();
+            if let (Some(fi1), Some(fi2)) = (self.ds().face_info(nf1), self.ds().face_info(nf2)) {
+                for &nv in fi1.vertices_on().iter().chain(fi1.vertices_in().iter()) {
+                    if !self.ds().is_new_shape(nv) && (fi2.vertices_on().contains(&nv) || fi2.vertices_in().contains(&nv)) {
+                        mi.insert(nv);
                     }
                 }
             }
-
-            for (ic, tol_r3d) in &curves_data {
+            for nc in &curves {
+                let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
                 for &nv in &mi {
                     if self.ds().has_shape_sd(nv).is_some() {
                         continue;
                     }
-                    let Some(v) = self.ds().shape(nv).as_vertex() else {
-                        continue;
-                    };
-                    if self
-                        .context
-                        .is_vertex_on_line(&v, ic, *tol_r3d)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                    {
-                        let tol_v = bt::tolerance_vertex(&v);
-                        self.update_vertex(nv, tol_v);
+                    let v = self.vertex(nv)?;
+                    // `EstimatePaveOnCurve`
+                    if self.context.is_vertex_on_line(&v, nc.curve(), tol_r3d)?.is_some() {
+                        self.update_vertex(nv, bt::tolerance_vertex(&v));
                         self.ds_mut().init_pave_blocks_for_vertex(nv);
                     }
                 }
             }
         }
         self.update_common_blocks_with_sd_vertices();
+        Ok(())
     }
 
-    fn remove_micro_section_edges(
-        &mut self,
-        mscpb: &mut Mscpb,
-        micro_pb: &mut Vec<PaveBlockHandle>,
-    ) {
-        if mscpb.is_empty() {
-            return;
-        }
-        mscpb.retain(|(s, cpb)| {
-            if s.shape_type() != ShapeEnum::Edge {
-                return true;
-            }
-            let Some(pb) = cpb.pave_block1().cloned() else {
-                return true;
-            };
-            if pb.borrow().has_edge() {
-                return true;
-            }
-            if let Some(e) = s.as_edge() {
-                if !AlgoTools::is_micro_edge(&e, false) {
-                    return true;
-                }
-            }
-            let ix = cpb.index_interf() as usize;
-            let j = cpb.index() as usize;
-            let pb_id = pb.id();
-            self.ds_mut().change_interf_ff()[ix].change_curves()[j]
-                .change_pave_blocks()
-                .retain(|p| p.id() != pb_id);
-            micro_pb.push(pb);
-            false
-        });
+    /// `BOPAlgo_PaveFiller::PreparePostTreatFF`.
+    pub(crate) fn prepare_post_treat_ff(&mut self, i_int: usize, i_cur: usize, pb: &PaveBlockHandle, s: &mut Section) -> Result<()> {
+        self.ds_mut().change_interf_ff()[i_int].change_curves()[i_cur].change_pave_blocks().push(pb.clone());
+        let ((nv1, nv2), ne) = (pb.borrow().indices(), pb.borrow().edge());
+        let mut cpb = CoupleOfPaveBlocks::new();
+        cpb.set_index_interf(i_int as i32);
+        cpb.set_index(i_cur as i32);
+        cpb.set_pave_block1(Some(pb.clone()));
+        s.shapes.add(self.edge(ne)?.as_shape(), cpb);
+        s.vertices.add(self.vertex(nv1)?.as_shape());
+        s.vertices.add(self.vertex(nv2)?.as_shape());
+        Ok(())
     }
+}
 
-    /// `BOPAlgo_PaveFiller::RemoveMicroEdges`.
-    pub(crate) fn remove_micro_edges(&mut self) {
-        let mut fence: HashSet<u64> = HashSet::new();
-        let mut micro_edges: BTreeSet<i32> = BTreeSet::new();
-        let mut check_pbs: Vec<PaveBlockHandle> = Vec::new();
-        {
-            let ds = self.ds();
-            for lpb in ds.pave_blocks_pool() {
-                if lpb.len() < 2 {
-                    continue;
-                }
-                let orig = lpb[0].borrow().original_edge();
-                if ds.shape_info(orig).has_flag() {
-                    continue;
-                }
-                for pb in lpb {
-                    let pbr = ds.real_pave_block(pb);
-                    if fence.insert(pbr.id()) {
-                        let (v1, v2) = pbr.borrow().indices();
-                        if v1 == v2 {
-                            check_pbs.push(pbr);
-                        }
-                    }
-                }
-            }
-        }
-        for pbr in check_pbs {
-            self.fill_shrunk_data(&pbr);
-            if !pbr.borrow().has_shrunk_data() {
-                let ne = pbr.borrow().edge();
-                if ne >= 0 {
-                    micro_edges.insert(ne);
-                }
-            }
-        }
-        self.remove_pave_blocks(&micro_edges);
+/// `BOPAlgo_PaveFiller::RemoveUsedVertices`.
+pub(crate) fn remove_used_vertices(vnc: &[Curve], mv: &mut IntSet) {
+    if mv.is_empty() {
+        return;
     }
-
-    pub(crate) fn remove_pave_blocks(&mut self, edges: &BTreeSet<i32>) {
-        if edges.is_empty() {
-            return;
+    for pb in vnc.iter().flat_map(|nc| nc.pave_blocks()) {
+        let pb = pb.borrow();
+        for pave in pb.ext_paves() {
+            mv.remove(&pave.index());
         }
-        let ds = self.ds_mut();
-        for lpb in ds.change_pave_blocks_pool() {
-            lpb.retain(|pb| !edges.contains(&pb.borrow().edge()));
-        }
-        let nb_s = ds.nb_source_shapes() as i32;
-        for nf in 0..nb_s {
-            if ds.shape_info(nf).shape_type() == ShapeEnum::Face && ds.shape_info(nf).has_reference()
-            {
-                let fi = ds.change_face_info(nf);
-                for kind in 0..3 {
-                    let set = match kind {
-                        0 => fi.change_pave_blocks_in(),
-                        1 => fi.change_pave_blocks_on(),
-                        _ => fi.change_pave_blocks_sc(),
-                    };
-                    for idx in (0..set.len()).rev() {
-                        if edges.contains(&set.get(idx).borrow().edge()) {
-                            set.remove_at(idx);
-                        }
-                    }
-                }
-            }
-        }
+        mv.remove(&pb.pave1().index());
+        mv.remove(&pb.pave2().index());
     }
 }

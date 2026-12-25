@@ -453,7 +453,6 @@ impl EdgeCheck {
                         let ph: HSurface = Arc::new(Surface::Plane(p));
                         let ph = transformed_surface(&ph, floc.multiplied(&tfloc).transformation())?;
                         let Surface::Plane(pp) = &*ph else { unreachable!() };
-                        let gahs = GeomAdaptorSurface::new(&ph)?;
                         let CurveAdaptor::Geom(gac) = hcurve else {
                             // OCCT down-casts myHCurve (an Adaptor3d_CurveOnSurface here) to GeomAdaptor_Curve and
                             // dereferences the null result.
@@ -462,15 +461,7 @@ impl EdgeCheck {
                             ));
                         };
                         let c3d = gac.curve().expect("GeomAdaptor_Curve::Curve").clone();
-                        let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c3d, first, last, true, true)?.into());
-                        let pos = *pp.pln().position();
-                        let proj = occt_extrema::geom_proj_lib::project_on_plane(&trimmed, &pos, pos.direction(), true)?
-                            .ok_or(Error::Failure("GeomAdaptor_Curve: null projected curve"))?;
-                        let ahcurve = GeomAdaptorCurve::new(&proj)?;
-                        let pr = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(
-                            &gahs, &ahcurve,
-                        )?;
-                        let pc = pr.make_curve()?;
+                        let pc = bt::trimmed_on_plane(c3d, first, last, pp)?;
                         let acs = curve_on_surface(&pc, hcurve.first_parameter(), hcurve.last_parameter(), &ph)?;
                         let mut ve = ValidateEdge::new(hcurve, &acs, same_parameter);
                         ve.set_exit_if_tolerance_exceeded(tol)?;

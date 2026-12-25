@@ -6,6 +6,7 @@
 pub mod letters;
 pub mod observe;
 pub mod prefilter;
+pub mod splines;
 pub mod tessellated;
 
 /// The examples (below `examples/`) that are no design: a library module and its directory. A

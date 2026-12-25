@@ -35,6 +35,7 @@ fn kind2d(c: &Curve2d) -> f64 {
         Curve2d::Parabola(_) => 4.,
         Curve2d::Trimmed(_) => 5.,
         Curve2d::Offset(_) => 6.,
+        Curve2d::Other(_) => 9.,
         Curve2d::BSpline(_) => 7.,
         Curve2d::Bezier(_) => 8.,
     }

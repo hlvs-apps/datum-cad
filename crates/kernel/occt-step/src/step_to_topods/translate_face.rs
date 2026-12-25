@@ -13,7 +13,7 @@ use crate::entities::{Any, EntityClass, Grid, Handle, Ref, ToAny};
 use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
 use crate::transfer::TransientProcess;
-use occt_brepbuilder2::make_face;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_geom::{GeomSurface, Surface};
 use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_topo::poly::{HTriangulation, Triangulation};
@@ -64,7 +64,7 @@ pub fn translate_face_surface(
             // A single vertex as the only bound: the whole surface.
             let is_whole = matches!(*surface, Surface::Sphere(_) | Surface::BSpline(_) | Surface::Revolution(_));
             if is_whole && f.bounds.len() == 1 {
-                let natural = make_face::surface(&surface, preci)?;
+                let natural = make_face(&surface, preci)?;
                 for wire in TIter::of(natural.face_result()?) {
                     b.add(&made, &wire)?;
                 }

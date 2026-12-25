@@ -2,10 +2,11 @@
 //! Port of `AppBlend_Approx.hxx`, `AppBlend_AppSurf.gxx`, `AppBlend_AppSurf.lxx`,
 //! `GeomFill_AppSurf_0.cxx`, and `GeomFill_AppSweep_0.cxx`.
 
-use occt_approx::app_par_curves::{Constraint, MultiBSpCurve};
+use occt_approx::app_par_curves::{Constraint, ConstraintCouple, MultiBSpCurve};
 use occt_approx::bspl_compute_line::{BSplComputeLine, ParametrizationType};
 use occt_approx::compute_line::{mcurves_to_bspcurve, ComputeLine};
 use occt_approx::line_tool::{MultiLine, MultiPointConstraint};
+use occt_approx2::variational::Variational;
 use occt_bspl::bsplclib;
 use occt_geom::Shape;
 use occt_gp::precision::{REAL_FIRST, REAL_LAST, REAL_SMALL};
@@ -375,8 +376,8 @@ impl AppSurf {
                 self.paramtype,
                 use_squares,
             );
+            // For C0 the C++ sets 0 first and 3 then.
             let cont = match self.continuity {
-                Shape::C0 => 0,
                 Shape::C1 => 1,
                 Shape::C2 => 2,
                 _ => 3,
@@ -410,9 +411,32 @@ impl AppSurf {
             self.tol2d_reached = mytol2d;
             theapprox.value().clone()
         } else {
-            return Err(Error::NotImplemented(
-                "AppBlend_AppSurf::PerformSmoothing (AppDef_Variational not ported)",
-            ));
+            let of = |i: usize| match i {
+                1 => cfirst,
+                i if i == nb_point => clast,
+                _ => Constraint::NoConstraint,
+            };
+            let couples: Vec<ConstraintCouple> = (1..=nb_point).map(|i| ConstraintCouple::new(i as i32, of(i))).collect();
+            let mut variation = Variational::new(&mult_l, &couples)?;
+            variation.set_max_degree(self.dmax)?;
+            variation.set_continuity(self.continuity)?;
+            variation.set_max_segment(1000);
+            variation.set_tolerance(self.tol3d)?;
+            variation.set_with_min_max(false)?;
+            variation.set_with_cutting(true)?;
+            variation.set_nb_iterations(self.nbit);
+            variation.set_criterium_weight(self.critweights)?;
+            if !variation.is_created() || variation.is_over_constrained() {
+                return Ok(());
+            }
+            match variation.approximate() {
+                Err(e) if e.is_not_implemented() => return Err(e.into()),
+                Err(_) => return Ok(()),
+                Ok(()) => {}
+            }
+            self.tol3d_reached = variation.max_error()?;
+            self.tol2d_reached = 0.;
+            variation.value()?.clone()
         };
 
         self.store_result(&mult_c, nb_u_poles, nb_poles_2d, lin, f, self.knownp && !use_smoothing, None);

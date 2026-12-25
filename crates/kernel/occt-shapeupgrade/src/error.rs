@@ -18,6 +18,7 @@ pub enum Error {
     Approx2(occt_approx2::Error),
     BRepAdaptor(occt_brepadaptor::Error),
     Classify(occt_classify::Error),
+    Extrema2(occt_extrema2::Error),
     GeomFill(occt_geomfill::Error),
     IntSS(occt_intss::Error),
     ProjApprox(occt_projapprox::Error),
@@ -42,6 +43,7 @@ impl fmt::Display for Error {
             Error::Approx2(e) => write!(f, "approx: {e}"),
             Error::BRepAdaptor(e) => write!(f, "adaptor: {e}"),
             Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema: {e}"),
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
             Error::IntSS(e) => write!(f, "intersection: {e}"),
             Error::ProjApprox(e) => write!(f, "projection: {e}"),
@@ -77,6 +79,7 @@ impl_from!(occt_shapefix::Error, ShapeFix);
 impl_from!(occt_approx2::Error, Approx2);
 impl_from!(occt_brepadaptor::Error, BRepAdaptor);
 impl_from!(occt_classify::Error, Classify);
+impl_from!(occt_extrema2::Error, Extrema2);
 impl_from!(occt_geomfill::Error, GeomFill);
 impl_from!(occt_intss::Error, IntSS);
 impl_from!(occt_projapprox::Error, ProjApprox);

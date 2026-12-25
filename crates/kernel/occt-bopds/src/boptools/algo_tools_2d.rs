@@ -13,9 +13,9 @@ use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_brepbuilder2::brep_lib::curves::same_range as brep_same_range;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge;
 use occt_classify::brep_class::FaceClassifier;
-use occt_extrema::geom_api::ProjectPointOnCurve;
+use occt_extrema2::{ext_ps::ExtPS, gen_ext_ps::ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, SurfaceType};
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, SurfaceType};
 use occt_geomint::geom_int::adjust_periodic;
 use occt_gp::{precision, Dir2d, Pnt2d, Vec2d, Vec3};
 use occt_inttools::tools::Tools as IntTools;
@@ -248,9 +248,8 @@ impl AlgoTools2D {
                 && (u > (umin + delta + u_period) || u < (umax - delta - u_period))
             {
                 let mut clf = FaceClassifier::new();
-                if clf.perform(f, &Pnt2d::new(u, v), delta, false, delta).is_ok()
-                    && clf.state() == State::Out
-                {
+                clf.perform(f, &Pnt2d::new(u, v), delta, false, 0.1)?;
+                if clf.state() == State::Out {
                     du += if u > (umin + delta + u_period) {
                         -u_period
                     } else {
@@ -266,9 +265,8 @@ impl AlgoTools2D {
                 && (v > (vmin + delta + v_period) || v < (vmax - delta - v_period))
             {
                 let mut clf = FaceClassifier::new();
-                if clf.perform(f, &Pnt2d::new(u, v), delta, false, delta).is_ok()
-                    && clf.state() == State::Out
-                {
+                clf.perform(f, &Pnt2d::new(u, v), delta, false, 0.1)?;
+                if clf.state() == State::Out {
                     dv += if v > (vmin + delta + v_period) {
                         -v_period
                     } else {
@@ -341,18 +339,7 @@ impl AlgoTools2D {
         } else {
             BRepAdaptorSurface::new(f, true)?
         };
-        let surf_tr = bas.geom_surface_transformed()?.ok_or(crate::error::Error::Construction(
-            "face has no surface",
-        ))?;
-        let sa_base = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
-            surf_tr,
-            bas.first_u_parameter(),
-            bas.last_u_parameter(),
-            bas.first_v_parameter(),
-            bas.last_v_parameter(),
-            0.0,
-            0.0,
-        )?);
+        let sa_base = bas.to_surface();
         let gac = GeomAdaptorCurve::with_bounds(c3d, t1, t2)?;
         let ca = occt_brepadaptor::curve::CurveAdaptor::Geom(gac);
 
@@ -373,8 +360,7 @@ impl AlgoTools2D {
                 tr = *tol_reached_2d;
             }
             let pc = ProjectedCurve::new(&sa_base, &ca, tr)?;
-            let c = pc.geom2d().unwrap_or(None);
-            (c, pc.get_tolerance())
+            (pcurve_of_type(&pc)?, pc.get_tolerance())
         } else {
             let mut max_segments = -1;
             let mut max_dist = -1.0;
@@ -396,60 +382,36 @@ impl AlgoTools2D {
             }
             let mut sa_use = sa_base.clone();
             if extend_surf {
-                let mut u0 = bas.first_u_parameter();
-                let mut u1 = bas.last_u_parameter();
-                let mut v0 = bas.first_v_parameter();
-                let mut v1 = bas.last_v_parameter();
-                let du = u1 - u0;
-                if (!bas.is_u_periodic() || (du - bas.u_period().unwrap_or(du)).abs() > 0.01 * du)
-                    && du.is_finite()
-                {
-                    let pad = du * 0.01;
-                    u0 -= pad;
-                    u1 += pad;
+                // A hundredth more on both sides. As in OCCT the surface made longer in V is not also longer in U.
+                let (u0, u1) = (bas.first_u_parameter(), bas.last_u_parameter());
+                let (v0, v1) = (bas.first_v_parameter(), bas.last_v_parameter());
+                let (du, dv) = (u1 - u0, v1 - v0);
+                if !bas.is_u_periodic() || (du - bas.u_period()?).abs() > 0.01 * du {
+                    sa_use = SurfaceAdaptor::Geom(bas.u_trim(u0 - 0.01 * du, u1 + 0.01 * du, 0.0)?);
                 }
-                let dv = v1 - v0;
-                if (!bas.is_v_periodic() || (dv - bas.v_period().unwrap_or(dv)).abs() > 0.01 * dv)
-                    && dv.is_finite()
-                {
-                    let pad = dv * 0.01;
-                    v0 -= pad;
-                    v1 += pad;
-                }
-                if let Ok(s_ext) = occt_geom::GeomAdaptorSurface::with_bounds(surf_tr, u0, u1, v0, v1, 0.0, 0.0)
-                {
-                    sa_use = SurfaceAdaptor::Geom(s_ext);
+                if !bas.is_v_periodic() || (dv - bas.v_period()?).abs() > 0.01 * dv {
+                    sa_use = SurfaceAdaptor::Geom(bas.v_trim(v0 - 0.01 * dv, v1 + 0.01 * dv, 0.0)?);
                 }
             }
             let mut pc = ProjectedCurve::empty(tr);
             pc.set_max_segments(max_segments);
             pc.set_bnd_pnt(bnd_pnt);
             pc.set_max_dist(max_dist);
-            let _ = pc.perform(&sa_use, &ca);
-            let c = pc.geom2d().unwrap_or(None);
-            (c, pc.get_tolerance())
+            pc.perform(&sa_use, &ca)?;
+            (pcurve_of_type(&pc)?, pc.get_tolerance())
         };
 
         if c2d_opt.is_none() && (tr < max_tol || tr < *tol_reached_2d) {
             tr = (*tol_reached_2d).max(max_tol);
             let pc2 = ProjectedCurve::new(&sa_base, &ca, tr)?;
-            c2d_opt = pc2.geom2d().unwrap_or(None);
+            c2d_opt = pcurve_of_type(&pc2)?;
             tol_r = pc2.get_tolerance();
         }
 
-        let orig_tol = *tol_reached_2d;
-        let Some(mut c2d) = c2d_opt.or_else(|| {
-            if stype == SurfaceType::SurfaceOfExtrusion {
-                project_curve_on_extrusion(surf_tr, &bas, c3d, t1, t2)
-            } else {
-                None
-            }
-        }) else {
-            return Err(Error::Construction(
-                "BOPTools_AlgoTools2D::MakePCurveOnFace : PCurve is Null",
-            ));
+        let Some(mut c2d) = c2d_opt else {
+            return Err(Error::Construction("BOPTools_AlgoTools2D::MakePCurveOnFace : PCurve is Null"));
         };
-
+        let tol_given = *tol_reached_2d;
         *tol_reached_2d = tol_r;
         c2d = Self::adjust_pcurve_on_surf(&bas, t1, t2, &c2d)?;
 
@@ -462,42 +424,28 @@ impl AlgoTools2D {
             if tc_last > t2 {
                 tc_last = t2;
             }
-            if let Ok(Some(sr)) = same_range(precision::p_confusion(), &c2d, tc_first, tc_last, t1, t2)
-            {
-                c2d = sr;
-            }
+            c2d = same_range(precision::p_confusion(), &c2d, tc_first, tc_last, t1, t2)?
+                .ok_or(Error::Construction("GeomLib::SameRange: no curve"))?;
         }
 
         if let Some(surf) = bas.geom_surface_transformed()? {
-            if let Ok(Some((mut tol_comp, _))) =
-                IntTools::compute_tolerance(c3d, &c2d, surf, t1, t2, precision::p_confusion())
-            {
-                // When ProjectedCurve stalls on a near-singular SurfaceOfLinearExtrusion
-                // (where the extrusion direction is nearly tangent to the basis curve),
-                // fall back to exact decoupled 1D u-projection + analytic v = (P - C(u)) · D.
-                if stype == SurfaceType::SurfaceOfExtrusion
-                    && tol_comp > 1.0e-3
-                    && tol_comp > 10.0 * orig_tol.max(1.0e-5)
-                {
-                    if let Some(c2d_fb) = project_curve_on_extrusion(surf, &bas, c3d, t1, t2) {
-                        if let Ok(Some((tol_fb, _))) = IntTools::compute_tolerance(
-                            c3d,
-                            &c2d_fb,
-                            surf,
-                            t1,
-                            t2,
-                            precision::p_confusion(),
-                        ) {
-                            if tol_fb < tol_comp {
-                                c2d = c2d_fb;
-                                tol_comp = tol_fb;
-                                *tol_reached_2d = tol_fb;
-                            }
+            if let Some((mut tol, _)) = IntTools::compute_tolerance(c3d, &c2d, surf, t1, t2, precision::p_confusion())? {
+                // Repaired against OCCT: its walk along the curve stops where the surface folds (an extrusion nearly
+                // along its own basis curve), and the short curve that it gives is stretched, millimetres off.
+                if tol > 1e-3 && tol > 10. * tol_given {
+                    let sought = pcurve_through_points(&sa_base, c3d, t1, t2);
+                    let near = match &sought {
+                        Some(c) => IntTools::compute_tolerance(c3d, c, surf, t1, t2, precision::p_confusion())?,
+                        None => None,
+                    };
+                    if let (Some(c), Some((near, _))) = (sought, near) {
+                        if near < tol {
+                            (c2d, tol, *tol_reached_2d) = (c, near, near);
                         }
                     }
                 }
-                if tol_comp > *tol_reached_2d {
-                    *tol_reached_2d = tol_comp;
+                if tol > *tol_reached_2d {
+                    *tol_reached_2d = tol;
                 }
             }
         }
@@ -645,15 +593,7 @@ fn update_closed_pcurve(
     };
     let p = surf.value(us1, vs1)?;
 
-    let (Some(c_new), f_new, l_new) = bt::curve_transformed(e_new)? else {
-        return Ok(1);
-    };
-    let proj = ProjectPointOnCurve::with_range(&p, &c_new, f_new, l_new)?;
-    let _ = ctx;
-    if proj.nb_points() == 0 {
-        return Ok(1);
-    }
-    let t = proj.lower_distance_parameter()?;
+    let Some(t) = ctx.nearest_parameter_on_edge(&p, e_new)? else { return Ok(1) };
     let d1_old = c2d_old_ct.d1(t)?;
     let (p2d, v2d) = (d1_old.p, d1_old.d1);
     let mut c2d_new = (*c2d_old_ct).clone();
@@ -714,156 +654,52 @@ fn max_tolerance_edge(f: &Face) -> f64 {
     tol_max
 }
 
-/// Decoupled 1D projection fallback for `SurfaceOfLinearExtrusion` (`S(u, v) = C(u) + v * D`).
-/// Immune to near-singular Jacobians (`C'(u) ∥ D`) where `ProjectedCurve` can stall.
-fn project_curve_on_extrusion(
-    surf: &occt_geom::HSurface,
-    bas: &BRepAdaptorSurface,
-    c3d: &HCurve,
-    t1: f64,
-    t2: f64,
-) -> Option<HCurve2d> {
-    let ext = match surf.as_ref() {
-        occt_geom::Surface::LinearExtrusion(e) => e,
-        occt_geom::Surface::RectangularTrimmed(rt) => match rt.basis_surface().as_ref() {
-            occt_geom::Surface::LinearExtrusion(e) => e,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let basis = ext.basis_curve();
-    let dir = Vec3::from_dir(ext.direction());
-    let u_min = bas.first_u_parameter();
-    let u_max = bas.last_u_parameter();
-    if !u_min.is_finite() || !u_max.is_finite() || u_max <= u_min {
-        return None;
-    }
-    let v_min = bas.first_v_parameter();
-    let v_max = bas.last_v_parameter();
-    let clamp_v = |v: f64| -> f64 {
-        let mut vc = v;
-        if v_min.is_finite() && vc < v_min {
-            vc = v_min;
-        }
-        if v_max.is_finite() && vc > v_max {
-            vc = v_max;
-        }
-        vc
-    };
-
-    const GRID_U: usize = 64;
-    let mut u_grid = [0.0_f64; GRID_U + 1];
-    let mut c_grid = [occt_gp::Pnt::default(); GRID_U + 1];
-    for i in 0..=GRID_U {
-        let u = u_min + (u_max - u_min) * (i as f64) / (GRID_U as f64);
-        u_grid[i] = u;
-        c_grid[i] = basis.d0(u).ok()?;
-    }
-
-    let eval_sq_dist = |p: &occt_gp::Pnt, u: f64| -> Option<(f64, f64)> {
-        let cu = basis.d0(u).ok()?;
-        let diff = Vec3::from_points(&cu, p);
-        let v = clamp_v(diff.dot(&dir));
-        let res = diff.subtracted(&dir.multiplied(v));
-        Some((res.square_magnitude(), v))
-    };
-
-    let golden = |p: &occt_gp::Pnt, mut a: f64, mut b: f64| -> Option<(f64, f64, f64)> {
-        const PHI: f64 = 0.618_033_988_749_894_9;
-        let mut c = b - PHI * (b - a);
-        let mut d = a + PHI * (b - a);
-        let mut fc = eval_sq_dist(p, c)?.0;
-        let mut fd = eval_sq_dist(p, d)?.0;
-        for _ in 0..55 {
-            if fc < fd {
-                b = d;
-                d = c;
-                fd = fc;
-                c = b - PHI * (b - a);
-                fc = eval_sq_dist(p, c)?.0;
-            } else {
-                a = c;
-                c = d;
-                fc = fd;
-                d = a + PHI * (b - a);
-                fd = eval_sq_dist(p, d)?.0;
-            }
-        }
-        let um = 0.5 * (a + b);
-        let (dm, vm) = eval_sq_dist(p, um)?;
-        Some((um, vm, dm))
-    };
-
-    const N_SAMPLES: usize = 65;
-    let mut params = Vec::with_capacity(N_SAMPLES);
-    let mut pts = Vec::with_capacity(N_SAMPLES);
-    let mut prev_u: Option<f64> = None;
-
-    for k in 0..N_SAMPLES {
-        // Chebyshev-clustered nodes on [t1, t2] accurately resolve sqrt-like endpoint derivatives.
-        let s = 0.5 - 0.5 * (std::f64::consts::PI * (k as f64) / ((N_SAMPLES - 1) as f64)).cos();
-        let t = if k == 0 {
-            t1
-        } else if k == N_SAMPLES - 1 {
-            t2
-        } else {
-            t1 + (t2 - t1) * s
+/// Not in OCCT: a curve through the nearest points on the surface, each found on its own. The points lie closer
+/// together at both ends, where the curve may start like a root. None where a point has no nearest one.
+fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> Option<HCurve2d> {
+    const LAST: usize = 64;
+    let mut nearest = ExtPS::empty(s);
+    let tol = precision::p_confusion();
+    let (u1, u2, v1, v2) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
+    nearest.set_flag(ExtFlag::Min);
+    nearest.initialize(s, u1, u2, v1, v2, tol, tol).ok()?;
+    let mut parameters = Vec::with_capacity(LAST + 1);
+    let mut points: Vec<Pnt2d> = Vec::with_capacity(LAST + 1);
+    for i in 0..=LAST {
+        let t = match i {
+            0 => t1,
+            LAST => t2,
+            _ => t1 + (t2 - t1) * (0.5 - 0.5 * (std::f64::consts::PI * i as f64 / LAST as f64).cos()),
         };
-        let p = c3d.d0(t).ok()?;
-
-        // Evaluate coarse grid distances.
-        let mut d_grid = [0.0_f64; GRID_U + 1];
-        let mut global_min = f64::INFINITY;
-        for i in 0..=GRID_U {
-            let diff = Vec3::from_points(&c_grid[i], &p);
-            let v = clamp_v(diff.dot(&dir));
-            let res = diff.subtracted(&dir.multiplied(v));
-            let d2 = res.square_magnitude();
-            d_grid[i] = d2;
-            if d2 < global_min {
-                global_min = d2;
+        nearest.perform(&c3d.d0(t).ok()?).ok()?;
+        if !nearest.is_done() {
+            return None;
+        }
+        // Among points that are equally near, the one beside the point before.
+        let mut best: Option<(f64, f64, Pnt2d)> = None;
+        for n in 1..=nearest.nb_ext().ok()? {
+            let (d, on) = (nearest.square_distance(n).ok()?.sqrt(), nearest.point(n).ok()?);
+            let q = Pnt2d::new(on.u, on.v);
+            let step = points.last().map_or(0., |p| p.distance(&q));
+            if best.is_none_or(|(e, was, _)| d < e - precision::confusion() || (d < e + precision::confusion() && step < was)) {
+                best = Some((d, step, q));
             }
         }
-
-        // Collect all local minima on the grid (including endpoints) and refine the best one
-        // (preferring continuity with `prev_u` when multiple branches achieve ~equal distance).
-        let mut best: Option<(f64, f64, f64)> = None;
-        for i in 0..=GRID_U {
-            let is_loc = (i == 0 || d_grid[i] <= d_grid[i - 1])
-                && (i == GRID_U || d_grid[i] <= d_grid[i + 1]);
-            if !is_loc {
-                continue;
-            }
-            let a = if i == 0 { u_grid[0] } else { u_grid[i - 1] };
-            let b = if i == GRID_U { u_grid[GRID_U] } else { u_grid[i + 1] };
-            let (u_cand, v_cand, d_cand) = golden(&p, a, b)?;
-            match best {
-                None => best = Some((u_cand, v_cand, d_cand)),
-                Some((ub, _, db)) => {
-                    let near_tie = (d_cand - db).abs() <= 1.0e-10
-                        || (d_cand <= 1.0e-10 && db <= 1.0e-10);
-                    let better = if near_tie {
-                        prev_u.is_some_and(|pu| (u_cand - pu).abs() < (ub - pu).abs())
-                    } else {
-                        d_cand < db
-                    };
-                    if better {
-                        best = Some((u_cand, v_cand, d_cand));
-                    }
-                }
-            }
-        }
-        let (u_best, v_best, _) = best?;
-        prev_u = Some(u_best);
-        params.push(t);
-        pts.push(Pnt2d::new(u_best, v_best));
+        points.push(best?.2);
+        parameters.push(t);
     }
-
-    let mut interp = Geom2dApiInterpolate::with_parameters(&pts, &params, false, 1.0e-12).ok()?;
-    interp.perform().ok()?;
-    if !interp.is_done() {
+    let mut through = Geom2dApiInterpolate::with_parameters(&points, &parameters, false, precision::confusion()).ok()?;
+    through.perform().ok()?;
+    if !through.is_done() {
         return None;
     }
-    let bs = interp.curve().ok()?;
-    Some(Arc::new(Curve2d::BSpline(bs)))
+    Some(Arc::new(Curve2d::BSpline(through.curve().ok()?)))
+}
+
+/// `ProjLib::MakePCurveOfType`: none for a projection without a curve.
+fn pcurve_of_type(pc: &ProjectedCurve) -> Result<Option<HCurve2d>> {
+    if matches!(pc.get_type(), CurveType::BezierCurve | CurveType::OffsetCurve | CurveType::OtherCurve) {
+        return Err(Error::Construction("ProjLib::MakePCurveOfType"));
+    }
+    Ok(pc.geom2d()?)
 }

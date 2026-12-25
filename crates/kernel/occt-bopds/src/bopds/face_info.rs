@@ -3,7 +3,8 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use std::collections::{BTreeSet, HashMap};
+use occt_topo::nc_map::IntSet;
+use std::collections::HashMap;
 
 use crate::bopds::pave_block::PaveBlockHandle;
 
@@ -82,11 +83,11 @@ impl IndexedPbSet {
 pub struct FaceInfo {
     index: i32,
     pave_blocks_in: IndexedPbSet,
-    vertices_in: BTreeSet<i32>,
+    vertices_in: IntSet,
     pave_blocks_on: IndexedPbSet,
-    vertices_on: BTreeSet<i32>,
+    vertices_on: IntSet,
     pave_blocks_sc: IndexedPbSet,
-    vertices_sc: BTreeSet<i32>,
+    vertices_sc: IntSet,
 }
 
 impl Default for FaceInfo {
@@ -100,11 +101,11 @@ impl FaceInfo {
         Self {
             index: -1,
             pave_blocks_in: IndexedPbSet::new(),
-            vertices_in: BTreeSet::new(),
+            vertices_in: IntSet::new(),
             pave_blocks_on: IndexedPbSet::new(),
-            vertices_on: BTreeSet::new(),
+            vertices_on: IntSet::new(),
             pave_blocks_sc: IndexedPbSet::new(),
-            vertices_sc: BTreeSet::new(),
+            vertices_sc: IntSet::new(),
         }
     }
 
@@ -137,12 +138,12 @@ impl FaceInfo {
     }
 
     #[inline]
-    pub fn vertices_in(&self) -> &BTreeSet<i32> {
+    pub fn vertices_in(&self) -> &IntSet {
         &self.vertices_in
     }
 
     #[inline]
-    pub fn change_vertices_in(&mut self) -> &mut BTreeSet<i32> {
+    pub fn change_vertices_in(&mut self) -> &mut IntSet {
         &mut self.vertices_in
     }
 
@@ -157,12 +158,12 @@ impl FaceInfo {
     }
 
     #[inline]
-    pub fn vertices_on(&self) -> &BTreeSet<i32> {
+    pub fn vertices_on(&self) -> &IntSet {
         &self.vertices_on
     }
 
     #[inline]
-    pub fn change_vertices_on(&mut self) -> &mut BTreeSet<i32> {
+    pub fn change_vertices_on(&mut self) -> &mut IntSet {
         &mut self.vertices_on
     }
 
@@ -177,12 +178,12 @@ impl FaceInfo {
     }
 
     #[inline]
-    pub fn vertices_sc(&self) -> &BTreeSet<i32> {
+    pub fn vertices_sc(&self) -> &IntSet {
         &self.vertices_sc
     }
 
     #[inline]
-    pub fn change_vertices_sc(&mut self) -> &mut BTreeSet<i32> {
+    pub fn change_vertices_sc(&mut self) -> &mut IntSet {
         &mut self.vertices_sc
     }
 }

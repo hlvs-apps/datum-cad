@@ -140,7 +140,7 @@ fn a_section_is_done_once() {
     assert_eq!(count(&made), 6);
     section.build();
     assert!(section.shape().is_equal(&made), "the result was made anew");
-    section.set_compute_pcurve_on1(false);
+    section.set_compute_pcurve_on1(true);
     section.build();
     assert!(!section.shape().is_partner(&made));
     let made = section.shape().clone();

@@ -3,8 +3,8 @@
 //!
 //! `CurveOnPlane` (the pcurve OCCT computes on the fly for an
 //! edge without a stored pcurve on a plane) runs on occt-extrema's GeomProjLib/ProjLib; where OCCT would need an
-//! approximation that occt-extrema does not have (the projection of an offset curve, of a conic seen at an angle
-//! with KeepParametrization), [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
+//! approximation that occt-extrema does not have (the projection of a parabola or hyperbola seen at an angle),
+//! [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
 
 use super::{CurveRepresentation, Continuity};
 use crate::error::{Error, Result};
@@ -247,6 +247,30 @@ fn is_valid_trim_range(c: &HCurve, first: f64, last: f64) -> bool {
     b.is_periodic() || (b.first_parameter() - tf <= precision::p_confusion() && tl - b.last_parameter() <= precision::p_confusion())
 }
 
+/// The part of BRep_Tool::CurveOnPlane that projects: a 3D curve in a range as a 2D curve of a plane.
+pub fn trimmed_on_plane(
+    c: HCurve,
+    f: f64,
+    l: f64,
+    plane: &occt_geom::Plane,
+) -> std::result::Result<HCurve2d, occt_extrema::Error> {
+    let pos = *plane.pln().position();
+    let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c, f, l, true, false)?.into());
+    let Some(proj) = occt_extrema::geom_proj_lib::project_on_plane(&trimmed, &pos, pos.direction(), true)? else {
+        // OCCT goes on with a null curve (and dereferences it).
+        return Err(occt_extrema::Error::NotImplemented("BRep_Tool::CurveOnPlane: no projected curve"));
+    };
+    let gp_h: HSurface = Arc::new(Surface::Plane(*plane));
+    let hs = occt_geom::GeomAdaptorSurface::new(&gp_h)?;
+    let hc = occt_geom::GeomAdaptorCurve::new(&proj)?;
+    let pr = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(&hs, &hc)?;
+    let pc = pr.make_curve()?;
+    Ok(match &*pc {
+        occt_geom::geom2d::Curve2d::Trimmed(t) => t.basis_curve().clone(),
+        _ => pc,
+    })
+}
+
 /// BRep_Tool::CurveOnPlane(E, S, L, First, Last): for a plane (or a rectangular trimmed plane), the projection of
 /// the edge's 3D curve as a 2D curve, with the 3D curve's range. `Ok((None, ..))` where OCCT returns a null handle;
 /// `Err` where OCCT would approximate (not ported in occt-extrema) or raise.
@@ -320,19 +344,7 @@ pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::resu
     if !is_valid_trim_range(&c3d, f, la) {
         return Ok((None, first, last));
     }
-    let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c3d, f, la, true, false)?.into());
-    let Some(proj) = occt_extrema::geom_proj_lib::project_on_plane(&trimmed, &pos, pos.direction(), true)? else {
-        // OCCT goes on with a null curve (and dereferences it).
-        return Err(occt_extrema::Error::NotImplemented("BRep_Tool::CurveOnPlane: no projected curve"));
-    };
-    let gp_h: HSurface = Arc::new(Surface::Plane(*gp));
-    let hs = occt_geom::GeomAdaptorSurface::new(&gp_h)?;
-    let hc = occt_geom::GeomAdaptorCurve::new(&proj)?;
-    let pr = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(&hs, &hc)?;
-    let mut pc = pr.make_curve()?;
-    if let occt_geom::geom2d::Curve2d::Trimmed(t) = &*pc {
-        pc = t.basis_curve().clone();
-    }
+    let pc = trimmed_on_plane(c3d, f, la, gp)?;
     tedge(e, |te| te.plane_cache.insert(key, pc.clone()));
     Ok((Some(pc), first, last))
 }

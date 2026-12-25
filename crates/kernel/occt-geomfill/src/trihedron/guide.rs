@@ -5,7 +5,7 @@ use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::int_cs::HInter;
-use occt_geom::{CurveType, GeomAdaptorCurve, HSurface, Plane, Shape, Surface};
+use occt_geom::{CurveType, HSurface, Plane, Shape, Surface};
 use occt_gp::elclib::in_period;
 use occt_gp::precision::p_confusion;
 use occt_gp::{Ax3, Pnt, Pnt2d, Vec3};
@@ -23,11 +23,11 @@ use crate::{Error, Result};
 
 /// Port of `GeomFill_GuideTrihedronAC`.
 pub struct GuideTrihedronAC {
-    my_guide: GeomAdaptorCurve,
-    my_trim_g: GeomAdaptorCurve,
+    my_guide: CurveAdaptor,
+    my_trim_g: CurveAdaptor,
     my_guide_ac: CurvlinFunc,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     my_curve_ac: Option<CurvlinFunc>,
     l_guide: f64,
     l: f64,
@@ -38,8 +38,8 @@ pub struct GuideTrihedronAC {
 }
 
 impl GuideTrihedronAC {
-    pub fn new(guide: &GeomAdaptorCurve) -> Result<Self> {
-        let ca = CurveAdaptor::Geom(guide.clone());
+    pub fn new(guide: &CurveAdaptor) -> Result<Self> {
+        let ca = guide.clone();
         let guide_ac = CurvlinFunc::from_curve3d(&ca, 1.0e-7)?;
         let l_guide = guide_ac.get_length();
         Ok(Self {
@@ -58,7 +58,7 @@ impl GuideTrihedronAC {
         })
     }
 
-    pub fn guide(&self) -> &GeomAdaptorCurve {
+    pub fn guide(&self) -> &CurveAdaptor {
         &self.my_guide
     }
 
@@ -70,13 +70,22 @@ impl GuideTrihedronAC {
     pub fn current_point_on_guide(&self) -> Pnt {
         self.cur_point_on_guide
     }
+
+    pub fn copy(&self) -> Result<Self> {
+        let mut copy = GuideTrihedronAC::new(&self.my_guide)?;
+        if let Some(c) = &self.my_curve {
+            copy.set_curve(c)?;
+        }
+        copy.origine(self.orig1, self.orig2);
+        Ok(copy)
+    }
 }
 
 impl TrihedronLaw for GuideTrihedronAC {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
-        let ca = CurveAdaptor::Geom(c.clone());
+        let ca = c.clone();
         let ac = CurvlinFunc::from_curve3d(&ca, 1.0e-7)?;
         self.l = ac.get_length();
         self.my_curve_ac = Some(ac);
@@ -84,12 +93,7 @@ impl TrihedronLaw for GuideTrihedronAC {
     }
 
     fn copy_box(&self) -> Result<Box<dyn TrihedronLaw>> {
-        let mut copy = GuideTrihedronAC::new(&self.my_guide)?;
-        if let Some(ref c) = self.my_curve {
-            copy.set_curve(c)?;
-        }
-        copy.origine(self.orig1, self.orig2);
-        Ok(Box::new(copy))
+        Ok(Box::new(self.copy()?))
     }
 
     fn d0(&mut self, param: f64) -> Result<Option<TrihedronD0>> {
@@ -306,7 +310,8 @@ impl TrihedronLaw for GuideTrihedronAC {
 // GeomFill_GuideTrihedronPlan
 // ---------------------------------------------------------------------------
 
-fn in_good_period(prec: f64, period: f64, current: &mut f64) {
+/// Brings `current` within half a period of `prec`.
+pub(crate) fn in_good_period(prec: f64, period: f64, current: &mut f64) {
     let diff = *current - prec;
     let nb = (diff / period).trunc() as i32;
     *current -= nb as f64 * period;
@@ -321,10 +326,10 @@ fn in_good_period(prec: f64, period: f64, current: &mut f64) {
 /// Port of `GeomFill_GuideTrihedronPlan`.
 #[derive(Clone, Debug)]
 pub struct GuideTrihedronPlan {
-    my_guide: GeomAdaptorCurve,
-    my_trim_g: GeomAdaptorCurve,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_guide: CurveAdaptor,
+    my_trim_g: CurveAdaptor,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     my_nb_pts: usize,
     pole: Vec<Pnt2d>,
     frenet: Frenet,
@@ -332,14 +337,13 @@ pub struct GuideTrihedronPlan {
     x_tol: f64,
     inf: f64,
     sup: f64,
-    cur_point_on_guide: Option<Pnt>,
     my_status: PipeError,
 }
 
 impl GuideTrihedronPlan {
-    pub fn new(guide: &GeomAdaptorCurve) -> Self {
-        let x_tol = guide.resolution(1.0e-6);
-        Self {
+    pub fn new(guide: &CurveAdaptor) -> Result<Self> {
+        let x_tol = guide.resolution(1.0e-6)?;
+        Ok(Self {
             my_guide: guide.clone(),
             my_trim_g: guide.clone(),
             my_curve: None,
@@ -351,17 +355,20 @@ impl GuideTrihedronPlan {
             x_tol,
             inf: 0.0,
             sup: 0.0,
-            cur_point_on_guide: None,
             my_status: PipeError::PipeOk,
+        })
+    }
+
+    pub fn copy(&self) -> Result<Self> {
+        let mut copy = GuideTrihedronPlan::new(&self.my_guide)?;
+        if let Some(c) = &self.my_curve {
+            copy.set_curve(c)?;
         }
+        Ok(copy)
     }
 
-    pub fn guide(&self) -> &GeomAdaptorCurve {
+    pub fn guide(&self) -> &CurveAdaptor {
         &self.my_guide
-    }
-
-    pub fn current_point_on_guide(&self) -> Option<Pnt> {
-        self.cur_point_on_guide
     }
 
     fn init(&mut self) -> Result<()> {
@@ -389,7 +396,7 @@ impl GuideTrihedronPlan {
             let pln = Plane::new(Ax3::from_ax2(&occt_gp::Ax2::from_pnt_dir(p, occt_gp::Dir::from_vec(d0.tangent)?)));
             let hs: HSurface = Arc::new(Surface::Plane(pln));
             let sa = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::new(&hs)?);
-            let ad_g = AdCurve::new(CurveAdaptor::Geom(self.my_trim_g.clone()))?;
+            let ad_g = AdCurve::new(self.my_trim_g.clone())?;
             let inter = HInter::perform(&ad_g, &sa)?;
             if inter.points.is_empty() {
                 w = if (gl - w).abs() > (gf - w).abs() { gf } else { gl };
@@ -461,7 +468,7 @@ impl GuideTrihedronPlan {
 }
 
 impl TrihedronLaw for GuideTrihedronPlan {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         self.init()?;
@@ -469,11 +476,7 @@ impl TrihedronLaw for GuideTrihedronPlan {
     }
 
     fn copy_box(&self) -> Result<Box<dyn TrihedronLaw>> {
-        let mut copy = GuideTrihedronPlan::new(&self.my_guide);
-        if let Some(ref c) = self.my_curve {
-            copy.set_curve(c)?;
-        }
-        Ok(Box::new(copy))
+        Ok(Box::new(self.copy()?))
     }
 
     fn error_status(&self) -> PipeError {
@@ -492,7 +495,6 @@ impl TrihedronLaw for GuideTrihedronPlan {
         if root.is_done() {
             let res = root.root()?;
             let pprime = self.my_trim_g.d0(res)?;
-            self.cur_point_on_guide = Some(pprime);
             d0.normal = Vec3::from_points(&p, &pprime).normalized()?;
             d0.binormal = d0.tangent.crossed(&d0.normal).normalized()?;
             Ok(Some(d0))
@@ -514,7 +516,6 @@ impl TrihedronLaw for GuideTrihedronPlan {
         if root.is_done() {
             let res = root.root()?;
             let rg = self.my_trim_g.d1(res)?;
-            self.cur_point_on_guide = Some(rg.p);
             let mut n = Vec3::from_points(&rc.p, &rg.p);
             let mut norm = n.magnitude();
             if norm < 1.0e-12 {

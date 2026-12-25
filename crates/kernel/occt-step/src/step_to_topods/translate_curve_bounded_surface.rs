@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::make_surface;
 use crate::transfer::TransientProcess;
-use occt_brepbuilder2::make_face;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_geom::{HSurface, Surface};
 use occt_gp::precision;
 use occt_topo::{Builder, Face};
@@ -57,7 +57,7 @@ pub fn translate_curve_bounded_surface(
     let mut face = Builder.make_face(Some(made.clone()), precision::confusion());
     if s.implicit_outer {
         if is_bounded(&made) {
-            face = make_face::surface(&made, precision::confusion())?.face_result()?.clone();
+            face = make_face(&made, precision::confusion())?.face_result()?.clone();
         } else {
             tp.add_warning(surface, "Cannot make natural bounds on infinite surface");
         }

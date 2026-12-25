@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use occt_brepadaptor::{BRepAdaptorCurve, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
+use occt_brepextrema::DistShapeShape;
 use occt_check::validate_edge::ValidateEdge;
-use occt_extrema2::brep_extrema::DistShapeShape;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
@@ -592,7 +592,7 @@ impl ShapeAnalysisEdge {
             while i <= nb_sol && !is_overlap {
                 let st1 = min_dist.support_type_shape1(i).ok();
                 let length_p = match st1 {
-                    Some(occt_extrema2::brep_extrema::SupportType::IsVertex) => {
+                    Some(occt_brepextrema::SupportType::IsVertex) => {
                         let sup = min_dist.support_on_shape1(i).ok();
                         let (v1, _) = top_exp::vertices(first_edge, true);
                         if sup.as_ref().is_some_and(|s| s.is_same(v1.as_shape())) {
@@ -601,7 +601,7 @@ impl ShapeAnalysisEdge {
                             length
                         }
                     }
-                    Some(occt_extrema2::brep_extrema::SupportType::IsOnEdge) => {
+                    Some(occt_brepextrema::SupportType::IsOnEdge) => {
                         let param1 = min_dist.par_on_edge_s1(i).unwrap_or(0.0);
                         let (a_first, _) = bt::range(first_edge);
                         if let Ok(an_ad) = BRepAdaptorCurve::new(first_edge) {

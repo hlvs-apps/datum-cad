@@ -9,7 +9,7 @@
 //! opposite side (the old TOP-from-below / RIGHT-from-the-left bug) it is dashed.
 
 use datum_core::draw::{project_drawing, ProjectedView, ViewDir};
-use datum_core::geom::{EdgeKind, GeometryBackend, Handle, Segment2D};
+use datum_core::geom::{circle_outline, EdgeKind, GeometryBackend, Handle, Segment2D};
 use datum_occt::OcctBackend;
 
 fn pocketed_block(b: &mut OcctBackend) -> Handle {
@@ -92,32 +92,34 @@ fn top_is_seen_from_above_and_right_from_plus_x() {
 
 #[test]
 fn the_title_block_overall_is_the_tight_extent() {
-    // A Ø20×40 cylinder with both rims filleted R2, tilted 30° about X. Its exact extents
-    // are analytic: the filleted cylinder is an R8 cylinder over z 2..38 grown by an R2
-    // ball, so along a unit direction u its support is
-    //   max(u·c0, u·c1) + 8·|u⊥| + 2   (c0 = 2a, c1 = 38a, a the tilted axis).
-    // The fillet tori make the conservative `BRepBndLib::Add` box visibly loose (it boxes
-    // their B-spline/UV extent), which is exactly the reported bug.
+    // A Ø20×40 cylinder that is lofted through three circles, tilted 30° about X. Its exact
+    // extents are analytic: along a unit direction u its support is
+    //   max(u·c0, u·c1) + 10·|u⊥|   (c0 = 0, c1 = 40a, a the tilted axis).
+    // The wall is a B-spline, and the conservative box holds that by its poles, which lie
+    // outside of it.
     let mut b = OcctBackend::new();
-    let cyl = b.cylinder(20.0, 40.0).expect("cylinder");
-    let rounded = b.fillet(cyl, 2.0).expect("fillet the rims");
+    let circle = circle_outline((0.0, 0.0), 10.0);
+    let bottom = b.profile_outline(&circle).expect("circle");
+    let [middle, top] = [20.0, 40.0].map(|z| b.translate(bottom, 0.0, 0.0, z).expect("placed"));
+    let wall = b.loft(&[bottom, middle, top]).expect("lofted");
     let part = b
-        .rotate(rounded, 1.0, 0.0, 0.0, 30f64.to_radians())
+        .rotate(wall, 1.0, 0.0, 0.0, 30f64.to_radians())
         .expect("tilt");
+
+    let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+    let ey = 40.0 * s + 20.0 * c;
+    let ez = 40.0 * c + 20.0 * s;
 
     // Guard: the fixture really separates the two boxes, so this test proves something.
     let loose = b.measure_bbox(part).expect("loose bbox");
     assert!(
-        loose.max[0] - loose.min[0] > 20.05,
+        loose.max[1] - loose.min[1] > ey + 1.0 && loose.max[2] - loose.min[2] > ez + 1.0,
         "the conservative box must be loose on this fixture: {loose:?}"
     );
 
     let (drawing, _) =
         project_drawing(&mut b, part, "tilted".to_string(), "test".to_string()).expect("draw");
     let (w, d, h) = drawing.overall.expect("measured overall");
-    let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
-    let ey = 36.0 * s + 16.0 * c + 4.0;
-    let ez = 36.0 * c + 16.0 * s + 4.0;
     assert!((w - 20.0).abs() < 1e-3, "X extent {w} vs 20");
     assert!((d - ey).abs() < 1e-3, "Y extent {d} vs {ey}");
     assert!((h - ez).abs() < 1e-3, "Z extent {h} vs {ez}");

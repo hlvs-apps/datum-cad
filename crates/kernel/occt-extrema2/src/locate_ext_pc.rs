@@ -11,6 +11,7 @@
 //!
 //! OCCT's GLocateExtPC constructors leave `myDone` uninitialised, but every Perform branch assigns it.
 
+use occt_gp::{cmax, cmin};
 use crate::ext_pc2d::{ExtPC2d, FuncExtPC2d};
 use crate::extrema2d::POnCurv2d;
 use occt_extrema::ext_pc::{ExtPC, FuncExtPC};
@@ -233,8 +234,8 @@ macro_rules! locate_ext_pc {
                     let mut found = false;
                     let mut it = 1;
                     while !found && it <= n {
-                        uinf = super::max_std(ti(it), self.umin);
-                        usup = super::min_std(ti(it + 1), self.usup);
+                        uinf = super::cmax(ti(it), self.umin);
+                        usup = super::cmin(ti(it + 1), self.usup);
                         if local_u0 >= uinf && local_u0 < usup {
                             found = true;
                         }
@@ -260,8 +261,8 @@ macro_rules! locate_ext_pc {
                         i1 = it + k;
                         i2 = it - k;
                         if i1 <= n {
-                            uinf = super::max_std(ti(i1), self.umin);
-                            usup = super::min_std(ti(i1 + 1), self.usup);
+                            uinf = super::cmax(ti(i1), self.umin);
+                            usup = super::cmin(ti(i1 + 1), self.usup);
                             if uinf < usup {
                                 let (p1, v1) = c.d1(uinf)?;
                                 let s2sup = dot(&p1, &v1);
@@ -287,8 +288,8 @@ macro_rules! locate_ext_pc {
                             }
                         }
                         if i2 > 0 {
-                            uinf = super::max_std(ti(i2), self.umin);
-                            usup = super::min_std(ti(i2 + 1), self.usup);
+                            uinf = super::cmax(ti(i2), self.umin);
+                            usup = super::cmin(ti(i2 + 1), self.usup);
                             if uinf < usup {
                                 let (p1, v1) = c.d1(usup)?;
                                 let s1inf = dot(&p1, &v1);
@@ -361,24 +362,6 @@ macro_rules! locate_ext_pc {
             }
         }
     };
-}
-
-/// std::max / std::min
-#[inline]
-fn max_std(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-#[inline]
-fn min_std(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
 }
 
 locate_ext_pc!(d3, occt_extrema::curve_tool::CurveTool, occt_gp::Pnt, occt_gp::Vec3, POnCurv, ExtPC, FuncExtPC, "Extrema_LocateExtPC");

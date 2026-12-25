@@ -54,7 +54,7 @@ fn one(op: &str, dir: &str, file: &str, name: &str) -> String {
         Ok(Ok(Err(e))) => format!("INPUT {e}"),
         Ok(Ok(Ok((said, r)))) => {
             if let (Ok(to), Ok(s)) = (std::env::var("SAVE"), &r) {
-                let _ = std::fs::write(format!("{to}/{name}.brep"), occt_shapediff::brep_write::write(s));
+                let _ = std::fs::write(format!("{to}/{name}.brep"), occt_topo::brep_tools::write(s));
             }
             ops::judge(&want, &says, said.trim(), &r)
         }

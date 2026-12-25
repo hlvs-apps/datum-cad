@@ -63,6 +63,7 @@ fn kind_code(c: &Curve2d) -> f64 {
         Curve2d::BSpline(_) => 6.,
         Curve2d::Trimmed(_) => 7.,
         Curve2d::Offset(_) => 8.,
+        Curve2d::Other(_) => 9.,
     }
 }
 

@@ -1,176 +1,106 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `Contap_ArcFunction.{hxx,lxx,cxx}`.
+//! Port of `Contap_ArcFunction.{hxx,lxx,cxx}`: the outline function on an arc of the domain.
 
-use crate::contap::{hcont_tool, surf_props, TFunction};
-use occt_gp::{Dir, Pnt, Vec3};
-use occt_intss::adaptor::{HCurve2d, Surface};
+use crate::contap::surf_function::View;
+use crate::contap::{hcont_tool, surf_props};
+use occt_gp::Pnt;
+use occt_intss::adaptor::{hsurface_tool, HCurve2d, Surface};
+use occt_intss::intstart::search_on_boundaries::BoundaryFunction;
+use occt_intss::intsurf::quadric::Quadric;
+use occt_intss::{Error, Result};
 use occt_math::function::{Function, FunctionWithDerivative};
-use std::f64::consts::PI;
 
 /// `Contap_ArcFunction`.
 pub struct ArcFunction<'a> {
-    my_surf: Option<&'a Surface>,
-    my_arc: Option<HCurve2d>,
-    my_mean: f64,
-    my_type: TFunction,
-    my_dir: Dir,
-    my_eye: Pnt,
-    my_cos_ang: f64,
+    surf: &'a Surface,
+    arc: Option<HCurve2d>,
+    view: View,
+    mean: f64,
     solpt: Pnt,
     seqpt: Vec<Pnt>,
-}
-
-impl<'a> Default for ArcFunction<'a> {
-    fn default() -> Self {
-        Self::new()
-    }
+    err: Option<Error>,
 }
 
 impl<'a> ArcFunction<'a> {
-    pub fn new() -> Self {
-        Self {
-            my_surf: None,
-            my_arc: None,
-            my_mean: 1.0,
-            my_type: TFunction::ContourStd,
-            my_dir: Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, 1.0)),
-            my_eye: Pnt::new(0.0, 0.0, 0.0),
-            my_cos_ang: 0.0,
-            solpt: Pnt::new(0.0, 0.0, 0.0),
-            seqpt: Vec::new(),
-        }
+    /// `mean` is what [`crate::contap::SurfFunction`] found on the same surface.
+    pub fn new(surf: &'a Surface, view: View, mean: f64) -> Self {
+        ArcFunction { surf, arc: None, view, mean, solpt: Pnt::default(), seqpt: Vec::new(), err: None }
     }
 
-    pub fn set_surface(&mut self, s: &'a Surface) {
-        self.my_surf = Some(s);
-        let nbs = hcont_tool::nb_sample_points(s);
-        if nbs > 0 {
-            self.my_mean = 0.0;
-            for i in 1..=nbs {
-                let (u, v) = hcont_tool::sample_point(s, i);
-                if let Ok((pt, norm)) = surf_props::normale(s, u, v) {
-                    self.solpt = pt;
-                    self.my_mean += norm.magnitude();
-                }
-            }
-            self.my_mean /= nbs as f64;
-            if self.my_mean == 0.0 {
-                self.my_mean = 1.0;
-            }
-        }
+    fn arc(&self) -> Result<&HCurve2d> {
+        self.arc.as_ref().ok_or(Error::Failure("Contap_ArcFunction: no arc"))
     }
 
-    pub fn set_arc(&mut self, a: HCurve2d) { self.my_arc = Some(a); }
-    pub fn set_dir(&mut self, d: &Vec3) {
-        self.my_dir = Dir::from_xyz(d.xyz()).unwrap_or_else(|_| Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, 1.0)));
-        self.my_type = TFunction::ContourStd;
-    }
-    pub fn set_dir_angle(&mut self, d: &Vec3, angle: f64) {
-        self.my_dir = Dir::from_xyz(d.xyz()).unwrap_or_else(|_| Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, 1.0)));
-        self.my_cos_ang = (PI * 0.5 + angle).cos();
-        self.my_type = TFunction::DraftStd;
-    }
-    pub fn set_eye(&mut self, eye: Pnt) {
-        self.my_eye = eye;
-        self.my_type = TFunction::ContourPrs;
-    }
-    #[inline] pub fn arc(&self) -> Option<&HCurve2d> { self.my_arc.as_ref() }
-    #[inline] pub fn surface(&self) -> Option<&'a Surface> { self.my_surf }
-    #[inline] pub fn valpoint(&self, index_1based: usize) -> Pnt { self.seqpt[index_1based - 1] }
-    #[inline] pub fn last_computed_point(&self) -> Pnt { self.solpt }
-
-    pub fn nb_samples(&self) -> usize {
-        let su = self.my_surf.map_or(2, |s| hcont_tool::nb_samples_u(s, 0.0, 0.0));
-        let sv = self.my_surf.map_or(2, |s| hcont_tool::nb_samples_v(s, 0.0, 0.0));
-        let sa = self.my_arc.as_ref().map_or(2, hcont_tool::nb_samples_on_arc);
-        su.max(sv).max(sa)
+    fn try_value(&mut self, u: f64) -> Result<f64> {
+        let p = self.arc()?.value(u)?;
+        let (pt, norm) = surf_props::normale(self.surf, p.x(), p.y())?;
+        self.solpt = pt;
+        Ok(self.view.value(&norm, &pt, self.mean))
     }
 
-    pub fn reset_points(&mut self) {
-        self.seqpt.clear();
+    fn try_values(&mut self, u: f64) -> Result<(f64, f64)> {
+        let c = self.arc()?.d1(u)?;
+        let (pt, norm, dnu, dnv) = surf_props::norm_and_dn(self.surf, c.p.x(), c.p.y())?;
+        self.solpt = pt;
+        let f = self.view.value(&norm, &pt, self.mean);
+        let (dfu, dfv) = self.view.gradient(&norm, &dnu, &dnv, &pt, self.mean);
+        Ok((f, c.d1.x() * dfu + c.d1.y() * dfv))
+    }
+
+    fn keep<T>(&mut self, r: Result<T>) -> Option<T> {
+        r.map_err(|e| self.err.get_or_insert(e)).ok()
     }
 }
 
-impl<'a> Function for ArcFunction<'a> {
+impl Function for ArcFunction<'_> {
     fn value(&mut self, u: f64, f: &mut f64) -> bool {
-        let Some(s) = self.my_surf else { return false };
-        let Some(arc) = self.my_arc.as_ref() else { return false };
-        let Ok(pt2d) = arc.value(u) else { return false };
-        let Ok((pt, norm)) = surf_props::normale(s, pt2d.x(), pt2d.y()) else { return false };
-        self.solpt = pt;
-        let my_dir_v = Vec3::from_dir(&self.my_dir);
-        *f = match self.my_type {
-            TFunction::ContourStd => norm.dot(&my_dir_v) / self.my_mean,
-            TFunction::ContourPrs => norm.dot(&Vec3::from_points(&self.my_eye, &self.solpt)) / self.my_mean,
-            TFunction::DraftStd => (norm.dot(&my_dir_v) - self.my_cos_ang * norm.magnitude()) / self.my_mean,
-            TFunction::DraftPrs => 0.0,
-        };
-        true
+        let r = self.try_value(u);
+        self.keep(r).map(|v| *f = v).is_some()
     }
-
     fn get_state_number(&mut self) -> i32 {
         self.seqpt.push(self.solpt);
         self.seqpt.len() as i32
     }
 }
 
-impl<'a> FunctionWithDerivative for ArcFunction<'a> {
+impl FunctionWithDerivative for ArcFunction<'_> {
     fn derivative(&mut self, u: f64, d: &mut f64) -> bool {
-        let Some(s) = self.my_surf else { return false };
-        let Some(arc) = self.my_arc.as_ref() else { return false };
-        let Ok(c1) = arc.d1(u) else { return false };
-        let Ok((pt, mut norm, dnu, dnv)) = surf_props::norm_and_dn(s, c1.p.x(), c1.p.y()) else { return false };
-        self.solpt = pt;
-        let my_dir_v = Vec3::from_dir(&self.my_dir);
-        let (dfu, dfv) = match self.my_type {
-            TFunction::ContourStd => (dnu.dot(&my_dir_v) / self.my_mean, dnv.dot(&my_dir_v) / self.my_mean),
-            TFunction::ContourPrs => {
-                let ep = Vec3::from_points(&self.my_eye, &self.solpt);
-                (dnu.dot(&ep) / self.my_mean, dnv.dot(&ep) / self.my_mean)
-            }
-            TFunction::DraftStd => {
-                let _ = norm.normalize();
-                (
-                    (dnu.dot(&my_dir_v) - self.my_cos_ang * dnu.dot(&norm)) / self.my_mean,
-                    (dnv.dot(&my_dir_v) - self.my_cos_ang * dnv.dot(&norm)) / self.my_mean,
-                )
-            }
-            TFunction::DraftPrs => (0.0, 0.0),
-        };
-        *d = c1.d1.x() * dfu + c1.d1.y() * dfv;
-        true
+        let r = self.try_values(u);
+        self.keep(r).map(|v| *d = v.1).is_some()
     }
-
     fn values(&mut self, u: f64, f: &mut f64, d: &mut f64) -> bool {
-        let Some(s) = self.my_surf else { return false };
-        let Some(arc) = self.my_arc.as_ref() else { return false };
-        let Ok(c1) = arc.d1(u) else { return false };
-        let Ok((pt, mut norm, dnu, dnv)) = surf_props::norm_and_dn(s, c1.p.x(), c1.p.y()) else { return false };
-        self.solpt = pt;
-        let my_dir_v = Vec3::from_dir(&self.my_dir);
-        let (fv, dfu, dfv) = match self.my_type {
-            TFunction::ContourStd => (
-                norm.dot(&my_dir_v) / self.my_mean,
-                dnu.dot(&my_dir_v) / self.my_mean,
-                dnv.dot(&my_dir_v) / self.my_mean,
-            ),
-            TFunction::ContourPrs => {
-                let ep = Vec3::from_points(&self.my_eye, &self.solpt);
-                (norm.dot(&ep) / self.my_mean, dnu.dot(&ep) / self.my_mean, dnv.dot(&ep) / self.my_mean)
-            }
-            TFunction::DraftStd => {
-                let fv = (norm.dot(&my_dir_v) - self.my_cos_ang * norm.magnitude()) / self.my_mean;
-                let _ = norm.normalize();
-                (
-                    fv,
-                    (dnu.dot(&my_dir_v) - self.my_cos_ang * dnu.dot(&norm)) / self.my_mean,
-                    (dnv.dot(&my_dir_v) - self.my_cos_ang * dnv.dot(&norm)) / self.my_mean,
-                )
-            }
-            TFunction::DraftPrs => (0.0, 0.0, 0.0),
-        };
-        *f = fv;
-        *d = c1.d1.x() * dfu + c1.d1.y() * dfv;
-        true
+        let r = self.try_values(u);
+        self.keep(r).map(|v| (*f, *d) = v).is_some()
+    }
+}
+
+impl BoundaryFunction for ArcFunction<'_> {
+    fn set_arc(&mut self, a: &HCurve2d) {
+        self.arc = Some(a.clone());
+        self.seqpt.clear();
+    }
+    fn nb_samples(&self) -> Result<i32> {
+        Ok(hsurface_tool::nb_samples_u(self.surf)?
+            .max(hsurface_tool::nb_samples_v(self.surf)?)
+            .max(hcont_tool::nb_samples_on_arc(self.arc()?)?))
+    }
+    fn valpoint(&self, index: i32) -> Result<Pnt> {
+        usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| self.seqpt.get(i).copied())
+            .ok_or(Error::OutOfRange("Contap_ArcFunction::Valpoint"))
+    }
+    fn last_computed_point(&self) -> Pnt {
+        self.solpt
+    }
+    /// The quadric is never set: the search goes by the roots of the function.
+    fn quadric(&self) -> Quadric {
+        Quadric::default()
+    }
+    fn surface(&self) -> Option<&Surface> {
+        Some(self.surf)
+    }
+    fn take_error(&mut self) -> Option<Error> {
+        self.err.take()
     }
 }

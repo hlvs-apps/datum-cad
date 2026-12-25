@@ -34,7 +34,7 @@ fn flags(f: impl Fn(Status) -> bool) -> i32 {
 
 /// A number as `printf("%.17g")` writes it.
 fn num(v: f64) -> String {
-    occt_shapediff::fmt::g(v, 17)
+    occt_topo::brep_tools::fmt::g(v, 17)
 }
 
 fn arr(v: &[f64]) -> String {
@@ -757,7 +757,7 @@ pub fn judge(want: &str, says: &str, said: &str, got: &Result<Shape, String>) ->
         (Err(e), false) => format!("ERR {e}"),
         (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
         (Ok(s), false) => {
-            let text = occt_shapediff::brep_write::write(s);
+            let text = occt_topo::brep_tools::write(s);
             if without_checked(&text) == without_checked(want) {
                 return format!("same{says_differ}");
             }

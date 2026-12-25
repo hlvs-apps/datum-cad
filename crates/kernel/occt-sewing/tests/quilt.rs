@@ -86,7 +86,7 @@ fn quilt_matches_occt() {
                 continue;
             }
         };
-        let text = if res.is_null() { String::new() } else { occt_shapediff::brep_write::write(&res) };
+        let text = if res.is_null() { String::new() } else { occt_topo::brep_tools::write(&res) };
         let want = case["s"].as_str().unwrap();
         if text == want {
             identical += 1;

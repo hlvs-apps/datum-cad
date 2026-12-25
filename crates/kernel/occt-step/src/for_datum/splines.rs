@@ -212,7 +212,7 @@ fn joined_spline(curve: &HCurve, first: f64, last: f64) -> Result<Option<BSpline
     let least = 1e-8 * (last - first);
     for (from, to) in joints.pieces(first, last, least) {
         let part = GeomAdaptorCurve::with_bounds(curve, from, to)?;
-        let made = GeomConvertApproxCurve::from_adaptor(&part, ASKED, Continuity::C1, 50, DEGREE)?;
+        let made = GeomConvertApproxCurve::new(&part, ASKED, Continuity::C1, 50, DEGREE)?;
         let Some(mut piece) = made.into_curve() else { return Ok(None) };
         piece.increase_degree(DEGREE)?;
         poles.extend(piece.poles().iter().skip(usize::from(!poles.is_empty())));
@@ -249,7 +249,7 @@ pub fn spline_of(curve: &HCurve, mut first: f64, mut last: f64) -> Result<Spline
     let off = |best: &Option<Splined>| best.as_ref().map_or(f64::INFINITY, |b| b.off);
     for (smooth, segments) in [(Continuity::C2, 200), (Continuity::C1, 200 + 8 * pieces), (Continuity::C0, 200 + 8 * pieces)] {
         if off(&best) > GOOD {
-            let made = GeomConvertApproxCurve::from_adaptor(&part, ASKED, smooth, segments, 8)?;
+            let made = GeomConvertApproxCurve::new(&part, ASKED, smooth, segments, 8)?;
             let known = made.max_error();
             if let Some(spline) = made.into_curve() {
                 let far = known.max(farthest_of_curve(&part, curve, &spline)?);

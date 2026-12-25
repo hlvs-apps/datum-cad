@@ -72,7 +72,7 @@ fn compare(name: &str) {
                     }
                     None
                 }
-                Err(e) => Some(e),
+                Err(e) => Some(e.into()),
             },
         };
         match (error, c.get("x")) {

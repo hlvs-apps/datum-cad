@@ -16,6 +16,7 @@ struct IsoEvaluator<'a> {
 }
 
 impl EvaluatorFunction for IsoEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _: i32, _: [f64; 2], t: f64, derivative_request: i32, result: &mut [f64]) -> Result<i32> {
         let (u, v) = if self.is_u { (self.param, t) } else { (t, self.param) };
         let xyz = if derivative_request == 0 {

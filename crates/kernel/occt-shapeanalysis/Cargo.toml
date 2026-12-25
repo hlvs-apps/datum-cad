@@ -17,6 +17,7 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-extrema = { path = "../occt-extrema" }
 occt-extrema2 = { path = "../occt-extrema2" }
+occt-brepextrema = { path = "../occt-brepextrema" }
 occt-int2d = { path = "../occt-int2d" }
 occt-bnd = { path = "../occt-bnd" }
 occt-gprop = { path = "../occt-gprop" }
@@ -27,7 +28,7 @@ occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-geomfill = { path = "../occt-geomfill" }
 occt-intana = { path = "../occt-intana" }
-occt-inttools = { path = "../occt-inttools" }
+occt-gce = { path = "../occt-gce" }
 occt-projapprox = { path = "../occt-projapprox" }
 occt-sewing = { path = "../occt-sewing" }
 

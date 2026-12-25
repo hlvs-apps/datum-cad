@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_geom::{Circle, CurveType, Ellipse, Line};
 use occt_gp::{elclib, Ax2, Ax3, Circ, Dir, Elips, Lin, Trsf};
-use occt_inttools::helpers::gce_make_circ_3p;
+use occt_gce::gce::MakeCirc;
 use occt_math::linalg::Gauss;
 use occt_math::{Matrix, Vector};
 
@@ -146,7 +146,7 @@ pub fn circle_through(p0: &Pnt, p1: &Pnt, p2: &Pnt) -> Result<Option<Circ>> {
     if [p0, p1, p2].iter().any(|p| p.x().abs() > far || p.y().abs() > far || p.z().abs() > far) {
         return Ok(None);
     }
-    let Ok(mut c) = gce_make_circ_3p(p0, p1, p2) else { return Ok(None) };
+    let Ok(mut c) = MakeCirc::pnt_pnt_pnt(p0, p1, p2) else { return Ok(None) };
     if c.radius() < gp::resolution() {
         return Ok(None);
     }

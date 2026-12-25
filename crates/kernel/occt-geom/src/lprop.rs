@@ -2,7 +2,7 @@
 //! The local properties of a surface at a point: GeomLProp_SLProps (TKG3d/GeomLProp/GeomLProp_SLProps.hxx and
 //! GeomLProp_SurfaceUtils.hxx). BRepLProp_SLProps and LProp_SLProps3d are the same class on an adaptor.
 
-use crate::offset_surface::cslib;
+use crate::cslib;
 use crate::surface::{GeomSurface, HSurface};
 use crate::types::{SurfD1, SurfD2};
 use crate::{Error, GeomAdaptorSurface};

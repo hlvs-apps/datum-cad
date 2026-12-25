@@ -13,7 +13,7 @@ use crate::entities::{EntityClass, Grid, Handle, Logical, Ref};
 use crate::error::{OrNull, Result, StepError};
 use crate::step_data::{MemberClass, SelectMember, StepFactors, StepModel};
 use occt_bspl::{bsplclib, epsilon};
-use occt_brepbuilder2::make_face;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{
     BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, GeomCurve2d, Hyperbola2d, Line2d, Parabola2d, TrimmedCurve2d,
@@ -893,7 +893,7 @@ fn make_surface_of_class(model: &StepModel, s: Ref<sg::Surface>, factors: &StepF
         let mut basis = Arc::new(basis);
         let offset = o.distance * factors.length_factor;
         if basis.continuity() == Continuity::C0 {
-            let face = make_face::surface(&basis, precision::confusion())?;
+            let face = make_face(&basis, precision::confusion())?;
             if face.is_done() {
                 let made = occt_shapeprocess::shape_algo::c0_shape_to_c1_shape(face.face_result()?.as_shape(), offset.abs())?;
                 if made.shape_type() == ShapeEnum::Face {

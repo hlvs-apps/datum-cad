@@ -85,6 +85,6 @@ pub fn gtransform(curve: &HCurve2d, g: &GTrsf2d) -> Result<Option<HCurve2d>> {
             let bs = occt_convert::geom2d_convert::curve_to_bspline_curve(curve, ParameterisationType::TgtThetaOver2)?;
             gtransform(&Arc::new(Curve2d::BSpline(bs)), g)
         }
-        Curve2d::Parabola(_) | Curve2d::Hyperbola(_) | Curve2d::Offset(_) => Ok(None),
+        Curve2d::Parabola(_) | Curve2d::Hyperbola(_) | Curve2d::Offset(_) | Curve2d::Other(_) => Ok(None),
     }
 }
