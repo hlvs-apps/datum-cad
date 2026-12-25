@@ -157,6 +157,10 @@ impl BRepAdaptorCurve2d {
     pub fn to_curve2d(&self) -> Curve2dAdaptor {
         Curve2dAdaptor::Geom(self.curve.clone())
     }
+    /// As an Adaptor2d_Curve2d that still knows its edge and face (`Curve2dAdaptor::as_brep`).
+    pub fn to_curve2d_of_edge(&self) -> Curve2dAdaptor {
+        Curve2dAdaptor::BRep(Box::new(self.clone()))
+    }
 }
 
 /// BRepAdaptor_Surface: the surface of a face in the face's location, bounded by the face's UV box (restriction
@@ -208,8 +212,15 @@ impl BRepAdaptorSurface {
     pub fn transformed(&self) -> &TransformedSurface {
         &self.ts
     }
-    /// As an Adaptor3d_Surface (the face is dropped).
+    /// As an Adaptor3d_Surface, which still knows its face (`SurfaceAdaptor::brep_face`).
     pub fn to_surface(&self) -> SurfaceAdaptor {
-        SurfaceAdaptor::Transformed(Box::new(self.ts.clone()))
+        SurfaceAdaptor::Transformed(Box::new(self.ts.clone().of_face(&self.face)))
+    }
+    /// `occ::down_cast<BRepAdaptor_Surface>`: `None` when the surface is not that of a face.
+    pub fn from_surface(s: &SurfaceAdaptor) -> Option<BRepAdaptorSurface> {
+        match s {
+            SurfaceAdaptor::Transformed(ts) => s.brep_face().map(|f| BRepAdaptorSurface { ts: (**ts).clone(), face: f.clone() }),
+            _ => None,
+        }
     }
 }

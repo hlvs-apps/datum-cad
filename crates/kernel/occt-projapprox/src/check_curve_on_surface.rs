@@ -288,7 +288,7 @@ fn build_span_cache2(cos: &CurveOnSurface, first: f64, last: f64) -> Option<Span
     if cos.get_type() != CurveType::OtherCurve {
         return None;
     }
-    let Some(Curve2dAdaptor::Geom(gac2d)) = cos.get_curve() else {
+    let Some(gac2d) = cos.get_curve().and_then(Curve2dAdaptor::as_geom) else {
         return None;
     };
     if gac2d.get_type() != CurveType::BSplineCurve {
@@ -353,7 +353,7 @@ fn build_fast_curve2(cos: &CurveOnSurface, first: f64, last: f64) -> FastCurve2 
     if cos.get_type() != CurveType::OtherCurve {
         return FastCurve2::Other;
     }
-    let Some(Curve2dAdaptor::Geom(gac2d)) = cos.get_curve() else {
+    let Some(gac2d) = cos.get_curve().and_then(Curve2dAdaptor::as_geom) else {
         return FastCurve2::Other;
     };
     match gac2d.get_type() {

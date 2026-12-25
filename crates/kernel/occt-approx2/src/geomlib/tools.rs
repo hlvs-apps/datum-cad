@@ -212,7 +212,7 @@ pub fn build_curve3d(
     max_segment: i32,
 ) -> Result<BuildCurve3d> {
     let mut out = BuildCurve3d { curve: None, max_deviation: 0., average_deviation: 0., path: 3 };
-    if let (Some(Curve2dAdaptor::Geom(gc)), Some(SurfaceAdaptor::Geom(gs))) = (curve.get_curve(), curve.get_surface()) {
+    if let (Some(gc), Some(SurfaceAdaptor::Geom(gs))) = (curve.get_curve().and_then(Curve2dAdaptor::as_geom), curve.get_surface()) {
         let s = gs.surface().ok_or(Error::NullObject("GeomLib::BuildCurve3d"))?;
         let plane = match s.as_ref() {
             Surface::RectangularTrimmed(rt) => match rt.basis_surface().as_ref() {
