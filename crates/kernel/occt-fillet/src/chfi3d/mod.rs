@@ -72,5 +72,9 @@ pub use fillet_shape::FilletShape;
 pub use search_sing::SearchSing;
 
 #[cfg(test)]
+#[path = "../../tests/chfi3d_walk/unit.rs"]
+mod walk_tests;
+
+#[cfg(test)]
 #[path = "../../tests/chfi3d_surf/unit.rs"]
 mod surf_tests;

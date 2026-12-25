@@ -340,41 +340,8 @@ impl Builder {
         self.done = true;
         self.hasresult = false;
 
-        // filling of myVDatatMap
-        let list_stripe = self.my_list_stripe.clone();
-        for st in &list_stripe {
-            for isfirst in [true, false] {
-                let sp = spine_of(st)?.get();
-                let status = sp.status(isfirst);
-                let v = if isfirst { sp.first_vertex()? } else { sp.last_vertex()? };
-                if status as i32 <= ChFiDSState::BreakPoint as i32 {
-                    self.my_v_data_map.add(&v, st);
-                } else if status == ChFiDSState::FreeBoundary {
-                    self.extent_one_corner(&v, st)?;
-                }
-            }
-        }
-        // preanalysis to evaluate the extensions.
-        self.extent_analyse()?;
-
-        // Construction of the stripe of fillet on each stripe.
-        for st in &list_stripe {
-            let spine = spine_of(st)?;
-            spine.change(|s| s.set_error_status(ErrorStatus::Ok));
-            if let Err(e) = self.perform_set_of_surf(&mut st.clone(), false) {
-                caught(e)?;
-                self.badstripes.push(st.clone());
-                self.done = true;
-                if spine.get().error_status() == ErrorStatus::Ok {
-                    spine.change(|s| s.set_error_status(ErrorStatus::Error));
-                }
-            }
-            if !self.done {
-                self.badstripes.push(st.clone());
-            }
-            self.done = true;
-        }
-        self.done = self.badstripes.is_empty();
+        self.fill_vertices()?;
+        self.perform_stripes()?;
 
         // construct fillets on each vertex + feed the Ds
         if self.done {
@@ -409,6 +376,7 @@ impl Builder {
         let map_ind_so = in_order_of_map(&ind_so);
 
         if self.done {
+            let list_stripe = self.my_list_stripe.clone();
             for (i1, st) in list_stripe.iter().enumerate() {
                 // First we'll check ain't there intersections between fillets. Do not twice intersect the stripes
                 for check_stripe in &list_stripe[i1 + 1..] {
@@ -446,6 +414,48 @@ impl Builder {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The part of `Compute` that finds the contours at each vertex, and makes them longer where a corner needs it.
+    pub(crate) fn fill_vertices(&mut self) -> Result<()> {
+        // filling of myVDatatMap
+        for st in &self.my_list_stripe.clone() {
+            for isfirst in [true, false] {
+                let sp = spine_of(st)?.get();
+                let status = sp.status(isfirst);
+                let v = if isfirst { sp.first_vertex()? } else { sp.last_vertex()? };
+                if status as i32 <= ChFiDSState::BreakPoint as i32 {
+                    self.my_v_data_map.add(&v, st);
+                } else if status == ChFiDSState::FreeBoundary {
+                    self.extent_one_corner(&v, st)?;
+                }
+            }
+        }
+        // preanalysis to evaluate the extensions.
+        self.extent_analyse()
+    }
+
+    /// The part of `Compute` that makes the surfaces along each contour. A contour that fails goes to the bad ones.
+    pub(crate) fn perform_stripes(&mut self) -> Result<()> {
+        // Construction of the stripe of fillet on each stripe.
+        for st in &self.my_list_stripe.clone() {
+            let spine = spine_of(st)?;
+            spine.change(|s| s.set_error_status(ErrorStatus::Ok));
+            if let Err(e) = self.perform_set_of_surf(&mut st.clone(), false) {
+                caught(e)?;
+                self.badstripes.push(st.clone());
+                self.done = true;
+                if spine.get().error_status() == ErrorStatus::Ok {
+                    spine.change(|s| s.set_error_status(ErrorStatus::Error));
+                }
+            }
+            if !self.done {
+                self.badstripes.push(st.clone());
+            }
+            self.done = true;
+        }
+        self.done = self.badstripes.is_empty();
         Ok(())
     }
 
