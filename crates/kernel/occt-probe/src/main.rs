@@ -3,6 +3,7 @@
 use occt_approx::interpolate::GeomApiInterpolate;
 use occt_bop::{BooleanOperation, Operation};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakePolygon, MakeWire};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_gp::{Ax1, Ax2, Ax3, Circ, Dir, Elips, Pnt, Trsf, Vec3};
 use occt_prim::{
     api::{MakeBox, MakeOneAxis},
@@ -21,6 +22,14 @@ fn t<T, E: std::fmt::Display>(r: Result<T, E>) -> R<T> {
 }
 fn d<T, E: std::fmt::Debug>(r: Result<T, E>) -> R<T> {
     r.map_err(|e| format!("{e:?}"))
+}
+/// The shape of a fillet or a chamfer.
+fn made(mut m: impl LocalOperation, what: &str) -> R<Shape> {
+    t(m.build())?;
+    if !m.is_done() {
+        return Err(format!("{what}: not done"));
+    }
+    t(m.shape())
 }
 macro_rules! say { ($($a:tt)*) => {{ println!($($a)*); let _ = std::io::stdout().flush(); }} }
 #[derive(Debug, Default)]
@@ -260,27 +269,19 @@ fn build(n: &Node) -> R<Shape> {
             } else {
                 (kid(0)?, x(0))
             };
-            let mut m = occt_fillet::MakeFillet::new(s.clone());
+            let mut m = MakeFillet::new(&s, FilletShape::Rational);
             for e in each(&s, ShapeEnum::Edge) {
-                m.add_radius(r, &d(Edge::try_from(e))?);
+                t(m.add_radius(r, &d(Edge::try_from(e))?))?;
             }
-            m.build();
-            if !m.is_done() {
-                return Err("fillet: not done".into());
-            }
-            t(m.shape())?.clone()
+            made(m, "fillet")?
         }
         "chamfer" => {
             let s = kid(0)?;
-            let mut m = occt_fillet::MakeChamfer::new(s.clone());
+            let mut m = MakeChamfer::new(&s);
             for e in each(&s, ShapeEnum::Edge) {
-                m.add_sym(x(0), &d(Edge::try_from(e))?);
+                t(m.add_dist(x(0), &d(Edge::try_from(e))?))?;
             }
-            m.build();
-            if !m.is_done() {
-                return Err("chamfer: not done".into());
-            }
-            t(m.shape())?.clone()
+            made(m, "chamfer")?
         }
         "offset" => {
             let f = d(Face::try_from(kid(0)?))?;
@@ -378,8 +379,8 @@ fn build(n: &Node) -> R<Shape> {
         }
         "vfillet" | "vchamfer" => {
             let s = kid(0)?;
-            let mut a = occt_fillet::MakeFillet::new(s.clone());
-            let mut b = occt_fillet::MakeChamfer::new(s.clone());
+            let mut a = MakeFillet::new(&s, FilletShape::Rational);
+            let mut b = MakeChamfer::new(&s);
             let mut m = IndexedMapOfShape::new();
             top_exp::map_shapes(&s, ShapeEnum::Edge, &mut m);
             for i in 1..=m.extent() {
@@ -391,21 +392,13 @@ fn build(n: &Node) -> R<Shape> {
                 if (p.x() - q.x()).hypot(p.y() - q.y()) > 1e-6 || (p.z() - q.z()).abs() < 1e-6 {
                     continue;
                 }
-                a.add_radius(x(0), &e);
-                b.add_sym(x(0), &e);
+                t(a.add_radius(x(0), &e))?;
+                t(b.add_dist(x(0), &e))?;
             }
             if n.op == "vfillet" {
-                a.build();
-                if !a.is_done() {
-                    return Err("fillet: not done".into());
-                }
-                t(a.shape())?.clone()
+                made(a, "fillet")?
             } else {
-                b.build();
-                if !b.is_done() {
-                    return Err("chamfer: not done".into());
-                }
-                t(b.shape())?.clone()
+                made(b, "chamfer")?
             }
         }
         "fillet2d" => return Err("not ported: BRepFilletAPI_MakeFillet2d".into()),
