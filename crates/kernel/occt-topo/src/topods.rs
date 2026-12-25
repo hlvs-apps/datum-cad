@@ -259,6 +259,21 @@ impl TShape {
             _ => None,
         }
     }
+    /// The BRep_TEdge data, to change its polygons. This does not count as a change of the shape (`changes`), as no
+    /// other geometry depends on them.
+    pub(crate) fn edge_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TEdge>> {
+        match &self.data {
+            TData::Edge(e) => Some(e.write().unwrap()),
+            _ => None,
+        }
+    }
+    /// The BRep_TFace data, to change its triangulations, which counts as little.
+    pub(crate) fn face_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TFace>> {
+        match &self.data {
+            TData::Face(f) => Some(f.write().unwrap()),
+            _ => None,
+        }
+    }
     /// The BRep_TFace data, if this is a face.
     pub fn face_data(&self) -> Option<RwLockReadGuard<'_, TFace>> {
         match &self.data {

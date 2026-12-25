@@ -11,7 +11,6 @@ use crate::entities::step_shape as ss;
 use crate::entities::{Handle, Ref};
 use crate::error::{OrNull, Result};
 use crate::step_data::{StepFactors, StepModel};
-use crate::step_to_geom::caught;
 use crate::transfer::{ShapeProcessor, TransientProcess};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{GeomCurve, GeomSurface, HCurve, HSurface, Surface};
