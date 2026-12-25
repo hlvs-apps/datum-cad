@@ -51,6 +51,10 @@
 #include <TopOpeBRepBuild_ShellFaceClassifier.hxx>
 #include <TopOpeBRepBuild_WireEdgeClassifier.hxx>
 #include <TopOpeBRepBuild_WireToFace.hxx>
+#include <TopOpeBRepBuild_Builder.hxx>
+#include <TopOpeBRepDS_BuildTool.hxx>
+#include <TopOpeBRepTool_GeomTool.hxx>
+#include <Geom2d_BSplineCurve.hxx>
 #include <TopOpeBRepTool_2d.hxx>
 #include <TopOpeBRepTool_CORRISO.hxx>
 #include <TopOpeBRepTool_CurveTool.hxx>
@@ -72,6 +76,8 @@
 #include <cstdlib>
 #include <functional>
 #include <sstream>
+#include <sys/wait.h>
+#include <unistd.h>
 
 using oracle::num;
 
@@ -732,6 +738,13 @@ static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::R
           l += (l.empty() ? "" : ",") + std::to_string(int(k.CompareShapes(wires(j), wires(m))));
           TopoDS_Shape e = TopExp_Explorer(wires(j), TopAbs_EDGE).Current();
           l += "," + std::to_string(int(k.CompareShapes(e, wires(m)))) + "," + std::to_string(int(k.CompareElementToShape(e, wires(m))));
+          if (m == j) continue;
+          // A wire with the edges of both: those of the first do not decide.
+          TopoDS_Wire both;
+          BRep_Builder B;
+          B.MakeWire(both);
+          for (int w : {j, m}) for (TopExp_Explorer x(wires(w), TopAbs_EDGE); x.More(); x.Next()) B.Add(both, x.Current());
+          l += "," + std::to_string(int(k.CompareShapes(wires(j), both))) + "," + std::to_string(int(k.CompareShapes(both, wires(j))));
         }
       return l;
     });
@@ -745,6 +758,31 @@ static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::R
       B.MakeCompound(all);
       for (const TopoDS_Shape& x : l) B.Add(all, x);
       return esc(text_of(all));
+    });
+  }
+  // Circles on the faces, turned beyond the end of the period.
+  for (int i = 0; i < 4 * n; i++) {
+    int ie = pick(ne), iff = pick(nf);
+    double turn = r.uniform(-7, 7), from = r.uniform(0, 1), to = r.uniform(0, 1);
+    if (from > to) std::swap(from, to);
+    const TopoDS_Edge& e = s.e(ie);
+    if (BRep_Tool::Degenerated(e) || BRepAdaptor_Curve(e).GetType() != GeomAbs_Circle || !lies_on(e, s.f(iff))) continue;
+    c.add("turned", std::to_string(ie) + "," + std::to_string(iff) + "," + nums(turn, from, to), [&] {
+      double a, z;
+      TopoDS_Edge x = bare(e);
+      BRep_Tool::Range(x, a, z);
+      BRep_Builder().Range(x, turn + (1 - from) * a + from * z, turn + (1 - to) * a + to * z);
+      check_projection(x, s.f(iff), false);
+      TopOpeBRepTool_CORRISO k(s.f(iff));
+      std::string l = b(k.Init(x));
+      for (bool onU : {true, false}) {
+        double per = 0, p1 = 0;
+        bool closed = k.Refclosed(onU ? 1 : 2, per);
+        double tol = k.Tol(onU ? 1 : 2, 1e-7);
+        int what = k.EdgeOUTofBoundsUV(x, onU, tol, p1);
+        l += "," + b(closed) + "," + nums(per, tol) + "," + std::to_string(what) + "," + num(p1);
+      }
+      return l;
     });
   }
   c.add("boxes", "", [&] {
@@ -790,6 +828,117 @@ static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::R
     }
     return l;
   });
+}
+
+// Poles and knots.
+static std::string bspline(const occ::handle<Geom_Curve>& c) {
+  occ::handle<Geom_BSplineCurve> x = occ::down_cast<Geom_BSplineCurve>(c);
+  if (x.IsNull()) return "null";
+  std::string s;
+  for (const gp_Pnt& p : x->Poles()) s += "," + pt(p);
+  for (double k : x->Knots()) s += "," + num(k);
+  return "[" + s.substr(1) + "]";
+}
+static std::string bspline(const occ::handle<Geom2d_Curve>& c) {
+  occ::handle<Geom2d_BSplineCurve> x = occ::down_cast<Geom2d_BSplineCurve>(c);
+  if (x.IsNull()) return "null";
+  std::string s;
+  for (const gp_Pnt2d& p : x->Poles()) s += "," + p2(p);
+  for (double k : x->Knots()) s += "," + num(k);
+  return "[" + s.substr(1) + "]";
+}
+
+// Does the call come back? OCCT ends the program in some.
+static bool survives(const std::function<void()>& f) {
+  std::fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    alarm(20);
+    try { f(); } catch (const Standard_Failure&) {}
+    _exit(0);
+  }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (status != 0) std::fprintf(stderr, "a call that OCCT does not survive: %d\n", status);
+  return status == 0;
+}
+
+// Lines of points approximated: some points lie on others, and some stick out of the line. When there are many points,
+// the curves are replaced, and the second half is asked of those.
+static void lines_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
+  for (int i = 0; i < n; i++) {
+    int iff = 1 + int(r.next() % uint64_t(s.faces.Extent())), jf = 1 + int(r.next() % uint64_t(s.faces.Extent()));
+    int counts[] = {2, 3, 4, 7, 20, 60, 101, 130, 180};
+    int np = counts[r.next() % 9], flags = int(r.next() % 4), kind = int(r.next() % 4);
+    BRepAdaptor_Surface a(s.f(iff)), z(s.f(jf));
+    std::vector<double> q;
+    for (int k = 0; k < 9; k++) q.push_back(r.uniform(0.05, 0.95));
+    // kind 0: smooth; 1: with points on others; 2: with spikes; 3: turning back at the ends.
+    auto along = [&](const BRepAdaptor_Surface& f, int k, double t, double bend) {
+      double u = (1 - t) * q[size_t(k)] + t * q[size_t(k + 1)] + 0.04 * bend * std::sin(3 * t), v = (1 - t) * q[size_t(k + 2)] + t * q[size_t(k + 3)];
+      return gp_Pnt2d(f.FirstUParameter() + u * (f.LastUParameter() - f.FirstUParameter()), f.FirstVParameter() + v * (f.LastVParameter() - f.FirstVParameter()));
+    };
+    std::vector<double> t;
+    for (int k = 0; k < np; k++) t.push_back(double(k) / (np - 1));
+    int at = 1 + int(r.next() % uint64_t(np));
+    if (kind == 1) for (int k = 1; k + 1 < np; k++) if ((k + at) % 7 < 2) t[size_t(k)] = t[size_t(k - 1)] + (k % 2 ? 0 : 1e-10);
+    if (kind == 2) for (int k = 1; k + 2 < np; k++) if ((k + at) % 11 == 0) t[size_t(k)] = t[size_t(k - 1)] + 3e-4, t[size_t(k + 1)] = t[size_t(k - 1)] + 1e-9;
+    if (kind == 3 && np > 3) t[1] = -0.02, t[size_t(np - 2)] = 1.02;
+    std::string args = std::to_string(iff) + "," + std::to_string(jf) + "," + std::to_string(flags);
+    NCollection_Array1<gp_Pnt> p3(1, np);
+    NCollection_Array1<gp_Pnt2d> q1(1, np), q2(1, np);
+    for (int k = 0; k < np; k++) {
+      q1(k + 1) = along(a, 0, t[size_t(k)], q[8]);
+      q2(k + 1) = along(z, 4, t[size_t(k)], 0);
+      p3(k + 1) = a.Value(q1(k + 1).X(), q1(k + 1).Y());
+      args += "," + pt(p3(k + 1)) + "," + p2(q1(k + 1)) + "," + p2(q2(k + 1));
+    }
+    std::function<std::string()> made = [&] {
+      TopOpeBRepTool_CurveTool ct(TopOpeBRepTool_GeomTool(TopOpeBRepTool_APPROX, true, flags & 1, flags & 2));
+      occ::handle<Geom_Curve> C = ct.MakeBSpline1fromPnt(p3), Cnew;
+      occ::handle<Geom2d_Curve> C1 = ct.MakeBSpline1fromPnt2d(q1), C2 = ct.MakeBSpline1fromPnt2d(q2), C1new, C2new;
+      std::string l;
+      double from = 1, to = np > 5 ? np / 2 : np;
+      for (int half = 0; half < (np > 5 ? 2 : 1); half++) {
+        double t3 = 0, t2 = 0;
+        bool ok = ct.MakeCurves(from, to, C, C1, C2, s.f(iff), s.f(jf), Cnew, C1new, C2new, t3, t2);
+        l += (l.empty() ? "" : ",") + b(ok) + "," + nums(t3, t2) + "," + bspline(Cnew) + "," + bspline(C1new) + "," + bspline(C2new) + "," +
+             std::to_string(occ::down_cast<Geom_BSplineCurve>(C)->NbPoles()) + "," + bspline(C1);
+        to = C->LastParameter();
+        from = double(int(to) / 2);
+      }
+      return l;
+    };
+    if (survives([&] { made(); })) c.add("make_curves", args, made);
+  }
+}
+
+// Faces from the edges of a face with some missing and some the wrong way round.
+static void faces_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
+  for (int i = 0; i < n; i++) {
+    int iff = 1 + int(r.next() % uint64_t(s.faces.Extent()));
+    const TopoDS_Face& f = s.f(iff);
+    std::vector<TopoDS_Shape> edges;
+    std::string args = std::to_string(iff);
+    for (TopExp_Explorer x(f.Oriented(TopAbs_FORWARD), TopAbs_EDGE); x.More(); x.Next()) {
+      if (r.next() % 12 == 0) continue;
+      edges.push_back(r.next() % 4 ? x.Current() : x.Current().Reversed());
+      args += "," + std::to_string(s.edges.FindIndex(edges.back())) + "," + std::to_string(int(edges.back().Orientation()));
+    }
+    c.add("make_faces", args, [&] {
+      TopOpeBRepBuild_WireEdgeSet w(f);
+      for (const TopoDS_Shape& e : edges) w.AddStartElement(e);
+      TopOpeBRepBuild_FaceBuilder fb(w, f);
+      TopOpeBRepBuild_Builder build{TopOpeBRepDS_BuildTool(TopOpeBRepTool_GeomTool(TopOpeBRepTool_BSPLINE1, true, true, true))};
+      NCollection_List<TopoDS_Shape> l;
+      build.MakeFaces(f, fb, l);
+      TopoDS_Compound all;
+      BRep_Builder B;
+      B.MakeCompound(all);
+      for (const TopoDS_Shape& x : l) B.Add(all, x);
+      return esc(text_of(all));
+    });
+  }
 }
 
 // The table of a boolean, filled by chance.
@@ -857,6 +1006,8 @@ int main(int argc, char** argv) {
     if (rest) {
       rest_on(c, s, t, r, n);
       tables_on(c, r, n / 4 + 1);
+      lines_on(c, s, r, n / 2);
+      faces_on(c, s, r, name == "many_wires" ? 3 * n : n);
     } else {
       calls_on(c, s, r, n);
       sets_on(c, s);

@@ -52,8 +52,9 @@ pub struct Builder {
     /// What the C++ hands out for a list that is not there. A caller may change it, and the next one sees that.
     pub(crate) empty_shape_list: Vec<Shape>,
     pub(crate) split_section_edges_done: bool,
-    pub(crate) face_reference: Face,
-    pub(crate) edge_reference: Edge,
+    /// The face and the edge that are split: the paves of other edges are taken to this edge.
+    pub face_reference: Face,
+    pub edge_reference: Edge,
     pub(crate) shape_classifier: ShapeClassifier,
     /// `STATIC_SOLIDINDEX`.
     pub(crate) solid_index: i32,
@@ -62,7 +63,7 @@ pub struct Builder {
     /// `GLOBAL_issp`: the state of the parts of a section edge that are made, `Unknown` when it is not one.
     pub(crate) issp: State,
     /// `GLOBAL_faces2d`: are faces split that share their domain? Only `GridFF` does that.
-    pub(crate) faces2d: bool,
+    pub faces2d: bool,
 }
 
 /// `TopType(S)`: the type of the uppermost shape found in `S`.

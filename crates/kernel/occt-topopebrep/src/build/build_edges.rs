@@ -18,7 +18,7 @@ impl Builder {
     /// `BuildEdges(iC, HDS)`: the edges between the points on a curve. Edges that got another curve, because this one
     /// was approximated anew, belong to that one, and this curve is removed.
     pub fn build_edges_of_curve(&mut self, i_c: i32, hds: &Rc<HDataStructure>) -> Result<()> {
-        let c = hds.curve(i_c);
+        let mut c = hds.curve(i_c);
         if c.curve().is_none() && c.get_sci1().is_none() && c.get_sci2().is_none() {
             return Ok(());
         }
@@ -42,7 +42,7 @@ impl Builder {
         let mut inew_c = -1;
         for new_edge in &mut el {
             let mut e = topods::edge(new_edge)?;
-            self.build_tool.recompute_curves(&c, &old_edge, &mut e, &mut inew_c, hds)?;
+            self.build_tool.recompute_curves(&mut c, &old_edge, &mut e, &mut inew_c, hds)?;
             *new_edge = e.into_shape();
             if inew_c != -1 {
                 self.change_new_edges(inew_c).push(new_edge.clone());
