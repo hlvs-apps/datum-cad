@@ -27,13 +27,15 @@ pub(super) fn sides(two: &Two, tol: f64, x: &Uv) -> Option<[Option<bool>; 2]> {
         [(dot(v, a) * bb - dot(v, b) * ab) / det, (dot(v, b) * aa - dot(v, a) * ab) / det]
     };
     let way = on(g.d[0], g.d[1], across);
+    // (The curves that a line has on the surfaces are off by a part of its own tolerance.)
+    let room = tol + 2.0 * gap_at(two, [x[0], x[1]], &mut [x[2], x[3]], on)?.abs();
     let mut above = [None; 2];
     for (above, side) in above.iter_mut().zip([-1.0, 1.0]) {
         let (mut far, mut below) = (1e-5, [x[2], x[3]]);
         while far < 1e4 {
             let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
             let gap = gap_at(two, at, &mut below, on)?;
-            if gap.abs() > tol {
+            if gap.abs() > room {
                 *above = Some(gap > 0.0);
                 break;
             }
