@@ -1,37 +1,40 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! BRepTools_NurbsConvertModification (TKBRep/BRepTools/BRepTools_NurbsConvertModification.cxx) and
-//! BRepBuilderAPI_NurbsConvert / BRepBuilderAPI_GTransform.
+//! BRepTools_NurbsConvertModification, BRepTools::EvalAndUpdateTol, BRepBuilderAPI_NurbsConvert and
+//! BRepBuilderAPI_GTransform.
 //!
-//! Surfaces and 3D curves are converted with GeomConvert (occt-convert), restricted to the face's UV bounds or the
-//! edge's range, the knots reparametrised to keep the old parameters. Pcurves of degenerated edges are converted
-//! with Geom2dConvert. Not ported: every other pcurve branch of NewCurve2d. They project the 3D curve on the new
-//! surface with ProjLib_ComputeApprox (planes) or ProjLib_ComputeApproxOnPolarSurface, and measure the new
-//! tolerance with BRepTools::EvalAndUpdateTol (GeomLib_CheckCurveOnSurface); none of the three is ported in any
-//! crate. Those branches return `Err(NotImplemented)`, so a shape with a non-degenerated edge on a face is a gap;
-//! wires and edges convert fully. The `false` answers of those branches (a B-spline pcurve that needs no
-//! conversion) are kept.
+//! Surfaces and 3D curves are converted with GeomConvert, restricted to the face's UV bounds or the edge's range, the
+//! knots reparametrised to keep the old parameters. The curves on the surfaces are made anew: the 3D curve is projected
+//! on the new surface.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use occt_approx2::extrema_pc::LocateExtPC;
-use occt_brepadaptor::CurveAdaptor;
-use occt_geom::geom2d::{Curve2d, HCurve2d, TrimmedCurve2d};
+use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
-    Curve, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, HSurface, RectangularTrimmedSurface, Surface, TrimmedCurve,
+    Curve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
+    RectangularTrimmedSurface, Surface, TrimmedCurve,
 };
-use occt_gp::{precision as prec, GTrsf, Pnt};
+use occt_gp::{precision as prec, GTrsf, Pnt, Vec2d};
+use occt_projapprox::check_curve_on_surface::CheckCurveOnSurface;
+use occt_projapprox::compute_approx::ComputeApprox;
+use occt_projapprox::polar::ComputeApproxOnPolarSurface;
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::{Continuity, CurveRepresentation};
-use occt_topo::{Edge, Face, Location, Shape, Vertex};
+use occt_topo::{Builder, Edge, Explorer, Face, IndexedDataMapOfShape, Location, MapOfShape, Shape, ShapeEnum, Vertex};
 
 use super::gtrsf::GTrsfModification;
 use super::modification::{Modification, NewSurface};
 use super::modifier::Modifier;
-use crate::gcpnts::tangential::{cmax, cmin};
+use crate::reshape::ReShape;
+use occt_gp::{cmax, cmin};
 use crate::{Error, Result};
 
 /// The old geometry → new geometry map (myMap), keyed by handle identity.
+/// NewCurve2d's answer.
+type Answer2d = Option<(Option<HCurve2d>, f64)>;
+
 #[derive(Default)]
 struct GeomMap {
     curves: Vec<(HCurve, HCurve)>,
@@ -41,11 +44,98 @@ struct GeomMap {
 #[derive(Default)]
 pub struct NurbsConvertModification {
     map: RefCell<GeomMap>,
+    /// myled: the seams met once.
+    seams: RefCell<Vec<Edge>>,
+    /// mylcu: at the same place the curve that the second pass over the seam is to get.
+    second_curves: RefCell<Vec<HCurve2d>>,
+    /// myUpdatedEdges: the new edges whose tolerance grew.
+    updated_edges: RefCell<Vec<Edge>>,
 }
 
-const GAP: Error = Error::NotImplemented(
-    "BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface) / BRepTools::EvalAndUpdateTol",
-);
+/// BRepTools::EvalAndUpdateTol(E, C3d, C2d, S, f, l): the tolerance of the edge, raised to how far the curves are apart.
+fn eval_and_update_tol(e: &Edge, c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, f: f64, l: f64) -> Result<f64> {
+    let (mut first, mut last) = (f, l);
+    if !c3d.is_periodic() {
+        first = cmax(first, c3d.first_parameter());
+        last = cmin(last, c3d.last_parameter());
+    }
+    if !c2d.is_periodic() {
+        first = cmax(first, c2d.first_parameter());
+        last = cmin(last, c2d.last_parameter());
+    }
+    let curve = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(c3d, first, last)?);
+    let on_surface = CurveOnSurface::new(
+        Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(c2d, first, last)?),
+        SurfaceAdaptor::Geom(GeomAdaptorSurface::new(s)?),
+    )?;
+    let mut check = CheckCurveOnSurface::new(&curve, prec::p_confusion());
+    check.perform(&on_surface);
+    let mut new_tol = 0.0;
+    if check.is_done() {
+        new_tol = check.max_distance();
+    } else if check.error_status() == 3
+        || (check.error_status() == 2 && (c3d.is_periodic() || c2d.is_periodic()))
+    {
+        // The check does not work or not on this range: measure at 23 points.
+        let square_distance = |t: f64| -> Result<f64> {
+            let p2d = c2d.value(t)?;
+            Ok(s.value(p2d.x(), p2d.y())?.square_distance(&c3d.value(t)?))
+        };
+        let nbint = 22;
+        let dt = cmax((last - first) / nbint as f64, prec::confusion());
+        let mut dmax = 0.0;
+        let mut count = 0;
+        let mut t = first;
+        while t <= last {
+            count += 1;
+            let d = square_distance(t)?;
+            if d > dmax {
+                dmax = d;
+            }
+            t += dt;
+        }
+        if count < nbint + 1 {
+            let d = square_distance(last)?;
+            if d > dmax {
+                dmax = d;
+            }
+        }
+        new_tol = 1.2 * dmax.sqrt();
+    }
+    let tol = bt::tolerance_edge(e);
+    if new_tol > tol {
+        Builder.update_edge_tol(e, new_tol)?;
+        return Ok(new_tol);
+    }
+    Ok(tol)
+}
+
+/// The surface with a tenth more on every side, but not more than its period.
+fn enlarged(s: &HSurface) -> Result<SurfaceAdaptor> {
+    let (uinf, usup, vinf, vsup) = s.bounds();
+    let more = |inf: f64, sup: f64, period: Option<f64>| match period {
+        Some(p) if p < (sup + 2.0 * ((sup - inf) * 0.1) - inf) => {
+            if p <= (sup - inf) {
+                0.0
+            } else {
+                (p - (sup - inf)) * 0.5
+            }
+        }
+        _ => (sup - inf) * 0.1,
+    };
+    let u = more(uinf, usup, if s.is_u_periodic() { Some(s.u_period()?) } else { None });
+    let v = more(vinf, vsup, if s.is_v_periodic() { Some(s.v_period()?) } else { None });
+    Ok(SurfaceAdaptor::Geom(GeomAdaptorSurface::with_bounds(s, uinf - u, usup + u, vinf - v, vsup + v, 0.0, 0.0)?))
+}
+
+fn to_bspline(c: &HCurve2d) -> Result<HCurve2d> {
+    let b = occt_convert::geom2d_convert::curve_to_bspline_curve(c, occt_convert::ParameterisationType::TgtThetaOver2)?;
+    Ok(Arc::new(Curve2d::BSpline(b)))
+}
+
+fn trimmed(c: HCurve2d, f: f64, l: f64) -> Result<HCurve2d> {
+    Ok(Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(c, f, l, true, true)?)))
+}
 
 /// IsConvert: some pcurve lies on a surface that is not a B-spline or Bezier, or is not itself a B-spline or Bezier.
 fn is_convert(e: &Edge) -> bool {
@@ -87,6 +177,123 @@ fn new_parameter_3d(p: &Pnt, c: &HCurve, first: f64, last: f64, tol: f64, param:
 impl NurbsConvertModification {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The end of every branch of NewCurve2d: the edge gets the tolerance that the new curve needs.
+    fn accept(&self, new_e: &Edge, c3d: &HCurve, c2d: HCurve2d, s: &HSurface, f: f64, l: f64, tol: f64) -> Result<Answer2d> {
+        let new_tol = eval_and_update_tol(new_e, c3d, &c2d, s, f, l)?;
+        if new_tol > tol {
+            self.updated_edges.borrow_mut().push(new_e.clone());
+            return Ok(Some((Some(c2d), new_tol)));
+        }
+        Ok(Some((Some(c2d), tol)))
+    }
+
+    /// NewCurve2d for an edge that the face has once.
+    fn curve2d_of_edge(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>, tol: f64) -> Result<Answer2d> {
+        let (Some(mut c2d), mut f2d, mut l2d, _) = bt::curve_on_surface(e, f) else {
+            return Err(Error::NullObject("NewCurve2d: no pcurve"));
+        };
+        if let Curve2d::Trimmed(t) = c2d.as_ref() {
+            c2d = t.basis_curve().clone();
+        }
+        if !c2d.is_periodic() {
+            if c2d.first_parameter() - f2d > prec::p_confusion() {
+                f2d = c2d.first_parameter();
+            }
+            if l2d - c2d.last_parameter() > prec::p_confusion() {
+                l2d = c2d.last_parameter();
+            }
+        }
+        c2d = trimmed(c2d, f2d, l2d)?;
+        let (mut c3d, mut f3d, mut l3d) = bt::curve_transformed(new_e)?;
+        if c3d.is_none() {
+            (c3d, f3d, l3d) = bt::curve_transformed(e)?;
+        }
+        let Some(c3d) = c3d else { return Ok(None) };
+        let curve = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(&c3d, f3d, l3d)?);
+        let mut s = bt::surface_transformed(f)?.ok_or(Error::NullObject("NewCurve2d: face without surface"))?;
+        if matches!(s.as_ref(), Surface::Plane(_)) {
+            // The parameters of a plane stay as they are.
+            let proj = ComputeApprox::new(&curve, &SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s)?), tol)?;
+            let made = match (proj.bspline(), proj.bezier()) {
+                (Some(b), _) => Arc::new(Curve2d::BSpline(b.clone())),
+                (None, Some(b)) => to_bspline(&Arc::new(Curve2d::Bezier(b.clone())))?,
+                (None, None) => return Err(Error::NullObject("NewCurve2d: ProjLib_ComputeApprox without a curve")),
+            };
+            return self.accept(new_e, &c3d, made, &s, f3d, l3d, tol);
+        }
+        if let Some(new_f) = new_f {
+            if let Some(ns) = bt::surface_transformed(new_f)? {
+                s = ns;
+            }
+        }
+        let init = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&c2d, f2d, l2d)?);
+        let proj = ComputeApproxOnPolarSurface::with_init(&init, &curve, &enlarged(&s)?, tol)?;
+        let made = match proj.bspline() {
+            Some(b) if proj.is_done() => {
+                let mut b = b.clone();
+                let mut min_dist = prec::infinite();
+                if s.is_u_periodic() {
+                    min_dist = cmin(0.5 * s.u_period()?, min_dist);
+                }
+                if s.is_v_periodic() {
+                    min_dist = cmin(0.5 * s.v_period()?, min_dist);
+                }
+                if s.is_u_periodic() || s.is_v_periodic() {
+                    // It may have come out a period beside the old one.
+                    let t = Vec2d::from_points(&b.value(f2d)?, &c2d.value(f2d)?);
+                    if t.square_magnitude() > min_dist * min_dist {
+                        b.translate(&t)?;
+                    }
+                }
+                Arc::new(Curve2d::BSpline(b))
+            }
+            _ => to_bspline(&c2d)?,
+        };
+        self.accept(new_e, &c3d, made, &s, f3d, l3d, tol)
+    }
+
+    /// NewCurve2d for a seam: the first pass makes both curves, the second takes the other one.
+    fn curve2d_of_seam(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>, tol: f64) -> Result<Answer2d> {
+        let known = self.seams.borrow().iter().position(|x| x.as_shape().is_same(e.as_shape()));
+        if let Some(c) = known.and_then(|i| self.second_curves.borrow().get(i).cloned()) {
+            return Ok(match c.as_ref() {
+                Curve2d::BSpline(_) | Curve2d::Bezier(_) => Some((Some(to_bspline(&c)?), tol)),
+                _ => None,
+            });
+        }
+        let null = Error::NullObject("NewCurve2d: no pcurve");
+        let (Some(c2d), f2d, l2d, _) = bt::curve_on_surface(e, f) else { return Err(null) };
+        let c2d = trimmed(c2d, f2d, l2d)?;
+        let mut other = e.clone();
+        other.set_orientation(e.orientation().reverse());
+        let (Some(bis), f2d_bis, l2d_bis, _) = bt::curve_on_surface(&other, f) else { return Err(null) };
+        let bis = trimmed(bis, f2d_bis, l2d_bis)?;
+        let (old, _, _) = bt::curve_transformed(e)?;
+        if old.is_none() {
+            // OCCT goes on with the null curve where the edge needs a conversion.
+            return Ok(None);
+        }
+        let (Some(c3d), f3d, l3d) = bt::curve_transformed(new_e)? else {
+            return Err(Error::NullObject("NewCurve2d: the new edge has no curve"));
+        };
+        let on = new_f.unwrap_or(f);
+        let s = bt::surface_transformed(on)?.ok_or(Error::NullObject("NewCurve2d: face without surface"))?;
+        if new_f.is_none() {
+            self.second_curves.borrow_mut().push(bis.clone());
+        }
+        let curve = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(&c3d, f3d, l3d)?);
+        let init = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&c2d, f2d, l2d)?);
+        let init_bis = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&bis, f2d_bis, l2d_bis)?);
+        let proj = ComputeApproxOnPolarSurface::with_two_inits(&init, &init_bis, &curve, &enlarged(&s)?, tol)?;
+        let (made, second) = match (proj.bspline(), proj.curve2d()) {
+            (Some(b), Ok(Some(second))) if proj.is_done() => (Arc::new(Curve2d::BSpline(b.clone())), second.clone()),
+            _ => (to_bspline(&c2d)?, bis),
+        };
+        self.seams.borrow_mut().push(e.clone());
+        self.second_curves.borrow_mut().push(second);
+        self.accept(new_e, &c3d, made, &s, f3d, l3d, tol)
     }
 
     /// newCurve (static): the converted curve of the edge's 3D curve, transformed by the edge's location.
@@ -223,35 +430,20 @@ impl Modification for NurbsConvertModification {
         Ok(None)
     }
 
-    fn new_curve2d(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>) -> Result<Option<(Option<HCurve2d>, f64)>> {
+    fn new_curve2d(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>) -> Result<Answer2d> {
         let tol = bt::tolerance_edge(e);
-        let (base, f2d, l2d, _) = bt::curve_on_surface(e, f);
-        let Some(base) = base else { return Err(Error::NullObject("NewCurve2d: no pcurve")) };
-        let (c3d, _, _, _) = bt::curve(e);
-        let is_convert2d = c3d.as_ref().is_some_and(|c| !matches!(c.as_ref(), Curve::BSpline(_) | Curve::Bezier(_))) || is_convert(e);
         if bt::degenerated(e) {
-            let c2d: HCurve2d = if matches!(base.as_ref(), Curve2d::Trimmed(_)) {
-                base.clone()
-            } else {
-                Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(base.clone(), f2d, l2d, true, true)?))
+            let (Some(c2d), f2d, l2d, _) = bt::curve_on_surface(e, f) else {
+                return Err(Error::NullObject("NewCurve2d: no pcurve"));
             };
-            let bc = occt_convert::geom2d_convert::curve_to_bspline_curve(&c2d, occt_convert::ParameterisationType::TgtThetaOver2)?;
-            return Ok(Some((Some(Arc::new(Curve2d::BSpline(bc))), tol)));
+            let c2d = if matches!(c2d.as_ref(), Curve2d::Trimmed(_)) { c2d } else { trimmed(c2d, f2d, l2d)? };
+            return Ok(Some((Some(to_bspline(&c2d)?), tol)));
         }
-        // Both remaining paths trim the pcurve first (Geom2d_TrimmedCurve), so their "B-spline or Bezier pcurve"
-        // tests never pass: what is left is projection (a gap) or a `false` for a missing 3D curve.
-        let _ = new_f;
-        if !occt_brepbuilder::tools::is_really_closed(e, f) {
-            let c3 = bt::curve(new_e).0.or(c3d);
-            if c3.is_none() {
-                return Ok(None);
-            }
-            return Err(GAP);
+        if occt_brepbuilder::tools::is_really_closed(e, f) {
+            self.curve2d_of_seam(e, f, new_e, new_f, tol)
+        } else {
+            self.curve2d_of_edge(e, f, new_e, new_f, tol)
         }
-        if c3d.is_none() && !is_convert2d {
-            return Ok(None);
-        }
-        Err(GAP)
     }
 
     fn new_parameter(&self, v: &Vertex, e: &Edge) -> Result<Option<(f64, f64)>> {
@@ -272,22 +464,93 @@ impl Modification for NurbsConvertModification {
     }
 }
 
-/// BRepBuilderAPI_NurbsConvert(S): the Modifier with a NurbsConvertModification. CorrectVertexTol only acts on
-/// edges whose tolerance EvalAndUpdateTol raised, which happens only in the unported pcurve branches.
-pub fn nurbs_convert(s: &Shape) -> Result<(Modifier, Shape)> {
-    if s.is_null() {
-        return Err(Error::NullObject("BRepBuilderAPI_ModifyShape::DoModif"));
+/// BRepBuilderAPI_NurbsConvert: all geometry of a shape as B-splines.
+pub struct NurbsConvert {
+    modifier: Modifier,
+    shape: Shape,
+    /// Vertices of the input that got a bigger tolerance: the input keeps its own.
+    replaced: IndexedDataMapOfShape<Shape>,
+    subs: ReShape,
+}
+
+impl NurbsConvert {
+    pub fn new(s: &Shape) -> Result<Self> {
+        if s.is_null() {
+            return Err(Error::NullObject("BRepBuilderAPI_ModifyShape::DoModif"));
+        }
+        let mut modifier = Modifier::new(s);
+        let modification = NurbsConvertModification::new();
+        modifier.perform(&modification)?;
+        let shape = if modifier.is_done() { modifier.modified_shape(s)?.clone() } else { Shape::default() };
+        let mut me = Self { modifier, shape, replaced: IndexedDataMapOfShape::new(), subs: ReShape::new() };
+        me.correct_vertex_tol(s, &modification.updated_edges.borrow())?;
+        Ok(me)
     }
-    let mut m = Modifier::new(s);
-    m.perform(&NurbsConvertModification::new())?;
-    let r = if m.is_done() { m.modified_shape(s)?.clone() } else { Shape::default() };
-    Ok((m, r))
+
+    /// CorrectVertexTol()
+    fn correct_vertex_tol(&mut self, input: &Shape, updated: &[Edge]) -> Result<()> {
+        let mut own = MapOfShape::new();
+        let mut exp = Explorer::find(input, ShapeEnum::Vertex);
+        while exp.more() {
+            own.add(exp.current());
+            exp.next();
+        }
+        for e in updated {
+            let tol = bt::tolerance_edge(e);
+            let above = tol + (tol.next_up() - tol);
+            let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
+            while it.more() {
+                let v = Vertex::from_shape_unchecked(it.value().clone());
+                it.next();
+                if !own.contains(v.as_shape()) {
+                    Builder.update_vertex_tol(&v, above)?;
+                    continue;
+                }
+                let known = self.replaced.find_index(v.as_shape());
+                if known > 0 {
+                    let new = Vertex::from_shape_unchecked(self.replaced.find_from_index(known).clone());
+                    Builder.update_vertex_tol(&new, above)?;
+                } else if bt::tolerance_vertex(&v) < tol {
+                    let mut new = Builder.make_vertex(&bt::pnt(&v), above);
+                    new.set_orientation(v.orientation());
+                    self.replaced.add(v.as_shape(), new.into_shape());
+                }
+            }
+        }
+        if self.replaced.extent() == 0 {
+            return Ok(());
+        }
+        for i in 1..=self.replaced.extent() {
+            self.subs.replace(self.replaced.find_key(i), self.replaced.find_from_index(i));
+        }
+        self.subs.apply(&self.shape, ShapeEnum::Shape)?;
+        self.shape = self.subs.value(&self.shape);
+        Ok(())
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.modifier.is_done()
+    }
+
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    /// ModifiedShape(S)
+    pub fn modified_shape(&self, s: &Shape) -> Result<Shape> {
+        let i = self.replaced.find_index(s);
+        if s.shape_type() == ShapeEnum::Vertex && i > 0 {
+            return Ok(self.replaced.find_from_index(i).clone());
+        }
+        let new = self.modifier.modified_shape(s)?;
+        Ok(if self.replaced.extent() == 0 { new.clone() } else { self.subs.value(new) })
+    }
 }
 
 /// BRepBuilderAPI_GTransform(S, T): NurbsConvert, then the Modifier with a GTrsfModification on its result.
 pub fn gtransform(s: &Shape, t: &GTrsf) -> Result<Shape> {
-    let (_, sl) = nurbs_convert(s)?;
-    let mut m = Modifier::new(&sl);
+    let nurbs = NurbsConvert::new(s)?;
+    let mut m = Modifier::new(nurbs.shape());
     m.perform(&GTrsfModification::new(t))?;
-    Ok(if m.is_done() { m.modified_shape(&sl)?.clone() } else { Shape::default() })
+    Ok(if m.is_done() { m.modified_shape(nurbs.shape())?.clone() } else { Shape::default() })
 }

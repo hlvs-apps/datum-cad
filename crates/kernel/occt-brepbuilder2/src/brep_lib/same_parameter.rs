@@ -2,23 +2,23 @@
 //! BRepLib::SameParameter (TKTopAlgo/BRepLib/BRepLib.cxx): the edge form (EvalTol, ComputeTol, GetCurve3d,
 //! UpdateVTol, SameParameter(E, Tol, NewTol, IsUseOldEdge)) and the shape form, on the input shape or on copies that
 //! a ReShape keeps (InternalSameParameter, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).
-//!
-//! What it does with a C0 B-spline pcurve is in `same_parameter_c0`.
 
 use crate::error::{Error, Result};
-use crate::gcpnts::tangential::cmax;
 use crate::reshape::ReShape;
-use super::same_parameter_c0::{smooth, Place};
+use occt_gp::cmax;
+use occt_projapprox::curvlin::CurvilinearParameter;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};
 use occt_brepadaptor::{BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
-use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
+use occt_bspl::bsplclib;
+use occt_convert::geom2d_concat::c0_bspline_to_c1_bspline_curve;
+use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{
     Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Shape as Cont,
     Surface, SurfaceType,
 };
-use occt_gp::{elslib, precision as prec};
+use occt_gp::{elslib, precision as prec, Pnt2d};
 use occt_math::poly::epsilon;
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
@@ -36,12 +36,172 @@ pub(crate) fn transformed_curve(c: &HCurve, l: &Location) -> Result<HCurve> {
     Ok(Arc::new(c.transformed(l.transformation())?))
 }
 
-/// How many samples ComputeTol takes.
-pub(super) const NCONTROL: i32 = 22;
+/// The samples of ComputeTol in SameParameter.
+const NCONTROL: i32 = 22;
+
+/// EvalTol: the largest distance from 5 points of the pcurve on the surface to the 3D curve (Extrema_LocateExtPC
+/// from the same parameter); true when more than 2 projections succeeded.
+fn eval_tol(pc: &HCurve2d, s: &HSurface, gac: &GeomAdaptorCurve, tol: f64) -> Result<(bool, f64)> {
+    let mut ok = 0;
+    let f = gac.first_parameter();
+    let l = gac.last_parameter();
+    let ca = CurveAdaptor::Geom(gac.clone());
+    let mut projector = occt_approx2::extrema_pc::LocateExtPC::new(&ca, f, l, tol)?;
+    let mut tolbail = tol;
+    for i in 1..=5 {
+        let mut t = i as f64 / 6.;
+        t = (1. - t) * f + t * l;
+        let uv = pc.value(t)?;
+        let p = s.value(uv.x(), uv.y())?;
+        projector.perform(&p, t)?;
+        if projector.is_done() {
+            let dist2 = projector.square_distance()?;
+            if dist2 > tolbail * tolbail {
+                tolbail = dist2.sqrt();
+            }
+            ok += 1;
+        }
+    }
+    Ok((ok > 2, tolbail))
+}
+
+/// What becomes of a C0 B-spline pcurve in SameParameter.
+enum Smoothed {
+    /// Another curve, or none when the pcurve stays as it is.
+    Good(Option<NewPCurve>),
+    /// The pcurve cannot be brought to the parameter of the 3D curve.
+    Bad,
+}
+
+struct NewPCurve {
+    pcurve: HCurve2d,
+    adaptor: Geom2dAdaptorCurve,
+    error: f64,
+    /// It is nearer to the 3D curve than the pcurve was.
+    is_better: bool,
+}
+
+/// Moves the origin of a periodic curve to the knot where the point `origin` lies.
+fn turn_to(c: &mut BSplineCurve2d, origin: &Pnt2d) -> Result<()> {
+    if !c.is_periodic() {
+        return Ok(());
+    }
+    let elsewhere =
+        |p: Pnt2d| (origin.x() - p.x()).abs() > prec::p_confusion() || (origin.y() - p.y()).abs() > prec::p_confusion();
+    if elsewhere(c.value(c.first_parameter())?) {
+        for (i, k) in c.knots().to_vec().into_iter().enumerate() {
+            if !elsewhere(c.value(k)?) {
+                return Ok(c.set_origin(i as i32 + 1)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the spans of a B-spline are too unlike for Approx_SameParameter, and yet long enough for
+/// Approx_CurvilinearParameter.
+fn has_uneven_knots(c: &BSplineCurve2d, tolerance: f64) -> bool {
+    let spans: Vec<f64> = c.knots().windows(2).map(|k| k[1] - k[0]).collect();
+    let uneven = spans.windows(2).any(|d| (if d[1] > d[0] { d[1] / d[0] } else { d[0] / d[1] }) > 10.);
+    let dtmin = spans.iter().skip(1).fold(spans[0], |a, &b| if b < a { b } else { a });
+    uneven && !(dtmin < c.resolution(cmax(1.0e-3, tolerance)))
+}
+
+/// The part of SameParameter for C0 B-spline pcurves: makes them C1, if that is possible, and gives uneven ones a
+/// parameter by their length.
+#[allow(clippy::too_many_arguments)]
+fn smooth_pcurve(
+    gac: &GeomAdaptorCurve,
+    gac2d: &Geom2dAdaptorCurve,
+    gas: &GeomAdaptorSurface,
+    s: &HSurface,
+    cur_pc: &HCurve2d,
+    (f3d, l3d): (f64, f64),
+    tolerance: f64,
+    tol_same_range: f64,
+    error: f64,
+) -> Result<Smoothed> {
+    let load = |c: &HCurve2d| Geom2dAdaptorCurve::with_bounds(c, f3d, l3d);
+    let min_res = |t: f64| -> Result<f64> {
+        let (u, v) = (gas.u_resolution(t), gas.v_resolution(t));
+        Ok(if v < u { v } else { u })
+    };
+    let tol_conf2d = cmax(min_res(tolerance)?, prec::p_confusion());
+    let before = gac2d.bspline().ok_or(Error::NullObject("Geom2dAdaptor_Curve::BSpline"))?;
+    let bs2dsov = match &**cur_pc {
+        Curve2d::Trimmed(t) => t.basis_curve().clone(),
+        _ => cur_pc.clone(),
+    };
+    let (f_c0, l_c0) = (before.first_parameter(), before.last_parameter());
+    let origin = before.value(f_c0)?;
+    let mut bs2d = c0_bspline_to_c1_bspline_curve(before, tol_conf2d)?;
+    turn_to(&mut bs2d, &origin)?;
+    if bs2d.continuity() == Cont::C0 {
+        let (is_near, tolbail) = eval_tol(cur_pc, s, gac, tolerance)?;
+        if !is_near {
+            return Ok(Smoothed::Bad);
+        }
+        let d2 = before.poles().windows(2).map(|p| p[0].square_distance(&p[1])).fold(prec::infinite(), f64::min);
+        let d = d2.sqrt() * 0.1;
+        let bail = min_res(tolbail)?;
+        let tol2dbail = cmax(if d < bail { d } else { bail }, tol_conf2d);
+        bs2d = c0_bspline_to_c1_bspline_curve(before, tol2dbail)?;
+        turn_to(&mut bs2d, &origin)?;
+    }
+    let smooth = bs2d.continuity() != Cont::C0;
+    let mut new = None;
+    if smooth {
+        let mut knots = bs2d.knots().to_vec();
+        bsplclib::reparametrize(f_c0, l_c0, &mut knots);
+        bs2d.set_knots(&knots)?;
+        let pcurve: HCurve2d = Arc::new(Curve2d::BSpline(bs2d.clone()));
+        let adaptor = load(&pcurve)?;
+        let error1 = compute_tol(gac, &adaptor, gas, NCONTROL)?;
+        if error1 > error {
+            bs2d = before.clone();
+            new = Some(NewPCurve { adaptor: load(&bs2dsov)?, pcurve: bs2dsov, error, is_better: false });
+        } else {
+            new = Some(NewPCurve { pcurve, adaptor, error: error1, is_better: true });
+        }
+    } else {
+        bs2d = before.clone();
+    }
+
+    let error = new.as_ref().map_or(error, |n| n.error);
+    let cont = bs2d.continuity();
+    if cont != Cont::C0 && error > cmax(1.0e-3, tolerance) && has_uneven_knots(&bs2d, tolerance) {
+        let cont = if matches!(cont, Cont::C3 | Cont::CN) { Cont::C2 } else { cont };
+        let max_deg = if bs2d.degree() == 1 { 14 } else { bs2d.degree() };
+        let current = new.as_ref().map_or(gac2d, |n| &n.adaptor).clone();
+        let app = CurvilinearParameter::from_curve_on_surface(
+            &Curve2dAdaptor::Geom(current),
+            &SurfaceAdaptor::Geom(gas.clone()),
+            cmax(1.0e-3, tolerance),
+            cont,
+            max_deg,
+            10,
+        )?;
+        if app.is_done() || app.has_result() {
+            let mut c = app.curve2d1().ok_or(Error::NullObject("Approx_CurvilinearParameter::Curve2d1"))?.clone();
+            if (c.first_parameter() - f_c0).abs() > tol_same_range || (c.last_parameter() - l_c0).abs() > tol_same_range {
+                // OCCT loads the curve once with its own range, which can fail.
+                load(&Arc::new(Curve2d::BSpline(c.clone())))?;
+                let mut knots = c.knots().to_vec();
+                bsplclib::reparametrize(f_c0, l_c0, &mut knots);
+                c.set_knots(&knots)?;
+            }
+            let pcurve: HCurve2d = Arc::new(Curve2d::BSpline(c));
+            let adaptor = load(&pcurve)?;
+            let is_better = new.is_none_or(|n| n.is_better);
+            new = Some(NewPCurve { pcurve, adaptor, error, is_better });
+        }
+    }
+    Ok(Smoothed::Good(new))
+}
 
 /// ComputeTol: 1.5 times the largest distance between the 3D curve and the curve on surface at nbp + 1 samples
 /// (points far outside a non-periodic surface's box count by their parametric distance).
-pub(super) fn compute_tol(c3d: &GeomAdaptorCurve, c2d: &Geom2dAdaptorCurve, surf: &GeomAdaptorSurface, nbp: i32) -> Result<f64> {
+fn compute_tol(c3d: &GeomAdaptorCurve, c2d: &Geom2dAdaptorCurve, surf: &GeomAdaptorSurface, nbp: i32) -> Result<f64> {
     let mut dist = vec![-1.0f64; (nbp + 10) as usize];
     let uf = surf.first_u_parameter();
     let ul = surf.last_u_parameter();
@@ -224,6 +384,8 @@ pub fn same_parameter_edge_ext(e: &Edge, tolerance: f64, use_old_edge: bool) -> 
     for ci in 0..ncurves {
         // The representation as it is now (an earlier pass may not have touched it, but read it fresh).
         let cr = nts.edge_data().expect("BRep_TEdge").curves[ci].clone();
+        let mut is_ana = false;
+        let mut is_bsp = false;
         if !(cr.is_gcurve() && cr.is_curve_on_surface()) {
             continue;
         }
@@ -251,7 +413,6 @@ pub fn same_parameter_edge_ext(e: &Edge, tolerance: f64, use_old_edge: bool) -> 
                 updatepc = !Arc::ptr_eq(&cur_pc, &pci);
             }
             let mut goodpc = true;
-            let mut a_tol = tolerance;
             let mut gac2d = Geom2dAdaptorCurve::with_bounds(&cur_pc, f3d, l3d)?;
             let mut error = compute_tol(&gac, &gac2d, &gas, NCONTROL)?;
             if error > BIG_ERROR {
@@ -259,19 +420,21 @@ pub fn same_parameter_edge_ext(e: &Edge, tolerance: f64, use_old_edge: bool) -> 
                 break;
             }
             if gac2d.get_type() == CurveType::BSplineCurve && gac2d.continuity()? == Cont::C0 {
-                let place = Place { gac: &gac, gas: &gas, surface: &s, tolerance, tol_same_range };
-                match smooth(&cur_pc, gac2d.clone(), error, &place)? {
-                    Some(r) => {
-                        (cur_pc, gac2d, error) = (r.curve, r.gac2d, r.error);
-                        updatepc |= r.changed;
-                        if r.is_ana {
-                            a_tol = 1.0e-7;
-                        }
+                is_bsp = true;
+                match smooth_pcurve(&gac, &gac2d, &gas, &s, &cur_pc, (f3d, l3d), tolerance, tol_same_range, error)? {
+                    Smoothed::Good(Some(new)) => {
+                        cur_pc = new.pcurve;
+                        gac2d = new.adaptor;
+                        error = new.error;
+                        updatepc |= new.is_better;
+                        is_ana |= !new.is_better;
                     }
-                    None => goodpc = false,
+                    Smoothed::Good(None) => {}
+                    Smoothed::Bad => goodpc = false,
                 }
             }
             if goodpc {
+                let a_tol = if is_ana && is_bsp { 1.0e-7 } else { tolerance };
                 let samep = ApproxSameParameter::with_adaptors(
                     CurveAdaptor::Geom(gac.clone()),
                     Curve2dAdaptor::Geom(gac2d.clone()),

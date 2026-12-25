@@ -240,7 +240,7 @@ pub fn run(a: &[String]) -> R<()> {
     }
     shape(o.shape())?;
     if let Some(w) = std::env::var_os("RESULT") {
-        t(std::fs::write(w, occt_brepbuilder::brep_write::write(o.shape())))?;
+        t(std::fs::write(w, occt_topo::brep_tools::write(o.shape())))?;
     }
     Ok(())
 }

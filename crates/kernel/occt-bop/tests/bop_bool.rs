@@ -353,7 +353,7 @@ fn check_case(
 
     if let Some(occt_brep) = c.get("brep").and_then(|v| v.as_str()) {
         if !res.is_null() && topo_ok {
-            let port_brep = occt_shapediff::brep_write::write(res);
+            let port_brep = occt_topo::brep_tools::write(res);
             let opts = DiffOptions::default();
             if let Ok(r) = compare_texts(occt_brep, &port_brep, &opts) {
                 st.shapediff_total += 1;

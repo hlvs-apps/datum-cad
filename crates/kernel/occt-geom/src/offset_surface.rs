@@ -10,7 +10,6 @@
 //! Not ported: the AdvApprox approximation of UIso/VIso when there is no equivalent surface and the basis is not an
 //! extrusion (those return Error::NotImplemented; `occt_approx2::geomlib::{u_iso, v_iso}` have it).
 
-mod cslib;
 pub(crate) mod eval;
 pub(crate) mod osculating;
 

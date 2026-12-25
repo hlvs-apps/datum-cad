@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name;
-//! `OFFSET_RUN` the place of one run in its list.
+//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name, `^name$` one
+//! body; `OFFSET_RUN` the place of one run in its list.
 
 mod offset3d;
 
@@ -82,18 +82,16 @@ fn history(from: &Index, to: &Index, mut f: impl FnMut(&Shape) -> Vec<Shape>) ->
     json!(lists.collect::<Vec<_>>())
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn offsets_as_occt() {
+fn compare(golden_name: &str) {
     let only = std::env::var("OFFSET_ONLY").unwrap_or_default();
     let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
     let mut t = Tally::default();
     let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
     let (mut done, mut crashes) = (0, [0; 2]);
     let mut errors = std::collections::BTreeMap::<String, usize>::new();
-    for c in golden("offset3d_make") {
+    for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
-        if !name.contains(&only) {
+        if !format!("^{name}$").contains(&only) {
             continue;
         }
         for (k, r) in c["runs"].as_array().unwrap().iter().enumerate() {
@@ -159,5 +157,18 @@ fn offsets_as_occt() {
     for (e, n) in errors {
         println!("  {n} x {e}");
     }
-    t.finish("offsets");
+    t.finish(golden_name);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn offsets_as_occt() {
+    compare("offset3d_make");
+}
+
+/// Bodies of plane faces with the join by intersection: the pieces of enlarged faces, and rebuilding the invalid ones.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn splits_as_occt() {
+    compare("offset3d_splits");
 }

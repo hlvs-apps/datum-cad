@@ -15,7 +15,7 @@ use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder::make_face::MakeFace;
 use occt_brepbuilder2::brep_lib::regularity::cslib_normal;
 use occt_brepbuilder2::make_wire::MakeWire;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Line, Plane, RectangularTrimmedSurface, Shape as GeomShape, Surface, TrimmedCurve};

@@ -11,7 +11,6 @@
 
 pub(crate) mod all_roots;
 mod apart;
-pub mod curves_face;
 pub mod exact;
 pub mod intf;
 pub mod polygon;
@@ -27,8 +26,6 @@ use occt_gp::{elclib, elslib, precision, Lin, Pnt, Vec3};
 use occt_intana::{IntConicQuad, IntLinTorus, Quadric as AnaQuadric};
 use occt_math::{FunctionSetRoot, Vector};
 
-pub use occt_classify::int_curve_surface::{CSPoint as IntersectionPoint, TransitionOnCurve};
-
 use crate::curve::Curve3;
 use crate::{Error, Result};
 use exact::{CSFunction, ExactInter, QuadCurvExact};
@@ -40,6 +37,24 @@ use polyhedron::Polyhedron;
 pub trait Curve: Curve3 {}
 impl<T: Curve3 + ?Sized> Curve for T {}
 
+/// IntCurveSurface_TransitionOnCurve
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionOnCurve {
+    Tangent,
+    In,
+    Out,
+}
+
+/// IntCurveSurface_IntersectionPoint
+#[derive(Clone, Copy, Debug)]
+pub struct IntersectionPoint {
+    pub p: Pnt,
+    pub u: f64,
+    pub v: f64,
+    pub w: f64,
+    pub trans: TransitionOnCurve,
+}
+
 const THE_TOLTANGENCY: f64 = 0.00000001;
 const THE_TOLERANCE_ANGULAIRE: f64 = 1.0e-12;
 const THE_TOLERANCE: f64 = 0.00000001;
@@ -50,7 +65,7 @@ const THE_NBSAMPLESONHYPR: i32 = 32;
 
 /// static_cast<int>(double) as x86-64 computes it.
 #[inline]
-pub(crate) fn cvtt(x: f64) -> i32 {
+pub fn cvtt(x: f64) -> i32 {
     if x.is_nan() || x >= 2147483648.0 || x <= -2147483649.0 {
         i32::MIN
     } else {
@@ -60,7 +75,7 @@ pub(crate) fn cvtt(x: f64) -> i32 {
 
 /// RealToInt
 #[inline]
-pub(crate) fn real_to_int(x: f64) -> i32 {
+pub fn real_to_int(x: f64) -> i32 {
     if x < i32::MIN as f64 {
         i32::MIN
     } else if x > i32::MAX as f64 {

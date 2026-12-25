@@ -9,7 +9,7 @@ use occt_brepbuilder::tools::outer_wire;
 use occt_brepbuilder::{MakeEdge, MakeWire};
 use occt_brepbuilder2::brep_lib::build_curve3d;
 use occt_brepbuilder2::find_surface::make_face_wire;
-use occt_extrema2::brep_extrema::{DistShapeShape, SupportType};
+use occt_brepextrema::{DistShapeShape, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Circle, Curve, CurveType, GeomCurve};

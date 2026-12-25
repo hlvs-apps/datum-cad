@@ -14,7 +14,7 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::find_surface::FindSurface;
 use occt_check::status::Status as CheckStatus;
 use occt_check::wire::WireCheck;
-use occt_extrema2::brep_extrema::{DistShapeShape, SupportType};
+use occt_brepextrema::{DistShapeShape, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::{CurveType, GeomAdaptorCurve, Shape as GeomShape, Surface};
 use occt_gp::precision::{confusion, infinite, p_confusion, REAL_SMALL};

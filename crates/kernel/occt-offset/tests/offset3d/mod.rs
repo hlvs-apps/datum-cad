@@ -44,7 +44,7 @@ pub fn text(s: &Shape) -> String {
     if s.is_null() {
         String::new()
     } else {
-        occt_shapediff::brep_write::write(s)
+        occt_topo::brep_tools::write(s)
     }
 }
 

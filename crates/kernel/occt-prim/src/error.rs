@@ -18,6 +18,8 @@ pub enum Error {
     Geom(occt_geom::Error),
     /// An error from gp.
     Gp(occt_gp::Error),
+    /// An error from Bnd / BRepTools::UVBounds.
+    Bnd(occt_bnd::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -30,6 +32,7 @@ impl std::fmt::Display for Error {
             Error::Topo(e) => write!(f, "{e}"),
             Error::Geom(e) => write!(f, "{e}"),
             Error::Gp(e) => write!(f, "{e}"),
+            Error::Bnd(e) => write!(f, "{e:?}"),
         }
     }
 }
@@ -49,6 +52,11 @@ impl From<occt_geom::Error> for Error {
 impl From<occt_gp::Error> for Error {
     fn from(e: occt_gp::Error) -> Self {
         Error::Gp(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
     }
 }
 
