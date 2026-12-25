@@ -109,11 +109,16 @@ fn get_real_knots(tmin: f64, tmax: f64, knots: &[f64]) -> Vec<f64> {
     r
 }
 
+/// The curve that says where one formula ends and the next begins. An offset curve has the knots of its basis, which OCCT
+/// passes over.
 fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
-    while let Curve::Trimmed(t) = c {
-        c = t.basis_curve();
+    loop {
+        c = match c {
+            Curve::Trimmed(t) => t.basis_curve(),
+            Curve::Offset(o) => o.basis_curve(),
+            c => return c,
+        };
     }
-    c
 }
 
 /// Along the curve of a swept face. OCCT takes 9 whatever the curve; one with more spans needs more (OCCT #1675).
