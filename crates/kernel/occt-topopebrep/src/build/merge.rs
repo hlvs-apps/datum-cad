@@ -6,6 +6,7 @@
 
 //! `TopOpeBRepBuild_Merge.cxx`.
 
+use occt_check::{Analyzer, Status};
 use occt_topo::{Shape, State};
 
 use crate::build::{Builder, EdgeBuilder, FaceBuilder, SolidBuilder};
@@ -67,9 +68,51 @@ impl Builder {
         Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MakeShells"))
     }
 
-    /// `TopOpeBRepBuild_Builder::MakeFaces`, TopOpeBRepBuild_Merge.cxx line 434.
+    /// `MakeFaces`: appends the faces of `fabu`, copies of `a_face` with its wires.
     pub fn make_faces(&mut self, a_face: &Shape, fabu: &mut FaceBuilder, l: &mut Vec<Shape>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MakeFaces"))
+        let new_surface = self.data_structure.as_ref().and_then(|hds| hds.ds().new_surface(a_face));
+        fabu.init_face();
+        while fabu.more_face() {
+            let mut new_face = Shape::default();
+            self.build_tool.copy_face(a_face, &mut new_face)?;
+            if let Some(su) = &new_surface {
+                self.build_tool.update_surface(&new_face, su)?;
+            }
+            fabu.init_wire();
+            while fabu.more_wire() {
+                let mut new_wire = Shape::default();
+                if fabu.is_old_wire()? {
+                    new_wire = fabu.old_wire()?;
+                } else {
+                    self.build_tool.make_wire(&mut new_wire)?;
+                    fabu.init_edge()?;
+                    while fabu.more_edge() {
+                        let e = fabu.edge()?;
+                        if new_surface.is_some() {
+                            self.build_tool.update_surface_of_edge(&e, a_face, &new_face)?;
+                        }
+                        self.build_tool.add_wire_edge(&mut new_wire, &e)?;
+                        fabu.next_edge();
+                    }
+                    let bca = Analyzer::new(&new_wire, false)?;
+                    if !bca.is_valid_shape()? {
+                        new_wire.set_free(true);
+                        correct_unclosed_wire(&mut new_wire)?;
+                        // C++ asks the check made before the correction.
+                        let bad = Status::BadOrientationOfSubshape;
+                        if bca.result(&new_wire).is_some_and(|r| r.status().contains(&bad)) {
+                            correct_edge_orientation(&mut new_wire)?;
+                        }
+                    }
+                }
+                self.build_tool.closed(&mut new_wire, true)?;
+                self.build_tool.add_face_wire(&mut new_face, &new_wire)?;
+                fabu.next_wire();
+            }
+            l.push(new_face);
+            fabu.next_face();
+        }
+        Ok(())
     }
 
     /// `TopOpeBRepBuild_Builder::MakeEdges`, TopOpeBRepBuild_Merge.cxx line 515.
