@@ -398,7 +398,6 @@ dependencies = [
  "occt-prim",
  "occt-projapprox",
  "occt-sewing",
- "occt-shapeanalysis",
  "occt-shapediff",
  "occt-testkit",
  "occt-topo",

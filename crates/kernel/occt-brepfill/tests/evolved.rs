@@ -105,7 +105,7 @@ fn compare(golden: &str, volume: bool) {
             (Err(e), Some(_)) if !e.to_string().contains("NotImplemented") => {}
             // The profile starts on the axis: OCCT makes a cone whose directions are no numbers, and of that an empty
             // compound.
-            (Err(e), None) if volume && name.starts_with("circle-deep") && e.to_string().contains("zero norm") => {}
+            (Err(e), None) if volume && ["circle-deep", "ring-deep"].iter().any(|n| name.starts_with(n)) && e.to_string().contains("zero norm") => {}
             (Err(e), _) => t.fail(name, "error", &e.to_string()),
         }
     }

@@ -31,7 +31,7 @@ fn flags(f: impl Fn(Status) -> bool) -> i32 {
 
 /// A number as `printf("%.17g")` writes it.
 fn num(v: f64) -> String {
-    occt_shapediff::fmt::g(v, 17)
+    occt_topo::brep_tools::fmt::g(v, 17)
 }
 
 fn arr(v: &[f64]) -> String {

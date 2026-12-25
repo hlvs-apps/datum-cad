@@ -54,7 +54,7 @@ fn one(op: &str, dir: &str, file: &str, name: &str) -> String {
         Ok(Ok(Err(e))) => format!("INPUT {e}"),
         Ok(Ok(Ok((said, r)))) => {
             if let (Ok(to), Ok(s)) = (std::env::var("SAVE"), &r) {
-                let _ = std::fs::write(format!("{to}/{name}.brep"), occt_shapediff::brep_write::write(s));
+                let _ = std::fs::write(format!("{to}/{name}.brep"), occt_topo::brep_tools::write(s));
             }
             verdict(&want, &says, said.trim(), r)
         }
@@ -68,7 +68,7 @@ fn verdict(want: &str, says: &str, said: &str, got: Result<occt_topo::Shape, Str
         (Ok(s), true) if s.is_null() => format!("same: null{says_differ}"),
         (Err(e), false) => format!("ERR {e}"),
         (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
-        (Ok(s), false) if without_checked(&occt_shapediff::brep_write::write(&s)) == without_checked(want) => format!("same{says_differ}"),
+        (Ok(s), false) if without_checked(&occt_topo::brep_tools::write(&s)) == without_checked(want) => format!("same{says_differ}"),
         (Ok(s), false) => match read_text(want) {
             Err(e) => format!("INPUT {e}"),
             Ok(w) => {

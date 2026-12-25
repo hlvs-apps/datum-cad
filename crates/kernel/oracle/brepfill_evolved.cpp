@@ -18,6 +18,9 @@ static TopoDS_Shape together(const NCollection_List<TopoDS_Shape>& l) {
 }
 
 static void run(const string& name, const TopoDS_Shape& spine, const TopoDS_Wire& profile, bool axe, bool solid) {
+  // CASE names the one case that is wanted.
+  const char* only = std::getenv("CASE");
+  if (only && name != only) return;
   std::fflush(stdout);
   std::fprintf(stderr, "%s\n", name.c_str());
   const TopoDS_Shape s = reread(spine);
