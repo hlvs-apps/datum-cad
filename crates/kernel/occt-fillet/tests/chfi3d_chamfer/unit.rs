@@ -7,7 +7,8 @@
 //! `ChFi3d_ChBuilder` against `oracle/chfi3d_chamfer.cpp`: chamfers of every kind along the edges of every body and at its
 //! vertices, the sections of a simulation, and the shapes that come out. Also fillets at vertices with many edges.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `DUMP=<folder>` writes both texts of the last shape that differs.
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `DUMP=<folder>` writes both texts of the last shape that differs,
+//! `SHAPES=<folder>` every shape; `SHOW_ERRORS=1` names the runs that differ.
 
 use occt_blend::chfids::{ChFiDSMap, ChamfMode};
 use occt_brepadaptor::BRepAdaptorSurface;
@@ -16,7 +17,7 @@ use occt_geom::SurfaceType;
 use occt_topo::{topods, Edge, Face, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
-use super::walk_tests::common::{equal, map, nearly, read, Index, Tally, L};
+use super::walk_tests::common::{equal, map, nearly, read, side_by_side, Index, Tally, L};
 use super::walk_tests::compute::{differs, made};
 use super::{ChBuilder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
@@ -153,9 +154,8 @@ const NOT_VALID: &str = "no valid shape, and another failure in OCCT";
 /// OCCT raises the degree of the spline surface of a given face in place (DEPARTURES.md, `extend_surface`). The numbers are
 /// the same but for roundings.
 const RAISED: &str = "OCCT has changed the given face";
-/// All numbers of the run are the same, and of OCCT's text there is only a hash. Wherever such texts were compared whole,
-/// OCCT's had more pcurves on plane faces, which BOPAlgo_PaveFiller::Prepare stores on the edges of the given body, or a
-/// spline surface of the given body with a higher degree.
+/// All numbers of the run are the same, and of OCCT's text there is only a hash. Wherever such texts were compared whole, OCCT
+/// had raised the degree of a spline surface of the given body.
 const TEXT: &str = "another text with the same numbers";
 /// See [`unset_in_occt`].
 const UNSET: &str = "OCCT reads what it never wrote";
@@ -192,28 +192,28 @@ fn unset_in_occt(s: &Shape, r: &Value) -> bool {
     })
 }
 
-/// Does BRepCheck find a fault? Without the test of a pcurve that crosses itself where that is not ported.
 fn valid(s: &Shape) -> bool {
-    match Analyzer::new(s, true) {
-        Err(occt_check::Error::NotImplemented(_)) => Analyzer::new(s, false),
-        a => a,
-    }
-    .is_ok_and(|a| a.is_valid(s).unwrap_or(false))
+    Analyzer::new(s, true).is_ok_and(|a| a.is_valid(s).unwrap_or(false))
 }
 
-/// Compares all runs of `name`. `most`: how many of them may differ for each of the reasons above.
-fn run(name: &str, most: &[(&str, usize)]) {
+/// What the runs of one body or of all of them give.
+#[derive(Default)]
+struct Counts {
+    t: Tally,
+    notes: Vec<String>,
+    same_shapes: usize,
+    shapes: usize,
+    thrown: usize,
+    /// The runs that differ, by the reason.
+    lost: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+fn run_body(c: &Value) -> Counts {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<usize>().unwrap());
-    let mut t = Tally::default();
-    let mut notes = Vec::new();
-    let (mut same_shapes, mut shapes, mut thrown) = (0, 0, 0);
-    let mut lost = std::collections::BTreeMap::<String, usize>::new();
-    for c in occt_testkit::golden(name) {
-        let body = c["name"].as_str().unwrap();
-        if !only.is_empty() && body != only {
-            continue;
-        }
+    let Counts { mut t, mut notes, mut same_shapes, mut shapes, mut thrown, mut lost } = Counts::default();
+    let body = c["name"].as_str().unwrap();
+    if only.is_empty() || body == only {
         let given = read(&c["brep"]);
         let (cut_face, spline_face) = kinds_of_faces(&given);
         for (n, r) in c["runs"].as_array().unwrap().iter().enumerate() {
@@ -223,7 +223,7 @@ fn run(name: &str, most: &[(&str, usize)]) {
             for (key, simul) in [("s", true), ("r", false)] {
                 let Some(y) = r.get(key) else { continue };
                 let what = format!("{body} {n} {key} k{} {} {} f{}", r["k"], r["e"], r["a"], r["f"]);
-                let mut count = |why: &str| *lost.entry(why.to_string()).or_default() += 1;
+                let mut count = |why: &str| lost.entry(why.to_string()).or_default().push(what.clone());
                 if y == &json!(["crash"]) || y == &json!(["hangs"]) {
                     count(&format!("OCCT {}", y[0]));
                     continue;
@@ -250,6 +250,10 @@ fn run(name: &str, most: &[(&str, usize)]) {
                     }
                     Ok(made) => made,
                 };
+                if let (Some(folder), Some(shape)) = (std::env::var_os("SHAPES"), &shape) {
+                    let file = std::path::Path::new(&folder).join(format!("{body}-{n}.brep"));
+                    std::fs::write(file, occt_topo::brep_tools::write(shape)).unwrap();
+                }
                 let same = equal(&o, &y);
                 let other_text = match (&shape, &brep) {
                     (Some(shape), Some(brep)) => differs(shape, brep.as_str().unwrap()),
@@ -283,19 +287,38 @@ fn run(name: &str, most: &[(&str, usize)]) {
             }
         }
     }
+    Counts { t, notes, same_shapes, shapes, thrown, lost }
+}
+
+/// Compares all runs of `name`. `most`: how many of them may differ for each of the reasons above.
+fn run(name: &str, most: &[(&str, usize)]) {
+    let Counts { mut t, mut notes, mut same_shapes, mut shapes, mut thrown, mut lost } = Counts::default();
+    for c in side_by_side(&occt_testkit::golden(name), run_body) {
+        t.add(c.t);
+        notes.extend(c.notes);
+        same_shapes += c.same_shapes;
+        shapes += c.shapes;
+        thrown += c.thrown;
+        for (why, runs) in c.lost {
+            lost.entry(why).or_default().extend(runs);
+        }
+    }
     for n in &notes {
         println!("{n}");
     }
-    for (what, n) in &lost {
-        println!("{what}: {n} runs");
+    for (why, runs) in &lost {
+        println!("{why}: {} runs", runs.len());
+        if std::env::var_os("SHOW_ERRORS").is_some() {
+            println!("  {}", runs.join("\n  "));
+        }
     }
     println!("{name}: {same_shapes} of {shapes} shapes are the same; OCCT throws in {thrown} runs");
     t.finish(name);
     assert_eq!(same_shapes, shapes);
-    if only.is_empty() {
+    if std::env::var_os("ONLY").is_none() {
         for why in [CUT_FACE, NOT_VALID, RAISED, UNSET, TEXT] {
             let n = most.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
-            let found = lost.get(why).copied().unwrap_or(0);
+            let found = lost.get(why).map_or(0, Vec::len);
             assert!(found <= n, "{why}: {found} runs, at most {n} are known");
         }
     }
@@ -321,7 +344,7 @@ fn chamfers_of_bodies_with_many_corners() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
-    run("chfi3d_chamfer_random", &[(TEXT, 340), (RAISED, 26), (CUT_FACE, 31), (NOT_VALID, 10), (UNSET, 21)]);
+    run("chfi3d_chamfer_random", &[(TEXT, 255), (RAISED, 26), (CUT_FACE, 27), (NOT_VALID, 14), (UNSET, 21)]);
 }
 
 /// Bodies without one face: corners at a free border.
