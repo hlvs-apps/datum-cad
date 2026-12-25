@@ -3,7 +3,8 @@
 //! wgpu's own variables choose another device: `WGPU_BACKEND` (`vulkan`, `gl`, …) and
 //! `WGPU_ADAPTER_NAME` (a part of its name, `llvmpipe` for Mesa's software driver).
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 /// An open graphics device and where it comes from.
 #[derive(Clone, Debug)]
@@ -142,22 +143,68 @@ pub fn read_back(
         queue.submit([encoder.finish()]);
         buffer
     })?;
-    let mapped = Arc::new(Mutex::new(None));
-    let done = mapped.clone();
+    let (told, answer) = mpsc::channel();
     buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+        let _ = told.send(result);
     });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| failed(e.to_string()))?;
-    let result = mapped.lock().unwrap_or_else(PoisonError::into_inner).take();
-    match result {
-        Some(Ok(())) => {}
-        Some(Err(e)) => return Err(failed(e.to_string())),
-        None => return Err(failed("the device did not finish it".into())),
+    // The poll of another thread may have taken the signal; it comes a moment later then.
+    match answer.recv_timeout(Duration::from_secs(60)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(failed(e.to_string())),
+        Err(_) => return Err(failed("the device did not finish it".into())),
     }
     let data = (buffer.get_mapped_range(..)).map_err(|e| failed(e.to_string()))?;
     let rows = data.chunks(row as usize);
     let pixels = rows.flat_map(|r| r[..4 * width as usize].as_chunks().0);
     Ok(pixels.copied().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a picture is read back also when another thread's poll takes its signal;
+    // seam=threads that share the one device; no_claim=what the picture shows.
+    #[test]
+    fn threads_that_share_the_device_all_get_their_pictures() {
+        let Device { device, queue, .. } = device().unwrap();
+        std::thread::scope(|s| {
+            for shade in 1..=16u8 {
+                s.spawn(move || {
+                    let texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d {
+                            width: 5,
+                            height: 3,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    let layout = wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(20),
+                        rows_per_image: None,
+                    };
+                    queue.write_texture(
+                        texture.as_image_copy(),
+                        &[shade; 60],
+                        layout,
+                        texture.size(),
+                    );
+                    for _ in 0..200 {
+                        let pixels = read_back(device, queue, &texture).unwrap();
+                        assert_eq!(pixels, [[shade; 4]; 15]);
+                    }
+                });
+            }
+        });
+    }
 }
