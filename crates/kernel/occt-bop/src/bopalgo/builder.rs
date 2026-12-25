@@ -21,6 +21,7 @@ use crate::bopalgo::builder_face::BuilderFace;
 use crate::bopalgo::builder_shape::BuilderShapeState;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
+use crate::correct_tolerances::{correct_shape_tolerances, correct_tolerances};
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
 use crate::shape_ext::{
@@ -1786,8 +1787,11 @@ impl Builder {
                 }
             }
         }
-        tools::correct_tolerances(&self.shape_state.shape, &ma, 0.05, self.run_parallel);
-        tools::correct_shape_tolerances(&self.shape_state.shape, &ma, self.run_parallel);
+        let shape = &self.shape_state.shape;
+        let corrected = correct_tolerances(shape, &ma, 0.05).and_then(|()| correct_shape_tolerances(shape, &ma));
+        if corrected.is_err() {
+            self.report.add_error(BopAlertKind::BuilderFailed);
+        }
     }
 
     // -----------------------------------------------------------------------

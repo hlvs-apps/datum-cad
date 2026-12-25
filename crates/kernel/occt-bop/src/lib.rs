@@ -19,6 +19,7 @@
 
 pub mod bopalgo;
 pub mod brepalgoapi;
+pub mod correct_tolerances;
 pub mod error;
 pub mod history;
 pub mod shape_ext;
