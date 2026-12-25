@@ -30,11 +30,15 @@ use occt_gp::{precision, Ax3, Dir, Pnt, Trsf, TrsfForm};
 use occt_shapeanalysis::prelude::{as_shell, TIter};
 use occt_topo::{
     top_exp, Builder, Compound, Explorer, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape,
-    Shape, ShapeEnum, Shell,
+    Location, Orientation, Shape, ShapeEnum, Shell,
 };
 
 /// How many products and representations may lie in each other. OCCT follows a file until it has no stack left.
 const DEEPEST: usize = 200;
+
+/// How many instances of shapes a file may have beside its own entities. A representation that holds the next one twice, 40
+/// deep, is 2^40 of them, and OCCT visits each.
+const MOST_INSTANCES: usize = 100_000;
 
 pub struct ActorRead {
     nm_tool: NmTool,
@@ -52,6 +56,8 @@ pub struct ActorRead {
     open: Vec<Ref<Any>>,
     /// Representations that gave no shape.
     without_result: BTreeSet<Ref<Any>>,
+    /// How many bodies are in a compound, each counted as often as it is there.
+    nb_instances: IndexedDataMapOfShape<usize>,
 }
 
 impl Default for ActorRead {
@@ -66,6 +72,7 @@ impl Default for ActorRead {
             operations: ShapeOperations { fix_shape: true, ..ShapeOperations::default() },
             open: Vec::new(),
             without_result: BTreeSet::new(),
+            nb_instances: IndexedDataMapOfShape::default(),
         }
     }
 }
@@ -177,6 +184,26 @@ impl ActorRead {
         }
     }
 
+    /// Counts what a shape expands to; an error if that is far more than what the file holds.
+    fn count_instances(&mut self, model: &StepModel, shape: &Shape) -> Result<usize> {
+        if shape.is_null() || shape.shape_type() != ShapeEnum::Compound {
+            return Ok(1);
+        }
+        let key = shape.located(Location::default()).oriented(Orientation::Forward);
+        if let Some(&known) = self.nb_instances.seek(&key) {
+            return Ok(known);
+        }
+        let mut nb = 1;
+        for sub in TIter::of(shape) {
+            nb += self.count_instances(model, &sub)?;
+            if nb > MOST_INSTANCES + model.nb_entities() as usize {
+                return Err(StepError::Limit(format!("more than {MOST_INSTANCES} instances of the shapes in the file")));
+            }
+        }
+        self.nb_instances.add(&key, nb);
+        Ok(nb)
+    }
+
     /// Notes what is being translated, and undoes it after `work`. An entity that lies in itself is left out.
     fn within<T, R>(
         &mut self,
@@ -198,19 +225,24 @@ impl ActorRead {
         done
     }
 
-    /// `STEPControl_ActorRead::PrepareUnits`: finds the units and the precision of a representation.
+    /// `STEPControl_ActorRead::PrepareUnits`: finds the units and the precision of a representation. Units of no size, with
+    /// which OCCT makes everything one point, are an error.
     pub fn prepare_units(
         &mut self,
         model: &StepModel,
         rep: Handle<Representation>,
         tp: &mut TransientProcess,
         factors: &mut StepFactors,
-    ) {
+    ) -> Result<()> {
         self.sr_context = rep;
-        let Some(rep) = rep else { return self.reset_units(model, factors) };
+        let Some(rep) = rep else {
+            self.reset_units(model, factors);
+            return Ok(());
+        };
         let Some(context) = model[rep].context_of_items else {
             tp.add_warning(rep, "Bad RepresentationContext, default unit taken");
-            return self.reset_units(model, factors);
+            self.reset_units(model, factors);
+            return Ok(());
         };
         let p = &model.parameters;
         let mut unit = UnitContext::default();
@@ -222,6 +254,11 @@ impl ActorRead {
                 AngleUnit::Rad => 1.,
                 AngleUnit::Deg => std::f64::consts::PI / 180.,
             };
+            for (what, factor) in [("length", unit.length_factor), ("angle", angle)] {
+                if factor.is_nan() || factor <= 0. || precision::is_infinite(factor) {
+                    return Err(StepError::raised(format!("the unit of {what} in the file is {factor} of ours")));
+                }
+            }
             factors.initialize(unit.length_factor, angle, unit.solid_angle_factor);
             if status != 0 {
                 tp.add_warning(context, UnitContext::status_message(status));
@@ -242,6 +279,7 @@ impl ActorRead {
             p.read_precision_val
         };
         self.max_tol = largest(self.precision, p.read_max_precision_val);
+        Ok(())
     }
 
     /// `STEPControl_ActorRead::ResetUnits`.
@@ -282,15 +320,15 @@ impl ActorRead {
         let old = self.sr_context;
         let mut local = *factors;
         if orig_context != old {
-            self.prepare_units(model, orig_context, tp, &mut local);
+            self.prepare_units(model, orig_context, tp, &mut local)?;
         }
         let from = make_axis2_placement(model, org, &local);
         if targ_context != orig_context {
-            self.prepare_units(model, targ_context, tp, &mut local);
+            self.prepare_units(model, targ_context, tp, &mut local)?;
         }
         let to = make_axis2_placement(model, trg, &local);
         if old != targ_context {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         let (Some(from), Some(to)) = (from?, to?) else {
             // OCCT does not survive this.
@@ -317,11 +355,11 @@ impl ActorRead {
             let mut local = *factors;
             let old = self.sr_context;
             if rep2 != old {
-                self.prepare_units(model, rep2, tp, &mut local);
+                self.prepare_units(model, rep2, tp, &mut local)?;
             }
             let made = make_transformation3d(model, operator, &local);
             if rep2 != old {
-                self.prepare_units(model, old, tp, &mut local);
+                self.prepare_units(model, old, tp, &mut local)?;
             }
             return Ok(made?.filter(|t| t.form() != TrsfForm::Identity));
         }
@@ -384,6 +422,7 @@ impl ActorRead {
         for nauo in nauos {
             let binder = if tp.is_bound(nauo) { tp.find(nauo).cloned() } else { self.transfer_nauo(model, nauo, tp, factors)? };
             if let Some(shape) = shape_of(binder.as_ref()) {
+                self.count_instances(model, &shape)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
                 nb_components += 1;
@@ -402,6 +441,7 @@ impl ActorRead {
                 continue;
             }
             if let Some(shape) = shape_of(binder.as_ref()) {
+                self.count_instances(model, &shape)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
             }
@@ -511,7 +551,7 @@ impl ActorRead {
         let nb_tp_items = tp.process.nb_mapped();
         let old = self.sr_context;
         let mut local = *factors;
-        self.prepare_units(model, Some(sr.into()), tp, &mut local);
+        self.prepare_units(model, Some(sr.into()), tp, &mut local)?;
 
         let is_nm_mode = p.read_nonmanifold;
         let mut is_manifold = true;
@@ -555,6 +595,7 @@ impl ActorRead {
                 self.transfer_shape(model, item.any(), tp, &local, is_manifold, false)?
             };
             let Some(shape) = shape_of(binder.as_ref()) else { continue };
+            self.count_instances(model, &shape)?;
             if !in_compound.contains(&shape) {
                 in_compound.add(&shape);
                 top_exp::map_shapes_all(&shape, &mut in_compound, false, false);
@@ -596,7 +637,7 @@ impl ActorRead {
         if let Some(result) = &mut result {
             transform(&trsf, result);
         }
-        self.prepare_units(model, old, tp, &mut local);
+        self.prepare_units(model, old, tp, &mut local)?;
         Ok((keep(tp, sr, result)?, is_bound))
     }
 
@@ -694,7 +735,7 @@ impl ActorRead {
             let Some(rep) = model.cast::<ConstructiveGeometryRepresentation>(rep) else { continue };
             if self.has_other_units(model, rep.into()) {
                 local = *factors;
-                self.prepare_units(model, Some(rep.into()), tp, &mut local);
+                self.prepare_units(model, Some(rep.into()), tp, &mut local)?;
                 reset = true;
             }
             for item in model[rep].items.iter().copied().flatten() {
@@ -714,7 +755,7 @@ impl ActorRead {
         }
         self.sr_context = old;
         if old.is_none() || reset {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, cgrr, Some(all.into_shape()))
     }
@@ -738,7 +779,7 @@ impl ActorRead {
         let all = Builder.make_compound();
         for rep in [model[mdadr].rep1, model[mdadr].rep2].into_iter().flatten() {
             if self.has_other_units(model, rep) {
-                self.prepare_units(model, Some(rep), tp, &mut local);
+                self.prepare_units(model, Some(rep), tp, &mut local)?;
                 reset = true;
             }
             let binder = self.representation(model, model.cast(rep), tp, factors, false)?;
@@ -748,7 +789,7 @@ impl ActorRead {
         }
         self.sr_context = old;
         if old.is_none() || reset {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, mdadr, Some(all.into_shape()))
     }
@@ -808,7 +849,7 @@ impl ActorRead {
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
-            self.find_units(model, item, tp, &mut local);
+            self.find_units(model, item, tp, &mut local)?;
         }
         let made = self.within(item, tp, None, |actor, tp| {
             caught_exception(actor.geometric_item(model, item, tp, &local, is_manifold), item, tp)
@@ -819,20 +860,21 @@ impl ActorRead {
             Err(e) => Err(e),
         };
         if old.is_none() && self.sr_context.is_some() {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, item, result?.filter(|s| !s.is_null()))
     }
 
     /// The units of an item that is in no representation that is being read: those of one that uses it.
-    fn find_units<T>(&mut self, model: &StepModel, item: Ref<T>, tp: &mut TransientProcess, local: &mut StepFactors) {
+    fn find_units<T>(&mut self, model: &StepModel, item: Ref<T>, tp: &mut TransientProcess, local: &mut StepFactors) -> Result<()> {
         match find_context(model, item.any(), tp) {
-            Some(context) => self.prepare_units(model, Some(context), tp, local),
+            Some(context) => self.prepare_units(model, Some(context), tp, local)?,
             None => {
                 tp.add_warning(item, "Entity with no unit context; default units taken");
                 self.reset_units(model, local);
             }
         }
+        Ok(())
     }
 
     /// The shape of an item, and whether it has surfaces that could be read.
@@ -965,7 +1007,7 @@ impl ActorRead {
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
-            self.find_units(model, face, tp, &mut local);
+            self.find_units(model, face, tp, &mut local)?;
         }
         let made = tp.find(face).and_then(Binder::own_shape).filter(|s| !s.is_null()).cloned();
         if let Some(shape) = &made {
@@ -978,7 +1020,7 @@ impl ActorRead {
             }
         }
         if old.is_none() && self.sr_context.is_some() {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         Ok(made.and_then(|_| tp.find(face).cloned()))
     }
