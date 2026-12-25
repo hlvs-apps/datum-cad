@@ -22,6 +22,14 @@ pub(crate) fn signed_volume(s: &Shape) -> Answer<f64> {
     Ok(volume_properties_eps(s, EXACT, false, false)?.0.mass())
 }
 
+/// The centre of the volume that the faces of `s` bound. (What datum tells of a part is `centroid`, with a bound of its
+/// error.)
+pub(crate) fn centre_of(s: &Shape) -> Answer<occt_gp::Pnt> {
+    Ok(volume_properties_eps(s, EXACT, false, false)?
+        .0
+        .centre_of_mass())
+}
+
 /// The volume (mm³) as datum counts it: never below 0.
 pub(crate) fn volume_of(s: &Shape) -> Answer<f64> {
     let volume = signed_volume(s)?;

@@ -3,9 +3,8 @@
 use std::collections::BTreeMap;
 
 use occt_bndbase::BndBox;
-use occt_brepextrema::DistShapeShape;
-use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_gp::Pnt;
+use occt_brepextrema::nearest::{within, Body};
+use occt_gp::{Pnt, Trsf};
 use occt_topo::Shape;
 
 use super::spine::{at, Station};
@@ -16,21 +15,16 @@ use crate::error::{fail, Answer};
 /// Stretches that are not neighbours and come this close (mm) meet.
 const TOUCH: f64 = 1e-6;
 
-/// Where `a` and `b` touch or overlap, if they do.
+/// Where the surfaces of `a` and `b` touch or cross, if they do. (None is all inside the other: the same profile
+/// drew both, and where a path ends inside of a stretch, the stretch before goes through its walls.)
 fn meeting(a: &Shape, b: &Shape) -> Answer<Option<Pnt>> {
     let mut near = wide_box(a)?;
     near.enlarge(TOUCH);
     if near.is_out(&wide_box(b)?) {
         return Ok(None);
     }
-    let gap = DistShapeShape::new(a, b, ExtFlag::MinMax, ExtAlgo::Grad, 1)?;
-    if !gap.is_done() {
-        fail!("could not check the sweep for self-intersection");
-    }
-    Ok(match gap.value()? <= TOUCH {
-        true => Some(gap.point_on_shape1(1)?),
-        false => None,
-    })
+    let place = within(&Body::new(a)?, &Body::new(b)?, &Trsf::default(), TOUCH)?;
+    Ok(place.map(|place| place.points[0]))
 }
 
 /// The stretches of a sweep.

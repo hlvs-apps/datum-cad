@@ -15,6 +15,7 @@ pub mod error;
 pub mod fclass2d;
 pub mod inter;
 pub mod lprop;
+pub mod pieces;
 pub mod top_trans;
 mod util;
 

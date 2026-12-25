@@ -4,6 +4,9 @@
 //! through a polyhedron built once with the face (sample counts from BRepTopAdaptor_TopolTool), the line's
 //! Intf_Tool::LinBox range and a Bnd_BoundSortBox over the triangles.
 //! IntCurvesFace_ShapeIntersector: the same with all faces of a shape.
+//!
+//! A line at one of the other faces does not go through the polyhedron but through [`crate::pieces::Crosser`]: what lay
+//! between the points of the polyhedron was lost without a word.
 
 use std::sync::Arc;
 
@@ -21,9 +24,10 @@ use occt_topo::topods::{Edge, Face, Shape as TopoShape};
 use occt_extrema2::int_cs::intf::{BoundSortBox, Tool};
 use occt_extrema2::int_cs::polygon::Polygon;
 use occt_extrema2::int_cs::polyhedron::Polyhedron;
-use occt_extrema2::int_cs::{cvtt, nb_samples, real_to_int, Curve, HInter, IntersectionPoint, TransitionOnCurve};
+use occt_extrema2::int_cs::{compute_append_point, cvtt, nb_samples, real_to_int, Curve, HInter, IntersectionPoint, TransitionOnCurve};
 
 use crate::fclass2d::FClass2d;
+use crate::pieces::{Crosser, Line, Met};
 use crate::{Error, Result};
 
 /// The shapes a TopExp_Explorer finds.
@@ -206,6 +210,12 @@ pub struct CurvesFaceIntersector {
     use_bound_tol: bool,
     surf: SurfaceAdaptor,
     topol: TopolTool,
+    /// Neither a plane, a cylinder, a cone, a sphere nor a torus.
+    free: bool,
+    /// Of a free face, to cross it with lines. (Not of one that goes on beyond its outline.)
+    crosser: Option<Crosser>,
+    /// The line of the last call touched the face, or ran along it: how far beside it (mm) another one may be told.
+    touched: Option<f64>,
     polyhedron: Option<Polyhedron>,
     bsb: Option<BoundSortBox>,
     ready: bool,
@@ -226,65 +236,78 @@ impl CurvesFaceIntersector {
     pub fn with_options(face: &Face, tol: f64, restr: bool, use_b_toler: bool) -> Result<CurvesFaceIntersector> {
         let surf = BRepAdaptorSurface::new(face, restr)?.to_surface();
         let topol = TopolTool::new(face);
+        let free = !matches!(
+            surf.get_type()?,
+            SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus
+        );
+        let ends = [surf.first_u_parameter(), surf.last_u_parameter(), surf.first_v_parameter(), surf.last_v_parameter()];
+        let bounded = !ends.iter().any(|x| precision::is_infinite(*x));
         let mut me = CurvesFaceIntersector {
             face: face.clone(),
             tol,
             use_bound_tol: use_b_toler,
             surf,
             topol,
+            free,
+            crosser: if free && restr && bounded { Some(Crosser::new(face)?) } else { None },
+            touched: None,
             polyhedron: None,
             bsb: None,
-            ready: false,
+            ready: !free,
             done: false,
             pts: Vec::new(),
             states: Vec::new(),
             parallel: false,
         };
-        let s = &me.surf;
-        let st = s.get_type()?;
-        if !matches!(
-            st,
-            SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus
-        ) {
-            let (u0, u1, v0, v1) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
-            let (mut nbsu, mut nbsv) = topol_nb_samples(s)?;
-            let ures = s.u_resolution(1.0)?;
-            let vres = s.v_resolution(1.0)?;
-            const TRESH: f64 = 100.0;
-            let mut min_samples = 20;
-            const MAX: i32 = 40;
-            const MAX2: i32 = MAX * MAX;
-            let du = (u1 - u0) / ures;
-            let dv = (v1 - v0) / vres;
-            nbsu = nbsu.max(min_samples).min(MAX);
-            nbsv = nbsv.max(min_samples).min(MAX);
-            if du > precision::confusion() && dv > precision::confusion() {
-                if du.max(dv) > du.min(dv) * TRESH {
-                    min_samples = 10;
-                    nbsu = cvtt((du / dv).sqrt() * MAX as f64);
-                    if nbsu < min_samples {
-                        nbsu = min_samples;
-                    }
-                    nbsv = MAX2 / nbsu;
-                    if nbsv < min_samples {
-                        nbsv = min_samples;
-                        nbsu = MAX2 / min_samples;
-                    }
-                }
-            } else {
-                return Ok(me);
-            }
-            let nbu = s.nb_u_intervals(Shape::C2)?;
-            let nbv = s.nb_v_intervals(Shape::C2)?;
-            me.polyhedron = Some(if nbu > 1 || nbv > 1 {
-                let (up, vp) = compute_sample_pars(s, nbsu, nbsv)?;
-                Polyhedron::with_params(s, &up, &vp)?
-            } else {
-                Polyhedron::new(s, nbsu, nbsv, u0, v0, u1, v1)?
-            });
+        if free && me.crosser.is_none() {
+            me.make_polyhedron()?;
         }
-        me.ready = true;
         Ok(me)
+    }
+
+    /// The polyhedron of a free face, unless that is too narrow for one.
+    fn make_polyhedron(&mut self) -> Result<()> {
+        if !self.free || self.polyhedron.is_some() {
+            return Ok(());
+        }
+        let s = &self.surf;
+        let (u0, u1, v0, v1) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
+        let (mut nbsu, mut nbsv) = topol_nb_samples(s)?;
+        let ures = s.u_resolution(1.0)?;
+        let vres = s.v_resolution(1.0)?;
+        const TRESH: f64 = 100.0;
+        let mut min_samples = 20;
+        const MAX: i32 = 40;
+        const MAX2: i32 = MAX * MAX;
+        let du = (u1 - u0) / ures;
+        let dv = (v1 - v0) / vres;
+        nbsu = nbsu.max(min_samples).min(MAX);
+        nbsv = nbsv.max(min_samples).min(MAX);
+        if !(du > precision::confusion() && dv > precision::confusion()) {
+            return Ok(());
+        }
+        if du.max(dv) > du.min(dv) * TRESH {
+            min_samples = 10;
+            nbsu = cvtt((du / dv).sqrt() * MAX as f64);
+            if nbsu < min_samples {
+                nbsu = min_samples;
+            }
+            nbsv = MAX2 / nbsu;
+            if nbsv < min_samples {
+                nbsv = min_samples;
+                nbsu = MAX2 / min_samples;
+            }
+        }
+        let nbu = s.nb_u_intervals(Shape::C2)?;
+        let nbv = s.nb_v_intervals(Shape::C2)?;
+        self.polyhedron = Some(if nbu > 1 || nbv > 1 {
+            let (up, vp) = compute_sample_pars(s, nbsu, nbsv)?;
+            Polyhedron::with_params(s, &up, &vp)?
+        } else {
+            Polyhedron::new(s, nbsu, nbsv, u0, v0, u1, v1)?
+        });
+        self.ready = true;
+        Ok(())
     }
 
     fn internal_call(&mut self, hics: &HInter, parinf: f64, parsup: f64) -> Result<()> {
@@ -351,14 +374,32 @@ impl CurvesFaceIntersector {
     /// Perform(L, ParMin, ParMax)
     pub fn perform(&mut self, l: &Lin, par_min: f64, par_max: f64) -> Result<()> {
         self.done = false;
-        if !self.ready {
-            return Ok(());
-        }
-        self.done = true;
+        self.touched = None;
         self.pts.clear();
         self.states.clear();
         let hc = Arc::new(occt_geom::Curve::Line(occt_geom::Line::new(*l.position())));
         let hll = GeomAdaptorCurve::new(&hc)?;
+        if let Some(crosser) = &self.crosser {
+            let mut hics = HInter { done: true, points: Vec::new(), parallel: false };
+            match crosser.crossings(&Line::new(l, [par_min, par_max]))? {
+                Met::Crosses(places) => {
+                    for c in places {
+                        let [u, v] = c.parameters;
+                        hics.points.extend(compute_append_point(&hll, c.at, &self.surf, u, v)?);
+                    }
+                }
+                Met::Touches(aside) => {
+                    self.touched = Some(aside);
+                    return Ok(());
+                }
+            }
+            (self.done, self.parallel) = (true, false);
+            return self.internal_call(&hics, par_min, par_max);
+        }
+        if !self.ready {
+            return Ok(());
+        }
+        self.done = true;
         let (mut parinf, mut parsup) = (par_min, par_max);
         let hics = match &self.polyhedron {
             None => HInter::perform(&hll, &self.surf)?,
@@ -414,6 +455,8 @@ impl CurvesFaceIntersector {
     /// Perform(HCu, ParMin, ParMax)
     pub fn perform_curve<C: Curve + ?Sized>(&mut self, c: &C, par_min: f64, par_max: f64) -> Result<()> {
         self.done = false;
+        self.touched = None;
+        self.make_polyhedron()?;
         if !self.ready {
             return Ok(());
         }
@@ -480,9 +523,18 @@ impl CurvesFaceIntersector {
     pub fn is_parallel(&self) -> bool {
         self.parallel
     }
-    /// Bounding(): the polyhedron's box, void without one.
+    /// The call was not done because the line touches the face or runs along it. Another one, this far (mm) beside it, may
+    /// be told.
+    pub fn touched(&self) -> Option<f64> {
+        self.touched
+    }
+    /// Bounding(): the box of a free face, void for others.
     pub fn bounding(&self) -> BndBox {
-        self.polyhedron.as_ref().map(|p| *p.bounding()).unwrap_or_default()
+        match (&self.polyhedron, &self.crosser) {
+            (Some(polyhedron), _) => *polyhedron.bounding(),
+            (None, Some(crosser)) => crosser.around(),
+            _ => BndBox::default(),
+        }
     }
     /// ClassifyUVPoint(Puv)
     pub fn classify_uv_point(&mut self, p: &Pnt2d) -> Result<State> {

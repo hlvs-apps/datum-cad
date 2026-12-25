@@ -132,16 +132,18 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 | `region_overlap` | call | - | A common of a compound of faces with a solid, and its area. |
 | `surface_curvature_near` | own | - | `SLProps`, projections on edges and faces |
 
-### Sweeps, lofts, threads, gears: `sweeps.rs`
+### Sweeps, lofts, threads, gears: `sweeps.rs`, `sweeps/`
 
 | function | kind | state | |
 |---|---|---|---|
-| `gear_prism`, `loft` | call | - | `ThruSections` |
-| `sweep` | own | - | `MakePipeShell`; the spine and the checks of overlap are datum's. |
-| `analytic_sweep_sections` | own | - | The same with several sections. |
-| `sweep_point_path` | own | - | Stretches, stations, the field of the upward direction, folds, self-contact. 900 lines, the largest piece. |
-| `sweep_segment_path` | own | - | Prisms, solids of revolution and pipes, sewn. |
-| `sample_point_path_spine` | call | - | `occt_approx::interpolate` |
+| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. |
+| `sweep`, `analytic_sweep_sections` | own | done | `around.rs`: a circle or a helix in pieces, `MakePipeShell`, sewn. The arc of `sweep` is one pipe. |
+| `sweep_point_path` | own | done | `along.rs`; stations, upward direction and profile in `spine.rs`, walls and sewing in `stretch.rs`. |
+| `sweep_segment_path` | own | done | `segments.rs`: prisms, solids of revolution and pipes, sewn. |
+| `sample_point_path_spine` | call | done | `occt_approx::GeomApiInterpolate` |
+
+Whether a sweep runs into itself (`apart.rs`) is asked of `occt_brepextrema::nearest`. The C++ side asks `BRepExtrema_DistShapeShape` and
+confirms each answer, for that finds a distance of 0 between bodies that are apart.
 
 ### Volumes, areas, boxes: `volumes.rs`, `bounds.rs`
 

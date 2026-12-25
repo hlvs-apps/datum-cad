@@ -167,7 +167,7 @@ impl AnaFilletAlgo {
             // As in OCCT the circle keeps the side it was turned to before.
             circ.set_location(elslib::value_pln(smaller.center.x(), smaller.center.y(), &self.plane));
             // The radius may be below zero now, which OCCT does not check: such a circle misses the edges.
-            circ = Circ::from_parts_unchecked(*circ.position(), radius - little);
+            circ = Circ::new_unchecked(*circ.position(), radius - little);
             arc = smaller;
         }
 

@@ -505,7 +505,12 @@ fn c0_bspline_to_array_of_c1<S: Spline>(bs: &S, angular_toler: f64, toler: f64) 
 
 /// C0BSplineToC1BSplineCurve: the curve with as few knots without a derivative as possible.
 pub fn c0_bspline_to_c1<S: Spline>(bs: &S, toler: f64) -> Result<S> {
-    let mut parts = c0_bspline_to_array_of_c1(bs, 1.0e-7, toler)?.into_iter();
+    c0_bspline_to_c1_angular(bs, toler, 1.0e-7)
+}
+
+/// C0BSplineToC1BSplineCurve with the angle up to which two tangents are taken for parallel.
+pub fn c0_bspline_to_c1_angular<S: Spline>(bs: &S, toler: f64, angular_toler: f64) -> Result<S> {
+    let mut parts = c0_bspline_to_array_of_c1(bs, angular_toler, toler)?.into_iter();
     let mut c = parts.next().ok_or(Error::Construction("C0BSplineToC1BSplineCurve"))?;
     for p in parts {
         c = c.joined(&p, toler, S::DIM == 2)?;

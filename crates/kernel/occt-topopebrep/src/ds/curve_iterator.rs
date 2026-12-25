@@ -57,4 +57,15 @@ impl CurveIterator {
         let c = i.as_surface_curve().ok_or(Error::Program("TopOpeBRepDS_CurveIterator::PCurve"))?;
         Ok(c.pcurve().cloned())
     }
+
+    /// Gives the current interference another curve, where the C++ changes the one it has.
+    pub fn set_pcurve(&self, pc: HCurve2d) {
+        if let Some(i) = self.0.value() {
+            i.change(|i| {
+                if let Some(c) = i.as_surface_curve_mut() {
+                    c.set_pcurve(Some(pc));
+                }
+            });
+        }
+    }
 }

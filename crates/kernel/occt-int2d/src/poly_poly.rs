@@ -10,6 +10,7 @@ use crate::tool::{determine_transition, determine_transition_tan};
 use occt_bnd::BndBox2d;
 use occt_gp::{precision, Dir2d, Lin2d, Pnt2d, Vec2d, XY};
 use occt_math::{epsilon, FunctionSet, FunctionSetRoot, FunctionSetWithDerivatives, Matrix, Vector};
+use std::collections::VecDeque;
 
 const NBITER_MAX_POLYGON: i32 = 10;
 const TOL_CONF_MINI: f64 = 0.0000000001;
@@ -360,7 +361,8 @@ impl SectionPoint {
 
 #[derive(Clone, Debug)]
 struct TangentZone {
-    result: Vec<SectionPoint>,
+    /// Points come in at both ends. Curves that lie on one another make zones of very many.
+    result: VecDeque<SectionPoint>,
     first_min: f64,
     first_max: f64,
     second_min: f64,
@@ -370,7 +372,7 @@ struct TangentZone {
 impl TangentZone {
     fn new() -> Self {
         TangentZone {
-            result: Vec::new(),
+            result: VecDeque::new(),
             first_min: f64::MAX,
             second_min: f64::MAX,
             first_max: -f64::MAX,
@@ -392,7 +394,7 @@ impl TangentZone {
         }
     }
     fn append(&mut self, pi: SectionPoint) {
-        self.result.push(pi);
+        self.result.push_back(pi);
         self.update(&pi);
     }
     fn append_zone(&mut self, tzi: &TangentZone) {
@@ -408,7 +410,7 @@ impl TangentZone {
         if pi.param_on_first() >= self.first_max {
             self.append(pi);
         } else if pi.param_on_first() >= self.first_min {
-            self.result.insert(0, pi);
+            self.result.push_front(pi);
             self.update(&pi);
         } else {
             self.append(pi);

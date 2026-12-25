@@ -4,27 +4,44 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/ChFiDS/`:
-//! enums, `ChFiDS_CircSection`, `ChFiDS_CommonPoint`, `ChFiDS_FaceInterference`,
-//! `ChFiDS_Regul`, `ChFiDS_Map`, `ChFiDS_StripeMap`, `ChFiDS_ElSpine`,
-//! `ChFiDS_SurfData`, `ChFiDS_Stripe`, `ChFiDS_Spine`, `ChFiDS_FilSpine`,
-//! `ChFiDS_ChamfSpine`.
+//! `ChFiDS`: what a fillet or chamfer in the making consists of.
+//!
+//! `SurfData`, `ElSpine`, `Spine` and `Stripe` are shared by several lists and changed through each of them: `HSurfData`,
+//! `HElSpine`, `HSpine` and `HStripe` are handles to them, see [`occt_topopebrep::Handle`] and the rules in that crate.
 
-use std::sync::Arc;
-
-use occt_geom::geom2d::Curve2d;
+use occt_geom::geom2d::HCurve2d;
 use occt_gp::{Circ, Lin, Pnt, Vec3};
 use occt_topo::{top_exp, Edge, IndexedDataMapOfShapeListOfShape, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topopebrep::Handle;
 
 use crate::error::{Error, Result};
 
+pub mod any_spine;
+pub mod chamf_spine;
 pub mod el_spine;
+pub mod fil_spine;
 pub mod spine;
+pub mod stripe;
+pub mod stripe_map;
 pub mod surf_data;
 
+pub use any_spine::AnySpine;
+pub use chamf_spine::ChFiDSChamfSpine;
 pub use el_spine::ChFiDSElSpine;
-pub use spine::{ChFiDSChamfSpine, ChFiDSFilSpine, ChFiDSSpine};
-pub use surf_data::{ChFiDSStripe, ChFiDSSurfData};
+pub use fil_spine::ChFiDSFilSpine;
+pub use spine::ChFiDSSpine;
+pub use stripe::ChFiDSStripe;
+pub use stripe_map::ChFiDSStripeMap;
+pub use surf_data::ChFiDSSurfData;
+
+/// `occ::handle<ChFiDS_SurfData>`.
+pub type HSurfData = Handle<ChFiDSSurfData>;
+/// `occ::handle<ChFiDS_ElSpine>`.
+pub type HElSpine = Handle<ChFiDSElSpine>;
+/// `occ::handle<ChFiDS_Spine>`.
+pub type HSpine = Handle<AnySpine>;
+/// `occ::handle<ChFiDS_Stripe>`.
+pub type HStripe = Handle<ChFiDSStripe>;
 
 /// Port of `ChFiDS_ChamfMethod`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -275,8 +292,8 @@ impl ChFiDSCommonPoint {
 pub struct ChFiDSFaceInterference {
     first_param: f64,
     last_param: f64,
-    p_curve_on_face: Option<Curve2d>,
-    p_curve_on_surf: Option<Curve2d>,
+    p_curve_on_face: Option<HCurve2d>,
+    p_curve_on_surf: Option<HCurve2d>,
     line_index: i32,
     line_transition: Orientation,
 }
@@ -303,8 +320,8 @@ impl ChFiDSFaceInterference {
         &mut self,
         line_index: i32,
         trans: Orientation,
-        p_curv1: Option<Curve2d>,
-        p_curv2: Option<Curve2d>,
+        p_curv1: Option<HCurve2d>,
+        p_curv2: Option<HCurve2d>,
     ) {
         self.line_index = line_index;
         self.line_transition = trans;
@@ -344,27 +361,23 @@ impl ChFiDSFaceInterference {
         self.line_transition
     }
 
-    pub fn set_pcurve_on_face(&mut self, p: Option<Curve2d>) {
+    pub fn set_pcurve_on_face(&mut self, p: Option<HCurve2d>) {
         self.p_curve_on_face = p;
     }
 
-    pub fn change_pcurve_on_face(&mut self) -> &mut Option<Curve2d> {
+    pub fn change_pcurve_on_face(&mut self) -> &mut Option<HCurve2d> {
         &mut self.p_curve_on_face
     }
 
-    pub fn p_curve_on_face(&self) -> Option<&Curve2d> {
+    pub fn p_curve_on_face(&self) -> Option<&HCurve2d> {
         self.p_curve_on_face.as_ref()
     }
 
-    pub fn p_curve_on_surf(&self) -> Option<&Curve2d> {
+    pub fn p_curve_on_surf(&self) -> Option<&HCurve2d> {
         self.p_curve_on_surf.as_ref()
     }
 
-    pub fn p_curve_on_face_mut(&mut self) -> &mut Option<Curve2d> {
-        &mut self.p_curve_on_face
-    }
-
-    pub fn p_curve_on_surf_mut(&mut self) -> &mut Option<Curve2d> {
+    pub fn change_pcurve_on_surf(&mut self) -> &mut Option<HCurve2d> {
         &mut self.p_curve_on_surf
     }
 
@@ -450,58 +463,20 @@ impl ChFiDSMap {
         self.my_map.contains(s)
     }
 
-    pub fn find_from_key(&self, s: &Shape) -> Option<&[Shape]> {
-        self.my_map.seek(s).map(|v| v.as_slice())
+    /// `FindFromKey(S)`, also `operator()(S)`.
+    pub fn find_from_key(&self, s: &Shape) -> Result<&[Shape]> {
+        self.my_map.seek(s).map(Vec::as_slice).ok_or(Error::NoSuchObject("ChFiDS_Map::FindFromKey"))
     }
 
-    pub fn find_from_index(&self, i: usize) -> Option<&[Shape]> {
+    /// `FindFromIndex(I)`, from 1, also `operator()(I)`.
+    pub fn find_from_index(&self, i: usize) -> Result<&[Shape]> {
         if i == 0 || i > self.my_map.extent() {
-            None
-        } else {
-            Some(self.my_map.find_from_index(i).as_slice())
+            return Err(Error::OutOfRange("ChFiDS_Map::FindFromIndex"));
         }
+        Ok(self.my_map.find_from_index(i))
     }
 
     pub fn extent(&self) -> usize {
         self.my_map.extent()
-    }
-}
-
-/// Port of `ChFiDS_StripeMap`.
-#[derive(Clone, Default)]
-pub struct ChFiDSStripeMap {
-    entries: Vec<(Vertex, Vec<Arc<ChFiDSStripe>>)>,
-}
-
-impl ChFiDSStripeMap {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add(&mut self, v: &Vertex, f: Arc<ChFiDSStripe>) {
-        if let Some((_, list)) = self.entries.iter_mut().find(|(k, _)| k.is_same(v)) {
-            list.push(f);
-        } else {
-            self.entries.push((v.clone(), vec![f]));
-        }
-    }
-
-    pub fn find_from_key(&self, v: &Vertex) -> Option<&[Arc<ChFiDSStripe>]> {
-        self.entries
-            .iter()
-            .find(|(k, _)| k.is_same(v))
-            .map(|(_, l)| l.as_slice())
-    }
-
-    pub fn find_from_index(&self, i: usize) -> Option<&[Arc<ChFiDSStripe>]> {
-        self.entries.get(i).map(|(_, l)| l.as_slice())
-    }
-
-    pub fn extent(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
     }
 }

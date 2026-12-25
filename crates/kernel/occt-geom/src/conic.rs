@@ -104,7 +104,7 @@ impl Circle {
         self.pos = *c.position();
     }
     pub fn circ(&self) -> Circ {
-        Circ::from_parts_unchecked(self.pos, self.radius)
+        Circ::new_unchecked(self.pos, self.radius)
     }
     pub fn eccentricity(&self) -> f64 {
         0.0

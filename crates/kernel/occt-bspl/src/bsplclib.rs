@@ -212,12 +212,6 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
-/// Whether a periodic spline has enough knots to be continued over the end of its period for the flat knots. OCCT reads
-/// before the array where it has not.
-pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
-    !periodic || mults.first().is_some_and(|m| degree + 1 - m <= mults[1..].iter().sum())
-}
-
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
     let &[mf, ref inner @ .., ml] = mults else { return 0 };
@@ -256,7 +250,8 @@ pub fn knot_sequence_length(mults: &[i32], degree: i32, periodic: bool) -> i32 {
 }
 
 /// BSplCLib::KnotSequence(Knots, Mults, Degree, Periodic, KnotSeq): the flat knots. `knot_seq` must have
-/// [`knot_sequence_length`] elements (with the same degree/periodic flag).
+/// [`knot_sequence_length`] elements (with the same degree/periodic flag). A periodic curve may have fewer knots in a period
+/// than the sequence needs beside it: OCCT then reads beyond its knots, here the period is repeated.
 pub fn knot_sequence(knots: &[f64], mults: &[i32], degree: i32, periodic: bool, knot_seq: &mut [f64]) {
     let m1 = degree + 1 - mults[0];
     let mut index: i32 = if periodic { m1 + 1 } else { 1 };
@@ -1122,7 +1117,7 @@ pub fn build_knots(degree: i32, index: i32, periodic: bool, knots: &[f64], mults
                         getlow = ilow >= mlower;
                         if periodic && !getlow {
                             ilow = mupper - 1;
-                            loffset = dknot;
+                            loffset += dknot;
                             getlow = true;
                         }
                     }
@@ -1138,7 +1133,7 @@ pub fn build_knots(degree: i32, index: i32, periodic: bool, knots: &[f64], mults
                         getupp = iupp <= mupper;
                         if periodic && !getupp {
                             iupp = mlower + 1;
-                            uoffset = dknot;
+                            uoffset += dknot;
                             getupp = true;
                         }
                     }
@@ -2387,7 +2382,8 @@ pub fn increase_degree(
     }
 }
 
-/// BSplCLib::PrepareUnperiodize: returns (NbKnots, NbPoles) of the non-periodic curve.
+/// BSplCLib::PrepareUnperiodize: returns (NbKnots, NbPoles) of the non-periodic curve. As in [`knot_sequence`] the knots are
+/// repeated as often as the degree needs.
 pub fn prepare_unperiodize(degree: i32, mults: &[i32]) -> (i32, i32) {
     let mu = |i: i32| mults[(i - 1) as usize];
     let mupper = mults.len() as i32;
@@ -2401,7 +2397,7 @@ pub fn prepare_unperiodize(degree: i32, mults: &[i32]) -> (i32, i32) {
     while sigma < degree + 1 {
         sigma += mu(k);
         nb_poles += mu(k);
-        k -= 1;
+        k = if k > 1 { k - 1 } else { mupper - 1 };
         nb_knots += 1;
     }
     if sigma > degree + 1 {
@@ -2412,7 +2408,7 @@ pub fn prepare_unperiodize(degree: i32, mults: &[i32]) -> (i32, i32) {
     while sigma < degree + 1 {
         sigma += mu(k);
         nb_poles += mu(k);
-        k += 1;
+        k = if k < mupper { k + 1 } else { 2 };
         nb_knots += 1;
     }
     if sigma > degree + 1 {
@@ -2430,14 +2426,15 @@ pub fn unperiodize(degree: i32, mults: &[i32], knots: &[f64], poles: &[f64], new
     let mut index = 0usize;
     while sigma < degree + 1 {
         sigma += mu(k);
-        k -= 1;
+        k = if k > 1 { k - 1 } else { mupper - 1 };
         index += 1;
     }
     let period = knots[knots.len() - 1] - knots[0];
     let kl = knots.len();
     new_knots[index..index + kl].copy_from_slice(knots);
     new_mults[index..index + kl].copy_from_slice(mults);
-    for k in 1..=index {
+    // From the back, as a short period is copied more than once.
+    for k in (1..=index).rev() {
         new_knots[k - 1] = new_knots[k + kl - 2] - period;
         new_mults[k - 1] = new_mults[k + kl - 2];
     }

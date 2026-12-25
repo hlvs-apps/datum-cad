@@ -3488,12 +3488,16 @@ dependencies = [
  "occt-bspl",
  "occt-convert",
  "occt-extrema",
+ "occt-extrema2",
+ "occt-gce",
  "occt-geom",
  "occt-geomfill",
  "occt-gp",
  "occt-intana",
  "occt-math",
+ "occt-projapprox",
  "occt-topo",
+ "occt-topopebrep",
 ]
 
 [[package]]
@@ -3795,6 +3799,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-faircurve"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
 name = "occt-fillet"
 version = "0.1.0"
 dependencies = [
@@ -3805,17 +3820,22 @@ dependencies = [
  "occt-bop",
  "occt-bopds",
  "occt-brepadaptor",
+ "occt-brepalgo",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-bspl",
  "occt-check",
  "occt-classify",
  "occt-convert",
  "occt-extrema",
  "occt-extrema2",
+ "occt-faircurve",
+ "occt-gce",
  "occt-geom",
  "occt-geomfill",
  "occt-geomint",
+ "occt-geomplate",
  "occt-gp",
  "occt-gprop",
  "occt-int2d",
@@ -3823,10 +3843,11 @@ dependencies = [
  "occt-intss",
  "occt-inttools",
  "occt-math",
- "occt-prim",
  "occt-projapprox",
  "occt-sewing",
+ "occt-shapefix",
  "occt-topo",
+ "occt-topopebrep",
 ]
 
 [[package]]
@@ -4056,15 +4077,11 @@ name = "occt-io"
 version = "0.1.0"
 dependencies = [
  "occt-brepbuilder",
- "occt-bspl",
- "occt-extrema",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
  "occt-mesh",
  "occt-sewing",
- "occt-shapeanalysis",
- "occt-shapefix",
  "occt-topo",
 ]
 
@@ -4186,6 +4203,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-topo",
 ]
 
 [[package]]
@@ -4328,6 +4346,7 @@ dependencies = [
  "occt-geomfill",
  "occt-gp",
  "occt-gprop",
+ "occt-projapprox",
  "occt-shapeanalysis",
  "occt-shapefix",
  "occt-shapeprocess",
@@ -4354,12 +4373,18 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
  "occt-check",
  "occt-classify",
  "occt-extrema",
  "occt-extrema2",
+ "occt-gce",
  "occt-geom",
+ "occt-geomint",
  "occt-gp",
+ "occt-intss",
+ "occt-math",
  "occt-projapprox",
  "occt-topo",
 ]

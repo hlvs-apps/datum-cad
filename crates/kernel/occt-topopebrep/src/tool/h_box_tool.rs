@@ -7,12 +7,13 @@
 //! `TopOpeBRepTool_HBoxTool.{hxx,cxx}`.
 
 use occt_bnd::BndBox;
-use occt_topo::Shape;
+use occt_extrema2::brep_bnd;
+use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::error::{Error, Result};
 use crate::maps::IndexedMapOfOrientedShape;
 
-/// The boxes of shapes, computed when they are asked for. The C++ keeps one object of this class for the whole process
+/// The boxes of shapes. The C++ keeps one object of this class for the whole process
 /// (`FBOX_GetHBoxTool`, `TopOpeBRepTool_box.cxx`); here the caller makes one.
 #[derive(Clone, Debug, Default)]
 pub struct HBoxTool {
@@ -38,20 +39,41 @@ impl HBoxTool {
 
     /// `AddBox(S)`.
     pub fn add_box(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_HBoxTool::AddBox"))
-    }
-
-    /// `ComputeBox(S, B)`.
-    pub fn compute_box(s: &Shape) -> Result<BndBox> {
-        Err(Error::NotImplemented("TopOpeBRepTool_HBoxTool::ComputeBox"))
-    }
-
-    /// `Box(S)`: computes the box when it is not there.
-    pub fn box_of(&mut self, s: &Shape) -> Result<BndBox> {
         if !self.has_box(s) {
-            self.add_box(s)?;
+            let b = Self::compute_box(s)?;
+            self.keys.add(s);
+            self.boxes.push(b);
         }
+        Ok(())
+    }
+
+    /// `AddBoxes(S, TS, TA = TopAbs_SHAPE)`: the boxes of the subshapes of type `ts` that are not in one of type `ta`.
+    pub fn add_boxes(&mut self, s: &Shape, ts: ShapeEnum, ta: ShapeEnum) -> Result<()> {
+        for ss in Explorer::new(s, ts, ta) {
+            self.add_box(&ss)?;
+        }
+        Ok(())
+    }
+
+    /// `ComputeBox(S, B)`: of a vertex, an edge, a face, a solid or a compound.
+    pub fn compute_box(s: &Shape) -> Result<BndBox> {
+        use ShapeEnum::{Compound, Edge, Face, Solid, Vertex};
+        if s.is_null() || !matches!(s.shape_type(), Vertex | Edge | Face | Solid | Compound) {
+            return Err(Error::Program("HBT::ComputeBox : invalid type"));
+        }
+        let mut b = BndBox::default();
+        brep_bnd::add(s, &mut b)?;
+        Ok(b)
+    }
+
+    /// `Box(S)`: an error when the box was not added.
+    pub fn box_of(&self, s: &Shape) -> Result<&BndBox> {
         let i = usize::try_from(self.keys.find_index(s)).ok().and_then(|i| i.checked_sub(1));
-        i.and_then(|i| self.boxes.get(i)).cloned().ok_or(Error::Program("HBT::Box2"))
+        i.and_then(|i| self.boxes.get(i)).ok_or(Error::Program("HBT::Box1"))
+    }
+
+    /// `Extent()`.
+    pub fn extent(&self) -> usize {
+        self.boxes.len()
     }
 }

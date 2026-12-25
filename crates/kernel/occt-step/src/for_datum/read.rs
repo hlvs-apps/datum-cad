@@ -2,6 +2,7 @@
 //! Reading: a whole file, one product of it by its name, all its bodies, the members of an assembly.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use occt_topo::{Builder, Explorer, IndexedDataMapOfShape, Location, Orientation, Shape, ShapeEnum};
 
@@ -9,7 +10,8 @@ use crate::destep::Parameters;
 use crate::entities::step_basic::ProductDefinition;
 use crate::entities::step_repr::NextAssemblyUsageOccurrence;
 use crate::error::{Result, StepError};
-use crate::step_caf_control::{Document, Label, Reader};
+use crate::step_caf_control::{Document, Files, Label, Reader};
+use crate::step_construct::{names_step, ExternRefs};
 use crate::step_control::{self, WorkSession};
 use crate::step_data::StepModel;
 
@@ -110,6 +112,30 @@ fn read_failed(e: StepError) -> StepError {
     }
 }
 
+/// An error where the shape of a product is in another file. The reader of a whole file follows no such name, and the product
+/// would be missing without a word.
+fn require_shapes_here(ws: &mut WorkSession) -> Result<()> {
+    let mut refs = ExternRefs::default();
+    refs.load(ws);
+    for i in 0..refs.refs.len() {
+        let Some(says_step) = refs.is_step(&ws.model, i) else { continue };
+        let name = refs.file_name(ws, i, &mut |_| false);
+        if name.is_empty() || !(says_step || names_step(&name)) {
+            continue;
+        }
+        let Some(pd) = refs.prod_def(i) else { continue };
+        if ws.tp.shape_result(pd).is_some_and(|s| !has(s, ShapeEnum::Vertex)) {
+            let product = ws.model[pd].formation.and_then(|f| ws.model[f].of_product);
+            let product = product.and_then(|p| ws.model[p].name.as_deref()).unwrap_or("");
+            return Err(StepError::raised(format!(
+                "the shape of the product `{product}` is in another file, `{name}`, which is read only for a product that is \
+                 asked for by its name"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A file with all its shapes as one.
 pub struct StepRead {
     pub reader: step_control::Reader,
@@ -132,6 +158,7 @@ impl StepRead {
         if read.is_null() {
             return Err(StepError::raised("STEP read produced a null shape"));
         }
+        require_shapes_here(&mut reader.ws)?;
         let shape = facets(&read, &reader.ws)?;
         Ok(Self { reader, read, shape })
     }
@@ -258,8 +285,10 @@ pub struct StepTree {
 }
 
 impl StepTree {
-    pub fn new(name: &str, bytes: Vec<u8>) -> Result<Self> {
+    /// `others`: where the files are that this one names for the shapes of its products. `None`: they are not read.
+    pub fn new(name: &str, bytes: Vec<u8>, others: Option<Rc<dyn Files>>) -> Result<Self> {
         let mut reader = Reader::default();
+        reader.others = others;
         reader.read(name, bytes, Parameters::from_static()).map_err(read_failed)?;
         check_step_instance_tree(&reader.reader.ws.model)?;
         let mut doc = Document::default();
@@ -269,14 +298,21 @@ impl StepTree {
         Ok(Self { reader, doc })
     }
 
-    /// The shape of a product. An error if it is in another file: nobody opens that.
+    /// The shape of a product. An error if it is in another file that was not read.
     fn shape_of(&self, product: usize) -> Result<Shape> {
         let product = &self.doc.products[product];
         match &product.extern_file {
-            Some(file) if !has(&product.shape, ShapeEnum::Vertex) => Err(StepError::raised(format!(
-                "the shape of the product `{}` is in another file, `{file}`, which is not read",
-                product.name
-            ))),
+            Some(path) if !has(&product.shape, ShapeEnum::Vertex) => {
+                let file = self.reader.files.get(path);
+                let was_read = file.is_some_and(|f| f.load_status == step_control::ReturnStatus::Done);
+                let or = if was_read { "that is the file itself" } else { "it is not read" };
+                let why = file.and_then(|f| f.why.as_deref()).unwrap_or(or);
+                Err(StepError::raised(format!(
+                    "the shape of the product `{}` is in another file, `{}`: {why}",
+                    product.name,
+                    file.map_or(&**path, |f| &f.name)
+                )))
+            }
             _ => Ok(product.shape.clone()),
         }
     }
@@ -393,10 +429,10 @@ fn bodies_of(shape: Shape) -> Result<Vec<Shape>> {
 
 /// `import_step_product`. Who wants more than one product of a file asks a [`StepTree`] (`import_step_product_among`).
 pub fn import_step_product(name: &str, bytes: Vec<u8>, product: &str, facets: &mut Facets) -> Result<Shape> {
-    StepTree::new(name, bytes)?.product(product, facets)
+    StepTree::new(name, bytes, None)?.product(product, facets)
 }
 
 /// `import_step_bodies`.
 pub fn import_step_bodies(name: &str, bytes: Vec<u8>, facets: &mut Facets) -> Result<Vec<(Shape, String)>> {
-    StepTree::new(name, bytes)?.bodies(facets)
+    StepTree::new(name, bytes, None)?.bodies(facets)
 }

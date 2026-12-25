@@ -604,8 +604,8 @@ impl ShapeAnalysisWire {
         ef.set_orientation(Orientation::Forward);
         let mut er = e;
         er.set_orientation(Orientation::Reversed);
-        let (c1, _, _, _) = bt::curve_on_surface(&ef, &fwd_face);
-        let (c2, cf, cl, _) = bt::curve_on_surface(&er, &fwd_face);
+        let (c1, _, _, _) = crate::prelude::curve_on_surface(&ef, &fwd_face);
+        let (c2, cf, cl, _) = crate::prelude::curve_on_surface(&er, &fwd_face);
         let (c1, c2) = (c1?, c2?);
         if ShapeAnalysisCurve::new().select_forward_seam(&c1, &c2) != 2 {
             return None;
