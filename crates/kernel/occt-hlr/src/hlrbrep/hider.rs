@@ -183,7 +183,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> R
     };
     let mut right = counted.asked.iter().all(|(p, state)| *state == by_count(*p));
     let to_ask: Vec<f64> = if unsure || hidden_outline {
-        cuts.windows(2).flat_map(places(&[0.2, 0.8])).collect()
+        cuts.windows(2).flat_map(places(&[0.1, 0.3, 0.92])).collect()
     } else {
         // The longest stretch that no ray was sent from yet.
         let new = |w: &&[f64]| !counted.asked.iter().any(|(p, _)| w[0] <= *p && *p <= w[1]);
@@ -203,7 +203,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> R
     let mut ends: Vec<(f64, bool)> = Vec::new();
     for w in cuts.windows(2) {
         let mut last: Option<(f64, bool)> = None;
-        for p in places(&[0.1, 0.35, 0.6, 0.9])(w) {
+        for p in places(&[0.08, 0.25, 0.42, 0.6, 0.76, 0.92])(w) {
             let state = behind(p)?;
             right &= state == by_count(p);
             if let Some((mut lo, was)) = last.filter(|l| l.1 != state) {

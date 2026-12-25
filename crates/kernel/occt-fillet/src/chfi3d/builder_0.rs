@@ -2454,6 +2454,32 @@ pub(crate) fn curve_cleaner(bs: &mut BSplineCurve, tol: f64, mult_min: i32) -> R
     Ok(())
 }
 
+/// Takes a knot out until its multiplicity is `mult`, so that the curve is smooth there. The curve may move by `far`, or by
+/// `moves` when that is given: then, where the curvature jumps by more, it changes along a short piece on both sides of the
+/// knot, as long as the curve stays that near.
+fn smooth_knot(bs: &mut BSplineCurve, ii: i32, mult: i32, far: f64, moves: Option<f64>) -> Result<()> {
+    if bs.remove_knot(ii, mult, moves.map_or(far, |m| far.min(m)))? {
+        return Ok(());
+    }
+    let Some(moves) = moves else { return Ok(()) };
+    let u = bs.knot(ii)?;
+    // Before the first knot of a closed curve lies its last piece.
+    let closing = ii == 1;
+    let (end, start) = if closing { (bs.knot(bs.nb_knots())?, bs.knot(bs.nb_knots() - 1)?) } else { (u, bs.knot(ii - 1)?) };
+    let mut near = 0.5 * (end - start).min(bs.knot(ii + 1)? - u);
+    while near > 1.0e3 * precision::p_confusion() {
+        let (a, b) = (end - near, u + near);
+        let mut c = bs.clone();
+        c.insert_knots(&if closing { [b, a] } else { [a, b] }, &[mult; 2], 0.0, false)?;
+        if c.remove_knot(if closing { 1 } else { ii + 1 }, mult, moves)? {
+            *bs = c;
+            break;
+        }
+        near *= 0.5;
+    }
+    Ok(())
+}
+
 /// Moves a curve of the parameters when it starts further than a tolerance from its place, by `apart`.
 fn move_to(pc: &mut Option<HCurve2d>, at: f64, x0: f64, y0: f64, apart: impl Fn(f64) -> bool) -> Result<()> {
     let pc = there(pc.as_mut(), "ChFi3d_ComputeCurves: no pcurve")?;
@@ -3281,13 +3307,15 @@ fn vertex_with_tangent(cv: &HCurve, e: &Edge, first: f64, last: f64) -> Result<A
 
 /// `ChFi3d_PerformElSpine`, ChFi3d_Builder_0.cxx line 4813: makes the curve of an elementary spine: the edges of the
 /// spine in its range as one B-spline, longer at the ends where the range goes past the edges, and smooth.
-/// C++ defaults: `is_offset = false`.
+/// C++ defaults: `is_offset = false`. `moves` is how far a knot may move the curve when it is taken out to make the curve
+/// smooth; without it, up to a tenth of the length of the curve, as in OCCT.
 pub fn perform_el_spine(
     hes: &mut HElSpine,
     spine: &mut HSpine,
     continuity: GeomAbsShape,
     tol: f64,
     is_offset: bool,
+    moves: Option<f64>,
 ) -> Result<()> {
     let sp = spine.get();
     let es = hes.get();
@@ -3325,7 +3353,11 @@ pub fn perform_el_spine(
     // Attention on segmente eventuellement la premiere et la
     // derniere arete.
     // Traitment de la premiere arete
-    let edge = |i: i32| -> Result<Edge> { Ok(if is_offset { sp.offset_edges(i)? } else { sp.edges(i)? }.clone()) };
+    let edge = |i: i32| -> Result<Edge> {
+        let e = if is_offset { sp.offset_edges(i)? } else { sp.edges(i)? };
+        // The C++ goes on with the offset of an edge that could not be made, and crashes.
+        if e.is_null() { Err(Error::NoSuchObject("ChFi3d_PerformElSpine: no offset edge")) } else { Ok(e.clone()) }
+    };
     // `BRepLib::BuildCurve3d(E)` with its defaults, and `BRep_Tool::Curve(E, First, Last)`.
     let build = |e: &Edge| -> Result<bool> { Ok(brep_lib::curves::build_curve3d(e, 1.0e-5, GeomAbsShape::C1, 14, 0)?) };
     let curve_of = |e: &Edge| -> Result<(HCurve, f64, f64)> {
@@ -3611,18 +3643,26 @@ pub fn perform_el_spine(
         }
         mult_max = bspline.degree() - 2;
     }
+    let far = |of_length: f64| moves.map_or(of_length, |m| of_length.min(m));
     // correction C2 or C3 (if possible)
-    curve_cleaner(&mut bspline, (wl - wf).abs() * 1.0e-4, 1)?;
-    curve_cleaner(&mut bspline, (wl - wf).abs() * 1.0e-2, mult_max)?;
+    curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-4), 1)?;
+    curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-2), mult_max)?;
     let mult_min = (bspline.degree() - 4).max(1);
-    for ii in fk..=lk {
+    let mut ii = fk;
+    while ii <= lk {
+        let mut added = 0;
         if bspline.multiplicity(ii)? > mult_max {
-            bspline.remove_knot(ii, mult_max, (wl - wf).abs() / 10.0)?;
+            let before = bspline.nb_knots();
+            smooth_knot(&mut bspline, ii, mult_max, (wl - wf).abs() / 10.0, moves)?;
+            added = (bspline.nb_knots() - before) / 2;
         }
+        ii += added;
+        lk += 2 * added;
         // See C4
         if bspline.multiplicity(ii)? > mult_min {
-            bspline.remove_knot(ii, mult_min, (wl - wf).abs() * 1.0e-4)?;
+            bspline.remove_knot(ii, mult_min, far((wl - wf).abs() * 1.0e-4))?;
         }
+        ii += 1 + added;
     }
     // elspine periodic => BSpline Periodic
     if es.is_periodic() {
@@ -3633,7 +3673,7 @@ pub fn perform_el_spine(
                 && (i_to_approx_by_c2 != 0 || !is_g2_closed(&Arc::new(bspline.clone().into()), tol)?);
             bspline.set_periodic();
             if should_smooth_closure {
-                bspline.remove_knot(1, mult_max, (wl - wf).abs() / 10.0)?;
+                smooth_knot(&mut bspline, 1, mult_max, (wl - wf).abs() / 10.0, moves)?;
             }
         }
     } else {
@@ -3950,6 +3990,9 @@ pub fn approx_by_c2(c: &HCurve) -> Result<BSplineCurve> {
         points_to_bspline::Shape::C2,
         1.000001e-3,
     )?;
+    if approx.knots.is_empty() {
+        return Err(Error::NotDone("ChFi3d_ApproxByC2"));
+    }
     Ok(points_to_bspline::curve3d(&approx)?)
 }
 

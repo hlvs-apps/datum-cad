@@ -45,10 +45,20 @@ PARTS = {
     "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
+                  "gchk_booleans_rings": ["json", "25-5027", "39-75"],
                   "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
                   "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
                   "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
+                  "gchk_booleans_placed_many": ["json", *(f"{family}-{seed}" for seed in range(1, 4) for family in
+                                                          (*range(26, 39), *range(100, 105), *range(108, 114), 121, 123, *range(126, 132), *range(134, 139))
+                                                          if (family % 100, seed) != (37, 2))],  # OCCT's fuse keeps both bodies.
                   "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
+    "gchk_chain": {"gchk_chain": "1460 1427 1225 1345 1424 1540 1409".split(), "gchk_chain_many": [str(seed) for seed in range(1001, 1201)]},
+    "gchk_contacts": {},  # Takes how many places and prints a text.
+    "gchk_tools": {"gchk_tools": ("volume-34-22 volume-0-24 volume-4-24 volume-13-22 wires-11-26 wires-8-24 wires-19-22 fuse-34-22 fuse-27-22 fuse-30-23 "
+                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22").split(),
+                   "gchk_tools_many": [f"{kind}-{family}-{seed}" for seed in (23, 24) for family in (*range(5), 6, *range(8, 14), 18, 19, 21, *range(24, 36))
+                                       for kind in ("volume", "wires", "fuse", "inside", "ray")]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
     "gchk_measure": {"gchk_measure": ["40"]},
     "gchk_query": {"gchk_query": ["json", "cflidDvn2pgsxkjaAPm", "1-3", "4-2"],
@@ -128,6 +138,11 @@ PARTS = {
                               "meshcheck_odd")},
     # Ten kinds of bodies in turn; "all": with all joins and options.
     "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    # Bodies of thirteen kinds in turn, and from 10000 on of seven with poles.
+    "offset3d_check": {"offset3d_check": ["0", "259"], "offset3d_check_poles": ["10000", "10209"]},
+    "offset3d_check_more": {f"offset3d_check_{k}": [k, "0", last] for k, last in
+                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]},
+    "offset3d_known": {"offset3d_known": ["0", "199"]},
     "offset3d_make": {"offset3d_make_ordered": []},
     "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
     "offset3d_splits": {"offset3d_splits_ordered": []},
@@ -186,6 +201,7 @@ BY_HAND = {
     **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
        for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
     "offset3d_parts": "parts from STEP files",
+    **{f"offset3d_fault_{k}": "runs of offset3d_check and offset3d_bodies" for k in ("panic", "crash", "hang", "other")},
     **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
     "step_write_booleans": "the bodies of the bench as .brep files",
     "step_write_corpus": "the bodies of heal_corpus and heal_wires",
