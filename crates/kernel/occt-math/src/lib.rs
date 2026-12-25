@@ -18,6 +18,7 @@
 #![allow(clippy::needless_range_loop, clippy::explicit_counter_loop, clippy::approx_constant)]
 
 mod buf;
+pub mod bullard;
 pub mod eigen;
 pub mod error;
 pub mod function;

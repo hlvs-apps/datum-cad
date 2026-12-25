@@ -9,14 +9,11 @@
 //! - [`face`], [`domain`]: BRepGProp_Face (integration orders, knots, normals), BRepGProp_Domain.
 //! - [`gauss`]: BRepGProp_Gauss (the four Compute variants), with BRepGProp_Sinert / BRepGProp_Vinert in [`inert`].
 //! - [`vinert_gk`]: BRepGProp_VinertGK with BRepGProp_TFunction / BRepGProp_UFunction.
-//! - [`cinert`]: BRepGProp_Cinert / BRepGProp_EdgeTool over BRepAdaptor_Curve.
-//! - [`adaptor`]: private stand-ins for GeomAdaptor_Surface and Geom2dAdaptor_Curve.
+//! - [`cinert`]: BRepGProp_Cinert / BRepGProp_EdgeTool.
 //!
-//! Not ported: the triangulation paths (BRepGProp_MeshProps, BRepGProp_MeshCinert; `UseTriangulation = true`, faces
-//! without a surface, edges without geometry), and VolumePropertiesGK with `OnlyClosed = true` (it needs
-//! BRepCheck_Shell). Those return `Error::NotImplemented`.
+//! Not ported: the triangulation paths (BRepGProp_MeshProps, BRepGProp_MeshCinert), because the shapes of this port
+//! carry no triangulation; `UseTriangulation` is no parameter here.
 
-pub mod adaptor;
 pub mod brep_gprop;
 pub mod cinert;
 pub mod domain;
@@ -49,8 +46,12 @@ pub enum Error {
     Gp(occt_gp::Error),
     /// An exception from Geom / Geom2d.
     Geom(occt_geom::Error),
-    /// An exception from BSplCLib / BSplSLib.
-    Bspl(occt_bspl::Error),
+    /// An exception from the adaptors.
+    Adaptor(occt_brepadaptor::Error),
+    /// An exception from BRepCheck.
+    Check(occt_check::Error),
+    /// An exception from Bnd / BndLib.
+    Bnd(occt_bnd::Error),
 }
 
 impl From<occt_geom::Error> for Error {
@@ -60,30 +61,17 @@ impl From<occt_geom::Error> for Error {
 }
 impl From<occt_brepadaptor::Error> for Error {
     fn from(e: occt_brepadaptor::Error) -> Self {
-        use occt_brepadaptor::Error as Adaptor;
-        match e {
-            Adaptor::Geom(e) => Error::Geom(e),
-            Adaptor::Gp(e) => Error::Gp(e),
-            Adaptor::NullObject(what) => Error::NullObject(what),
-            Adaptor::NotImplemented(what) => Error::NotImplemented(what),
-            Adaptor::Construction(what) => Error::Construction(what),
-            Adaptor::Bnd(e) => e.into(),
-            _ => Error::Domain("BRepAdaptor"),
-        }
+        Error::Adaptor(e)
     }
 }
-impl From<occt_bndbase::Error> for Error {
-    fn from(e: occt_bndbase::Error) -> Self {
-        match e {
-            occt_bndbase::Error::NotImplemented(what) => Error::NotImplemented(what),
-            occt_bndbase::Error::Failure(what) => Error::Domain(what),
-            _ => Error::Domain("Bnd_Box is void"),
-        }
+impl From<occt_check::Error> for Error {
+    fn from(e: occt_check::Error) -> Self {
+        Error::Check(e)
     }
 }
-impl From<occt_bndbase::bnd_box::VoidBox> for Error {
-    fn from(e: occt_bndbase::bnd_box::VoidBox) -> Self {
-        occt_bndbase::Error::from(e).into()
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
     }
 }
 
@@ -97,7 +85,9 @@ impl std::fmt::Display for Error {
             Error::NotImplemented(m) => write!(f, "not ported: {m}"),
             Error::Gp(e) => write!(f, "{e:?}"),
             Error::Geom(e) => write!(f, "{e}"),
-            Error::Bspl(e) => write!(f, "{e:?}"),
+            Error::Adaptor(e) => write!(f, "{e}"),
+            Error::Check(e) => write!(f, "{e:?}"),
+            Error::Bnd(e) => write!(f, "{e:?}"),
         }
     }
 }

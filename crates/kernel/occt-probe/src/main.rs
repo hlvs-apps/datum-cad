@@ -15,6 +15,7 @@ use occt_topo::{
     Builder, Edge, Face, IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum, Wire,
 };
 use std::{f64::consts::PI, io::Write, sync::Arc};
+mod ds;
 type R<T> = Result<T, String>;
 fn t<T, E: std::fmt::Display>(r: Result<T, E>) -> R<T> {
     r.map_err(|e| e.to_string())
@@ -337,10 +338,7 @@ fn build(n: &Node) -> R<Shape> {
             &Trsf::mirror_ax2(&Ax2::new(origin(), dir(1.0, 0.0, 0.0), dir(0.0, 1.0, 0.0)).unwrap()),
         )?,
         "nurbs" => {
-            t(occt_brepbuilder2::modifier::nurbs_convert::nurbs_convert(
-                &kid(0)?,
-            ))?
-            .1
+            t(occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&kid(0)?))?.shape().clone()
         }
         "union" => {
             let b = Builder;
@@ -607,7 +605,7 @@ fn measure(s: &Shape, pre: &str) {
     if let (Ok(d), Ok(n)) = (std::env::var("BREPS"), std::env::var("CASE")) {
         let _ = std::fs::write(
             format!("{d}/{n}.{}brep", if pre.is_empty() { "" } else { "back." }),
-            occt_brepbuilder::brep_write::write(s),
+            occt_topo::brep_tools::write(s),
         );
     }
     say!("{pre}solids {}", count(s, ShapeEnum::Solid));
@@ -800,7 +798,7 @@ fn run(a: &[String]) -> R<()> {
         }
         "gap" => {
             let (p, q) = (build(&node(&a[2]))?, build(&node(&a[3]))?);
-            let v = t(occt_extrema2::brep_extrema::DistShapeShape::new(
+            let v = t(occt_brepextrema::DistShapeShape::new(
                 &p,
                 &q,
                 occt_extrema2::gen_ext_ps::ExtFlag::MinMax,
@@ -874,7 +872,7 @@ fn run(a: &[String]) -> R<()> {
             let mut w = vec![];
             for f in each(&s, ShapeEnum::Face) {
                 let mut i = t(
-                    occt_extrema2::int_cs::curves_face::CurvesFaceIntersector::new(
+                    occt_classify::curves_face::CurvesFaceIntersector::new(
                         &d(Face::try_from(f))?,
                         true,
                     ),
@@ -912,7 +910,7 @@ fn run(a: &[String]) -> R<()> {
             let s = build(&node(&a[2]))?;
             t(std::fs::write(
                 &a[3],
-                occt_brepbuilder::brep_write::write(&s),
+                occt_topo::brep_tools::write(&s),
             ))?;
             measure(&occt_shapediff::read_file(std::path::Path::new(&a[3]))?, "");
         }
@@ -959,6 +957,7 @@ fn run(a: &[String]) -> R<()> {
                 len(&to.h_compound()) + len(&to.out_line_h_compound())
             );
         }
+        "ds" => return ds::run(a),
         "strip" => {
             // the sheet of issue 162: degree 5, 300 poles, pole 80 raised by 2 mm; its area added up from chords by cpp/probe.cpp
             let (p, n) = (5usize, 300usize);

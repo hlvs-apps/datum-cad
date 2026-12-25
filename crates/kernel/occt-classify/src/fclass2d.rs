@@ -2,21 +2,19 @@
 //! BRepTopAdaptor_FClass2d (polygonal classification of UV points with a BRepClass_FaceClassifier fallback near the
 //! boundary) and CSLib_Class2d (the polygon test).
 
-use occt_brepadaptor::gcpnts::QuasiUniformDeflection;
-use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, WireExplorer};
-use occt_geom::{Shape, SurfaceType};
-use occt_gp::{elclib, precision, Lin2d, Pnt2d, Vec2d};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, WireExplorer};
+use occt_extrema::gcpnts::QuasiUniformDeflection;
+use occt_geom::{Shape as Cont, SurfaceType};
+use occt_gp::precision::REAL_LAST;
+use occt_gp::{cmax, cmin, elclib, precision, Lin2d, Pnt2d, Vec2d};
 use occt_int2d::curve_tool::CurveTool;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Edge, Face, Wire};
 
-use std::cell::OnceCell;
-use std::rc::Rc;
-
-use crate::brep_class::{CachedFace, FaceClassifier};
-use crate::util::{dir2d_nc, BRepAdaptorSurface, REAL_LAST};
+use crate::brep_class::FaceClassifier;
+use crate::util::dir2d_nc;
 use crate::{Error, Result};
 
 /// CSLib_Class2d::Result
@@ -286,6 +284,72 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
     (square, per)
 }
 
+/// The points of a wire at a deflection, one edge after the other. As in OCCT, the fleche is that of the last three points
+/// of an edge; the largest one over all points is given back.
+fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &mut f64, fv: &mut f64) -> Result<(f64, f64)> {
+    seq.clear();
+    let mut sag = (0.0f64, 0.0f64);
+    let mut first = true;
+    let mut wex = WireExplorer::with_face(wire, f)?;
+    while wex.more() {
+        let edge: Edge = wex.current().clone();
+        let or = edge.orientation();
+        if or == Orientation::Forward || or == Orientation::Reversed {
+            let (pf, pl) = bt::range_on_face(&edge, f);
+            if (pl - pf).abs() < 1.0e-9 {
+                wex.next()?;
+                continue;
+            }
+            let c = BRepAdaptorCurve2d::new(&edge, f)?;
+            let discr = QuasiUniformDeflection::new_all(&*c, defl, Cont::C1)?;
+            if !discr.is_done() {
+                break;
+            }
+            let nb = discr.nb_points()?;
+            let mut order: Vec<i32> = (1..=nb).collect();
+            if or == Orientation::Reversed {
+                order.reverse();
+            }
+            // The point it shares with the edge before is there.
+            for i in order.into_iter().skip(usize::from(!first)) {
+                seq.push(c.value(discr.parameter(i)?)?);
+            }
+            for w in seq[seq.len().saturating_sub(nb as usize)..].windows(3) {
+                let (du, dv) = fleche(&w[0], &w[1], &w[2]);
+                sag = (sag.0.max(du), sag.1.max(dv));
+            }
+            if nb > 2 {
+                if let [.., a, m, b] = seq[..] {
+                    let (du, dv) = fleche(&a, &m, &b);
+                    *fu = if du > *fu { du } else { *fu };
+                    *fv = if dv > *fv { dv } else { *fv };
+                }
+            }
+            first = false;
+        }
+        wex.next()?;
+    }
+    Ok(sag)
+}
+
+/// A coordinate moved by whole periods to the first place not below `min`.
+fn reframe(mut x: f64, min: f64, period: f64) -> f64 {
+    // A far point takes as many additions as OCCT does; the limit is for one that can never arrive.
+    let mut steps = 0;
+    if x < min {
+        while x < min && steps < 1_000_000 {
+            x += period;
+            steps += 1;
+        }
+        return x;
+    }
+    while x >= min && steps < 1_000_000 {
+        x -= period;
+        steps += 1;
+    }
+    x + period
+}
+
 /// BRepTopAdaptor_FClass2d
 pub struct FClass2d {
     tab_class: Vec<CSLibClass2d>,
@@ -308,7 +372,6 @@ pub struct FClass2d {
     is_vper: bool,
     uperiod: f64,
     vperiod: f64,
-    cached_face: OnceCell<Rc<CachedFace>>,
 }
 
 impl FClass2d {
@@ -337,7 +400,6 @@ impl FClass2d {
             is_vper,
             uperiod,
             vperiod,
-            cached_face: OnceCell::new(),
         };
         let f = me.face.clone();
         let mut nb_e;
@@ -466,67 +528,23 @@ impl FClass2d {
                 if nbpnts > 3 {
                     let mut pclass = Vec::new();
                     let (mut square, mut per) = area_per(&seq, &mut pclass);
-                    let thickness = |square: f64, per: f64| (2.0 * square.abs() / per).max(1e-7);
-                    let mut exp_thick = thickness(square, per);
-                    let mut defl = fu.max(fv);
-                    let mut discr_defl = (defl * 0.1).min(exp_thick * 10.0);
+                    let mut exp_thick = cmax(2.0 * square.abs() / per, 1e-7);
+                    let mut defl = cmax(fu, fv);
+                    let mut discr_defl = cmin(defl * 0.1, exp_thick * 10.0);
                     // How far the wire is from the finer polygon, over all its points.
                     let mut sag = (0.0f64, 0.0f64);
-                    // The polygon is too far from the wire for its ratio of area and length, so that it may
-                    // cross itself: a finer one, until that is over.
+                    // The polygon is too coarse for a wire this thin: it is made finer until its deflection is less
+                    // than the thickness.
                     while defl > exp_thick && discr_defl > 1e-7 {
-                        firstpoint = 1;
-                        seq.clear();
-                        fu = 0.0;
-                        fv = 0.0;
-                        sag = (0.0, 0.0);
-                        let mut wex = WireExplorer::with_face(&wire, &f)?;
-                        while wex.more() {
-                            let edge: Edge = wex.current().clone();
-                            let or = edge.orientation();
-                            if or == Orientation::Forward || or == Orientation::Reversed {
-                                let (pf, pl) = bt::range_on_face(&edge, &f);
-                                if (pl - pf).abs() < 1.0e-9 {
-                                    wex.next()?;
-                                    continue;
-                                }
-                                let c2 = BRepAdaptorCurve2d::new(&edge, &f)?;
-                                let discr = QuasiUniformDeflection::new_all(&*c2, discr_defl, Shape::C1)?;
-                                if !discr.is_done() {
-                                    break;
-                                }
-                                let nbp = discr.nb_points()?;
-                                let skip = (firstpoint - 1) as usize;
-                                let mut add = |i: i32| -> Result<()> {
-                                    seq.push(c2.value(discr.parameter(i)?)?);
-                                    Ok(())
-                                };
-                                if or == Orientation::Reversed {
-                                    (1..=nbp).rev().skip(skip).try_for_each(&mut add)?;
-                                } else {
-                                    (1..=nbp).skip(skip).try_for_each(&mut add)?;
-                                }
-                                for w in seq[seq.len().saturating_sub(nbp as usize)..].windows(3) {
-                                    let (du, dv) = fleche(&w[0], &w[1], &w[2]);
-                                    sag = (sag.0.max(du), sag.1.max(dv));
-                                }
-                                if let (true, [.., a, m, b]) = (nbp > 2, &seq[..]) {
-                                    let (du, dv) = fleche(a, m, b);
-                                    fu = fu.max(du);
-                                    fv = fv.max(dv);
-                                }
-                                firstpoint = 2;
-                            }
-                            wex.next()?;
-                        }
-                        // OCCT reads in front of its list when nothing is left.
+                        (fu, fv) = (0.0, 0.0);
+                        sag = discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
                         if seq.len() < 2 {
-                            return Err(Error::OutOfRange("BRepTopAdaptor_FClass2d: a wire without points"));
+                            return Err(Error::OutOfRange("NCollection_Sequence::Value"));
                         }
                         (square, per) = area_per(&seq, &mut pclass);
-                        exp_thick = thickness(square, per);
-                        defl = fu.max(fv);
-                        discr_defl = (discr_defl * 0.1).min(exp_thick * 10.0);
+                        exp_thick = cmax(2.0 * square.abs() / per, 1e-7);
+                        defl = cmax(fu, fv);
+                        discr_defl = cmin(discr_defl * 0.1, exp_thick * 10.0);
                     }
                     if nb_e == 1 && fu < EPS && fv < EPS && square.abs() < EPS {
                         me.tab_orien.push(1);
@@ -617,17 +635,10 @@ impl FClass2d {
         self.run(puv, recadre, Some(tol))
     }
 
-    fn classify_with_cache(&self, p: &Pnt2d, tol: f64) -> Result<State> {
-        let cf = match self.cached_face.get() {
-            Some(c) => c,
-            None => {
-                let built = Rc::new(CachedFace::build(&self.face, false)?);
-                let _ = self.cached_face.set(built);
-                self.cached_face.get().expect("just initialized")
-            }
-        };
+    /// BRepClass_FaceClassifier, for a point near the boundary or a face with a bad wire.
+    fn classify(&self, p: &Pnt2d, tol: f64) -> Result<State> {
         let mut fc = FaceClassifier::new();
-        fc.perform_with_cache(cf, p, tol, false, 0.1)?;
+        fc.perform(&self.face, p, tol, false, 0.1)?;
         Ok(fc.state())
     }
 
@@ -645,53 +656,11 @@ impl FClass2d {
         let mut status;
         let (mut urecadre, mut vrecadre) = (false, false);
         if recadre {
-            if is_uper && uperiod > 0.0 && uperiod.is_finite() && uu.is_finite() && self.umin.is_finite() {
-                if uu < self.umin {
-                    if self.umin - uu > 16.0 * uperiod {
-                        uu += ((self.umin - uu) / uperiod).floor() * uperiod;
-                    }
-                    for _ in 0..32 {
-                        if uu >= self.umin {
-                            break;
-                        }
-                        uu += uperiod;
-                    }
-                } else {
-                    if uu - self.umin > 16.0 * uperiod {
-                        uu -= ((uu - self.umin) / uperiod).floor() * uperiod;
-                    }
-                    for _ in 0..32 {
-                        if uu < self.umin {
-                            break;
-                        }
-                        uu -= uperiod;
-                    }
-                    uu += uperiod;
-                }
+            if is_uper {
+                uu = reframe(uu, self.umin, uperiod);
             }
-            if is_vper && vperiod > 0.0 && vperiod.is_finite() && vv.is_finite() && self.vmin.is_finite() {
-                if vv < self.vmin {
-                    if self.vmin - vv > 16.0 * vperiod {
-                        vv += ((self.vmin - vv) / vperiod).floor() * vperiod;
-                    }
-                    for _ in 0..32 {
-                        if vv >= self.vmin {
-                            break;
-                        }
-                        vv += vperiod;
-                    }
-                } else {
-                    if vv - self.vmin > 16.0 * vperiod {
-                        vv -= ((vv - self.vmin) / vperiod).floor() * vperiod;
-                    }
-                    for _ in 0..32 {
-                        if vv < self.vmin {
-                            break;
-                        }
-                        vv -= vperiod;
-                    }
-                    vv += vperiod;
-                }
+            if is_vper {
+                vv = reframe(vv, self.vmin, vperiod);
             }
         }
         let mut reframe_steps = 0usize;
@@ -734,7 +703,7 @@ impl FClass2d {
                     0 => match on_tol {
                         None => {
                             let t = if self.toluv > 4.0 { 4.0 } else { self.toluv };
-                            self.classify_with_cache(&p, t)?
+                            self.classify(&p, t)?
                         }
                         Some(_) => State::On,
                     },
@@ -742,7 +711,7 @@ impl FClass2d {
                     _ => State::Out,
                 };
             } else {
-                status = self.classify_with_cache(&p, on_tol.unwrap_or(self.toluv))?;
+                status = self.classify(&p, on_tol.unwrap_or(self.toluv))?;
             }
             if !recadre || (!is_uper && !is_vper) {
                 return Ok(status);

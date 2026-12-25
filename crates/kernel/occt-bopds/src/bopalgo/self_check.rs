@@ -5,7 +5,7 @@
 use occt_inttools::Context;
 use occt_topo::ShapeEnum;
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{IteratorSI, DS};
 
@@ -50,8 +50,8 @@ impl PaveFiller {
         self.options.add_error(kind);
     }
 
-    pub fn errors(&self) -> &[AlertKind] {
-        self.options.report().errors()
+    pub fn errors(&self) -> Vec<AlertKind> {
+        self.options.report().errors().iter().map(|a| a.kind).collect()
     }
 
     pub fn run_parallel(&self) -> bool {

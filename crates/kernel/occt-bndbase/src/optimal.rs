@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::util::{mn, mx};
 use occt_gp::precision::{confusion, p_confusion};
 use occt_math::mathopt::{brent, powell_with_directions, pso};
-use occt_math::{pso as math_pso, BrentMinimum, Function, MultipleVarFunction, Vector};
+use occt_math::{pso::pso as math_pso, BrentMinimum, Function, MultipleVarFunction, Vector};
 
 /// The lower and the upper corner, and how much the box is enlarged.
 pub type Corners<const N: usize> = ([f64; N], [f64; N], f64);
@@ -269,7 +269,7 @@ fn adjust_extr_2d_curve<F: Fn(f64) -> Result<[f64; 2]>>(c: &CurveSource<2, F>, (
     }
     let nb_particles = 8.max(real_to_int(32. * (umax - umin) / du));
     let step = mn(0.1 * du, (umax - umin) / f64::from(nb_particles + 1));
-    let (value, at) = math_pso::pso_grid(&mut f, &[umin], &[umax], &[step], nb_particles as usize, 100);
+    let (value, at) = math_pso(&mut f, &[umin], &[umax], &[step], nb_particles as usize, 100);
     f.end()?;
     extr = value;
     let t = at[0];

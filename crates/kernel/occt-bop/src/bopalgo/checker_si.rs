@@ -62,7 +62,7 @@ impl CheckerSI {
     pub fn has_errors(&self) -> bool {
         self.filler.has_errors()
     }
-    pub fn errors(&self) -> &[AlertKind] {
+    pub fn errors(&self) -> Vec<AlertKind> {
         self.filler.errors()
     }
     /// Why the check failed (`BOPAlgo_AlertIntersectionFailed`), where that is known.

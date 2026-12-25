@@ -9,11 +9,11 @@ description = "Port of OCCT 8.0.2 GProp and BRepGProp: mass, centre and inertia 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
-occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
-occt-bndbase = { path = "../occt-bndbase" }
+occt-bnd = { path = "../occt-bnd" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-check = { path = "../occt-check" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }

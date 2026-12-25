@@ -4,7 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::gcpnts::deflection::QuasiUniformDeflection;
-use crate::gcpnts::tangential::cmax;
+use occt_gp::cmax;
 use occt_approx2::geomlib;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::geom2d::HCurve2d;

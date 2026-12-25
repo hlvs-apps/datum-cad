@@ -3,12 +3,11 @@
 //! BRepGProp_EdgeTool.cxx): the linear properties of an edge by Gauss integration over each CN interval of its
 //! curve.
 
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_geom::{CurveType, Shape};
 use occt_gp::{gp, Mat, Pnt, XYZ};
 use occt_math::integration::{gauss_points, gauss_points_max, gauss_weights};
 use occt_math::vector::Vector;
-
-use occt_brepadaptor::BRepAdaptorCurve;
-use occt_geom::{CurveType, Shape};
 
 use crate::gprops::GProps;
 use crate::Result;
@@ -75,9 +74,10 @@ pub fn cinert(c: &BRepAdaptorCurve, loc: Pnt) -> Result<GProps> {
         let ur = 0.5 * (upper - lower);
         for i in 1..=order {
             let u = um + ur * gp_[i];
-            let at = c.d1(u)?;
-            p = at.p;
-            let mut ds = at.d1.magnitude();
+            let d = c.d1(u)?;
+            let v1 = d.d1;
+            p = d.p;
+            let mut ds = v1.magnitude();
             let (mut x, mut y, mut z) = (p.x(), p.y(), p.z());
             x -= xloc;
             y -= yloc;

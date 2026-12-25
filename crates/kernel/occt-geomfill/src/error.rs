@@ -121,10 +121,5 @@ impl From<occt_brepbuilder2::Error> for Error {
         Error::BRepBuilder2(e)
     }
 }
-impl From<occt_brepbuilder2::gcpnts::Error> for Error {
-    fn from(e: occt_brepbuilder2::gcpnts::Error) -> Self {
-        Error::BRepBuilder2(e.into())
-    }
-}
 
 pub type Result<T> = std::result::Result<T, Error>;

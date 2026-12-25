@@ -3,9 +3,10 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::{IntMap, IntSet};
 use crate::shape_ext::ShapeExt;
 use occt_geom::GeomCurve;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorCurve;
@@ -41,8 +42,8 @@ pub struct DS {
     /// Maps `PaveBlockHandle.id()` -> `CommonBlockHandle`.
     map_pb_cb: HashMap<u64, CommonBlockHandle>,
     face_info_pool: Vec<FaceInfo>,
-    shapes_sd: BTreeMap<i32, i32>,
-    map_ve: BTreeMap<i32, Vec<i32>>,
+    shapes_sd: IntMap<i32>,
+    map_ve: IntMap<Vec<i32>>,
     interf_tb: HashSet<Pair>,
     interf_vv: Vec<InterfVV>,
     interf_ve: Vec<InterfVE>,
@@ -54,7 +55,7 @@ pub struct DS {
     interf_ez: Vec<InterfEZ>,
     interf_fz: Vec<InterfFZ>,
     interf_zz: Vec<InterfZZ>,
-    interfered: BTreeSet<i32>,
+    interfered: IntSet,
 }
 
 /// Hash key matching OCCT's `TopTools_ShapeMapHasher` (`IsSame`, ignoring orientation).
@@ -98,8 +99,8 @@ impl DS {
             pave_blocks_pool: Vec::new(),
             map_pb_cb: HashMap::new(),
             face_info_pool: Vec::new(),
-            shapes_sd: BTreeMap::new(),
-            map_ve: BTreeMap::new(),
+            shapes_sd: IntMap::new(),
+            map_ve: IntMap::new(),
             interf_tb: HashSet::new(),
             interf_vv: Vec::new(),
             interf_ve: Vec::new(),
@@ -111,7 +112,7 @@ impl DS {
             interf_ez: Vec::new(),
             interf_fz: Vec::new(),
             interf_zz: Vec::new(),
-            interfered: BTreeSet::new(),
+            interfered: IntSet::new(),
         }
     }
 
@@ -265,7 +266,7 @@ impl DS {
 
     fn init_shape(&mut self, shape_info_idx: i32, s: &Shape) {
         self.lines[shape_info_idx as usize].set_shape_type(s.shape_type());
-        let mut existing: HashSet<i32> = HashSet::new();
+        let mut existing: IntSet = IntSet::new();
 
         for sub in s.children(true, true) {
             let key = ShapeKey(sub.clone());
@@ -593,7 +594,7 @@ impl DS {
             return;
         }
         let mut pbs_in = IndexedPbSet::new();
-        let mut verts_in = BTreeSet::new();
+        let mut verts_in = IntSet::new();
         self.face_info_in(index, &mut pbs_in, &mut verts_in);
         let r = self.lines[index as usize].reference() as usize;
         *self.face_info_pool[r].change_pave_blocks_in() = pbs_in;
@@ -605,7 +606,7 @@ impl DS {
             return;
         }
         let mut pbs_on = IndexedPbSet::new();
-        let mut verts_on = BTreeSet::new();
+        let mut verts_on = IntSet::new();
         self.face_info_on(index, &mut pbs_on, &mut verts_on);
         let r = self.lines[index as usize].reference() as usize;
         *self.face_info_pool[r].change_pave_blocks_on() = pbs_on;
@@ -616,7 +617,7 @@ impl DS {
         &self,
         index: i32,
         mpb: &mut IndexedPbSet,
-        mvp: &mut BTreeSet<i32>,
+        mvp: &mut IntSet,
     ) {
         for &sub_idx in self.shape_info(index).sub_shapes() {
             if self.shape_info(sub_idx).shape_type() == ShapeEnum::Edge {
@@ -636,7 +637,7 @@ impl DS {
         &self,
         face_index: i32,
         pave_blocks: &mut IndexedPbSet,
-        index_map: &mut BTreeSet<i32>,
+        index_map: &mut IntSet,
     ) {
         let face = self.shape(face_index);
         for sub in face.children(true, true) {
@@ -672,7 +673,7 @@ impl DS {
         }
     }
 
-    pub fn update_face_info_in_set(&mut self, faces: &BTreeSet<i32>) {
+    pub fn update_face_info_in_set(&mut self, faces: &IntSet) {
         for &f_idx in faces {
             if !self.lines[f_idx as usize].has_reference() {
                 let mut fi = FaceInfo::new();
@@ -722,7 +723,7 @@ impl DS {
         }
     }
 
-    pub fn update_face_info_on_set(&mut self, faces: &BTreeSet<i32>) {
+    pub fn update_face_info_on_set(&mut self, faces: &IntSet) {
         for &f_idx in faces {
             if !self.lines[f_idx as usize].has_reference() {
                 let mut fi = FaceInfo::new();
@@ -732,7 +733,7 @@ impl DS {
                 self.lines[f_idx as usize].set_reference(pool_idx as i32);
             }
             let mut pbs_on = IndexedPbSet::new();
-            let mut verts_on = BTreeSet::new();
+            let mut verts_on = IntSet::new();
             self.face_info_on(f_idx, &mut pbs_on, &mut verts_on);
             let r = self.lines[f_idx as usize].reference() as usize;
             *self.face_info_pool[r].change_pave_blocks_on() = pbs_on;
@@ -779,7 +780,7 @@ impl DS {
         let Some(fi) = self.face_info(face_index) else {
             return;
         };
-        let mut mi = BTreeSet::new();
+        let mut mi = IntSet::new();
         for pbs in [fi.pave_blocks_in(), fi.pave_blocks_sc()] {
             for pb in pbs.iter() {
                 let (nv1, nv2) = pb.borrow().indices();
@@ -800,8 +801,8 @@ impl DS {
         &self,
         f1: i32,
         f2: i32,
-        mv_on_in: &mut BTreeSet<i32>,
-        mv_common: &mut BTreeSet<i32>,
+        mv_on_in: &mut IntSet,
+        mv_common: &mut IntSet,
         pb_on_in: &mut IndexedPbSet,
         common_pbs: &mut HashSet<PaveBlockHandle>,
     ) {
@@ -850,7 +851,7 @@ impl DS {
     }
 
     pub fn shared_edges(&self, f1: i32, f2: i32, out: &mut Vec<i32>) {
-        let mut first_edges = BTreeSet::new();
+        let mut first_edges = IntSet::new();
         for &sub_idx in self.shape_info(f1).sub_shapes() {
             if self.shape_info(sub_idx).shape_type() != ShapeEnum::Edge {
                 continue;
@@ -886,26 +887,21 @@ impl DS {
     }
 
     #[inline]
-    pub fn shapes_sd(&mut self) -> &mut BTreeMap<i32, i32> {
+    pub fn shapes_sd(&mut self) -> &mut IntMap<i32> {
         &mut self.shapes_sd
     }
 
     #[inline]
-    pub fn shapes_sd_ref(&self) -> &BTreeMap<i32, i32> {
+    pub fn shapes_sd_ref(&self) -> &IntMap<i32> {
         &self.shapes_sd
     }
 
     #[inline]
     pub fn add_shape_sd(&mut self, index: i32, index_sd: i32) {
-        if index == index_sd {
-            return;
+        // A chain that leads back to `index` would have no end; OCCT would never come out of it.
+        if index != index_sd && self.get_same_domain_index(index_sd) != index {
+            self.shapes_sd.insert(index, index_sd);
         }
-        // Resolve target to its canonical root so shapes_sd remains strictly acyclic.
-        let target = self.get_same_domain_index(index_sd);
-        if target == index {
-            return;
-        }
-        self.shapes_sd.insert(index, target);
     }
 
     pub fn has_shape_sd(&self, index: i32) -> Option<i32> {
@@ -1364,17 +1360,15 @@ impl DS {
             let mut fb = added.map_or(*self.lines[i].bnd_box(), |b| b.2);
 
             let wire_indices: Vec<i32> = self.lines[i].sub_shapes().to_vec();
-            let mut new_subs: Vec<i32> = Vec::new();
-            let mut seen: HashSet<i32> = HashSet::new();
+            // The sub-shapes come in the order of OCCT's map of numbers.
+            let mut new_subs = IntSet::new();
 
             for w_idx in wire_indices {
                 let edge_indices: Vec<i32> = self.lines[w_idx as usize].sub_shapes().to_vec();
                 for e_idx in edge_indices {
                     let eb = *self.lines[e_idx as usize].bnd_box();
                     fb.add(&eb);
-                    if seen.insert(e_idx) {
-                        new_subs.push(e_idx);
-                    }
+                    new_subs.insert(e_idx);
                     let is_deg = self.lines[e_idx as usize]
                         .shape_unwrap()
                         .as_edge()
@@ -1385,9 +1379,7 @@ impl DS {
                     }
                     let v_indices: Vec<i32> = self.lines[e_idx as usize].sub_shapes().to_vec();
                     for v_idx in v_indices {
-                        if seen.insert(v_idx) {
-                            new_subs.push(v_idx);
-                        }
+                        new_subs.insert(v_idx);
                     }
                 }
             }
@@ -1395,9 +1387,9 @@ impl DS {
             for sub in f_shape.children(true, true) {
                 if sub.shape_type() == ShapeEnum::Vertex {
                     let v_idx = self.index(&sub);
-                    if v_idx >= 0 && seen.insert(v_idx) {
-                        new_subs.push(v_idx);
-                    }
+                    if v_idx >= 0 {
+ new_subs.insert(v_idx);
+}
                 }
             }
 
@@ -1412,7 +1404,7 @@ impl DS {
             let gap = fb.get_gap();
             fb.set_gap(gap + additional_tol);
             self.lines[i].set_box(fb);
-            *self.lines[i].change_sub_shapes() = new_subs;
+            *self.lines[i].change_sub_shapes() = new_subs.iter().copied().collect();
         }
         count
     }
@@ -1432,8 +1424,8 @@ impl DS {
             self.lines[i].set_box(sb);
 
             let shell_indices: Vec<i32> = self.lines[i].sub_shapes().to_vec();
-            let mut new_subs: Vec<i32> = Vec::new();
-            let mut seen: HashSet<i32> = HashSet::new();
+            // The sub-shapes come in the order of OCCT's map of numbers.
+            let mut new_subs = IntSet::new();
             for sh_idx in shell_indices {
                 if self.lines[sh_idx as usize].shape_type() != ShapeEnum::Shell {
                     continue;
@@ -1443,18 +1435,14 @@ impl DS {
                     if self.lines[f_idx as usize].shape_type() != ShapeEnum::Face {
                         continue;
                     }
-                    if seen.insert(f_idx) {
-                        new_subs.push(f_idx);
-                    }
+                    new_subs.insert(f_idx);
                     let e_indices: Vec<i32> = self.lines[f_idx as usize].sub_shapes().to_vec();
                     for e_idx in e_indices {
-                        if seen.insert(e_idx) {
-                            new_subs.push(e_idx);
-                        }
+                        new_subs.insert(e_idx);
                     }
                 }
             }
-            *self.lines[i].change_sub_shapes() = new_subs;
+            *self.lines[i].change_sub_shapes() = new_subs.iter().copied().collect();
         }
         count
     }
@@ -1466,7 +1454,7 @@ impl DS {
             }
             let subs: Vec<i32> = self.lines[i].sub_shapes().to_vec();
             for v_idx in subs {
-                let entry = self.map_ve.entry(v_idx).or_default();
+                let entry = self.map_ve.or_default(v_idx);
                 let ei = i as i32;
                 if !entry.contains(&ei) {
                     entry.push(ei);
@@ -1476,7 +1464,7 @@ impl DS {
     }
 }
 
-fn update_pb_with_sd(pb: &PaveBlockHandle, sd: &BTreeMap<i32, i32>) {
+fn update_pb_with_sd(pb: &PaveBlockHandle, sd: &IntMap<i32>) {
     let max_steps = sd.len();
     let resolve = |mut idx: i32| {
         let mut steps = 0;

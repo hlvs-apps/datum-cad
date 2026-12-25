@@ -5,7 +5,7 @@
 
 use occt_bopds::boptools::{AlgoTools, AlgoTools3D};
 use occt_check::validate_edge::EdgeOnFace;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::{GeomCurve, GeomSurface, Shape as Continuity};
 use occt_gp::precision;

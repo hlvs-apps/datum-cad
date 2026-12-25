@@ -49,7 +49,7 @@ fn check_measures(label: &str, r: &occt_shapediff::Measures, m: &Value, bad: &mu
 }
 
 fn at15(x: f64) -> f64 {
-    occt_shapediff::fmt::g(x, 15).parse().unwrap()
+    occt_topo::brep_tools::fmt::g(x, 15).parse().unwrap()
 }
 
 fn has(r: &Report, cat: Category, pred: impl Fn(&occt_shapediff::Difference) -> bool) -> bool {

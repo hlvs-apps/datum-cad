@@ -6,13 +6,14 @@
 //! integrated about a rough barycentre (the mean of the vertices). The volume of a shape with solids sharing a
 //! TShape is computed once per TShape and reused, moved rigidly (and negated for an opposite orientation).
 //!
-//! Not ported (`Error::NotImplemented`, or skipped exactly where OCCT would take the mesh path): the triangulation
-//! paths (`UseTriangulation`, faces without a surface but with a triangulation, edges without geometry; a B-Rep
-//! read without meshes has none of those, and OCCT then skips them as here), and VolumePropertiesGK with
-//! `OnlyClosed = true` (BRepCheck_Shell).
+//! The shapes of this port carry no triangulation: a face without a surface and an edge without a curve are left out
+//! as OCCT leaves them out when they have no mesh, and `UseTriangulation` is no parameter.
 
 use std::collections::HashMap;
 
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_check::shell::ShellCheck;
+use occt_check::status::Status;
 use occt_gp::{Pln, Pnt, TrsfForm, XYZ};
 use occt_math::poly::epsilon;
 use occt_topo::brep::tool as bt;
@@ -20,9 +21,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::Explorer;
 use occt_topo::top_loc::Location;
 use occt_topo::top_tools::MapOfShape;
-use occt_topo::topods::{Edge, Face, Shape, Vertex};
-
-use occt_brepadaptor::BRepAdaptorCurve;
+use occt_topo::topods::{Edge, Face, Shape, Shell, Vertex};
 
 use crate::cinert::cinert;
 use crate::domain::Domain;
@@ -30,7 +29,7 @@ use crate::face::GFace;
 use crate::gprops::GProps;
 use crate::inert::{Sinert, Vinert};
 use crate::vinert_gk::{GkRef, VinertGK};
-use crate::{Error, Result};
+use crate::Result;
 
 /// The origin moved by the shape's location.
 fn shape_origin(s: &Shape) -> Pnt {
@@ -425,22 +424,53 @@ fn volume_properties_gk_any(
     i_flag: bool,
     skip_shared: bool,
 ) -> Result<(GProps, f64)> {
-    if only_closed {
-        return Err(Error::NotImplemented(
-            "VolumePropertiesGK with OnlyClosed (BRepCheck_Shell)",
-        ));
-    }
     let mut props = GProps::new(shape_origin(s));
-    let mut err = volume_properties_gk_impl(
-        s,
-        &mut props,
-        pln,
-        eps,
-        is_use_span,
-        cg_flag,
-        i_flag,
-        skip_shared,
-    )?;
+    let mut err = 0.0;
+    if only_closed {
+        let mut shells = Vec::new();
+        let mut map = MapOfShape::default();
+        let mut ex = Explorer::find(s, ShapeEnum::Shell);
+        while ex.more() {
+            let sh = Shell::from_shape_unchecked(ex.current().clone());
+            ex.next();
+            if skip_shared && !map.add(&sh) {
+                continue;
+            }
+            if ShellCheck::new(&sh).closed(false)? == Status::NoError {
+                shells.push(sh);
+            }
+        }
+        if shells.is_empty() {
+            return Ok((props, -1.));
+        }
+        for sh in &shells {
+            let e = volume_properties_gk_impl(
+                sh,
+                &mut props,
+                pln,
+                eps,
+                is_use_span,
+                cg_flag,
+                i_flag,
+                skip_shared,
+            )?;
+            if e < 0. {
+                return Ok((props, e));
+            }
+            err += e;
+        }
+    } else {
+        err = volume_properties_gk_impl(
+            s,
+            &mut props,
+            pln,
+            eps,
+            is_use_span,
+            cg_flag,
+            i_flag,
+            skip_shared,
+        )?;
+    }
     let vol = props.mass();
     if vol > epsilon(1.) {
         err /= vol;

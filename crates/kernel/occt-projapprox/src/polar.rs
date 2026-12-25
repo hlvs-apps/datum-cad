@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
-use occt_brepbuilder2::gcpnts::QuasiUniformAbscissa;
+use occt_extrema::gcpnts::QuasiUniformAbscissa;
 use occt_bspl::bsplclib;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};

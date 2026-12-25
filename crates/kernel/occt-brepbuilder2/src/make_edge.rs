@@ -21,7 +21,7 @@ use occt_gp::{precision as prec, Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Vertex};
 
-use crate::extrema::ExtPC;
+use occt_extrema::ExtPC;
 use crate::Result;
 
 /// Adaptor errors as Extrema sees them (OCCT: the same exception unwinding through Extrema_ExtPC).

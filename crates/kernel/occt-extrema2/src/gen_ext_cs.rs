@@ -3,6 +3,7 @@
 //! math_FunctionSetRoot), Extrema_GlobOptFuncCS, Extrema_GlobOptFuncConicS and Extrema_GlobOptFuncCQuadric (the
 //! functions minimised by math_PSO from a sampled particle pool); and Extrema_GenLocateExtCS.
 
+use occt_gp::{cmax, cmin};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema::{POnCurv, POnSurf};
 use occt_geom::{Curve, CurveType, OffsetCurve, SurfaceType};
@@ -72,24 +73,6 @@ pub(crate) fn surf_max_param_vals(s: &SurfaceAdaptor) -> Result<(f64, f64)> {
         _ => {}
     }
     Ok((u, v))
-}
-
-/// std::min / std::max (C++ NaN behaviour).
-#[inline]
-fn min_std(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-#[inline]
-fn max_std(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
 }
 
 // ------------------------------------------------------------------------------------------- Extrema_FuncExtCS
@@ -299,7 +282,7 @@ impl<'a, C: Curve3 + ?Sized> GlobOptFuncConicS<'a, C> {
             let tmax = 2.0 * PI + precision::p_confusion();
             if self.tf > tmax || self.tf < -precision::p_confusion() || (self.tl - self.tf).abs() > tmax {
                 (self.tf, self.tl) =
-                    elclib::adjust_periodic(0.0, 2.0 * PI, min_std((self.tl - self.tf).abs() / 2.0, precision::p_confusion()), self.tf, self.tl);
+                    elclib::adjust_periodic(0.0, 2.0 * PI, cmin((self.tl - self.tf).abs() / 2.0, precision::p_confusion()), self.tf, self.tl);
             }
         }
         self.cpf = self.c.value(self.tf)?;
@@ -337,10 +320,10 @@ impl<'a, C: Curve3 + ?Sized> GlobOptFuncConicS<'a, C> {
         let mut f = f64::MAX;
         if ct >= self.tf && ct <= self.tl {
             let pc = self.c.value(ct)?;
-            f = min_std(f, ps.square_distance(&pc));
+            f = cmin(f, ps.square_distance(&pc));
         }
-        f = min_std(f, ps.square_distance(&self.cpf));
-        f = min_std(f, ps.square_distance(&self.cpl));
+        f = cmin(f, ps.square_distance(&self.cpf));
+        f = cmin(f, ps.square_distance(&self.cpl));
         Ok(f)
     }
     /// ConicParameter(UV)
@@ -352,7 +335,7 @@ impl<'a, C: Curve3 + ?Sized> GlobOptFuncConicS<'a, C> {
         let mut f = f64::MAX;
         if ct >= self.tf && ct <= self.tl {
             let pc = self.c.value(ct)?;
-            f = min_std(f, ps.square_distance(&pc));
+            f = cmin(f, ps.square_distance(&pc));
         }
         let fext = ps.square_distance(&self.cpf);
         if fext < f {
@@ -430,10 +413,10 @@ impl<'a, C: Curve3 + ?Sized> GlobOptFuncCQuadric<'a, C> {
         };
         let tmax = 2.0 * PI + precision::p_confusion();
         if s.is_u_periodic()? && (r.uf > tmax || r.uf < -precision::p_confusion() || (r.ul - r.uf).abs() > tmax) {
-            (r.uf, r.ul) = elclib::adjust_periodic(0.0, 2.0 * PI, min_std((r.ul - r.uf).abs() / 2.0, precision::p_confusion()), r.uf, r.ul);
+            (r.uf, r.ul) = elclib::adjust_periodic(0.0, 2.0 * PI, cmin((r.ul - r.uf).abs() / 2.0, precision::p_confusion()), r.uf, r.ul);
         }
         if s.is_v_periodic()? && (r.vf > tmax || r.vf < -precision::p_confusion() || (r.vl - r.vf).abs() > tmax) {
-            (r.vf, r.vl) = elclib::adjust_periodic(0.0, 2.0 * PI, min_std((r.vl - r.vf).abs() / 2.0, precision::p_confusion()), r.vf, r.vl);
+            (r.vf, r.vl) = elclib::adjust_periodic(0.0, 2.0 * PI, cmin((r.vl - r.vf).abs() / 2.0, precision::p_confusion()), r.vf, r.vl);
         }
         r.ptrim = [s.value(r.uf, r.vf)?, s.value(r.ul, r.vf)?, s.value(r.ul, r.vl)?, s.value(r.uf, r.vl)?];
         r.stype = s.get_type()?;
@@ -472,10 +455,10 @@ impl<'a, C: Curve3 + ?Sized> GlobOptFuncCQuadric<'a, C> {
         let mut f = f64::MAX;
         if u >= self.uf && u <= self.ul && v >= self.vf && v <= self.vl {
             let ps = self.s.value(u, v)?;
-            f = min_std(f, cp.square_distance(&ps));
+            f = cmin(f, cp.square_distance(&ps));
         }
         for p in &self.ptrim {
-            f = min_std(f, cp.square_distance(p));
+            f = cmin(f, cp.square_distance(p));
         }
         Ok(f)
     }
@@ -708,7 +691,7 @@ impl<'a> GenExtCS<'a> {
         let mut new_csample = self.tsample;
         let scale = 5.0;
         let res_cu = step_cu / c.resolution(1.0);
-        let min_res = scale * min_std(res_cu, min_std(step_su / self.s.u_resolution(1.0)?, step_sv / self.s.v_resolution(1.0)?));
+        let min_res = scale * cmin(res_cu, cmin(step_su / self.s.u_resolution(1.0)?, step_sv / self.s.v_resolution(1.0)?));
         if min_res > f64::EPSILON && res_cu > min_res {
             const MAX_NB_NODES: i32 = 50;
             new_csample = MAX_NB_NODES.min(real_to_int(self.tsample as f64 * res_cu / min_res));
@@ -810,12 +793,12 @@ impl<'a> GenExtCS<'a> {
             bad = true;
             'outer: for iu in -1..=1 {
                 let mut u = uv[0] + iu as f64 * step_su;
-                u = max_std(uv_inf[0], u);
-                u = min_std(uv_sup[0], u);
+                u = cmax(uv_inf[0], u);
+                u = cmin(uv_sup[0], u);
                 for iv in -1..=1 {
                     let mut v = uv[1] + iv as f64 * step_sv;
-                    v = max_std(uv_inf[1], v);
-                    v = min_std(uv_sup[1], v);
+                    v = cmax(uv_inf[1], v);
+                    v = cmin(uv_sup[1], v);
                     d = self.s.d1(u, v)?;
                     if pon_c.square_distance(&d.p) < precision::square_confusion() {
                         bad = false;
@@ -877,7 +860,7 @@ impl<'a> GenExtCS<'a> {
         let step_sv = (tuv_sup[3] - tuv_inf[3]) / self.vsample as f64;
         let scale = 5.0;
         let res_cu = step_ct / c.resolution(1.0);
-        let min_res = scale * min_std(res_cu, min_std(step_su / self.s.u_resolution(1.0)?, step_sv / self.s.v_resolution(1.0)?));
+        let min_res = scale * cmin(res_cu, cmin(step_su / self.s.u_resolution(1.0)?, step_sv / self.s.v_resolution(1.0)?));
         if min_res > f64::EPSILON && res_cu > min_res {
             new_csample = MAX_NB_NODES.min(real_to_int(new_csample as f64 * res_cu / min_res));
             step_ct = (max_t - min_t) / new_csample as f64;

@@ -19,18 +19,20 @@
 
 pub mod bopalgo;
 pub mod brepalgoapi;
+pub mod correct_tolerances;
 pub mod error;
 pub mod history;
 pub mod shape_ext;
 pub mod tools;
 
 pub use bopalgo::{
-    ArgumentAnalyzer, CheckResult, CheckStatus, CheckerSI, Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
+    ArgumentAnalyzer, CheckResult, CheckStatus, CheckerSI,
+    Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
     EdgeInfo, Operation, RemoveFeatures, Section, ShellSplitter, Splitter, ToolsProvider,
     WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
-    AlgoState, BooleanOperation, BuilderAlgo, Check, Common, Cut, Defeaturing, Fuse, SectionApi,
+    BooleanOperation, BuilderAlgo, Check, Common, Cut, Defeaturing, Fuse, SectionApi,
     SplitterApi,
 };
 pub use error::{BopAlert, BopAlertKind, BopReport, Error, Result};

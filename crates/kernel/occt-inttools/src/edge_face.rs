@@ -13,7 +13,7 @@ use crate::bean_face::BeanFaceIntersector;
 use crate::common_prt::CommonPrt;
 use crate::context::Context;
 use crate::error::Result;
-use crate::helpers::cmax;
+use occt_gp::cmax;
 use crate::range::Range;
 use crate::tools::Tools;
 
