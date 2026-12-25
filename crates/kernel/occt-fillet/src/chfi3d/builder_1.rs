@@ -13,7 +13,6 @@ use std::sync::Arc;
 use occt_blend::chfids::{ChFiDSMap, ChFiDSStripeMap, ErrorStatus, HSpine, HStripe, State as ChFiDSState};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder::MakeEdge;
-use occt_brepbuilder2::brep_lib::regularity::cslib_normal;
 use occt_convert::geom_convert::CompCurveToBSplineCurve;
 use occt_convert::ParameterisationType;
 use occt_extrema::ExtPC;
@@ -483,7 +482,7 @@ pub(crate) fn make_offset_edge(
 /// derivatives are null or parallel.
 pub(crate) fn surface_normal(s: &BRepAdaptorSurface, u: f64, v: f64, resolution: f64) -> Result<Option<(Pnt, Dir)>> {
     let d = s.d1(u, v)?;
-    Ok(cslib_normal(&d.d1u, &d.d1v, resolution)?.map(|n| (d.p, n)))
+    Ok(occt_geom::cslib::normal(&d.d1u, &d.d1v, resolution).1.map(|n| (d.p, n)))
 }
 
 /// The normal of a face, on the side of its orientation, at the end `v` of its edge.

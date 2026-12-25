@@ -20,6 +20,7 @@ occt-bop = { path = "../occt-bop" }
 occt-bopds = { path = "../occt-bopds" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bnd = { path = "../occt-bnd" }
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-brepextrema = { path = "../occt-brepextrema" }
@@ -27,6 +28,7 @@ occt-fillet = { path = "../occt-fillet" }
 occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
+occt-step = { path = "../occt-step" }
 occt-mesh = { path = "../occt-mesh" }
 occt-offset = { path = "../occt-offset" }
 occt-classify = { path = "../occt-classify" }
@@ -38,6 +40,9 @@ occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
+occt-convert = { path = "../occt-convert" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+occt-extrema = { path = "../occt-extrema" }
 
 [lints]
 workspace = true

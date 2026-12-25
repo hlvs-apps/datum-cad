@@ -51,6 +51,11 @@ impl Conic2d {
     }
 }
 
+fn is_conic(t: CurveType) -> bool {
+    use CurveType::*;
+    matches!(t, Line | Circle | Ellipse | Parabola | Hyperbola)
+}
+
 /// `intconiconi.SetReversedParameters(..); intconiconi.Perform(..)` for any pair, as dispatched by
 /// IntCurve_IntCurveCurveGen::InternalPerform and IntCurve_UserIntConicCurveGen::InternalPerform.
 pub fn conic_conic(
@@ -155,7 +160,14 @@ fn line_rejects_curve<C: InterCurve + ?Sized>(
     tol_conf: f64,
     tol: f64,
 ) -> bool {
-    c2.poles_xy().is_some_and(|p| line_rejects_poles_xy(lin, d1, p, d2, tol_conf, tol))
+    let Some((poles, first, last)) = c2.hull() else {
+        return false;
+    };
+    // Beyond its ends the curve leaves the hull of its poles.
+    let eps = precision::p_confusion();
+    let from = if d2.has_first_point() { d2.fp() } else { c2.first_parameter() };
+    let to = if d2.has_last_point() { d2.lp() } else { c2.last_parameter() };
+    from >= first - eps && to <= last + eps && line_rejects_poles_xy(lin, d1, poles, d2, tol_conf, tol)
 }
 
 /// Geom2dInt_TheIntConicCurveOfGInter::Perform(conic, D1, PCurve, D2, TolConf, Tol): a circle or ellipse gets an
@@ -453,10 +465,7 @@ impl GInter {
     /// Perform(C, D, TolConf, Tol): the curve with itself inside a domain.
     pub fn perform_self_domain<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
         self.base.reset_fields();
-        if !matches!(
-            c.get_type(),
-            CurveType::Ellipse | CurveType::Circle | CurveType::Parabola | CurveType::Hyperbola | CurveType::Line
-        ) {
+        if !is_conic(c.get_type()) {
             let mut pp = IntPolyPoly::new();
             pp.set_min_nb_samples(self.min_nb_samples);
             pp.base.set_reversed_parameters(false);

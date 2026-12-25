@@ -88,10 +88,10 @@ fn check_surface_data(
             return Err(Error::Construction("Geom_BSplineSurface: VKnots interval values too close"));
         }
     }
-    if nb_u as i32 != cl::nb_poles(udeg, uper, umults) {
+    if nb_u as i32 != cl::nb_poles(udeg, uper, umults) || !cl::can_be_continued(udeg, uper, umults) {
         return Err(Error::Construction("Geom_BSplineSurface: # U Poles and degree mismatch"));
     }
-    if nb_v as i32 != cl::nb_poles(vdeg, vper, vmults) {
+    if nb_v as i32 != cl::nb_poles(vdeg, vper, vmults) || !cl::can_be_continued(vdeg, vper, vmults) {
         return Err(Error::Construction("Geom_BSplineSurface: # V Poles and degree mismatch"));
     }
     Ok(())
@@ -1310,6 +1310,12 @@ impl BSplineSurface {
             let n = nvm.len();
             nvm[0] = self.vdeg + 1;
             nvm[n - 1] = self.vdeg + 1;
+        }
+        // Knots closer together than the tolerance at the start of the period: one of them is left out here, and what is
+        // left is not periodic any more. OCCT writes beyond its arrays then.
+        let torn = |periodic: bool, m: &[i32]| periodic && m[0] != m[m.len() - 1];
+        if torn(self.uperiodic, &num) || torn(self.vperiodic, &nvm) {
+            return Err(Error::Construction("Geom_BSplineSurface::Segment: knots that fall together"));
         }
         let nbu = self.poles.len() / self.nb_v;
         let p1u = cl::pole_index(self.udeg, i1u, self.uperiodic, &self.umults) + 1;

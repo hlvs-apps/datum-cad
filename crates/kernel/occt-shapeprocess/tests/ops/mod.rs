@@ -374,7 +374,7 @@ const KINDS: [ShapeEnum; 9] = [
     ShapeEnum::Compound, ShapeEnum::CompSolid, ShapeEnum::Solid, ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge, ShapeEnum::Vertex, ShapeEnum::Shape,
 ];
 
-fn process(k: &str, s: &Shape, said: &mut String) -> R {
+fn process(k: &str, s: &Shape, messages: bool, said: &mut String) -> R {
     let &(_, operators, until, parameters) = PROCESSES.iter().find(|p| p.0 == k).ok_or("unknown process")?;
     let mut c = ShapeContext::new(s);
     c.until = KINDS[until as usize];
@@ -387,6 +387,15 @@ fn process(k: &str, s: &Shape, said: &mut String) -> R {
     write!(said, "{} ", i32::from(done))?;
     let mut m = IndexedMapOfShape::new();
     top_exp::map_shapes_all(s, &mut m, true, true);
+    if messages {
+        write!(said, "{}", c.messages.all().len())?;
+        for (i, x) in m.iter().enumerate() {
+            if let Some(l) = c.messages.of(x) {
+                write!(said, "\n{} {}", i + 1, l.join(" "))?;
+            }
+        }
+        return Ok(c.result().clone());
+    }
     for x in m.iter() {
         match c.map().seek(x) {
             None => *said += ".",
@@ -620,7 +629,8 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
         }
         _ if op.starts_with("unify") => unify(op, s, said),
         _ if op.starts_with("custom-") => custom(&op[7..], s),
-        _ if op.starts_with("process-") => process(&op[8..], s, said),
+        _ if op.starts_with("process-") => process(&op[8..], s, false, said),
+        _ if op.starts_with("messages-") => process(&op[9..], s, true, said),
         _ if op.starts_with("algo-") => algo(&op[5..], s, said),
         _ if op.starts_with("divide-") => divide(&op[7..], s, said),
         "internalwires" => {
@@ -660,7 +670,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(f.shape())
         }
         "sameparameter" => {
-            write!(said, "{} ", i32::from(shapefix::same_parameter(s, false, 0.)?))?;
+            write!(said, "{} ", i32::from(shapefix::same_parameter(s, false, 0., None)?))?;
             Ok(s.clone())
         }
         "analyze" => analyze(s, said),

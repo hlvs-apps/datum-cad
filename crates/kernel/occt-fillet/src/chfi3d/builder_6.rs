@@ -17,7 +17,7 @@ use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, ChamfMode, HElSpine, HSpi
 use occt_blend::linear::{std_max, std_min};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, SurfaceAdaptor};
 use occt_bspl::bsplclib;
-use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geomfill::sweep_approx::ApproxSweepFunction;
 use occt_geom::{
@@ -131,9 +131,10 @@ pub(super) fn comp_param(carc: &Geom2dAdaptorCurve, ctg: &HCurve2d, prefarc: f64
     }
     // (3) Projection. There may be none when a vertex lies at the end of the spine.
     let projector = ProjectPointOnCurve2d::init(&point, ctg, ctg.first_parameter(), ctg.last_parameter())?;
-    match projector.lower_distance_parameter() {
-        Some(u) if projector.lower_distance()? < distini => Ok((prefarc, u)),
-        _ => Ok((prefarc, preftg)),
+    if projector.nb_points() > 0 && projector.lower_distance()? < distini {
+        Ok((prefarc, projector.lower_distance_parameter()?))
+    } else {
+        Ok((prefarc, preftg))
     }
 }
 

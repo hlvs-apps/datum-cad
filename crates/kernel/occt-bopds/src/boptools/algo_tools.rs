@@ -416,35 +416,22 @@ impl AlgoTools {
     }
 
     /// `BOPTools_AlgoTools::IsMicroEdge`.
-    pub fn is_micro_edge(e: &Edge, check_splittable: bool) -> bool {
+    pub fn is_micro_edge(e: &Edge, check_splittable: bool) -> Result<bool> {
         if bt::degenerated(e) || !bt::is_geometric_edge(e) {
-            return true;
+            return Ok(true);
         }
         let (v1, v2) = occt_topo::top_exp::vertices(e, false);
         if v1.is_null() || v2.is_null() {
-            return true;
+            return Err(crate::error::Error::NoSuchObject("BOPTools_AlgoTools::IsMicroEdge: an edge without two vertices"));
         }
-        let Ok(mut t1) = bt::parameter(&v1, e) else {
-            return true;
-        };
-        let Ok(mut t2) = bt::parameter(&v2, e) else {
-            return true;
-        };
+        let (mut t1, mut t2) = (bt::parameter(&v1, e)?, bt::parameter(&v2, e)?);
         if t2 < t1 {
             std::mem::swap(&mut t1, &mut t2);
         }
         let mut sr = ShrunkRange::new();
         sr.set_data(e.clone(), t1, t2, v1, v2);
-        if sr.perform().is_err() {
-            return true;
-        }
-        if !sr.is_done() {
-            return true;
-        }
-        if check_splittable && !sr.is_splittable() {
-            return true;
-        }
-        false
+        sr.perform()?;
+        Ok(!sr.is_done() || (check_splittable && !sr.is_splittable()))
     }
 
     /// `BOPTools_AlgoTools::IsOpenShell`.
@@ -480,12 +467,10 @@ impl AlgoTools {
     }
 
     /// `BOPTools_AlgoTools::IsInvertedSolid`.
-    pub fn is_inverted_solid(solid: &Solid) -> bool {
-        let Ok(mut sc) = SolidClassifier::new(solid.as_shape()) else {
-            return false;
-        };
-        let _ = sc.perform_infinite_point();
-        sc.state() == State::In
+    pub fn is_inverted_solid(solid: &Solid) -> Result<bool> {
+        let mut sc = SolidClassifier::new(solid.as_shape())?;
+        sc.perform_infinite_point()?;
+        Ok(sc.state() == State::In)
     }
 
     /// `BOPTools_AlgoTools::IsSplitToReverse(edge_sp, edge_or, ctx)`.

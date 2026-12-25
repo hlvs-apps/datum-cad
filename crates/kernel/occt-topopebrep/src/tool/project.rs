@@ -8,7 +8,7 @@
 
 use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::ExtPC;
-use occt_extrema2::brep_extrema::ExtPF;
+use occt_brepextrema::ExtPF;
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};

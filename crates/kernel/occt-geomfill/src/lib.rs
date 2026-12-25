@@ -28,7 +28,6 @@ pub mod geom_convert_approx {
 }
 pub mod geom_fill_circle;
 pub mod geomlib;
-pub mod geomlib_extend;
 pub mod gordon;
 pub mod law;
 pub mod location;

@@ -410,7 +410,7 @@ impl Builder {
             for i_f in 1..=self.my_ds.nb_surfaces() {
                 for f in self.my_coup.new_faces(i_f)?.to_vec() {
                     same_parameter_shape(&f, same_par_tol, true)?;
-                    shapefix::same_parameter(&f, false, same_par_tol);
+                    shapefix::same_parameter(&f, false, same_par_tol, None)?;
                 }
             }
         }

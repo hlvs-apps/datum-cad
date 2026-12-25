@@ -90,7 +90,7 @@ fn bezier_face_intersector_hits_and_transitions() {
     let surf = make_bezier_dome_surface(0.8);
     let face = make_rect_face(surf, 0.0, 1.0, 0.0, 1.0);
 
-    let mut inter = CurvesFaceIntersector::new(&face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&face, 1e-7, true, false).unwrap();
     assert!(!inter.bounding().is_void(), "polyhedron bounding box must be populated");
 
     // Vertical ray up through center (0, 0, -5) -> +Z: surface normal is +Z, so dot(dir, n) > 0 => Out.
@@ -108,7 +108,7 @@ fn bezier_face_intersector_hits_and_transitions() {
 
     // Reversed face flips transition to In.
     let rev_face = face.oriented(Orientation::Reversed);
-    let mut inter_rev = CurvesFaceIntersector::new(&rev_face, true).unwrap();
+    let mut inter_rev = CurvesFaceIntersector::with_options(&rev_face, 1e-7, true, false).unwrap();
     inter_rev.perform(&ray_up, -100.0, 100.0).unwrap();
     assert_eq!(inter_rev.nb_pnt(), 1);
     assert_eq!(inter_rev.transition(1), TransitionOnCurve::In);
@@ -200,7 +200,7 @@ fn revolution_and_extrusion_surface_intersector() {
         SurfaceOfRevolution::new(meridian, &Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ)),
     ));
     let rev_face = make_rect_face(rev_surf, 0.0, std::f64::consts::PI, 0.0, 1.0);
-    let mut inter = CurvesFaceIntersector::new(&rev_face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&rev_face, 1e-7, true, false).unwrap();
     // Ray along +Y at z = 0.5 should hit the revolved surface once at y > 0.
     let ray = Lin::from_pnt_dir(Pnt::new(0.0, 0.0, 0.5), Dir::DY);
     inter.perform(&ray, 0.0, 10.0).unwrap();
@@ -219,7 +219,7 @@ fn revolution_and_extrusion_surface_intersector() {
     ));
     let ext_surf: HSurface = Arc::new(Surface::LinearExtrusion(SurfaceOfLinearExtrusion::new(profile, Dir::DZ)));
     let ext_face = make_rect_face(ext_surf, 0.0, 1.0, 0.0, 3.0);
-    let mut inter_ext = CurvesFaceIntersector::new(&ext_face, true).unwrap();
+    let mut inter_ext = CurvesFaceIntersector::with_options(&ext_face, 1e-7, true, false).unwrap();
     let ray_y = Lin::from_pnt_dir(Pnt::new(0.0, -2.0, 1.5), Dir::DY);
     inter_ext.perform(&ray_y, 0.0, 10.0).unwrap();
     assert_eq!(inter_ext.nb_pnt(), 1);
@@ -304,12 +304,10 @@ fn fclass2d_thin_curved_sliver_refinement() {
     bb.add(face.as_shape(), wire.as_shape()).unwrap();
 
     let cls = FClass2d::new(&face, 1e-7).unwrap();
-    // In the middle of the sliver, where OCCT finds it too. At the top of the arcs OCCT says Out: its polygon is still
-    // too coarse there.
-    for a in [0.123f64, 0.3, 0.7] {
+    // In the middle of the sliver. At the top of the arcs OCCT says Out: its polygon is too coarse there (DEPARTURES.md).
+    for a in [0.123f64, 0.3, 0.7, std::f64::consts::FRAC_PI_2] {
         assert_eq!(cls.perform(&Pnt2d::new(0.99995 * a.cos(), 0.99995 * a.sin()), false).unwrap(), State::In);
     }
-    assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.99995), false).unwrap(), State::Out);
     // Just outside inner radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.9995), false).unwrap(), State::Out);
     // Just outside outer radius
@@ -339,7 +337,7 @@ fn bspline_surface_multi_hit_and_grazing() {
     let surf: HSurface = Arc::new(Surface::BSpline(bsp));
     let face = make_rect_face(surf, 0.0, 2.0, 0.0, 1.0);
 
-    let mut inter = CurvesFaceIntersector::new(&face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&face, 1e-7, true, false).unwrap();
     // Horizontal ray along +X at y=0.5, z=0.3 should intersect the positive half-wave twice!
     let ray = Lin::from_pnt_dir(Pnt::new(-1.0, 0.5, 0.3), Dir::DX);
     inter.perform(&ray, 0.0, 10.0).unwrap();

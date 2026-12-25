@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 3D point-in-solid classification: BRepClass3d_SolidClassifier, BRepClass3d_SClassifier,
-//! BRepClass3d_SolidExplorer, BRepClass3d_BndBoxTree (the point and line selectors), BRepClass3d_Intersector3d and
-//! BRepClass3d_SolidPassiveClassifier.
+//! BRepClass3d_SolidExplorer, BRepClass3d_BndBoxTree (the point and line selectors), BRepClass3d_Intersector3d,
+//! BRepClass3d_SolidPassiveClassifier and BRepClass3d::OuterShell.
 //!
 //! OCCT state that leaks from one point to the next is kept, so a classifier must be fed the same point sequence
 //! as OCCT's to agree:
@@ -29,7 +29,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
-use occt_topo::topods::{Edge, Face, Shape, Vertex};
+use occt_topo::topods::{self, Builder, Edge, Face, Shape, Shell, Solid, Vertex};
 
 use crate::brep_class::{BRepClassEdge, FClass2d as PassiveClassifier, FaceClassifier};
 use crate::curves_face::CurvesFaceIntersector;
@@ -332,7 +332,7 @@ impl SolidExplorer {
         };
         let faces = faces_of(s);
         for f in &faces {
-            let inter = CurvesFaceIntersector::new(f, true)?;
+            let inter = CurvesFaceIntersector::with_options(f, precision::confusion(), true, false)?;
             match me.faces.find_index(f) {
                 0 => {
                     me.faces.add(f);
@@ -629,7 +629,7 @@ impl SolidExplorer {
                         restr = false;
                         let k = self.inter_index(face0);
                         if k != 0 {
-                            self.inters[k - 1] = CurvesFaceIntersector::new(face0, false)?;
+                            self.inters[k - 1] = CurvesFaceIntersector::with_options(face0, precision::confusion(), restr, false)?;
                         }
                     } else {
                         restr = true;
@@ -1250,4 +1250,38 @@ fn shells_of(s: &Shape) -> Vec<Vec<Face>> {
         ex.next();
     }
     v
+}
+
+/// BRepClass3d::OuterShell: the shell that bounds the solid from outside. A solid with one shell gives that one without
+/// looking which way it is turned; `None` when there is none.
+pub fn outer_shell(solid: &Solid) -> Result<Option<Shell>> {
+    let shells: Vec<Shape> = direct_children(solid.as_shape()).filter(|s| s.shape_type() == ShapeEnum::Shell).collect();
+    if let [s] = &shells[..] {
+        return Ok(Some(Shell::from_shape_unchecked(s.clone())));
+    }
+    for s in shells {
+        if direct_children(&s).next().is_some_and(|f| f.orientation() == Orientation::Internal) {
+            continue;
+        }
+        let sdx = solid.as_shape().empty_copied();
+        Builder.add(&sdx, &s)?;
+        let mut sc = SolidClassifier::new(&sdx)?;
+        sc.perform_infinite_point()?;
+        if sc.state() == State::Out {
+            return Ok(Some(Shell::from_shape_unchecked(s)));
+        }
+    }
+    Ok(None)
+}
+
+/// What a TopoDS_Iterator goes through.
+fn direct_children(s: &Shape) -> impl Iterator<Item = Shape> {
+    let mut it = topods::Iterator::of(s);
+    std::iter::from_fn(move || {
+        it.more().then(|| {
+            let s = it.value().clone();
+            it.next();
+            s
+        })
+    })
 }

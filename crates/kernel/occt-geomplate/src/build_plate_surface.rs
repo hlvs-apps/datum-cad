@@ -829,7 +829,7 @@ impl BuildPlateSurface {
                 let cj = Geom2dAdaptorCurve::new(&curve_j)?;
                 let mut intersection = GInter::new();
                 if i == j {
-                    intersection.perform_self_whole(&ci, tol2d * 10., tol2d * 10.)?;
+                    intersection.perform_self(&ci, tol2d * 10., tol2d * 10.)?;
                 } else {
                     intersection.perform(&ci, &cj, tol2d * 10., tol2d * 10.)?;
                 }

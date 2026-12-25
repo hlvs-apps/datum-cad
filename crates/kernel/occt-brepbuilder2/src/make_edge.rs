@@ -36,7 +36,9 @@ fn ad(e: occt_brepadaptor::Error) -> occt_extrema::Error {
         A::Domain(m) => X::Domain(m),
         A::OutOfRange(m) => X::OutOfRange(m),
         A::Construction(m) => X::Construction(m),
-        A::NullObject(m) | A::Failure(m) => X::NotDone(m),
+        A::NullObject(m) | A::Failure(m) | A::NotDone(m) => X::NotDone(m),
+        A::Math(m) => X::Math(m),
+        A::Extrema(x) => x,
         A::Topo(_) | A::Bnd(_) => X::NotDone("Adaptor3d_CurveOnSurface"),
     }
 }

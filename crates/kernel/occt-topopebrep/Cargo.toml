@@ -17,6 +17,7 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-extrema = { path = "../occt-extrema" }
 occt-extrema2 = { path = "../occt-extrema2" }
+occt-brepextrema = { path = "../occt-brepextrema" }
 occt-classify = { path = "../occt-classify" }
 occt-check = { path = "../occt-check" }
 occt-approx = { path = "../occt-approx" }

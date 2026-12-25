@@ -91,6 +91,9 @@ fn integer(s: &str) -> Option<i32> {
     n.parse::<i64>().ok().map(|n| n as i32)
 }
 
+/// So many replacements after one another are followed for the messages; OCCT follows them without a limit.
+const MAX_STEPS: usize = 1000;
+
 pub struct ShapeContext {
     pub resources: Resources,
     /// Down to which kind of shape the changes are recorded; Shape for all.
@@ -98,6 +101,10 @@ pub struct ShapeContext {
     pub non_manifold: bool,
     /// The operators that failed, and with what.
     pub failed: Vec<(Operation, Error)>,
+    /// Messages: what was done with each part of the shape.
+    pub messages: HMessages,
+    /// What the tools of the operator that runs now said.
+    pub(super) said: HMessages,
     scope: Vec<String>,
     shape: Shape,
     result: Shape,
@@ -111,6 +118,8 @@ impl ShapeContext {
             until: ShapeEnum::Face,
             non_manifold: false,
             failed: vec![],
+            messages: HMessages::new(),
+            said: HMessages::new(),
             scope: vec![],
             shape: s.clone(),
             result: s.clone(),
@@ -122,6 +131,7 @@ impl ShapeContext {
     pub fn init(&mut self, s: &Shape) {
         self.map = IndexedDataMapOfShape::new();
         self.failed.clear();
+        self.messages = HMessages::new();
         self.shape = s.clone();
         self.result = s.clone();
     }
@@ -247,6 +257,9 @@ impl ShapeContext {
             if !res.is_equal(&now) {
                 bind(&mut self.map, &key, res);
             }
+            if let Some(list) = self.said.of(&now).or_else(|| self.said.of(s)) {
+                self.pass_on(s, &list);
+            }
         }
         if self.is_deep_enough(s) {
             return Ok(());
@@ -255,6 +268,12 @@ impl ShapeContext {
             self.record_replaced(&sub, replaced)?;
         }
         Ok(())
+    }
+
+    fn pass_on(&self, s: &Shape, list: &[&'static str]) {
+        for m in list {
+            self.messages.send(s, m);
+        }
     }
 
     /// RecordModification with the context of a tool.
@@ -281,6 +300,20 @@ impl ShapeContext {
                 let res = reshape.apply_until(&now, below(s.shape_type()));
                 if !res.is_equal(&now) {
                     bind(&mut self.map, &key, res);
+                }
+            }
+            if !self.said.is_empty() {
+                // Through all steps from the part to what it became.
+                let mut cur = if self.said.of(s).is_some() { s.clone() } else { now };
+                for _ in 0..MAX_STEPS {
+                    if let Some(list) = self.said.of(&cur) {
+                        self.pass_on(s, &list);
+                    }
+                    let next = reshape.value(&cur);
+                    if next.is_null() || next.is_equal(&cur) {
+                        break;
+                    }
+                    cur = next;
                 }
             }
         }

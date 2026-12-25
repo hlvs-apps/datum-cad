@@ -49,6 +49,7 @@ use occt_geom::{
 use occt_geomfill::law::LawFunction;
 use occt_geomint::{IntSS, WLApprox};
 use occt_gp::{elclib, elslib, gp, gp2d, precision, Ax1, Ax2, Circ, Dir2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::GInter;
 use occt_intana::{QuadQuadGeo, ResultType};
 use occt_intss::intpatch::line::LineTrans;
@@ -117,7 +118,7 @@ pub fn in_period(u: f64, u_first: f64, u_last: f64, eps: f64) -> Result<f64> {
         // The C++ never ends here.
         return Err(Error::Domain("ChFi3d_InPeriod: no period"));
     }
-    Ok(chfikpart_fcts::in_period(u, u_first, u_last, eps))
+    Ok(chfikpart_fcts::in_period(u, u_first, u_last, eps)?)
 }
 
 /// `GeomAdaptor_Surface` or `BRepAdaptor_Surface`, as `ChFi3d_BoundSrfImpl` takes them.
@@ -848,7 +849,7 @@ pub fn int_traces(
     let tol = precision::p_intersection();
     if same {
         let d = GInter::compute_domain(&t1.c, tol)?;
-        intersection.perform_self(&t1.c, &d, tol, tol)?;
+        intersection.perform_self_domain(&CurveTool(&t1.c), &d, tol, tol)?;
     } else {
         intersection.perform(&t1.c, &t2.c, tol, tol)?;
     }

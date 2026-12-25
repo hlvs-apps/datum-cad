@@ -7,10 +7,12 @@ use occt_topo::Shape;
 pub mod complex_curve;
 pub mod composite_surface;
 pub mod explorer;
+pub mod msg_registrator;
 pub mod wire_data;
 
 pub use complex_curve::ComplexCurve;
 pub use composite_surface::CompositeSurface;
+pub use msg_registrator::HMessages;
 pub use wire_data::WireData;
 
 /// `ShapeExtend_Status`.

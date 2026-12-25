@@ -26,9 +26,14 @@ use crate::intsurf::PntOn2S;
 use crate::{Error, Result};
 use engines::EngineOut;
 use occt_bnd::BndBox2d;
-use occt_geom::SurfaceType;
-use occt_gp::{precision, Ax1, Dir, Lin, Pln, Pnt};
+use occt_brepadaptor::CurveAdaptor;
+use occt_extrema::proj_lib::{project_on_plane::ProjectOnPlane, projected_curve::ProjectedCurve};
+use occt_geom::geom2d::Curve2d;
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, HSurface, SurfaceType};
+use occt_gp::{precision, Ax1, Ax3, Dir, Lin, Pln, Pnt};
+use occt_int2d::GInter;
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 /// Which algorithm the last Perform ran (not in OCCT: for tests and statistics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -45,6 +50,32 @@ pub enum Path {
     Collinear,
     /// The self-intersection Perform.
     SelfInt,
+}
+
+/// Whether the basis curve of an extrusion crosses itself, projected along its direction. The two ends of a closed one
+/// meet in any case.
+fn outline_crosses_itself(s: &Surface) -> Result<bool> {
+    let plane = Ax3::from_pnt_dir(Pnt::default(), s.direction()?);
+    let CurveAdaptor::Geom(basis) = s.basis_curve()? else {
+        return Err(Error::NotImplemented("IntPatch_Intersection::Perform: an extrusion of no Geom curve"));
+    };
+    let seen = ProjectOnPlane::along_normal(&plane, &basis, precision::confusion(), true)?;
+    let seen = seen.get_result().ok_or(Error::Failure("ProjLib_ProjectOnPlane: no result"))?;
+    let flat: HSurface = Arc::new(occt_geom::Plane::new(plane).into());
+    let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen)?;
+    // ProjLib::MakePCurveOfType, which throws for a Bezier curve too, though it has one.
+    if matches!(flat.get_type(), CurveType::OffsetCurve | CurveType::OtherCurve) {
+        return Err(Error::Failure("Standard_NotImplemented: ProjLib::MakePCurveOfType"));
+    }
+    let pcurve = match &*flat.make_curve()? {
+        Curve2d::Trimmed(t) => t.basis_curve().clone(),
+        c => Arc::new(c.clone()),
+    };
+    let ac = Geom2dAdaptorCurve::with_bounds(&pcurve, flat.first_parameter(), flat.last_parameter())?;
+    let mut inter = GInter::new();
+    inter.perform_self(&ac, precision::confusion(), precision::confusion())?;
+    let none = inter.points().is_empty() && inter.segments().is_empty();
+    Ok(!(inter.is_done() && (none || (ac.is_closed()? && inter.points().len() == 1))))
 }
 
 /// IntPatch_Intersection.
@@ -181,9 +212,8 @@ impl Intersection {
         self.oppo = false;
     }
 
-    /// Perform(S1, D1, TolArc, TolTang): self-intersection. Quadrics have none; an extrusion has none when its
-    /// projected basis curve does not cross itself (that test needs Geom2dInt_GInter on one curve, not in
-    /// occt-int2d: `Err(NotImplemented)`); the other kinds go to IntPatch_PrmPrmIntersection.
+    /// Perform(S1, D1, TolArc, TolTang): self-intersection. Quadrics have none, and an extrusion has none when its
+    /// basis curve, seen along its direction, does not cross itself. All others go to IntPatch_PrmPrmIntersection.
     pub fn perform_self(&mut self, s1: &Surface, d1: &mut TopolTool, tol_arc: f64, tol_tang: f64) -> Result<()> {
         self.my_tol_arc = tol_arc;
         self.my_tol_tang = tol_tang;
@@ -199,11 +229,7 @@ impl Intersection {
             SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Sphere | SurfaceType::Cone | SurfaceType::Torus => {
                 return Ok(())
             }
-            SurfaceType::SurfaceOfExtrusion => {
-                return Err(Error::NotImplemented(
-                    "Geom2dInt_GInter self-intersection (IntPatch_Intersection::Perform on an extrusion)",
-                ))
-            }
+            SurfaceType::SurfaceOfExtrusion if !outline_crosses_itself(s1)? => return Ok(()),
             _ => {}
         }
         let r = engines::prmprm_self(s1, d1, tol_tang, tol_arc, self.my_fleche, self.my_uv_max_step)?;
@@ -422,9 +448,7 @@ impl Intersection {
     ) -> Result<()> {
         self.start_perform(tol_arc, tol_tang);
         let (typs1, typs2, ts1, ts2) = Self::classify(s1, d1, s2, d2, tol_tang, Overload::WithPoints)?;
-        // Not in OCCT: see `seams`.
-        let near_parallel = seams::near_parallel_starts(s1, s2, tol_tang, list)?;
-        if !is_geom_int || near_parallel {
+        if !is_geom_int {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 != ts2 {
             self.geom_param_perform(s1, d1, s2, d2, ts1 == 0, typs1, typs2)?;
@@ -432,6 +456,18 @@ impl Intersection {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 == 1 {
             self.geom_geom_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2, is_req_to_keep_rline)?;
+            // Not in OCCT: see `seams`.
+            let starts = seams::near_parallel_starts(s1, s2, tol_tang)?;
+            let missed = seams::nb_missed(&self.slin, &starts, s1, s2, tol_tang)?;
+            if missed > 0 {
+                let mut along = Intersection { my_fleche: self.my_fleche, my_uv_max_step: self.my_uv_max_step, ..Default::default() };
+                along.start_perform(tol_arc, tol_tang);
+                let mut list: Vec<PntOn2S> = list.iter().chain(&starts).copied().collect();
+                along.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, &mut list, typs1, typs2)?;
+                if seams::nb_missed(&along.slin, &starts, s1, s2, tol_tang)? < missed {
+                    *self = along;
+                }
+            }
         }
         if !is_req_to_post_wl_proc {
             return Ok(());

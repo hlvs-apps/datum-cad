@@ -430,6 +430,11 @@ impl WireOrder {
                     }
                 }
 
+                if cur_loop_it1 == 0 {
+                    // No distance is a number (a vertex without a place). OCCT asks for loop 0 and reads outside of its
+                    // list; here the loop goes to the end as it is.
+                    (cur_loop_it1, main_loop_it1, direct1) = (1, m.len(), true);
+                }
                 let lp = loops.remove(loop_num1);
                 let factor = if direct1 { 1 } else { -1 };
                 let lp_len = lp.len();

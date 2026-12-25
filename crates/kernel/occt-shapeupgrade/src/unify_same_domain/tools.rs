@@ -349,6 +349,7 @@ pub(super) fn relocate_pcurves(
         new_pcurves.bind(&current, c.clone());
         let (a, b) = if current.orientation() == Orientation::Reversed { (b, a) } else { (a, b) };
         let mut cur_point = c.value(if fwd { b } else { a })?;
+        let nb_used = used.extent();
         while remove_edge_from_map(&current, ve_map) {
             used.add(&current);
             let vertex = if fwd { top_exp::last_vertex(&current, true) } else { top_exp::first_vertex(&current, true) };
@@ -380,6 +381,10 @@ pub(super) fn relocate_pcurves(
                 cur_point = c.value(if o == Orientation::Forward { c.last_parameter() } else { c.first_parameter() })?;
                 break;
             }
+        }
+        if used.extent() == nb_used {
+            // An edge that no vertex leads to would be taken again and again, as OCCT does.
+            return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge without vertices"));
         }
     }
 }

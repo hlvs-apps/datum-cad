@@ -131,6 +131,7 @@ macro_rules! keep_not_implemented {
 }
 
 keep_not_implemented!(
+    occt_shapefix::Error,
     occt_brepalgo::Error,
     occt_extrema::Error,
     occt_extrema2::Error,

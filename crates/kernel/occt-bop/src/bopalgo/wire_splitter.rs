@@ -20,7 +20,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Edge, Face, Orientation, Shape, Wire};
 
 use crate::bopalgo::wire_edge_set::WireEdgeSet;
-use crate::error::BopReport;
+use crate::error::{BopReport, Error, Result};
 use crate::shape_ext::{IndexedDataMap, ShapeExt, ShapeKey};
 use crate::tools;
 
@@ -122,42 +122,42 @@ impl WireSplitter {
     }
 
     /// Runs `WireSplitter::Perform` on `wes`.
-    pub fn perform(&mut self, wes: &mut WireEdgeSet) {
+    pub fn perform(&mut self, wes: &mut WireEdgeSet) -> Result<()> {
         self.report.clear();
         let mut lcb =
             tools::make_connexity_blocks(wes.start_elements(), occt_topo::ShapeEnum::Vertex, occt_topo::ShapeEnum::Edge);
         let face = wes.face().clone();
         // The wires of the regular blocks come first.
-        lcb.retain(|cb| {
-            if cb.is_regular() {
-                wes.add_shape(Self::make_wire(cb.shapes()).into_shape());
-            }
-            !cb.is_regular()
-        });
+        for cb in lcb.iter().filter(|cb| cb.is_regular()) {
+            wes.add_shape(Self::make_wire(cb.shapes())?.into_shape());
+        }
+        lcb.retain(|cb| !cb.is_regular());
         // The blocks do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
         let long = lcb.iter().any(|cb| cb.shapes().len() > 100);
         let own = self.context.get_or_insert_with(Context::new);
-        occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
-            Self::split_block(&face, cb, ctx);
+        let split = occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+            Self::split_block(&face, cb, ctx)
         });
+        split.into_iter().collect::<Result<()>>()?;
         for w in lcb.iter().flat_map(ConnexityBlock::loops) {
             wes.add_shape(w.clone());
         }
+        Ok(())
     }
 
     /// `BOPAlgo_WireSplitter::MakeWire`.
-    pub fn make_wire(edges: &[Shape]) -> Wire {
+    pub fn make_wire(edges: &[Shape]) -> Result<Wire> {
         let bb = BRepBuilder;
         let w = bb.make_wire();
         for e in edges {
-            let _ = bb.add(w.as_shape(), e);
+            bb.add(w.as_shape(), e)?;
         }
         w.as_shape().set_closed(brep_tool::is_closed(w.as_shape()));
-        w
+        Ok(w)
     }
 
     /// `BOPAlgo_WireSplitter::SplitBlock`.
-    pub fn split_block(face: &Face, cb: &mut ConnexityBlock, ctx: &mut Context) {
+    pub fn split_block(face: &Face, cb: &mut ConnexityBlock, ctx: &mut Context) -> Result<()> {
         let my_edges = cb.shapes().to_vec();
         let mut smart_map: IndexedDataMap<ShapeKey, Vec<EdgeInfo>> = IndexedDataMap::new();
         let mut vert_map: HashMap<ShapeKey, bool> = HashMap::new();
@@ -256,17 +256,14 @@ impl WireSplitter {
         }
 
         if nothing_to_do {
-            let w = Self::make_wire(&my_edges);
+            let w = Self::make_wire(&my_edges)?;
             cb.change_loops().push(w.into_shape());
-            return;
+            return Ok(());
         }
 
         // 3. Compute 2D angles in smart_map.
         // Clone surface adaptor so we don't hold a mutable borrow on ctx across calls.
-        let Ok(bas_ref) = ctx.surface_adaptor(face) else {
-            return;
-        };
-        let bas = bas_ref.clone();
+        let bas = ctx.surface_adaptor(face)?.clone();
 
         for i in 0..nb {
             let (vk, lei_len) = {
@@ -288,14 +285,14 @@ impl WireSplitter {
                     Orientation::Forward
                 };
                 let vv = v_base.as_shape().oriented_shape(ori).as_vertex().unwrap();
-                let ang = angle_2d(&vv, &e, face, &bas, is_in, ctx);
+                let ang = angle_2d(&vv, &e, face, &bas, is_in, ctx)?;
                 let (_, lei) = smart_map.get_index_mut(i).unwrap();
                 lei[j].set_is_inside(is_inside);
                 lei[j].set_angle(ang);
             }
         }
 
-        refine_angles_map(face, &mut smart_map, ctx);
+        refine_angles_map(face, &mut smart_map, ctx)?;
 
         // 4. Trace closed loops.
         for i in 0..nb {
@@ -312,12 +309,15 @@ impl WireSplitter {
                     !lei[j].is_in() && !lei[j].passed()
                 };
                 if should_start {
-                    trace_path(&bas, face, &vert_map, &va_v, i, j, cb, &mut smart_map);
+                    trace_path(&bas, face, &vert_map, &va_v, i, j, cb, &mut smart_map)?;
                 }
             }
         }
+        Ok(())
     }
 }
+
+const NO_VERTEX: Error = Error::Failed("BOPAlgo_WireSplitter: a vertex of no edge");
 
 fn trace_path(
     bas: &BRepAdaptorSurface,
@@ -328,7 +328,7 @@ fn trace_path(
     start_ej: usize,
     cb: &mut ConnexityBlock,
     smart_map: &mut IndexedDataMap<ShapeKey, Vec<EdgeInfo>>,
-) {
+) -> Result<()> {
     let two_pi = PI + PI;
     let eps = f64::EPSILON;
 
@@ -346,7 +346,7 @@ fn trace_path(
 
     loop {
         if ls.len() == 1 && ls[0].as_shape().is_same(e_out_a.as_shape()) {
-            return;
+            return Ok(());
         }
 
         smart_map.get_index_mut(cur_vi).unwrap().1[cur_ej].set_passed(true);
@@ -359,18 +359,15 @@ fn trace_path(
             .oriented_shape(Orientation::Forward)
             .as_vertex()
             .unwrap();
-        let pa = coord_2d(&p_va, &e_out_a, face);
+        let pa = coord_2d(&p_va, &e_out_a, face)?;
         coord_va.push(pa);
 
         let mut vb = get_next_vertex(&p_va, &e_out_a);
-        let pb = coord_2d(&vb, &e_out_a, face);
+        let pb = coord_2d(&vb, &e_out_a, face)?;
 
         let tol_2d = 2.0 * tolerance_2d(&vb, bas);
         let tol_2d_sq = tol_2d * tol_2d;
-        let is_closed = vert_map
-            .get(&ShapeKey(vb.as_shape().clone()))
-            .copied()
-            .unwrap_or(false);
+        let is_closed = *vert_map.get(&ShapeKey(vb.as_shape().clone())).ok_or(NO_VERTEX)?;
 
         let mut buf: Vec<Shape> = Vec::new();
         let mut has_edge = false;
@@ -414,11 +411,11 @@ fn trace_path(
                 priz = false;
             }
             if priz {
-                let w = WireSplitter::make_wire(&buf);
+                let w = WireSplitter::make_wire(&buf)?;
                 cb.change_loops().push(w.into_shape());
             }
             if idx == 0 {
-                return;
+                return Ok(());
             }
             vb = vert_va[idx].clone();
             ls.truncate(idx);
@@ -431,9 +428,7 @@ fn trace_path(
             cur_ej = last_info.1;
         }
 
-        let Some(vb_vi) = smart_map.find_index(&ShapeKey(vb.as_shape().clone())) else {
-            return;
-        };
+        let vb_vi = smart_map.find_index(&ShapeKey(vb.as_shape().clone())).ok_or(NO_VERTEX)?;
         let is_boundary = !smart_map.get_index(cur_vi).unwrap().1[cur_ej].is_inside();
         let angle_in_val = {
             let (_, lei) = smart_map.get_index(vb_vi).unwrap();
@@ -457,7 +452,7 @@ fn trace_path(
             };
             if is_out && is_not_passed {
                 if nb_ways == 0 {
-                    return;
+                    return Ok(());
                 }
                 if nb_ways == 1 {
                     chosen_ej = Some(ej);
@@ -467,7 +462,7 @@ fn trace_path(
                     two_pi
                 } else {
                     if is_closed {
-                        let p2dx = coord_2d_vf(&e_cand, face);
+                        let p2dx = coord_2d_vf(&e_cand, face)?;
                         if p2dx.square_distance(&pb) > tol_2d_sq {
                             continue;
                         }
@@ -490,7 +485,7 @@ fn trace_path(
             chosen_ej = only_way_in;
         }
         let Some(next_ej) = chosen_ej else {
-            return;
+            return Ok(());
         };
         va = vb;
         cur_vi = vb_vi;
@@ -524,17 +519,13 @@ fn clockwise_angle(angle_in: f64, angle_out: f64) -> f64 {
     da
 }
 
-fn coord_2d(v: &occt_topo::Vertex, e: &Edge, f: &Face) -> Pnt2d {
-    let Ok(t) = brep_tool::parameter_on_face(v, e, f) else {
-        return Pnt2d::new(0.0, 0.0);
-    };
-    let (Some(c2d), _, _, _) = brep_tool::curve_on_surface(e, f) else {
-        return Pnt2d::new(0.0, 0.0);
-    };
-    c2d.value(t).unwrap_or_else(|_| Pnt2d::new(0.0, 0.0))
+fn coord_2d(v: &occt_topo::Vertex, e: &Edge, f: &Face) -> Result<Pnt2d> {
+    let t = brep_tool::parameter_on_face(v, e, f)?;
+    let c2d = brep_tool::curve_on_surface(e, f).0.ok_or(Error::Failed("BOPAlgo_WireSplitter: an edge without a curve on the face"))?;
+    Ok(c2d.value(t)?)
 }
 
-fn coord_2d_vf(e: &Edge, f: &Face) -> Pnt2d {
+fn coord_2d_vf(e: &Edge, f: &Face) -> Result<Pnt2d> {
     let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
     while it.more() {
         let vx = it.value();
@@ -545,7 +536,7 @@ fn coord_2d_vf(e: &Edge, f: &Face) -> Pnt2d {
         }
         it.next();
     }
-    Pnt2d::new(99.0, 99.0)
+    Ok(Pnt2d::new(99.0, 99.0))
 }
 
 fn nb_ways_out(lei: &[EdgeInfo]) -> usize {
@@ -582,26 +573,19 @@ fn angle_2d(
     bas: &BRepAdaptorSurface,
     is_in: bool,
     ctx: &mut Context,
-) -> f64 {
-    let Ok(tv) = brep_tool::parameter_on_face(v, edge, face) else {
-        return 0.0;
-    };
+) -> Result<f64> {
+    let tv = brep_tool::parameter_on_face(v, edge, face)?;
     if precision::is_infinite(tv) {
-        return 0.0;
+        return Ok(0.0);
     }
-    let Ok((c2d, first, last, _)) = AlgoTools2D::curve_on_surface(edge, face, ctx) else {
-        return 0.0;
-    };
+    let (c2d, first, last, _) = AlgoTools2D::curve_on_surface(edge, face, ctx)?;
     let tol2d = 2.0 * tolerance_2d(v, bas);
-    let Ok(gac) = Geom2dAdaptorCurve::new(&c2d) else {
-        return 0.0;
-    };
+    let gac = Geom2dAdaptorCurve::new(&c2d)?;
     let mut dt = gac.resolution(tol2d).max(precision::p_confusion());
 
     if gac.get_type() != CurveType::Line {
-        let curvature = CLProps2d::new(&c2d, tv, 2, precision::p_confusion())
-            .and_then(|mut p| if p.is_tangent_defined()? { p.curvature() } else { Ok(0.0) })
-            .unwrap_or(0.0);
+        let mut props = CLProps2d::new(&c2d, tv, 2, precision::p_confusion())?;
+        let curvature = if props.is_tangent_defined()? { props.curvature()? } else { 0.0 };
         if curvature > precision::p_confusion() {
             // A curve with a big radius would get a small step otherwise.
             let r = 1.0 / curvature;
@@ -621,16 +605,14 @@ fn angle_2d(
     } else {
         tv - dt
     };
-    let (Ok(pv1), Ok(pv)) = (gac.value(tv1), gac.value(tv)) else {
-        return 0.0;
-    };
+    let (pv1, pv) = (gac.value(tv1)?, gac.value(tv)?);
     let v2d = if is_in {
         Vec2d::from_points(&pv1, &pv)
     } else {
         Vec2d::from_points(&pv, &pv1)
     };
     // Without a direction there is no angle, and no other angle is less or more than it.
-    Dir2d::new(v2d.x(), v2d.y()).map_or(f64::NAN, |d| angle_of(&d))
+    Ok(Dir2d::new(v2d.x(), v2d.y()).map_or(f64::NAN, |d| angle_of(&d)))
 }
 
 /// `Angle`: the angle of a direction from the U axis, from 0 to 2 PI.
@@ -669,7 +651,7 @@ fn refine_angles_map(
     face: &Face,
     smart_map: &mut IndexedDataMap<ShapeKey, Vec<EdgeInfo>>,
     ctx: &mut Context,
-) {
+) -> Result<()> {
     let nb = smart_map.len();
     for i in 0..nb {
         let (v_opt, mut lei) = {
@@ -677,10 +659,11 @@ fn refine_angles_map(
             (vk.0.as_vertex(), lei_ref.clone())
         };
         if let Some(v) = v_opt {
-            refine_angles_vertex(&v, face, &mut lei, ctx);
+            refine_angles_vertex(&v, face, &mut lei, ctx)?;
             *smart_map.get_index_mut(i).unwrap().1 = lei;
         }
     }
+    Ok(())
 }
 
 fn refine_angles_vertex(
@@ -688,7 +671,7 @@ fn refine_angles_vertex(
     face: &Face,
     lei: &mut [EdgeInfo],
     ctx: &mut Context,
-) {
+) -> Result<()> {
     let mut a1 = 0.0_f64;
     let mut a2 = 0.0_f64;
     let mut cnt_bnd = 0;
@@ -708,7 +691,7 @@ fn refine_angles_vertex(
         }
     }
     if cnt_bnd != 2 {
-        return;
+        return Ok(());
     }
 
     let delta = clockwise_angle(a2, a1);
@@ -723,7 +706,7 @@ fn refine_angles_vertex(
         if da < delta {
             continue;
         }
-        if let Some(refined) = refine_angle_2d(v, ei.edge(), face, a1, a2, delta, ctx) {
+        if let Some(refined) = refine_angle_2d(v, ei.edge(), face, a1, a2, delta, ctx)? {
             dmsr.insert(ShapeKey(ei.edge().as_shape().clone()), refined);
         } else if cnt_int == 2 {
             a = if a <= a1 {
@@ -736,7 +719,7 @@ fn refine_angles_vertex(
     }
 
     if dmsr.is_empty() {
-        return;
+        return Ok(());
     }
 
     for ei in lei.iter_mut() {
@@ -744,6 +727,7 @@ fn refine_angles_vertex(
             ei.set_angle(if ei.is_in() { new_a + PI } else { new_a });
         }
     }
+    Ok(())
 }
 
 fn refine_angle_2d(
@@ -754,54 +738,40 @@ fn refine_angle_2d(
     a2: f64,
     delta: f64,
     ctx: &mut Context,
-) -> Option<f64> {
+) -> Result<Option<f64>> {
     let cf = 0.01;
     let tol_int = 1.0e-10;
-    let (c2d, t1, t2, _) = AlgoTools2D::curve_on_surface(e, face, ctx).ok()?;
-    let Ok(gac1) = Geom2dAdaptorCurve::with_bounds(&c2d, t1, t2) else {
-        return None;
-    };
-    let tv = brep_tool::parameter_on_face(v, e, face).ok()?;
-    let pv = gac1.value(tv).ok()?;
+    let (c2d, t1, t2, _) = AlgoTools2D::curve_on_surface(e, face, ctx)?;
+    let gac1 = Geom2dAdaptorCurve::with_bounds(&c2d, t1, t2)?;
+    let tv = brep_tool::parameter_on_face(v, e, face)?;
+    let pv = gac1.value(tv)?;
     let t_op = if (tv - t1).abs() < (tv - t2).abs() {
         t2
     } else {
         t1
     };
     let max_dt = 0.3 * (t2 - t1);
-    let p1 = gac1.value(t1).ok()?;
-    let p2 = gac1.value(t2).ok()?;
+    let (p1, p2) = (gac1.value(t1)?, gac1.value(t2)?);
     let dom1 = Domain2d::new(&p1, t1, tol_int, &p2, t2, tol_int);
     let dom2 = Domain2d::default();
 
-    for i in 0..2 {
-        let ai = if i == 0 { a1 } else { a2 + PI };
+    for ai in [a1, a2 + PI] {
+        // An angle that is no number gives a line without a direction, which meets nothing.
         let Ok(diri) = Dir2d::new(ai.cos(), ai.sin()) else {
             continue;
         };
         let li = std::sync::Arc::new(Curve2d::Line(Line2d::from_pnt_dir(pv, diri)));
-        let Ok(gac2) = Geom2dAdaptorCurve::new(&li) else {
-            continue;
-        };
+        let gac2 = Geom2dAdaptorCurve::new(&li)?;
         let mut inter = GInter::new();
-        if inter
-            .perform_domains(&gac1, &dom1, &gac2, &dom2, tol_int, tol_int)
-            .is_err()
-        {
-            continue;
-        }
+        inter.perform_domains(&gac1, &dom1, &gac2, &dom2, tol_int, tol_int)?;
         if !inter.is_done() {
             continue;
         }
         let mut t1_max = tv;
         let mut t2_max = -1.0_f64;
-        let nb_p = inter.nb_points().unwrap_or(0);
-        for j in 1..=nb_p {
-            let Ok(ip) = inter.point(j) else {
-                continue;
-            };
-            let t1j = ip.param_on_first();
-            let t2j = ip.param_on_second();
+        for j in 1..=inter.nb_points()? {
+            let ip = inter.point(j)?;
+            let (t1j, t2j) = (ip.param_on_first(), ip.param_on_second());
             if t2j > t2_max && (t1j - tv).abs() < max_dt {
                 t2_max = t2j;
                 t1_max = t1j;
@@ -812,18 +782,15 @@ fn refine_angle_2d(
             if dt.abs() < tol_int {
                 continue;
             }
-            let t = t1_max + cf * dt;
-            if let Ok(p) = gac1.value(t) {
-                let v2d = Vec2d::from_points(&pv, &p);
-                if let Ok(dir2d) = Dir2d::new(v2d.x(), v2d.y()) {
-                    let ang = angle_of(&dir2d);
-                    let da = clockwise_angle(a2, ang);
-                    if da < delta {
-                        return Some(ang);
-                    }
+            let v2d = Vec2d::from_points(&pv, &gac1.value(t1_max + cf * dt)?);
+            // Without a direction the angle is no number, and that is not less than another one.
+            if let Ok(dir2d) = Dir2d::new(v2d.x(), v2d.y()) {
+                let ang = angle_of(&dir2d);
+                if clockwise_angle(a2, ang) < delta {
+                    return Ok(Some(ang));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }

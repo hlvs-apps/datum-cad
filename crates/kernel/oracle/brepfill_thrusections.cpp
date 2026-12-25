@@ -34,6 +34,7 @@ static void run(Loft c) {
   j += ",\"pres\":" + oracle::num(c.pres) + ",\"check\":" + std::to_string(c.check) + ",\"degree\":" + std::to_string(c.degree);
   j += ",\"smoothing\":" + std::to_string(c.smoothing) + ",\"par\":" + std::to_string(c.par) + ",\"cont\":" + std::to_string(c.cont);
   j += ",\"weights\":" + oracle::arr(c.weights) + ",\"mutable\":" + yes(c.mutable_input);
+  started = j;
   try {
     BRepOffsetAPI_ThruSections mk(c.solid, c.ruled, c.pres);
     if (c.degree) mk.SetMaxDegree(c.degree);

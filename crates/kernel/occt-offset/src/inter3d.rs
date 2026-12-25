@@ -70,7 +70,7 @@ impl Inter3d {
             let mut a_box_f = BndBox::new();
             occt_bnd::brep_bnd_lib::add(x, &mut a_box_f, true)?;
             let i = a_m_faces.add(x);
-            a_bb_tree.add_bnd(i as i32, &a_box_f);
+            a_bb_tree.add_bnd(i as i32, &a_box_f)?;
         }
         a_bb_tree.build();
         // Each pair comes once, sorted by its first index, which need not be the smaller one.

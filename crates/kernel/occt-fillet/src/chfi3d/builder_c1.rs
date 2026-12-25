@@ -27,7 +27,7 @@ use occt_brepalgo::NormalProjection;
 use occt_brepbuilder::make_edge::MakeEdge;
 
 use occt_extrema::ExtPC;
-use occt_extrema2::brep_extrema;
+use occt_brepextrema as brep_extrema;
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_cc::ExtCC;
 use occt_extrema2::ext_ps::ExtPS;

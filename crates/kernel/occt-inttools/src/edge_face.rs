@@ -409,9 +409,7 @@ impl EdgeFace {
         }
         let tol = precision::p_confusion();
         let (c_opt, _, _) = bt::curve_transformed(self.my_edge.as_ref().unwrap())?;
-        let Some(curve) = c_opt else {
-            return Ok(None);
-        };
+        let curve = c_opt.ok_or(crate::error::Error::NoSuchObject("IntTools_EdgeFace: an edge without a curve in space"))?;
         let (u1f, u1l, v1f, v1l) = (
             sa.first_u_parameter(),
             sa.last_u_parameter(),
@@ -496,9 +494,7 @@ impl EdgeFace {
         let atm = 0.5 * (atf + atl);
         let tol = precision::p_confusion();
         let (c_opt, _, _) = bt::curve_transformed(self.my_edge.as_ref().unwrap())?;
-        let Some(curve) = c_opt else {
-            return Ok(None);
-        };
+        let curve = c_opt.ok_or(crate::error::Error::NoSuchObject("IntTools_EdgeFace: an edge without a curve in space"))?;
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouchVertex: null surface"))?;
         let (u1f, u1l, v1f, v1l) = occt_geom::GeomSurface::bounds(surf_h.as_ref());

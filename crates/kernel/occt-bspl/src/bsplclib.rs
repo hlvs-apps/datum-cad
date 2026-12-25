@@ -212,11 +212,15 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
+/// Whether a periodic spline has enough knots to be continued over the end of its period for the flat knots. OCCT reads
+/// before the array where it has not.
+pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
+    !periodic || mults.first().is_some_and(|m| degree + 1 - m <= mults[1..].iter().sum())
+}
+
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
-    let l = mults.len() - 1;
-    let mf = mults[0];
-    let ml = mults[l];
+    let &[mf, ref inner @ .., ml] = mults else { return 0 };
     if mf <= 0 || ml <= 0 {
         return 0;
     }
@@ -233,7 +237,7 @@ pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
         }
         sigma = mf + ml - deg1;
     }
-    for &m in &mults[1..l] {
+    for &m in inner {
         if m <= 0 || m > degree {
             return 0;
         }
@@ -266,6 +270,7 @@ pub fn knot_sequence(knots: &[f64], mults: &[i32], degree: i32, periodic: bool, 
     if periodic {
         let kupper = knots.len() as i32;
         let period = knots[knots.len() - 1] - knots[0];
+        // A high degree on a few poles needs knots of more than one period on each side. (OCCT reads outside of the knots.)
         let mut shift = period;
         let mut m = 1;
         let mut j = kupper - 1;
@@ -276,7 +281,7 @@ pub fn knot_sequence(knots: &[f64], mults: &[i32], degree: i32, periodic: bool, 
             if m > mults[(j - 1) as usize] {
                 j -= 1;
                 m = 1;
-                if j == 0 {
+                if j < 1 {
                     j = kupper - 1;
                     shift += period;
                 }
@@ -596,6 +601,12 @@ pub fn eval(u: f64, degree: i32, knots: &[f64], dim: usize, poles: &mut [f64]) {
     }
 }
 
+/// The sums of the whole scheme can turn -0 into 0.
+#[inline(always)]
+fn has_negative_zero(poles: &[f64]) -> bool {
+    poles.iter().any(|x| x.to_bits() == (-0.0f64).to_bits())
+}
+
 #[inline(always)]
 fn eval_const<const D: usize>(u: f64, degree: i32, knots: &[f64], poles: &mut [f64]) {
     let deg = degree as usize;
@@ -605,10 +616,10 @@ fn eval_const<const D: usize>(u: f64, degree: i32, knots: &[f64], poles: &mut [f
     let knots = &knots[..2 * deg];
     let poles = &mut poles[..(deg + 1) * D];
     // Clamped endpoint fast paths (0-ULP identical: x = 1, y = 0 or x = 0, y = 1).
-    if knots[0] == u && knots[deg - 1] == u {
+    if knots[0] == u && knots[deg - 1] == u && !has_negative_zero(&poles[..D]) {
         return;
     }
-    if knots[deg] == u && knots[2 * deg - 1] == u {
+    if knots[deg] == u && knots[2 * deg - 1] == u && !has_negative_zero(&poles[deg * D..]) {
         let src = deg * D;
         for k in 0..D {
             poles[k] = poles[src + k];
@@ -641,10 +652,10 @@ fn eval_rows(u: f64, degree: i32, knots: &[f64], dim: usize, poles: &mut [f64]) 
     }
     let knots = &knots[..2 * deg];
     let poles = &mut poles[..(deg + 1) * dim];
-    if knots[0] == u && knots[deg - 1] == u {
+    if knots[0] == u && knots[deg - 1] == u && !has_negative_zero(&poles[..dim]) {
         return;
     }
-    if knots[deg] == u && knots[2 * deg - 1] == u {
+    if knots[deg] == u && knots[2 * deg - 1] == u && !has_negative_zero(&poles[deg * dim..]) {
         poles.copy_within(deg * dim..(deg + 1) * dim, 0);
         return;
     }
@@ -1778,74 +1789,47 @@ pub fn prepare_insert_knots(
     if adelta_k1 > tolerance || adelta_k2 > tolerance {
         return None;
     }
-    let mut sigma = 0;
-    let mut nb_knots = 0;
-    let mut k = 0;
-    let mut ak = 1;
-    if periodic && add_knots.len() > 1 && adelta_k1.abs() <= f64::MIN_POSITIVE && adelta_k2.abs() <= f64::MIN_POSITIVE {
-        ak += 1;
-    }
-    let mut last_knot_mult = mu(kupper);
-    let mut oldau = ak_(ak);
-    while ak <= akupper {
+    // The same steps as in insert_knots. OCCT counts here by rules of its own, which give another number when two of the
+    // knots to add lie at one knot, or at the first and the last one of a closed curve, but for their last digits.
+    let (mut k, mut nb_knots, mut added, mut firstmult) = (0, kupper, 0, 0);
+    let (mut current, mut mult) = (f64::NEG_INFINITY, 0);
+    let mut oldau = ak_(1);
+    for ak in 1..=akupper {
         let au = ak_(ak);
-        if au < oldau {
-            return None;
-        }
-        oldau = au;
         let eps = tolerance.max(epsilon(au));
+        if (au - oldau).abs() > eps {
+            if au < oldau {
+                return None;
+            }
+            oldau = au;
+        }
         while k < kupper && kn(k + 1) - au <= eps {
             k += 1;
+            (current, mult) = (kn(k), mu(k));
+        }
+        let mut depth = add_mults.map_or(1, |am| degree.min(am[(ak - 1) as usize]));
+        let sameknot = (au - current).abs() <= eps;
+        if sameknot {
+            depth = if add { depth.min(degree - mult) } else { depth - mult };
+        }
+        if depth <= 0 {
+            continue;
+        }
+        if sameknot && periodic && (k == 1 || k == kupper) {
+            if firstmult == 0 {
+                firstmult = depth.min(degree - mu(1));
+            }
+            continue;
+        }
+        if !sameknot {
             nb_knots += 1;
-            sigma += mu(k);
+            (current, mult) = (au, 0);
         }
-        let mut amult = match add_mults {
-            None => 1,
-            Some(am) => 0.max(am[(ak - 1) as usize]),
-        };
-        while ak < akupper && (au - ak_(ak + 1)).abs() <= eps {
-            ak += 1;
-            if add {
-                match add_mults {
-                    None => amult += 1,
-                    Some(am) => amult += 0.max(am[(ak - 1) as usize]),
-                }
-            }
-        }
-        // Knots(k) with k == 0 would read before the array in OCCT; valid inputs never get there.
-        if k >= 1 && (au - kn(k)).abs() <= eps {
-            let mult = mu(k);
-            if add {
-                if mult + amult > degree {
-                    amult = 0.max(degree - mult);
-                }
-                sigma += amult;
-            } else if amult > mult {
-                if amult > degree {
-                    amult = degree;
-                }
-                if k == kupper && periodic {
-                    last_knot_mult = amult.max(mult);
-                    sigma += 2 * (last_knot_mult - mult);
-                } else {
-                    sigma += amult - mult;
-                }
-            }
-        } else if amult > 0 {
-            if amult > degree {
-                amult = degree;
-            }
-            nb_knots += 1;
-            sigma += amult;
-        }
-        ak += 1;
+        mult += depth;
+        added += depth;
     }
-    while k < kupper {
-        k += 1;
-        nb_knots += 1;
-        sigma += mu(k);
-    }
-    let nb_poles = if periodic { sigma - last_knot_mult } else { sigma - degree - 1 };
+    let sigma: i32 = mults.iter().sum::<i32>() + added;
+    let nb_poles = if periodic { sigma - mu(kupper) + firstmult } else { sigma - degree - 1 };
     Some((nb_poles, nb_knots))
 }
 

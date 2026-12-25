@@ -131,7 +131,7 @@ fn is_point_on_boundary(parameter: f64, first_b: f64, second_b: f64, resolution:
     (false, true)
 }
 
-fn find_point(first: &Pnt2d, last: &Pnt2d, umin: f64, umax: f64, vmin: f64, vmax: f64) -> Option<Pnt2d> {
+fn find_point(first: &Pnt2d, last: &Pnt2d, umin: f64, umax: f64, vmin: f64, vmax: f64) -> Result<Option<Pnt2d>> {
     let a_vec = Vec2d::from_points(first, last);
     for i in 0..4 {
         let (other_vec, other_normal, aprojpoint) = if (i % 2) == 0 {
@@ -152,7 +152,7 @@ fn find_point(first: &Pnt2d, last: &Pnt2d, umin: f64, umax: f64, vmin: f64, vmax
             (Vec2d::new(1.0, 0.0), Vec2d::new(0.0, 1.0), p)
         };
         let mut anormvec = a_vec;
-        let _ = anormvec.normalize();
+        anormvec.normalize()?;
         let adot1 = anormvec.dot(&other_normal);
         if adot1.abs() < precision::angular() {
             continue;
@@ -171,20 +171,20 @@ fn find_point(first: &Pnt2d, last: &Pnt2d, umin: f64, umax: f64, vmin: f64, vmax
             let acurpoint = Pnt2d::from_xy(xy);
             let acurvec = Vec2d::from_points(last, &acurpoint);
             let a_dot_x = a_vec.dot(&acurvec);
-            let an_angle_x = a_vec.angle(&acurvec).unwrap_or(f64::NAN);
+            let an_angle_x = a_vec.angle(&acurvec)?;
             let a_pc = precision::p_confusion();
             if a_dot_x > 0.0 && an_angle_x.abs() < a_pc {
                 if (i % 2) == 0 {
                     if acurpoint.y() >= vmin && acurpoint.y() <= vmax {
-                        return Some(acurpoint);
+                        return Ok(Some(acurpoint));
                     }
                 } else if acurpoint.x() >= umin && acurpoint.x() <= umax {
-                    return Some(acurpoint);
+                    return Ok(Some(acurpoint));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// GeomInt_LineTool::NbVertex
@@ -463,7 +463,7 @@ pub fn decomposition_of_wline(
                                 if vec_old.square_magnitude() <= gp_res * gp_res {
                                     continue;
                                 }
-                                let angle = new_vec.angle(&vec_old).unwrap_or(f64::NAN);
+                                let angle = new_vec.angle(&vec_old)?;
                                 if angle.abs() < PI * 0.25 && new_vec.dot(&vec_old) > 0.0 {
                                     if check_angle1 {
                                         let mut tmp = a_new_p;
@@ -504,7 +504,7 @@ pub fn decomposition_of_wline(
                             break;
                         }
                     }
-                    if let Some(new_pt) = find_point(&ap2, &ap1, umin, umax, vmin, vmax) {
+                    if let Some(new_pt) = find_point(&ap2, &ap1, umin, umax, vmin, vmax)? {
                         let (proj, surf) = if surfit == 0 { (&mut prj2, surface1) } else { (&mut prj1, surface2) };
                         let p3d = surf.value(new_pt.x(), new_pt.y())?;
                         proj.perform(&p3d)?;

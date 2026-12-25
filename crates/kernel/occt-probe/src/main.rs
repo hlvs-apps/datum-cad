@@ -2,12 +2,12 @@
 //! Runs one small case through the kernel and says what came out, a line for each value: `<name> <value>`.
 //!
 //! ```text
-//! body <shape> [box]       step <shape> <file>      mesh <shape> <deflection>    pair common|fuse|cut <shape> <shape>
+//! body <shape> [box]       step <shape> <file>      mesh <shape> <deflection>    pair common|fuse|cut <shape> <shape> [points]
 //! gap <shape> <shape>      section <shape> <x>      ray <shape> <point> <dir>    classify <shape> <point> ...
 //! read <step file>         readmesh <file> <defl>   stl <shape> <file>           breptext <shape> <file>
 //! hlr <shape> <dir>        tightbox <shape>         strip
 //! ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]      what the pave filler knows, see `ds.rs`
-//! truth <shape> [lines]    truth <shape> <shape>    points <shape>      the right answers, without the kernel
+//! truth <shape> [lines]    truth <shape> <shape>    points <shape>    pieces <shape>      the right answers, without the kernel
 //! ```
 //!
 //! `refused <why>` stands for an error of the kernel, exit code 101 for a panic. `bench/run.py` runs many cases.

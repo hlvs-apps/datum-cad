@@ -6,12 +6,14 @@
 //! wires and pcurves name them by their places there, which count from 0 as OCCT's do.
 
 use occt_brepadaptor::BRepAdaptorSurface;
+use occt_geom::SurfaceType;
 use occt_gp::{precision, Pnt, Pnt2d};
 use occt_topo::brep::tool as bt;
 pub use occt_topo::poly::{Polygon3D, PolygonOnTriangulation, Triangulation};
 use occt_topo::top_abs::Orientation;
 use occt_topo::topods::{Edge, Face, Shape, Wire};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// `IMeshData_Status` bitmask flags.
 pub const STATUS_NO_ERROR: i32 = 0x0;
@@ -313,6 +315,32 @@ impl WireData {
     }
 }
 
+/// The surface of a face, for all threads. An adaptor remembers what it computed last, so each takes one of its own.
+#[derive(Debug)]
+pub struct FaceSurface {
+    kind: SurfaceType,
+    adaptor: Mutex<BRepAdaptorSurface>,
+}
+
+impl FaceSurface {
+    pub fn new(adaptor: BRepAdaptorSurface) -> Self {
+        FaceSurface { kind: adaptor.get_type(), adaptor: Mutex::new(adaptor) }
+    }
+    /// GetType
+    pub fn get_type(&self) -> SurfaceType {
+        self.kind
+    }
+    pub fn adaptor(&self) -> BRepAdaptorSurface {
+        self.adaptor.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Clone for FaceSurface {
+    fn clone(&self) -> Self {
+        FaceSurface { kind: self.kind, adaptor: Mutex::new(self.adaptor()) }
+    }
+}
+
 /// IMeshData_Face / BRepMeshData_Face
 #[derive(Clone, Debug)]
 pub struct FaceData {
@@ -320,13 +348,13 @@ pub struct FaceData {
     pub status: i32,
     pub deflection: f64,
     /// None where the face has a surface that cannot be adapted.
-    pub surface: Option<BRepAdaptorSurface>,
+    pub surface: Option<FaceSurface>,
     pub wires: Vec<WireData>,
 }
 
 impl FaceData {
     pub fn new(face: Face) -> Self {
-        let surface = BRepAdaptorSurface::new(&face, false).ok();
+        let surface = BRepAdaptorSurface::new(&face, false).ok().map(FaceSurface::new);
         FaceData { face, status: STATUS_NO_ERROR, deflection: f64::MAX, surface, wires: Vec::new() }
     }
     pub fn set_status(&mut self, s: i32) {
@@ -342,7 +370,7 @@ impl FaceData {
     }
 }
 
-/// IMeshData_Model / BRepMeshData_Model
+/// IMeshData_Model / BRepMeshData_Model. Threads can read one model at the same time.
 #[derive(Clone, Debug)]
 pub struct ModelData {
     pub shape: Shape,
@@ -365,8 +393,7 @@ impl ModelData {
         self.edges.push(EdgeData::new(edge));
         self.edges.len() - 1
     }
-    /// The faces of the shape that the faces of the model stand for. (Threads can share these, but not the others, which
-    /// hold caches.)
+    /// The faces of the shape that the faces of the model stand for.
     pub(crate) fn topo_faces(&self) -> Vec<Face> {
         self.faces.iter().map(|f| f.face.clone()).collect()
     }

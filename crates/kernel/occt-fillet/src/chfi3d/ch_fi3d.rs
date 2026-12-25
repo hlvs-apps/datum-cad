@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use occt_blend::chfids::TypeOfConcavity;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface};
 use occt_brepbuilder2::local_analysis::{Limits, StatusErrorType, SurfaceContinuity};
-use occt_extrema2::int_cs::curves_face::topol_nb_samples;
+use occt_classify::curves_face::topol_nb_samples;
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{GeomSurface, Shape as GeomAbsShape, SurfaceType};
 use occt_gp::{gp, precision, Dir, Pnt2d, Vec3};

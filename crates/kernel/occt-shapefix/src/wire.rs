@@ -106,6 +106,8 @@ pub struct ShapeFixWire {
     pub statuses: WireStatuses,
     pub(crate) fix_edge: ShapeFixEdge,
     pub(crate) analyzer: ShapeAnalysisWire,
+    /// The wire that was given, for the messages. None when a list of edges was given.
+    pub(crate) shape: Option<Wire>,
     removed_segment: bool,
     pub(crate) max_tail_angle_sine: f64,
     pub(crate) max_tail_width: f64,
@@ -119,6 +121,7 @@ impl Default for ShapeFixWire {
             statuses: WireStatuses::default(),
             fix_edge: ShapeFixEdge::new(),
             analyzer: ShapeAnalysisWire::new(),
+            shape: None,
             removed_segment: false,
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
@@ -167,11 +170,13 @@ impl ShapeFixWire {
             None => wire.clone(),
         };
         self.analyzer.load_wire(&w);
+        self.shape = Some(wire.clone());
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
         self.statuses = WireStatuses::default();
         self.analyzer.load(sbwd);
+        self.shape = None;
         if self.root.context().is_some() {
             self.update_wire();
         }
@@ -445,6 +450,7 @@ impl ShapeFixWire {
         if let Some(c) = self.context() {
             c.remove(&self.analyzer.edge(n));
         }
+        self.root.warn(&self.analyzer.edge(n), "FixAdvWire.FixSmall.MSG0");
         self.wire_data().remove(n);
         if self.last_fix_status(Status::Done2) {
             let mut sav = self.statuses.last_fix;
@@ -654,6 +660,7 @@ impl ShapeFixWire {
                     let (c, _, _, first, last) = bt::curve_on_surface_first(&self.analyzer.edge(i));
                     if c.is_none() || (last - first).abs() < P_CONFUSION {
                         // An edge without any curve is taken out.
+                        self.root.warn(&self.analyzer.edge(i), "FixWire.FixCurve3d.Removed");
                         self.wire_data().remove(i);
                         i -= 1;
                         nb -= 1;
@@ -917,6 +924,7 @@ impl ShapeFixWire {
                 if self.root.context().is_some() {
                     self.update_wire();
                 }
+                self.shape = None;
             }
         }
         Ok(decode_status(self.statuses.self_intersection, Status::Done))

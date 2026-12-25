@@ -388,7 +388,7 @@ impl WLineTool {
                                     || ap2.y() < vmin
                                     || ap2.y() > vmax
                                 {
-                                    if let Some(p) = find_point(&ap1, &ap2, umin, umax, vmin, vmax)
+                                    if let Some(p) = find_point(&ap1, &ap2, umin, umax, vmin, vmax)?
                                     {
                                         new_pt2d = p;
                                         found = true;
@@ -429,7 +429,7 @@ impl WLineTool {
                                     break;
                                 }
                             }
-                            if let Some(p) = find_point(&ap2, &ap1, umin, umax, vmin, vmax) {
+                            if let Some(p) = find_point(&ap2, &ap1, umin, umax, vmin, vmax)? {
                                 new_pt2d = p;
                                 found = true;
                             }
@@ -730,10 +730,10 @@ fn find_point(
     umax: f64,
     vmin: f64,
     vmax: f64,
-) -> Option<Pnt2d> {
+) -> Result<Option<Pnt2d>> {
     let a_vec = Vec2d::from_points(first_pt, last_pt);
     for i in 0..4 {
-        let (other_vec, other_normal, mut proj_pt) = if i % 2 == 0 {
+        let (other_vec, other_normal, proj_pt) = if i % 2 == 0 {
             let mut p = *last_pt;
             p.set_x(if i < 2 { umin } else { umax });
             (Vec2d::new(0.0, 1.0), Vec2d::new(1.0, 0.0), p)
@@ -742,11 +742,7 @@ fn find_point(
             p.set_y(if i < 2 { vmin } else { vmax });
             (Vec2d::new(1.0, 0.0), Vec2d::new(0.0, 1.0), p)
         };
-        let _ = &mut proj_pt;
-        let Ok(d_norm) = Dir2d::from_vec(&a_vec) else {
-            continue;
-        };
-        let mut norm_vec = Vec2d::from_dir(&d_norm);
+        let mut norm_vec = Vec2d::from_dir(&Dir2d::from_vec(&a_vec)?);
         refine_vector(&mut norm_vec);
         let dot1 = norm_vec.dot(&other_normal);
         if dot1.abs() < precision::angular() {
@@ -777,19 +773,17 @@ fn find_point(
                 cur_vec.reverse();
             }
             let dot_x = a_vec.dot(&cur_vec);
-            let Ok(ang_x) = a_vec.angle(&cur_vec) else {
-                continue;
-            };
+            let ang_x = a_vec.angle(&cur_vec)?;
             if dot_x > 0.0 && ang_x.abs() < precision::p_confusion() {
                 if i % 2 == 0 {
                     if cur_pt.y() >= vmin && cur_pt.y() <= vmax {
-                        return Some(cur_pt);
+                        return Ok(Some(cur_pt));
                     }
                 } else if cur_pt.x() >= umin && cur_pt.x() <= umax {
-                    return Some(cur_pt);
+                    return Ok(Some(cur_pt));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }

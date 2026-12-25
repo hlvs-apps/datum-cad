@@ -13,8 +13,7 @@
 //! **Handles.**
 //! - Geometry: `HCurve`, `HCurve2d`, `HSurface` (an `Arc` that nobody changes). `Option<_>` where C++ stores or tests a
 //!   null handle. C++ that changes the object behind a handle (`Translate`, `Transform`, `SetPole`) makes a new one
-//! here:
-//!   such a function takes `&mut HCurve2d`.
+//!   here: such a function takes `&mut HCurve2d`.
 //! - `occ::handle<BRepAlgo_AsDes>`: `HAsDes`, an `Rc`. Several objects write into the same AsDes, so its methods take
 //!   `&self` and return copies of lists. `AsDes::new()` is `new BRepAlgo_AsDes()`.
 //! - `occ::handle<IntTools_Context>`: `&mut Context`; a class that makes one owns it.
@@ -27,13 +26,11 @@
 //!
 //! **Lists and maps.** `NCollection_List` and `NCollection_Sequence` are `Vec`; a list to fill is `&mut Vec<Shape>` and
 //! is appended to, and emptied first only where C++ does so. `NCollection_Map` is `MapOfShape`,
-//! `NCollection_IndexedMap`
-//! `IndexedMapOfShape` (1-based), `NCollection_IndexedDataMap` `IndexedDataMapOfShape<V>`, `NCollection_DataMap`
+//! `NCollection_IndexedMap` `IndexedMapOfShape` (1-based), `NCollection_IndexedDataMap` `IndexedDataMapOfShape<V>`, `NCollection_DataMap`
 //! `DataMapOfShape<V>`, all of `occt-topo`, with `Shape::is_same` as the equality. All iterate in the order of
 //! insertion. `NCollection_Map<TopoDS_Shape>` without `TopTools_ShapeMapHasher` tells orientations apart: that one is a
 //! `HashSet<OrientedShapeKey>`. `BOPAlgo_Builder::Images()` and `Origins()` are `HashMap<ShapeKey, _>`; `ImagesOf`
-//! reads
-//! both kinds.
+//! reads both kinds.
 //!
 //! **Results.** Every function that can throw or is not ported returns `Result`.
 //! - A C++ exception, also `Standard_NoSuchObject` of a map, is `Err`. `Err(NotImplemented(name))` names the C++
@@ -76,9 +73,6 @@ pub mod make_offset;
 pub mod make_offset_1;
 pub mod make_simple_offset;
 pub mod offset;
-// The offset of planar wires is being ported on its own; parts of this file have no caller until then.
-#[allow(dead_code)]
-pub(crate) mod offset2d;
 pub mod shape_maps;
 pub mod simple_offset;
 pub mod tool;

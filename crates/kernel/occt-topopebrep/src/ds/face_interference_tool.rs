@@ -1,7 +1,8 @@
 //! `TopOpeBRepDS_FaceInterferenceTool.{hxx,cxx}`.
 
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
-use occt_brepbuilder2::brep_lib::regularity::{compute_curvatures, cslib_normal, Curvatures};
+use occt_geom::cslib;
+use occt_geom::lprop::{curvatures as curvatures_from, Curvatures};
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::Surface;
@@ -124,7 +125,7 @@ pub(crate) fn fun_sphere(f: &Shape) -> Result<bool> {
 fn curvatures(surf: &SurfaceAdaptor, u: f64, v: f64) -> Result<Option<Curvatures>> {
     let lin_tol = precision::confusion();
     let d = surf.d2(u, v)?;
-    let Some(normal) = cslib_normal(&d.d1u, &d.d1v, lin_tol)? else {
+    let (_, Some(normal)) = cslib::normal(&d.d1u, &d.d1v, lin_tol) else {
         return Ok(None);
     };
     // IsTangentUDefined, IsTangentVDefined: the first or the second derivative is not null.
@@ -133,7 +134,7 @@ fn curvatures(surf: &SurfaceAdaptor, u: f64, v: f64) -> Result<Option<Curvatures
     if !tangent(&d.d1u, &d.d2u) || !tangent(&d.d1v, &d.d2v) {
         return Ok(None);
     }
-    Ok(compute_curvatures(&d.d1u, &d.d1v, &d.d2u, &d.d2v, &d.d2uv, &normal)?)
+    Ok(curvatures_from(&d, &normal))
 }
 
 /// `FUN_ComputeGeomData`, TopOpeBRepDS_FaceInterferenceTool.cxx line 87: the normal, the principal directions and the
