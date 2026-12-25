@@ -11,6 +11,7 @@ use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
 use crate::step_data::StepModel;
+use occt_geom::HCurve;
 use occt_mesh::Triangulation;
 use occt_topo::{IndexedDataMapOfShape, Orientation, Shape};
 
@@ -88,8 +89,9 @@ impl<K: ProcessKey> Process<K> {
         self.index.get(&start.hashed()).map(|&i| &self.items[i].1)
     }
 
+    /// `IsBound`: whether there is a result, not only messages.
     pub fn is_bound(&self, start: &K) -> bool {
-        self.index.contains_key(&start.hashed())
+        self.find(start).is_some_and(Binder::has_result)
     }
 
     /// `FindElseBind`: what is there, or a new binder without a result.
@@ -117,7 +119,7 @@ impl<K: ProcessKey> Process<K> {
     }
 
     pub fn add_fail(&mut self, start: &K, text: impl Into<String>) {
-        self.find_else_bind(start).check.add_fail(text);
+        self.find_else_bind(start).add_fail(text);
     }
 
     pub fn add_warning(&mut self, start: &K, text: impl Into<String>) {
@@ -149,7 +151,8 @@ fn transferring<K: ProcessKey, P>(
     product: impl FnOnce(&mut P) -> Result<Option<Binder>>,
 ) -> Result<Option<Binder>> {
     let results = process(whole);
-    if let Some(&i) = results.index.get(&start.hashed()) {
+    let was_there = results.index.get(&start.hashed()).copied();
+    if let Some(i) = was_there {
         let former = &mut results.items[i].1;
         if former.has_result() {
             former.used = true;
@@ -164,8 +167,8 @@ fn transferring<K: ProcessKey, P>(
             }
             StatusExec::Error => return Err(StepError::raised("TransferProcess : Transfer in Error Status")),
             StatusExec::Loop => {
-                former.check.add_fail("Transfer: Head of Dead Loop");
-                former.check.add_fail("Transfer in dead Loop");
+                former.add_fail("Transfer: Head of Dead Loop");
+                former.add_fail("Transfer in dead Loop");
                 return Ok(Some(former.clone()));
             }
         }
@@ -183,8 +186,8 @@ fn transferring<K: ProcessKey, P>(
             Ok(results.find(start).cloned())
         }
         Ok(None) => {
-            if results.is_bound(start) {
-                results.find_else_bind(start).exec = StatusExec::Done;
+            if let Some(i) = was_there {
+                results.items[i].1.exec = StatusExec::Done;
             }
             Ok(None)
         }
@@ -241,8 +244,27 @@ impl TransientProcess {
         self.process.find(&start.to_any()?)
     }
 
+    /// `IsBound`: whether there is a result, not only messages.
     pub fn is_bound(&self, start: impl ToAny) -> bool {
-        self.find(start).is_some()
+        self.find(start).is_some_and(Binder::has_result)
+    }
+
+    /// `BindTransient` with a `Geom_Curve`.
+    pub fn bind_curve<T>(&mut self, start: Ref<T>, curve: HCurve) -> Result<()> {
+        self.bind(start, Binder::curve(curve))
+    }
+
+    /// `FindTransient` as a `Geom_Curve`.
+    pub fn find_curve(&self, start: impl ToAny) -> Option<&HCurve> {
+        self.find(start)?.curve_result()
+    }
+
+    /// `TransferBRep::SetShapeResult`: null shapes are not kept.
+    pub fn set_shape_result<T>(&mut self, start: Ref<T>, shape: &Shape) -> Result<()> {
+        if shape.is_null() {
+            return Ok(());
+        }
+        self.bind(start, Binder::shape(shape.clone()))
     }
 
     /// `TransferBRep::ShapeResult`: the shape that an entity became.
