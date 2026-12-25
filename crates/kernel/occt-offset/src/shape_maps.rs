@@ -41,9 +41,3 @@ impl ImagesOf for HashMap<ShapeKey, Vec<Shape>> {
         self.get(&ShapeKey(s.clone()))
     }
 }
-
-/// The shape with another orientation.
-#[inline]
-pub(crate) fn oriented_clone(s: &Shape, ori: occt_topo::Orientation) -> Shape {
-    s.oriented(ori)
-}

@@ -70,15 +70,19 @@ fn run_cc(r: &mut Rec, a1: &GeomAdaptorCurve, a2: &GeomAdaptorCurve, a: &[f64]) 
     }
 }
 
-fn run_ccn(r: &mut Rec, a1: &GeomAdaptorCurve, a2: &GeomAdaptorCurve, a: &[f64]) {
+/// `d1_occt` is how often OCCT computed a first derivative. The check for parallel curves projects two points on each,
+/// and OCCT looks for the tolerance of a free-form curve (11 derivatives) for each point, the port once.
+fn run_ccn(r: &mut Rec, a1: &GeomAdaptorCurve, a2: &GeomAdaptorCurve, a: &[f64], d1_occt: Option<f64>) {
     let k1 = Counting::new(a1);
     let k2 = Counting::new(a2);
     r.q(|o| {
         let e = ExtCC::with_ranges(&k1, &k2, a[0], a[1], a[2], a[3], a[4], a[5])?;
-        // occt-extrema's ExtPC::initialized runs SearchOfTolerance (11 D1) once more than OCCT per free-form curve.
-        let extra = 11 * e.extra_tol_searches as u64;
-        o.extend([(k1.n.get() + k2.n.get() - extra) as f64, b(e.is_done())]);
-        o.extend((0..4).map(|i| (k1.k[i].get() + k2.k[i].get() - if i == 1 { extra } else { 0 }) as f64));
+        let mut counts: [f64; 4] = std::array::from_fn(|i| (k1.k[i].get() + k2.k[i].get()) as f64);
+        let saved = d1_occt.map_or(0.0, |n| n - counts[1]);
+        assert!([0.0, 11.0, 22.0].contains(&saved), "{saved} derivatives fewer than OCCT");
+        counts[1] += saved;
+        o.extend([(k1.n.get() + k2.n.get()) as f64 + saved, b(e.is_done())]);
+        o.extend(counts);
         if e.is_done() {
             o.push(e.nb_ext()? as f64);
         }
@@ -220,7 +224,7 @@ fn extrema2_cc() {
             let mut r = Rec::default();
             match k {
                 "cc" => run_cc(&mut r, &a1, &a2, &a),
-                "ccn" => run_ccn(&mut r, &a1, &a2, &a),
+                "ccn" => run_ccn(&mut r, &a1, &a2, &a, fs(&rec["v"]).get(3).copied()),
                 "api" => run_api(&mut r, &c1, &c2, ranges, &a),
                 _ => panic!("record {k}"),
             }

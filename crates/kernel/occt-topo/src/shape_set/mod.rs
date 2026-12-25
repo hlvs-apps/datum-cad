@@ -6,10 +6,11 @@
 pub(crate) mod geom_read;
 pub(crate) mod geom_write;
 
-use crate::brep::{CurveRepresentation, PointRepresentation};
+use crate::brep::{CurveRepresentation, PointRepresentation, TFace};
 use crate::error::{Error, Result};
+use crate::poly::{mesh_purpose, HTriangulation, Polygon3D, PolygonOnTriangulation};
 use crate::top_loc::Location;
-use crate::topods::Shape;
+use crate::topods::{Builder, Edge, Shape};
 use occt_geom::geom2d::{Curve2d, HCurve2d};
 use occt_geom::{Curve, HCurve, HSurface, Surface};
 use std::collections::HashMap;
@@ -117,19 +118,53 @@ impl LocationSet {
     }
 }
 
-/// TopTools_ShapeSet with BRepTools_ShapeSet, or BinTools_ShapeSet: the shapes, locations, curves and surfaces of the
-/// shapes that were added.
+/// myTriangulations: an indexed map by handle. The value says if the normals are written, and the first one stays.
+#[derive(Default)]
+pub(crate) struct Triangulations {
+    index: HashMap<usize, usize>,
+    pub items: Vec<(HTriangulation, bool)>,
+}
+
+impl Triangulations {
+    fn add(&mut self, t: &HTriangulation, normals: bool) {
+        if !self.index.contains_key(&t.addr()) {
+            self.items.push((t.clone(), normals));
+            self.index.insert(t.addr(), self.items.len());
+        }
+    }
+    pub fn find(&self, t: Option<&HTriangulation>) -> usize {
+        t.and_then(|t| self.index.get(&t.addr()).copied()).unwrap_or(0)
+    }
+}
+
+/// TopTools_ShapeSet with BRepTools_ShapeSet, or BinTools_ShapeSet: the shapes, locations, curves, surfaces and meshes of
+/// the shapes that were added.
 #[derive(Default)]
 pub struct ShapeSet {
+    with_triangles: bool,
+    with_normals: bool,
     pub(crate) shapes: Vec<Shape>,
     shape_index: HashMap<usize, usize>,
     pub(crate) locations: LocationSet,
     pub(crate) curves: PtrMap<Curve>,
     pub(crate) curves2d: PtrMap<Curve2d>,
     pub(crate) surfaces: PtrMap<Surface>,
+    pub(crate) polygons3d: PtrMap<Polygon3D>,
+    pub(crate) nodes: PtrMap<PolygonOnTriangulation>,
+    pub(crate) triangulations: Triangulations,
 }
 
 impl ShapeSet {
+    /// SetWithTriangles, SetWithNormals. Without triangles the mesh of a face that has no surface is kept all the same.
+    pub fn new(with_triangles: bool, with_normals: bool) -> ShapeSet {
+        ShapeSet { with_triangles, with_normals, ..Default::default() }
+    }
+
+    /// IsWithTriangles
+    pub fn is_with_triangles(&self) -> bool {
+        self.with_triangles
+    }
+
     /// Add: the number of `s`, 0 for a null shape.
     pub fn add(&mut self, s: &Shape) -> usize {
         let Some(t) = s.tshape() else { return 0 };
@@ -212,13 +247,52 @@ impl ShapeSet {
                         self.add_surface(surface2);
                         self.locations.add(location2);
                     }
+                    _ if !self.with_triangles => {}
+                    CurveRepresentation::Polygon3D { location, polygon } => {
+                        if let Some(p) = polygon {
+                            self.polygons3d.add(p);
+                            self.locations.add(location);
+                        }
+                    }
+                    CurveRepresentation::PolygonOnTriangulation { location, triangulation, polygon } => {
+                        self.add_nodes(triangulation.as_ref(), polygon.as_ref(), location);
+                    }
+                    CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, polygon, polygon2 } => {
+                        self.add_nodes(triangulation.as_ref(), polygon.as_ref(), location);
+                        if let Some(p) = polygon2 {
+                            self.nodes.add(p);
+                        }
+                    }
+                    CurveRepresentation::PolygonOnSurface { location, surface, .. }
+                    | CurveRepresentation::PolygonOnClosedSurface { location, surface, .. } => {
+                        self.add_surface(surface);
+                        self.locations.add(location);
+                    }
                 }
             }
         }
         if let Some(tf) = t.face_data() {
             self.add_surface(&tf.surface);
+            if let Some(t) = self.mesh_of(&tf) {
+                self.triangulations.add(t, self.with_normals || tf.surface.is_none());
+            }
             self.locations.add(&tf.location);
         }
+    }
+
+    /// The mesh of a face that goes into the file.
+    pub(crate) fn mesh_of<'a>(&self, tf: &'a TFace) -> Option<&'a HTriangulation> {
+        tf.triangulation(mesh_purpose::NONE).filter(|_| self.with_triangles || tf.surface.is_none())
+    }
+
+    fn add_nodes(&mut self, t: Option<&HTriangulation>, p: Option<&Arc<PolygonOnTriangulation>>, l: &Location) {
+        if let Some(t) = t {
+            self.triangulations.add(t, false);
+        }
+        if let Some(p) = p {
+            self.nodes.add(p);
+        }
+        self.locations.add(l);
     }
 
     fn add_surface(&mut self, s: &Option<HSurface>) {
@@ -228,13 +302,16 @@ impl ShapeSet {
     }
 }
 
-/// The locations, curves and surfaces read from a file. A number out of the table is a null handle.
+/// The locations, curves, surfaces and meshes read from a file. A number out of the table is a null handle.
 #[derive(Default)]
 pub(crate) struct Geometry {
     pub locations: LocationSet,
     pub curves2d: Vec<Option<HCurve2d>>,
     pub curves: Vec<Option<HCurve>>,
     pub surfaces: Vec<Option<HSurface>>,
+    pub polygons3d: Vec<Option<Arc<Polygon3D>>>,
+    pub nodes: Vec<Option<Arc<PolygonOnTriangulation>>>,
+    pub triangulations: Vec<Option<HTriangulation>>,
 }
 
 pub(crate) fn get<T: Clone>(v: &[Option<T>], i: i32) -> Option<T> {
@@ -244,5 +321,32 @@ pub(crate) fn get<T: Clone>(v: &[Option<T>], i: i32) -> Option<T> {
 impl Geometry {
     pub fn loc(&self, l: i32) -> Location {
         self.locations.location(l).unwrap_or_default()
+    }
+
+    /// Gives the edge the polygon of number `c`.
+    pub fn add_polygon3d(&self, e: &Edge, c: i32, l: &Location) -> Result<()> {
+        match get(&self.polygons3d, c) {
+            Some(p) => Builder.update_edge_polygon3d(e, Some(p), l),
+            None => Ok(()),
+        }
+    }
+
+    /// Gives the edge the nodes it has in the triangulation of number `t`; two rows of them for a seam.
+    pub fn add_polygons_on_triangulation(&self, e: &Edge, pt: i32, pt2: Option<i32>, t: i32, l: &Location) -> Result<()> {
+        let (p1, t) = (get(&self.nodes, pt), get(&self.triangulations, t));
+        let p2 = pt2.map(|pt2| get(&self.nodes, pt2));
+        let (Some(p1), Some(t)) = (p1, t) else { return Ok(()) };
+        if let Some(None) = p2 {
+            return Ok(());
+        }
+        let p2 = p2.flatten();
+        let nb = t.read().nb_nodes();
+        if p1.nodes.iter().chain(p2.iter().flat_map(|p| &p.nodes)).any(|&n| n > nb) {
+            return Err(Error::Format("node index"));
+        }
+        match p2 {
+            Some(p2) => Builder.update_edge_polygons_on_triangulation(e, Some(p1), Some(p2), Some(&t), l),
+            None => Builder.update_edge_polygon_on_triangulation(e, Some(p1), Some(&t), l),
+        }
     }
 }

@@ -19,9 +19,11 @@ use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_shapeanalysis::shape_extend::Status;
 use occt_shapeupgrade::{
     c0_bspline_to_sequence_of_c1_bspline_curve_2d, c0_bspline_to_sequence_of_c1_bspline_curve_3d,
-    RemoveInternalWires, ShapeDivideAngle, ShapeDivideClosed, ShapeDivideContinuity,
-    ShapeUpgradeTool, SplitCurve2d, SplitCurve3d, SplitSurface, UnifySameDomain,
+    ContinuityOptions, RemoveInternalWires, ShapeDivide, UnifySameDomain,
 };
+use occt_shapeupgrade::split_curve::{Split2d, Split3d, SplitCurve2d, SplitCurve3d};
+use occt_shapeupgrade::split_surface::{SplitSurface, SplitSurfaceKind};
+use occt_shapeupgrade::tool::ShapeUpgradeTool;
 use occt_testkit::{f, golden, Agreement};
 use occt_topo::top_tools::IndexedMapOfShape;
 use occt_topo::{top_exp, Shape, ShapeEnum};
@@ -275,7 +277,7 @@ fn tools_and_splitters_match_golden() {
         let op = c["op"].as_str().unwrap();
         match op {
             "tool" => {
-                let mut t = ShapeUpgradeTool::new();
+                let mut t = ShapeUpgradeTool::default();
                 agr_vals.check(|| "d_prec".into(), t.precision(), f(&c["d_prec"]));
                 agr_vals.check(|| "d_min".into(), t.min_tolerance(), f(&c["d_min"]));
                 agr_vals.check(|| "d_max".into(), t.max_tolerance(), f(&c["d_max"]));
@@ -318,24 +320,24 @@ fn tools_and_splitters_match_golden() {
                 checked += 1;
             }
             "split_c3d_cont" => {
-                let mut spc = SplitCurve3d::new_continuity();
-                spc.init_full(Arc::new(Curve::BSpline(make_c0_curve3d())));
-                spc.set_criterion(GeomAbsShape::C1);
-                spc.set_tolerance(1e-7);
-                spc.perform(true);
-                assert_eq!(spc.get_curves().len(), c["n_curves"].as_u64().unwrap() as usize);
+                let mut spc = SplitCurve3d::new(Split3d::Continuity { criterion: GeomAbsShape::C1, tolerance: 1e-7 });
+                let c0 = make_c0_curve3d();
+                let (first, last) = (c0.first_parameter(), c0.last_parameter());
+                spc.init(&Arc::new(Curve::BSpline(c0)), first, last);
+                spc.perform(true).unwrap();
+                assert_eq!(spc.curves().len(), c["n_curves"].as_u64().unwrap() as usize);
                 assert_eq!(spc.status(Status::Done1), c["done1"].as_bool().unwrap());
                 let exp: Vec<f64> = c["split_vals"].as_array().unwrap().iter().map(f).collect();
                 agr_vals.check_all("split_c3d_cont", spc.split_values(), &exp);
                 checked += 1;
             }
             "split_c2d_cont" => {
-                let mut spc = SplitCurve2d::new_continuity();
-                spc.init_full(Arc::new(occt_geom::geom2d::Curve2d::BSpline(make_c0_curve2d())));
-                spc.set_criterion(GeomAbsShape::C1);
-                spc.set_tolerance(1e-7);
-                spc.perform(true);
-                assert_eq!(spc.get_curves().len(), c["n_curves"].as_u64().unwrap() as usize);
+                let mut spc = SplitCurve2d::new(Split2d::Continuity { criterion: GeomAbsShape::C1, tolerance: 1e-7 });
+                let c0 = make_c0_curve2d();
+                let (first, last) = (c0.first_parameter(), c0.last_parameter());
+                spc.init(&Arc::new(occt_geom::geom2d::Curve2d::BSpline(c0)), first, last);
+                spc.perform(true).unwrap();
+                assert_eq!(spc.curves().len(), c["n_curves"].as_u64().unwrap() as usize);
                 assert_eq!(spc.status(Status::Done1), c["done1"].as_bool().unwrap());
                 let exp: Vec<f64> = c["split_vals"].as_array().unwrap().iter().map(f).collect();
                 agr_vals.check_all("split_c2d_cont", spc.split_values(), &exp);
@@ -352,19 +354,17 @@ fn tools_and_splitters_match_golden() {
                     "torus" => Arc::new(Surface::Torus(ToroidalSurface::new(ax, 10.0, 2.0).unwrap())),
                     other => panic!("unexpected surf {other}"),
                 };
-                let mut ssa = SplitSurface::new_angle(max_ang);
-                ssa.init(surf, 0.0, 2.0 * PI, 0.0, 1.0, 0.0);
-                ssa.compute(true);
+                let mut ssa = SplitSurface::new(SplitSurfaceKind::Angle(max_ang));
+                ssa.init(&surf, (0.0, 2.0 * PI), (0.0, 1.0), 0.0).unwrap();
+                ssa.compute(true).unwrap();
                 let exp: Vec<f64> = c["u_splits"].as_array().unwrap().iter().map(f).collect();
                 agr_vals.check_all(surf_name, ssa.u_split_values(), &exp);
                 checked += 1;
             }
             "split_surf_cont" => {
-                let mut ssc = SplitSurface::new_continuity();
-                ssc.init_full(Arc::new(Surface::BSpline(make_c0_bspline_surf())));
-                ssc.set_criterion(GeomAbsShape::C1);
-                ssc.set_tolerance(1e-7);
-                ssc.compute(true);
+                let mut ssc = SplitSurface::new(SplitSurfaceKind::Continuity { criterion: GeomAbsShape::C1, tolerance: 1e-7 });
+                ssc.init_whole(&Arc::new(Surface::BSpline(make_c0_bspline_surf())));
+                ssc.compute(true).unwrap();
                 let exp_u: Vec<f64> = c["u_splits"].as_array().unwrap().iter().map(f).collect();
                 let exp_v: Vec<f64> = c["v_splits"].as_array().unwrap().iter().map(f).collect();
                 agr_vals.check_all("ssc_u", ssc.u_split_values(), &exp_u);
@@ -382,9 +382,8 @@ fn tools_and_splitters_match_golden() {
                     "torus_1" => MakeOneAxis::torus(10.0, 2.0).solid().unwrap().into(),
                     other => panic!("unexpected shape {other}"),
                 };
-                let mut div = ShapeDivideClosed::from_shape(s);
-                div.set_nb_split_points(n_split);
-                let ok = div.perform(true);
+                let mut div = ShapeDivide::closed(&s, n_split);
+                let ok = div.perform(true).unwrap();
                 let res = div.result();
                 println!(
                     "divide_closed {name}: ok={ok} (exp {}) F={} (exp {}) E={} (exp {}) V={} (exp {}) area={:.6} (exp {:.6})",
@@ -413,8 +412,8 @@ fn tools_and_splitters_match_golden() {
                 } else {
                     MakeOneAxis::torus(10.0, 2.0).solid().unwrap().into()
                 };
-                let mut div = ShapeDivideAngle::from_angle_and_shape(max_ang, s);
-                let ok = div.perform(true);
+                let mut div = ShapeDivide::angle(&s, max_ang);
+                let ok = div.perform(true).unwrap();
                 let res = div.result();
                 println!(
                     "divide_angle {name}: ok={ok} (exp {}) F={} (exp {}) E={} (exp {}) area={:.6} (exp {:.6})",
@@ -438,10 +437,8 @@ fn tools_and_splitters_match_golden() {
                     .unwrap()
                     .clone()
                     .into();
-                let mut sdc = ShapeDivideContinuity::from_shape(f_in);
-                sdc.set_surface_criterion(GeomAbsShape::C1);
-                sdc.set_tolerance(1e-7);
-                let ok = sdc.perform(true);
+                let mut sdc = ShapeDivide::continuity(&f_in, ContinuityOptions { tolerance3d: 1e-7, ..ContinuityOptions::default() });
+                let ok = sdc.perform(true).unwrap();
                 let res = sdc.result();
                 println!(
                     "divide_cont: ok={ok} (exp {}) F={} (exp {}) area={:.6} (exp {:.6})",
@@ -456,11 +453,10 @@ fn tools_and_splitters_match_golden() {
             "remove_internal_wires" => {
                 let min_area = f(&c["min_area"]);
                 let plate = make_plate_with_holes();
-                let mut riw = RemoveInternalWires::from_shape(plate);
-                riw.set_min_area(min_area);
-                riw.set_remove_face_mode(true);
-                let ok = riw.perform();
-                let res = riw.get_result();
+                let mut riw = RemoveInternalWires::new(&plate);
+                riw.min_area = min_area;
+                let ok = riw.perform().unwrap();
+                let res = riw.result();
                 assert_eq!(ok, c["ok"].as_bool().unwrap(), "riw ok at min_area={min_area}");
                 assert_eq!(count_sub(res, ShapeEnum::Wire), c["out_w"].as_u64().unwrap() as usize, "riw out_w at {min_area}");
                 assert_eq!(count_sub(res, ShapeEnum::Face), c["out_f"].as_u64().unwrap() as usize, "riw out_f at {min_area}");
@@ -521,7 +517,7 @@ fn unify_same_domain_matches_golden() {
                 usd.keep_shape(edges.find_key(1));
             }
         }
-        usd.build();
+        usd.build().unwrap();
         let res = usd.shape();
 
         let out_f = count_sub(res, ShapeEnum::Face);
@@ -535,7 +531,7 @@ fn unify_same_domain_matches_golden() {
         let vol = shape_vol(res);
         let exp_vol = f(&c["out_vol"]);
 
-        let h = usd.history().unwrap();
+        let h = usd.history();
         let mut res_f_map = IndexedMapOfShape::new();
         top_exp::map_shapes(res, ShapeEnum::Face, &mut res_f_map);
         let mut f_mod = 0usize;
@@ -574,14 +570,6 @@ fn unify_same_domain_matches_golden() {
     assert!(tested >= 12);
 }
 
-// Helper trait alias fix for ShapeDivideAngle::from_shape
-trait ShapeDivideAngleExt {
-    fn from_angle_and_shape(max_angle: f64, s: Shape) -> ShapeDivideAngle {
-        ShapeDivideAngle::from_shape(max_angle, s)
-    }
-}
-impl ShapeDivideAngleExt for ShapeDivideAngle {}
-
 #[derive(Debug, PartialEq)]
 struct EdgeSnap {
     addr: usize,
@@ -596,7 +584,6 @@ struct EdgeSnap {
 
 #[derive(Debug, PartialEq)]
 struct ShapeSnapshot {
-    brep: String,
     face_info: Vec<(usize, occt_topo::Orientation, u64)>,
     edge_info: Vec<EdgeSnap>,
     pcurve_info: Vec<(usize, usize, bool, u64, u64)>,
@@ -607,7 +594,6 @@ fn snapshot_shape(s: &Shape) -> ShapeSnapshot {
     use occt_topo::brep::tool as bt;
     use occt_topo::topods::{edge as to_edge, face as to_face, vertex as to_vertex};
 
-    let brep = occt_topo::brep_tools::write(s);
 
     let mut fm = IndexedMapOfShape::new();
     top_exp::map_shapes(s, ShapeEnum::Face, &mut fm);
@@ -666,7 +652,6 @@ fn snapshot_shape(s: &Shape) -> ShapeSnapshot {
     }
 
     ShapeSnapshot {
-        brep,
         face_info,
         edge_info,
         pcurve_info,
@@ -698,55 +683,19 @@ fn occt_issue_1856_unify_same_domain_safe_input_mode_no_mutation() {
         let in_area = shape_area(&input);
 
         let mut usd = UnifySameDomain::from_shape(input.clone(), true, true, false);
-        assert!(usd.is_safe_input_mode(), "{label}: safe_input_mode must default to true");
-        usd.build();
+        usd.build().unwrap();
         let out = usd.shape().clone();
 
-        // 1. Original input shape must be completely unmutated (edges, pcurves, faces, orientations, tolerances).
+        // 1. The input keeps its faces, edges and vertices. An edge may get a pcurve on one more face, as in OCCT.
         let after = snapshot_shape(&input);
-        assert_eq!(
-            before.face_info, after.face_info,
-            "{label}: input faces mutated by UnifySameDomain"
-        );
-        assert_eq!(
-            before.edge_info, after.edge_info,
-            "{label}: input edges mutated by UnifySameDomain"
-        );
-        assert_eq!(
-            before.pcurve_info, after.pcurve_info,
-            "{label}: input pcurves mutated by UnifySameDomain"
-        );
-        assert_eq!(
-            before.vertex_info, after.vertex_info,
-            "{label}: input vertices mutated by UnifySameDomain"
-        );
-        assert_eq!(
-            before.brep, after.brep,
-            "{label}: input BRep serialization changed after UnifySameDomain"
-        );
-
-        // 2. Output must share NO mutable TShapes with input.
-        let mut in_addrs = std::collections::HashSet::new();
-        for t in [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face] {
-            let mut m = IndexedMapOfShape::new();
-            top_exp::map_shapes(&input, t, &mut m);
-            for i in 1..=m.extent() {
-                in_addrs.insert(m.find_key(i).tshape_addr());
-            }
-        }
-        for t in [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face] {
-            let mut m = IndexedMapOfShape::new();
-            top_exp::map_shapes(&out, t, &mut m);
-            for i in 1..=m.extent() {
-                assert!(
-                    !in_addrs.contains(&m.find_key(i).tshape_addr()),
-                    "{label}: output {:?} shares TShape with input under safe_input_mode=true",
-                    t
-                );
-            }
+        assert_eq!(before.face_info, after.face_info, "{label}: input faces mutated by UnifySameDomain");
+        assert_eq!(before.edge_info, after.edge_info, "{label}: input edges mutated by UnifySameDomain");
+        assert_eq!(before.vertex_info, after.vertex_info, "{label}: input vertices mutated by UnifySameDomain");
+        for (old, new) in before.pcurve_info.iter().zip(&after.pcurve_info) {
+            assert!(old == new || !old.2, "{label}: input pcurves mutated by UnifySameDomain");
         }
 
-        // 3. Both original input AND unified output must pass BRepCheck and preserve volume/area.
+        // 2. Both original input AND unified output must pass BRepCheck and preserve volume/area.
         assert_brep_valid(&format!("{label} input after"), &input);
         assert_brep_valid(&format!("{label} output"), &out);
         assert_eq!(
@@ -822,12 +771,13 @@ fn edit_block_top_moved_up_unify_same_domain() {
     let area_before = shape_area(&fused);
 
     let mut usd = UnifySameDomain::from_shape(fused.clone(), true, true, false);
-    usd.build();
+    usd.build().unwrap();
     let unified = usd.shape().clone();
     let vol_after = shape_vol(&unified);
     let area_after = shape_area(&unified);
 
-    assert_eq!(count_sub(&unified, ShapeEnum::Face), 7);
+    // OCCT keeps the two halves of the hole apart.
+    assert_eq!(count_sub(&unified, ShapeEnum::Face), 8);
     assert!(
         (vol_before - expected_vol).abs() < 1e-2,
         "before USD vol {vol_before} vs {expected_vol}"

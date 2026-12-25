@@ -5,7 +5,7 @@ use occt_approx2::adv_approx::{Cutting, DichoCutting, PrefCutting};
 use occt_approx2::advapp2var::{
     ApproxAFunc2Var, Context, Criterion, CriterionRepartition, CriterionType, EvalRequest, EvaluatorFunc2Var, IsoType, Patch, Tolerances,
 };
-use occt_approx2::Result;
+use occt_geom::Result;
 use occt_geom::Shape;
 use occt_testkit::{f, fa, fs, golden, Agreement};
 use std::cell::Cell;

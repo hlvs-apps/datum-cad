@@ -16,16 +16,20 @@ use occt_geom::{
     Curve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
     RectangularTrimmedSurface, Surface, TrimmedCurve,
 };
-use occt_gp::{precision as prec, GTrsf, Pnt, Vec2d};
+use occt_gp::{precision as prec, GTrsf, Pnt, Pnt2d, Vec2d};
+use occt_extrema2::ext_pc2d::ExtPC2d;
+use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
+use occt_extrema2::locate_ext_pc::LocateExtPC2d;
 use occt_projapprox::check_curve_on_surface::CheckCurveOnSurface;
 use occt_projapprox::compute_approx::ComputeApprox;
 use occt_projapprox::polar::ComputeApproxOnPolarSurface;
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::{Continuity, CurveRepresentation};
+use occt_topo::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation};
 use occt_topo::{Builder, Edge, Explorer, Face, IndexedDataMapOfShape, Location, MapOfShape, Shape, ShapeEnum, Vertex};
 
 use super::gtrsf::GTrsfModification;
-use super::modification::{Modification, NewSurface};
+use super::modification::{CopyModification, Modification, NewSurface};
 use super::modifier::Modifier;
 use crate::reshape::ReShape;
 use occt_gp::{cmax, cmin};
@@ -39,6 +43,7 @@ type Answer2d = Option<(Option<HCurve2d>, f64)>;
 struct GeomMap {
     curves: Vec<(HCurve, HCurve)>,
     surfaces: Vec<(HSurface, HSurface)>,
+    curves2d: Vec<(HCurve2d, HCurve2d)>,
 }
 
 #[derive(Default)]
@@ -174,6 +179,41 @@ fn new_parameter_3d(p: &Pnt, c: &HCurve, first: f64, last: f64, tol: f64, param:
     Ok(None)
 }
 
+/// newParameter (static), on a curve of a surface.
+fn new_parameter_2d(p: &Pnt2d, c: &HCurve2d, first: f64, last: f64, tol: f64, param: f64) -> Result<Option<f64>> {
+    let c = Geom2dAdaptorCurve::new(c)?;
+    let proj = LocateExtPC2d::new(p, &c, param, prec::p_confusion())?;
+    if proj.is_done() {
+        return Ok(if proj.square_distance()? < tol * tol { Some(proj.point()?.parameter()) } else { None });
+    }
+    let ext = ExtPC2d::with_range(p, &c, first, last, 1.0e-10)?;
+    let mut nearest = 0;
+    let mut least = prec::infinite();
+    if ext.is_done() {
+        for i in 1..=ext.nb_ext()? {
+            let d = ext.square_distance(i)?;
+            if d < least {
+                (least, nearest) = (d, i);
+            }
+        }
+    }
+    Ok(if least < tol * tol { Some(ext.point(nearest)?.parameter()) } else { None })
+}
+
+/// newUV (static)
+fn new_uv(p: &Pnt, s: &SurfaceAdaptor, tol: f64, uv: &Pnt2d) -> Result<Option<Pnt2d>> {
+    let mut proj = GenLocateExtPS::new(s, prec::p_confusion(), prec::p_confusion());
+    proj.perform(p, uv.x(), uv.y(), false)?;
+    if !proj.is_done() || proj.square_distance()? >= tol * tol {
+        return Ok(None);
+    }
+    let (u, v) = proj.point()?.parameter();
+    Ok(Some(Pnt2d::new(u, v)))
+}
+
+/// BRepTools_CopyModification, which this one is derived from.
+const COPY: CopyModification = CopyModification { copy_geom: true, copy_mesh: true };
+
 impl NurbsConvertModification {
     pub fn new() -> Self {
         Self::default()
@@ -294,6 +334,34 @@ impl NurbsConvertModification {
         self.seams.borrow_mut().push(e.clone());
         self.second_curves.borrow_mut().push(second);
         self.accept(new_e, &c3d, made, &s, f3d, l3d, tol)
+    }
+
+    /// NewCurve2d, without the entry in the map.
+    fn curve2d_of(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>) -> Result<Answer2d> {
+        let tol = bt::tolerance_edge(e);
+        if bt::degenerated(e) {
+            let (Some(c2d), f2d, l2d, _) = bt::curve_on_surface(e, f) else {
+                return Err(Error::NullObject("NewCurve2d: no pcurve"));
+            };
+            let c2d = if matches!(c2d.as_ref(), Curve2d::Trimmed(_)) { c2d } else { trimmed(c2d, f2d, l2d)? };
+            return Ok(Some((Some(to_bspline(&c2d)?), tol)));
+        }
+        if occt_brepbuilder::tools::is_really_closed(e, f) {
+            self.curve2d_of_seam(e, f, new_e, new_f, tol)
+        } else {
+            self.curve2d_of_edge(e, f, new_e, new_f, tol)
+        }
+    }
+
+    /// newSurface (static): the converted surface of the face, transformed by the face's location.
+    fn new_surface_of(&self, f: &Face) -> Result<Option<HSurface>> {
+        let (s, l) = bt::surface(f);
+        let Some(s) = s else { return Ok(None) };
+        let map = self.map.borrow();
+        match map.surfaces.iter().find(|(k, _)| Arc::ptr_eq(k, &s)) {
+            Some((_, v)) => Ok(Some(Arc::new(v.transformed(l.transformation())?))),
+            None => Ok(None),
+        }
     }
 
     /// newCurve (static): the converted curve of the edge's 3D curve, transformed by the edge's location.
@@ -431,19 +499,14 @@ impl Modification for NurbsConvertModification {
     }
 
     fn new_curve2d(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>) -> Result<Answer2d> {
-        let tol = bt::tolerance_edge(e);
-        if bt::degenerated(e) {
-            let (Some(c2d), f2d, l2d, _) = bt::curve_on_surface(e, f) else {
-                return Err(Error::NullObject("NewCurve2d: no pcurve"));
-            };
-            let c2d = if matches!(c2d.as_ref(), Curve2d::Trimmed(_)) { c2d } else { trimmed(c2d, f2d, l2d)? };
-            return Ok(Some((Some(to_bspline(&c2d)?), tol)));
+        let made = self.curve2d_of(e, f, new_e, new_f)?;
+        if let (Some((Some(new), _)), (Some(old), ..)) = (&made, bt::curve_on_surface(e, f)) {
+            let mut map = self.map.borrow_mut();
+            if !map.curves2d.iter().any(|(k, _)| Arc::ptr_eq(k, &old)) {
+                map.curves2d.push((old, new.clone()));
+            }
         }
-        if occt_brepbuilder::tools::is_really_closed(e, f) {
-            self.curve2d_of_seam(e, f, new_e, new_f, tol)
-        } else {
-            self.curve2d_of_edge(e, f, new_e, new_f, tol)
-        }
+        Ok(made)
     }
 
     fn new_parameter(&self, v: &Vertex, e: &Edge) -> Result<Option<(f64, f64)>> {
@@ -461,6 +524,64 @@ impl Modification for NurbsConvertModification {
 
     fn continuity(&self, e: &Edge, f1: &Face, f2: &Face, _: &Edge, _: &Face, _: &Face) -> Result<Continuity> {
         Ok(bt::continuity_faces(e, f1, f2))
+    }
+
+    fn new_triangulation(&self, f: &Face) -> Result<Option<HTriangulation>> {
+        let Some(t) = COPY.new_triangulation(f)? else { return Ok(None) };
+        if t.read().has_uv_nodes() {
+            if let (Some(old), Some(new)) = (bt::surface(f).0, self.new_surface_of(f)?) {
+                let tol = bt::tolerance_face(f);
+                let new = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&new)?);
+                for uv in &mut t.write().uv_nodes {
+                    let p = old.value(uv.x(), uv.y())?;
+                    if let Some(moved) = new_uv(&p, &new, tol, uv)? {
+                        *uv = moved;
+                    }
+                }
+            }
+        }
+        Ok(Some(t))
+    }
+
+    fn new_polygon(&self, e: &Edge) -> Result<Option<Arc<Polygon3D>>> {
+        let Some(p) = COPY.new_polygon(e)?.filter(|p| p.has_parameters()) else { return Ok(None) };
+        let tol = bt::tolerance_edge(e);
+        let ((Some(old), _, _), Some((new, first, last))) = (bt::curve_transformed(e)?, self.new_curve_of(e)?) else {
+            return Ok(None);
+        };
+        let mut p = (*p).clone();
+        for t in &mut p.parameters {
+            if let Some(moved) = new_parameter_3d(&old.value(*t)?, &new, first, last, tol, *t)? {
+                *t = moved;
+            }
+        }
+        Ok(Some(Arc::new(p)))
+    }
+
+    fn new_polygon_on_triangulation(&self, e: &Edge, f: &Face) -> Result<Option<Arc<PolygonOnTriangulation>>> {
+        let Some(p) = COPY.new_polygon_on_triangulation(e, f)? else { return Ok(None) };
+        if !p.has_parameters() {
+            return Ok(Some(p));
+        }
+        let mut p = (*p).clone();
+        let tol = cmax(bt::tolerance_edge(e), p.deflection);
+        let (old_c, first, last, _) = bt::curve_on_surface(e, f);
+        let new_c = old_c.as_ref().and_then(|c| {
+            self.map.borrow().curves2d.iter().find(|(k, _)| Arc::ptr_eq(k, c)).map(|(_, new)| new.clone())
+        });
+        if let (Some(old_s), Some(new_s), Some(old_c), Some(new_c)) = (bt::surface(f).0, self.new_surface_of(f)?, old_c, new_c) {
+            let on = GeomAdaptorSurface::new(&old_s)?;
+            let tol_2d = cmax(on.u_resolution(tol), on.v_resolution(tol));
+            let new_s = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&new_s)?);
+            for t in &mut p.parameters {
+                let uv = old_c.value(*t)?;
+                let Some(uv) = new_uv(&old_s.value(uv.x(), uv.y())?, &new_s, tol, &uv)? else { continue };
+                if let Some(moved) = new_parameter_2d(&uv, &new_c, first, last, tol_2d, *t)? {
+                    *t = moved;
+                }
+            }
+        }
+        Ok(Some(Arc::new(p)))
     }
 }
 

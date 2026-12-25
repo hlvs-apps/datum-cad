@@ -506,7 +506,7 @@ impl Offset {
         let mut mw = MakeWire::new();
         mw.add_list(&edges)?;
         let mut fixer = ShapeFixShape::from_shape(mw.wire()?);
-        fixer.perform();
+        fixer.perform()?;
         let the_wire = Wire::try_from(fixer.shape().clone())?;
 
         let bary_center = linear_properties(&the_wire, false)?.centre_of_mass();

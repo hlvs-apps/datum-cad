@@ -10,6 +10,7 @@
 //! follows TShape addresses. Every use of that order here gives the same answer in any order (see
 //! docs/occt-check.md), so the port keeps insertion order.
 
+use crate::tool;
 use crate::error::{Error, Result};
 use crate::result::ResultBase;
 use crate::status::{add, Status};
@@ -396,9 +397,7 @@ impl FaceCheck {
                 _ => {
                     let Some(i) = self.imb_find(&wir) else {
                         // itm.Key() on an exhausted iterator.
-                        return Err(Error::NotImplemented(
-                            "undefined behaviour in OCCT: BRepCheck_Face::OrientationOfWires wire not in map",
-                        ));
+                        return Err(Error::Failure("undefined in OCCT: BRepCheck_Face::OrientationOfWires wire not in map"));
                     };
                     if self.map_imb[i].0.orientation() == wir.orientation() {
                         self.orires = Status::BadOrientationOfSubshape;
@@ -509,7 +508,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
                     let fp = surf.d0(fp2.x(), fp2.y())?;
                     let lp = surf.d0(lp2.x(), lp2.y())?;
                     for (j, p) in pnt_seq.iter().enumerate() {
-                        let tolv = bt::tolerance_vertex(&common[j]);
+                        let tolv = tool::tolerance_vertex(&common[j])?;
                         if fp.distance(p) <= tolv || lp.distance(p) <= tolv {
                             nb_coinc += 1;
                             break;
@@ -528,7 +527,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
                     let p2d = *inter.point(i)?.value();
                     let p = surf.d0(p2d.x(), p2d.y())?;
                     for (j, q) in pnt_seq.iter().enumerate() {
-                        let mut tolv = bt::tolerance_vertex(&common[j]);
+                        let mut tolv = tool::tolerance_vertex(&common[j])?;
                         tolv += 1.0e-8;
                         if p.square_distance(q) <= tolv * tolv {
                             nb_coinc += 1;
@@ -600,7 +599,7 @@ fn is_inside(w: &Shape, bien_oriente: bool, fclass: &FClass2d, f: &Face) -> Resu
             parameter = first + 1.;
         }
         let Some(c2d) = c2d else {
-            return Err(Error::NotImplemented("undefined behaviour in OCCT: BRepCheck_Face IsInside without pcurve"));
+            return Err(Error::Failure("undefined in OCCT: BRepCheck_Face IsInside without pcurve"));
         };
         let p2d = c2d.d0(parameter)?;
         let state = fclass.perform(&p2d, false)?;

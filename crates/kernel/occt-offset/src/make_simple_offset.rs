@@ -15,7 +15,7 @@ use occt_geomfill::profiler::GeomFillGenerator;
 use occt_gp::{precision, Dir2d, Pnt2d};
 use occt_sewing::Quilt;
 use occt_shapeanalysis::shape_analysis::FreeBounds;
-use occt_shapeanalysis::shape_build::ShapeBuildReShape;
+use occt_shapeanalysis::shape_build::HReShape;
 use occt_shapefix::edge::ShapeFixEdge;
 use occt_topo::brep::{tool as bt, Continuity};
 use occt_topo::{
@@ -39,7 +39,7 @@ pub struct MakeSimpleOffset {
     /// Vertex of a free border: the edge from it to its image. All keys are FORWARD.
     map_ve: DataMapOfShapeShape,
     builder: Modifier,
-    reshape: ShapeBuildReShape,
+    reshape: HReShape,
     res_shape: Shape,
 }
 
@@ -65,7 +65,7 @@ impl MakeSimpleOffset {
             is_done: false,
             map_ve: DataMapOfShapeShape::new(),
             builder: Modifier::default(),
-            reshape: ShapeBuildReShape::new(),
+            reshape: HReShape::new(),
             res_shape: Shape::default(),
         }
     }
@@ -185,7 +185,7 @@ impl MakeSimpleOffset {
         let bb = Builder;
         let new_faces = bb.make_compound();
         // One wall for each edge of the closed free borders.
-        let fb = FreeBounds::from_shape_shared(&self.input_shape, false, false, false);
+        let fb = FreeBounds::from_shape_shared(&self.input_shape, false, false, false)?;
         for w in Explorer::find(fb.get_closed_wires(), ShapeEnum::Wire) {
             for e in Explorer::find(&w, ShapeEnum::Edge) {
                 let new_face = self.build_wall_face(&topods::edge(&e)?)?;
@@ -200,10 +200,7 @@ impl MakeSimpleOffset {
         let mut sfe = ShapeFixEdge::new();
         sfe.set_context(Some(self.reshape.clone()));
         for e in Explorer::find(&new_faces, ShapeEnum::Edge) {
-            sfe.fix_same_parameter(&topods::edge(&e)?, 0.0);
-        }
-        if let Some(context) = sfe.context() {
-            self.reshape = context.clone();
+            sfe.fix_same_parameter(&topods::edge(&e)?, 0.0)?;
         }
 
         let res_compound = bb.make_compound();
@@ -212,7 +209,7 @@ impl MakeSimpleOffset {
                 bb.add(&res_compound, &f)?;
             }
         }
-        let res_compound = self.reshape.apply(&res_compound, ShapeEnum::Shape);
+        let res_compound = self.reshape.apply(&res_compound);
 
         let mut quilt = Quilt::new();
         quilt.add(&res_compound)?;
@@ -318,7 +315,7 @@ impl MakeSimpleOffset {
         if res.is_null() {
             return Ok(res.clone());
         }
-        Ok(self.reshape.apply(res, ShapeEnum::Shape))
+        Ok(self.reshape.apply(res))
     }
 
     /// `BRepOffset_MakeSimpleOffset::Modified`: what the shape was replaced by when the walls were made. Null when it

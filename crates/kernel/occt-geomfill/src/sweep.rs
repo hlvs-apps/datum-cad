@@ -15,7 +15,7 @@ use occt_gp::{Ax1, Ax2, Ax2d, Ax3, Dir, Dir2d, GTrsf, Mat, Pnt, Pnt2d, Sphere, T
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
-use crate::geom_convert_approx_surface::GeomConvertApproxSurface;
+use occt_convert::approx_surface::ApproxSurface;
 use crate::location::LocationLaw;
 use crate::section::SectionLaw;
 use crate::sweep_approx::{ApproxSweepFunction, SweepApproximation};
@@ -514,7 +514,7 @@ impl<'a> Sweep<'a> {
         if self.my_force_approx_c1 && !surface.is_cnv(1)? {
             let tol = 1.0e-4;
             let adaptor = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(surface.clone()))?);
-            let convert = GeomConvertApproxSurface::new(&adaptor, tol, [Shape::C1; 2], [14; 2], 16, 1)?;
+            let convert = ApproxSurface::of_adaptor(&adaptor, tol, [Shape::C1; 2], [14; 2], 16, 1)?;
             if let Some(smooth) = convert.surface() {
                 let last = smooth.v_knots().last().copied().unwrap_or(0.0);
                 for u in [smooth.u_knots().first(), smooth.u_knots().last()].into_iter().flatten() {

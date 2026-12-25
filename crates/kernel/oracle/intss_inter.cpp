@@ -18,7 +18,6 @@
 #include <IntPatch_Intersection.hxx>
 #include <NCollection_DynamicArray.hxx>
 #include <NCollection_List.hxx>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
@@ -114,7 +113,9 @@ void run(JOut &out, const Surf &s1, const Surf &s2, const Opts &o, int mode, con
     try {
       occ::handle<Adaptor3d_TopolTool> t1 = new Adaptor3d_TopolTool(s1.adaptor), t2 = new Adaptor3d_TopolTool(s2.adaptor);
       IntPatch_Intersection I0;
-      I0.Perform(s1.adaptor, t1, s2.adaptor, t2, o.ta, o.tt);
+      auto plain = [&] { I0.Perform(s1.adaptor, t1, s2.adaptor, t2, o.ta, o.tt); };
+      if (oracle::tooSlow(plain)) { fprintf(stderr, "left out: %s\n", tag); return; }
+      plain();
       if (I0.IsDone())
         for (int k = 1; k <= I0.NbLines() && LP.IsEmpty(); ++k)
           if (auto w = occ::down_cast<IntPatch_WLine>(I0.Line(k))) {
@@ -134,9 +135,8 @@ void run(JOut &out, const Surf &s1, const Surf &s2, const Opts &o, int mode, con
   }
   if (o.settol) j += ",\"tol\":" + oracle::arr({o.step, o.fleche});
   if (getenv("INTER_TRACE")) { fprintf(stderr, "%s %s\n", tag, j.c_str()); fflush(stderr); }
-  auto t0 = std::chrono::steady_clock::now();
   IntPatch_Intersection I;
-  try {
+  auto perform = [&] {
     if (o.settol) I.SetTolerances(o.ta, o.tt, o.step, o.fleche);
     if (o.ov == 0) I.Perform(s1.adaptor, s1.tool, s2.adaptor, s2.tool, o.ta, o.tt, o.gi, o.kr, o.pw);
     else if (o.ov == 1) {
@@ -145,6 +145,10 @@ void run(JOut &out, const Surf &s1, const Surf &s2, const Opts &o, int mode, con
     } else if (o.ov == 4) I.Perform(s1.adaptor, s1.tool, s2.adaptor, s2.tool, o.ta, o.tt, LP, o.gi, o.kr, o.pw);
     else if (o.ov == 2) I.Perform(s1.adaptor, s1.tool, s2.adaptor, s2.tool, o.st[0], o.st[1], o.st[2], o.st[3], o.ta, o.tt);
     else I.Perform(s1.adaptor, s1.tool, o.ta, o.tt);
+  };
+  if (oracle::tooSlow(perform)) { fprintf(stderr, "left out: %s\n", tag); return; }
+  try {
+    perform();
   } catch (Standard_Failure &) {
     out.case_(j + ",\"e\":1}");
     return;
@@ -157,8 +161,6 @@ void run(JOut &out, const Surf &s1, const Surf &s2, const Opts &o, int mode, con
     for (int k = 1; k <= I.NbLines(); ++k) { if (k > 1) j += ","; j += reduce(line(I.Line(k), s1.tool, s2.tool), I.Line(k)); }
     j += "]";
   }
-  double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  if (getenv("INTER_TRACE") && dt > 0.2) fprintf(stderr, "SLOW %s %.2f s\n", tag, dt);
   out.case_(j + "}");
 }
 

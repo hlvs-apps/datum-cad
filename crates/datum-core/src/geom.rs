@@ -1006,7 +1006,7 @@ pub fn cut_measure_serial<B: GeometryBackend + ?Sized>(
 /// not own the source spans), so it returns this lightweight carrier. [`lower`]
 /// attaches the relevant IR span and turns it into a `Diagnostic`. A backend may
 /// also supply a span itself when it has one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GeometryError {
     /// A human-readable description of what failed (e.g. an OCCT
     /// `Standard_Failure` message, or "built without OCCT").
@@ -1016,6 +1016,9 @@ pub struct GeometryError {
     pub span: Option<Span>,
     /// An optional stable error code.
     pub code: Option<String>,
+    /// What a measurement that failed could still tell: its value lies between these two
+    /// ([`crate::discharge::decided`]).
+    pub between: Option<[f64; 2]>,
 }
 
 impl GeometryError {
@@ -1025,7 +1028,14 @@ impl GeometryError {
             message: message.into(),
             span: None,
             code: None,
+            between: None,
         }
+    }
+
+    /// Attach the two values it lies between (builder style).
+    pub fn with_between(mut self, between: [f64; 2]) -> Self {
+        self.between = Some(between);
+        self
     }
 
     /// Attach (or replace) the source span (builder style).
@@ -4813,7 +4823,10 @@ pub fn cut_effect<B: GeometryBackend + ?Sized>(
 fn cut_refused(name: &str, effect: CutEffect, span: Span) -> Diagnostic {
     let (message, code) = match effect {
         CutEffect::Everything => (
-            format!("{name} removed all material: the tool fully contains the base (empty result)"),
+            format!(
+                "{name} removed all material: the tool contains the base, or the two lie nearly \
+                 in one place (empty result)"
+            ),
             "E0467",
         ),
         CutEffect::Missed => (
@@ -7294,13 +7307,13 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
 }
 
 /// One overlapping pair of solids found by [`GeometryBackend::interference_within`] or
-/// [`GeometryBackend::volume_overlaps`]. Only the latter measures `error`, `within` and `of`; the
-/// former leaves them at 0, and the box without bounds.
+/// [`GeometryBackend::volume_overlaps`]. Only the latter measures `within` and `of`; the former
+/// leaves them at 0, and the box without bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidOverlap {
     /// The common's volume (mm³).
     pub volume: f64,
-    /// How far that volume may be off (mm³).
+    /// How far that volume may be off (mm³). Of an interference it is 0, unless no boolean could tell.
     pub error: f64,
     /// The common's centre of mass (mm).
     pub at: [f64; 3],

@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepTools::Write(Shape, Stream)`: the `.brep` text format, written byte for byte as OCCT 8.0.2 writes it
-//! (format version 3, no triangulations or polygons since the port has none).
+//! (format version 3, with triangulations and without their normals; `write_with` chooses).
 //!
 //! TopTools_ShapeSet::Write, TopTools_LocationSet::Write (WriteTrsf), BRepTools_ShapeSet::WriteGeometry and the Write
 //! of the sets of GeomTools (compact form). Numbers are printed like `std::ostream` with precision 17 in the geometry
@@ -10,10 +10,12 @@
 use super::fmt::{g, setw};
 use crate::brep::{CurveRepresentation, PointRepresentation};
 use crate::shape_set::geom_write::{write_curve, write_curve2d, write_surface, Sink};
+use crate::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation};
 use crate::shape_set::{LocationSet, ShapeSet};
 use crate::{Location, Orientation, Shape, ShapeEnum};
 use occt_gp::Trsf;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// The text of the geometry tables (OCCT's ostream with precision 17).
 struct Table<'a>(&'a mut String);
@@ -41,7 +43,12 @@ impl Sink for Table<'_> {
 
 /// `BRepTools::Write(S, stream)` (format version 3): the text OCCT writes for `s`.
 pub fn write(s: &Shape) -> String {
-    let mut set = ShapeSet::default();
+    write_with(s, true, false)
+}
+
+/// `BRepTools::Write(S, stream, theWithTriangles, theWithNormals, version 3)`
+pub fn write_with(s: &Shape, with_triangles: bool, with_normals: bool) -> String {
+    let mut set = ShapeSet::new(with_triangles, with_normals);
     set.add(s);
     let mut o = String::with_capacity(4096);
     o.push_str("\nCASCADE Topology V3, (c) Open Cascade\n");
@@ -54,12 +61,13 @@ pub fn write(s: &Shape) -> String {
     for c in &set.curves.items {
         write_curve(c, &mut Table(&mut o));
     }
-    o.push_str("Polygon3D 0\nPolygonOnTriangulations 0\n");
+    write_polygons3d(&set.polygons3d.items, &mut o);
+    write_polygons_on_triangulation(&set.nodes.items, &mut o);
     let _ = writeln!(o, "Surfaces {}", set.surfaces.items.len());
     for c in &set.surfaces.items {
         write_surface(c, &mut Table(&mut o));
     }
-    o.push_str("Triangulations 0\n");
+    write_triangulations(&set.triangulations.items, &mut o);
     let n = set.shapes.len();
     let _ = write!(o, "\nTShapes {n}\n");
     for sh in &set.shapes {
@@ -132,6 +140,62 @@ fn write_locations(locs: &LocationSet, o: &mut String) {
             }
             o.push_str(" 0\n");
         }
+    }
+}
+
+/// The numbers, each with a space behind it.
+fn reals(o: &mut String, x: impl IntoIterator<Item = f64>) {
+    for x in x {
+        o.push_str(&g(x, 15));
+        o.push(' ');
+    }
+}
+
+/// BRepTools_ShapeSet::WritePolygon3D, compact.
+fn write_polygons3d(items: &[Arc<Polygon3D>], o: &mut String) {
+    let _ = writeln!(o, "Polygon3D {}", items.len());
+    for p in items {
+        let _ = writeln!(o, "{} {}\n{}", p.nodes.len(), p.has_parameters() as i32, g(p.deflection, 15));
+        reals(o, p.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]));
+        o.push('\n');
+        if p.has_parameters() {
+            reals(o, p.parameters.iter().copied());
+            o.push('\n');
+        }
+    }
+}
+
+/// BRepTools_ShapeSet::WritePolygonOnTriangulation, compact.
+fn write_polygons_on_triangulation(items: &[Arc<PolygonOnTriangulation>], o: &mut String) {
+    let _ = writeln!(o, "PolygonOnTriangulations {}", items.len());
+    for p in items {
+        let _ = write!(o, "{} ", p.nodes.len());
+        for n in &p.nodes {
+            let _ = write!(o, "{n} ");
+        }
+        let _ = write!(o, "\np {} {} ", g(p.deflection, 15), p.has_parameters() as i32);
+        reals(o, p.parameters.iter().copied());
+        o.push('\n');
+    }
+}
+
+/// BRepTools_ShapeSet::WriteTriangulation, compact, version 3.
+fn write_triangulations(items: &[(HTriangulation, bool)], o: &mut String) {
+    let _ = writeln!(o, "Triangulations {}", items.len());
+    for (t, normals) in items {
+        let t = t.read();
+        let normals = *normals && t.has_normals();
+        let _ = write!(o, "{} {} {} {} ", t.nb_nodes(), t.nb_triangles(), t.has_uv_nodes() as i32, normals as i32);
+        let _ = writeln!(o, "{}", g(t.deflection, 15));
+        reals(o, t.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]));
+        reals(o, t.uv_nodes.iter().flat_map(|n| [n.x(), n.y()]));
+        for [a, b, c] in &t.triangles {
+            let _ = write!(o, "{a} {b} {c} ");
+        }
+        if normals {
+            reals(o, t.normals.iter().flatten().map(|&x| x as f64));
+        }
+        o.push('\n');
     }
 }
 
@@ -256,6 +320,32 @@ fn write_shape_geometry(set: &ShapeSet, s: &Shape, o: &mut String) {
                             set.locations.index(location2)
                         );
                     }
+                    CurveRepresentation::Polygon3D { location, polygon: Some(p) } if set.is_with_triangles() => {
+                        let _ = writeln!(o, "5  {} {}", set.polygons3d.find(Some(p)), set.locations.index(location));
+                    }
+                    CurveRepresentation::PolygonOnTriangulation { location, triangulation, polygon } if set.is_with_triangles() => {
+                        let _ = writeln!(
+                            o,
+                            "6  {} {} {}",
+                            set.nodes.find(polygon.as_ref()),
+                            set.triangulations.find(triangulation.as_ref()),
+                            set.locations.index(location)
+                        );
+                    }
+                    CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, polygon, polygon2 }
+                        if set.is_with_triangles() =>
+                    {
+                        let _ = writeln!(
+                            o,
+                            "7  {} {} {} {}",
+                            set.nodes.find(polygon.as_ref()),
+                            set.nodes.find(polygon2.as_ref()),
+                            set.triangulations.find(triangulation.as_ref()),
+                            set.locations.index(location)
+                        );
+                    }
+                    // A polygon in the parameters of a surface has no place in the format.
+                    _ => {}
                 }
             }
             o.push_str("0\n");
@@ -273,6 +363,9 @@ fn write_shape_geometry(set: &ShapeSet, s: &Shape, o: &mut String) {
                 );
             } else {
                 let _ = writeln!(o, "0  {} 0 0", r(tf.tolerance));
+            }
+            if let Some(t) = set.mesh_of(&tf) {
+                let _ = write!(o, "2  {}", set.triangulations.find(Some(t)));
             }
         }
         _ => {}

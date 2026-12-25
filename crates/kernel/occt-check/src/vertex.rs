@@ -6,6 +6,7 @@
 //! orientation, and of every pcurve point it has a parameter on. In a face, of the surface points it has UV
 //! parameters on. Nothing else: the vertex is not compared with the pcurve ends.
 
+use crate::tool;
 use crate::error::Result;
 use crate::result::ResultBase;
 use crate::status::{add, Status};
@@ -117,7 +118,7 @@ impl VertexCheck {
         // found the vertex, so VFind is never null here.
         let orv = vfind.as_ref().map_or(Orientation::Forward, |v| v.orientation());
 
-        let mut tol = bt::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()));
+        let mut tol = tool::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()))?;
         tol = tol.max(bt::tolerance_edge(e));
         tol *= tol;
 
@@ -175,7 +176,7 @@ impl VertexCheck {
                         }
                     }
                 }
-                CurveRepresentation::CurveOn2Surfaces { .. } => {}
+                _ => {}
             }
         }
         if lst.is_empty() {
@@ -197,7 +198,7 @@ impl VertexCheck {
             (fd.surface, fd.location)
         };
         let l = f.location().multiplied(&tfloc).predivided(me.location());
-        let mut tol = bt::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()));
+        let mut tol = tool::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()))?;
         tol = tol.max(bt::tolerance_face(f));
         tol *= tol;
         for pr in &tv.points {
@@ -223,7 +224,7 @@ impl VertexCheck {
         let me = &self.base.shape;
         let tv = me.tshape().expect("vertex").vertex_data().expect("BRep_TVertex").clone();
         let prep = tv.pnt;
-        let mut tol = bt::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()));
+        let mut tol = tool::tolerance_vertex(&Vertex::from_shape_unchecked(me.clone()))?;
         tol *= tol;
         let mut controlp = prep;
         for pr in &tv.points {

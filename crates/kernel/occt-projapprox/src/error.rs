@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by the packages ported here, as a plain error enum.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
     /// StdFail_NotDone
     NotDone(&'static str),

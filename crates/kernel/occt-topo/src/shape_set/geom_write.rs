@@ -258,6 +258,8 @@ pub(crate) fn write_curve2d(c: &HCurve2d, o: &mut impl Sink) {
             line(&[x.offset()], o);
             write_curve2d(x.basis_curve(), o);
         }
+        // OCCT writes nothing either.
+        Curve2d::Other(_) => {}
     }
 }
 

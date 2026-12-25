@@ -189,6 +189,7 @@ int main() {
       F.SetQuadric(Q);
       F.Set(Handle(Adaptor3d_Surface)(A));
       IntPatch_TheSOnBounds sob;
+      if (oracle::tooSlow([&] { sob.Perform(F, T, tolB, tolT); })) { fprintf(stderr, "left out: %d\n", c); continue; }
       sob.Perform(F, T, tolB, tolT);
       v << (double)sob.IsDone();
       if (sob.IsDone()) {

@@ -8,8 +8,9 @@ description = "Port of OCCT 8.0.2 Bnd, BndLib/GeomBndLib and BRepBndLib: boundin
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
+occt-bndbase = { path = "../occt-bndbase" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-bspl = { path = "../occt-bspl" }
-occt-math = { path = "../occt-math" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 

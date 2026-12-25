@@ -1,2 +1,7 @@
 /target
 /oracle/bin
+# The root of the repository ignores STEP and STL files as results of builds. Here they are test data.
+!/bench/fixtures/*
+!/occt-*/tests/**/*.step
+!/occt-*/tests/**/*.stp
+!/occt-*/tests/**/*.stl

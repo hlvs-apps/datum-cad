@@ -7,6 +7,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
+use occt_brepadaptor::geom_adaptor::make_surface;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::gcpnts::QuasiUniformAbscissa;
 use occt_bspl::bsplclib;
@@ -16,7 +17,7 @@ use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
     Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve,
-    HSurface, OffsetSurface, Surface, SurfaceType, TrimmedCurve,
+    SurfaceType, TrimmedCurve,
 };
 use occt_gp::{elslib, precision, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 
@@ -35,62 +36,11 @@ struct FuncStruct<'a> {
     period: [f64; 2],
 }
 
-/// Untrimmed Geom_Surface bounds corresponding to `GeomAdaptor::MakeSurface(*theSurf, false)->Bounds(...)`.
-fn untrimmed_bounds(s: &SurfaceAdaptor) -> Result<(f64, f64, f64, f64)> {
-    match s {
-        SurfaceAdaptor::Geom(g) => {
-            let hs = g.surface().ok_or(Error::NullObject("GeomAdaptor::MakeSurface: null surface"))?;
-            Ok(hs.bounds())
-        }
-        SurfaceAdaptor::Transformed(t) => {
-            if let Some(hs) = t.geom_surface_transformed()? {
-                Ok(hs.bounds())
-            } else {
-                let hs = t.surface().surface().ok_or(Error::NullObject("GeomAdaptor::MakeSurface: null surface"))?;
-                Ok(hs.bounds())
-            }
-        }
-        SurfaceAdaptor::Extrusion(_) => Ok((s.first_u_parameter(), s.last_u_parameter(), -precision::infinite(), precision::infinite())),
-        SurfaceAdaptor::Revolution(_) => Ok((0.0, 2.0 * PI, s.first_v_parameter(), s.last_v_parameter())),
-    }
-}
-
-/// Rebuilds an HSurface for `SurfLittle` (used by `Function_Value` for non-analytic surfaces).
-fn make_surface_for_little(s: &SurfaceAdaptor) -> Result<HSurface> {
-    match s.get_type()? {
-        SurfaceType::BSplineSurface => Ok(Arc::new(Surface::BSpline(s.bspline()?.clone()))),
-        SurfaceType::BezierSurface => Ok(Arc::new(Surface::Bezier(s.bezier()?.clone()))),
-        SurfaceType::OffsetSurface => match s {
-            SurfaceAdaptor::Geom(g) => {
-                let hs = g.surface().ok_or(Error::NullObject("GeomAdaptor::MakeSurface: null surface"))?;
-                Ok(hs.clone())
-            }
-            SurfaceAdaptor::Transformed(t) => {
-                if let Some(hs) = t.geom_surface_transformed()? {
-                    Ok(hs.clone())
-                } else {
-                    let basis = s.basis_surface()?;
-                    let base_h = make_surface_for_little(&basis)?;
-                    Ok(Arc::new(Surface::Offset(OffsetSurface::new(base_h, s.offset_value()?, true)?)))
-                }
-            }
-            _ => {
-                let basis = s.basis_surface()?;
-                let base_h = make_surface_for_little(&basis)?;
-                Ok(Arc::new(Surface::Offset(OffsetSurface::new(base_h, s.offset_value()?, true)?)))
-            }
-        },
-        _ => Err(Error::NoSuchObject(
-            "ProjLib_ComputeApproxOnPolarSurface::ProjectUsingInitialCurve2d() - unknown surface type",
-        )),
-    }
-}
-
 /// computePeriodicity
 pub(crate) fn compute_periodicity(s: &SurfaceAdaptor) -> Result<(f64, f64)> {
     let mut u_period = 0.0;
     let mut v_period = 0.0;
-    let (base_u1, base_u2, base_v1, base_v2) = untrimmed_bounds(s)?;
+    let (base_u1, base_u2, base_v1, base_v2) = make_surface(s, false)?.bounds();
 
     if s.is_u_periodic()? {
         u_period = s.u_period()?;
@@ -290,7 +240,11 @@ fn function_value(the_u: f64, data: &FuncStruct<'_>) -> Result<Pnt2d> {
     let u_sup_li = if (usup - u0) > u_little { u0 + u_little } else { usup };
     let v_sup_li = if (vsup - v0) > v_little { v0 + v_little } else { vsup };
 
-    let hsurf = make_surface_for_little(data.surf)?;
+    let hsurf = match data.surf.get_type()? {
+        SurfaceType::BSplineSurface | SurfaceType::BezierSurface => make_surface(data.surf, false)?,
+        SurfaceType::OffsetSurface => make_surface(data.surf, true)?,
+        _ => return Err(Error::NoSuchObject("ProjLib_ComputeApproxOnPolarSurface: unknown surface type")),
+    };
     let surf_little = SurfaceAdaptor::Geom(GeomAdaptorSurface::with_bounds(
         &hsurf, u_inf_li, u_sup_li, v_inf_li, v_sup_li, 0.0, 0.0,
     )?);

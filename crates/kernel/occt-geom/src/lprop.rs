@@ -305,8 +305,9 @@ fn dir(v: &Vec3) -> Dir {
     Dir::from_xyz_no_check(v.xyz())
 }
 
-/// ComputeSurfCurvatures
-fn curvatures(d: &SurfD2, normal: &Dir) -> Option<Curvatures> {
+/// LProp_SurfaceUtils::ComputeSurfCurvatures, from the first and second derivatives and the normal. None where the
+/// surface has no curvature.
+pub fn curvatures(d: &SurfD2, normal: &Dir) -> Option<Curvatures> {
     let (d1u, d1v) = (&d.d1u, &d.d1v);
     let norm = Vec3(normal.xyz());
     let e = d1u.square_magnitude();

@@ -3,7 +3,7 @@
 //! (or a direction, infinite or semi-infinite).
 
 use crate::error::{Error, Result};
-use crate::sweep::{as_edge, as_face, as_vertex, build_curves_3d, is_really_closed, NumShape, Sweep, SweepCore, SweepKind};
+use crate::sweep::{as_edge, as_face, as_vertex, build_curves_3d, curve_on_face, is_really_closed, NumShape, Sweep, SweepCore, SweepKind};
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{
     CurveType, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface, Line, Plane, Surface, SurfaceOfLinearExtrusion,
@@ -230,7 +230,7 @@ impl SweepKind for Translation {
             let c2 = tool::curve_on_surface(&an_e, &gf).0;
             b.update_edge_pcurves_face(&as_edge(new_e), c1, c2, &as_face(new_f), PCONFUSION)?;
         } else {
-            let c = tool::curve_on_surface(&ge, &gf).0;
+            let c = curve_on_face(&ge, &gf);
             b.update_edge_pcurve_face(&as_edge(new_e), c, &as_face(new_f), PCONFUSION)?;
         }
         Ok(())
@@ -261,7 +261,7 @@ impl SweepKind for Translation {
     fn direct_solid(&self, _c: &SweepCore, gen_s: &Shape, _d: &NumShape) -> Result<Orientation> {
         let f = as_face(gen_s);
         let (umin, umax, vmin, vmax) =
-            occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+            occt_bnd::brep_bnd_lib::uv_bounds(&f).map_err(|_| Error::NotImplemented("BRepTools::UVBounds"))?;
         let (s, l) = tool::surface(&f);
         let s = s.ok_or(Error::NotImplemented("BRepAdaptor_Surface: face without a surface"))?;
         let a = GeomAdaptorSurface::with_bounds(&s, umin, umax, vmin, vmax, 0., 0.)?;

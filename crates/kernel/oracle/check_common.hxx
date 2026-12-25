@@ -112,7 +112,7 @@ struct Dev {
 
 // BRepCheck_Edge::Minimum's reference curve and BRepCheck_Edge::InContext(face)'s BRepLib_ValidateEdge runs,
 // written again with the same calls (BRepCheck_Edge keeps them private).
-inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F) {
+inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F, bool exact) {
   std::vector<Dev> out;
   occ::handle<BRep_TEdge> &TE = *((occ::handle<BRep_TEdge> *)&E.TShape());
   occ::handle<BRep_CurveRepresentation> myCref;
@@ -221,7 +221,7 @@ inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F) {
       {
         BRepLib_ValidateEdge v(myHCurve, ACS, SameParameter);
         v.SetExitIfToleranceExceeded(Tol);
-        v.SetExactMethod(false);
+        v.SetExactMethod(exact);
         v.Process();
         out.push_back({rep, 0, v.IsDone(), v.GetMaxDistance()});
       }
@@ -230,7 +230,7 @@ inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F) {
         ACS->Load(GHPC, GAHS);
         BRepLib_ValidateEdge v(myHCurve, ACS, SameParameter);
         v.SetExitIfToleranceExceeded(Tol);
-        v.SetExactMethod(false);
+        v.SetExactMethod(exact);
         v.Process();
         out.push_back({rep, 1, v.IsDone(), v.GetMaxDistance()});
       }
@@ -258,7 +258,7 @@ inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F) {
       occ::handle<Adaptor3d_CurveOnSurface> ACS = new Adaptor3d_CurveOnSurface(GHPC, GAHS);
       BRepLib_ValidateEdge v(myHCurve, ACS, SameParameter);
       v.SetExitIfToleranceExceeded(Tol);
-      v.SetExactMethod(false);
+      v.SetExactMethod(exact);
       v.Process();
       out.push_back({-1, 2, v.IsDone(), v.GetMaxDistance()});
     }
@@ -268,14 +268,14 @@ inline std::vector<Dev> edge_devs(const TopoDS_Edge &E, const TopoDS_Face &F) {
 
 inline const char *exc_name(const Standard_Failure &e) { return e.ExceptionType(); }
 
-/// One case: analyze OCCT's reading of the shape's .brep text.
-inline std::string analyze_case(const std::string &name, const TopoDS_Shape &shape0) {
-  std::string text = brep_text(shape0);
+/// The answers of the analyzer on the shape of a .brep text, as the end of a JSON object. `exact`: with
+/// SetExactMethod.
+inline std::string analyze_text(const std::string &text, bool exact) {
   TopoDS_Shape s = brep_read(text);
-  std::string j = "{\"name\":" + jstr(name) + ",\"brep\":" + jstr(text);
+  std::string j;
   std::unique_ptr<BRepCheck_Analyzer> an;
   try {
-    an.reset(new BRepCheck_Analyzer(s, true, false, false));
+    an.reset(new BRepCheck_Analyzer(s, true, false, exact));
   } catch (Standard_Failure &e) {
     return j + ",\"throw\":" + jstr(exc_name(e)) + "}";
   }
@@ -337,7 +337,7 @@ inline std::string analyze_case(const std::string &name, const TopoDS_Shape &sha
           const TopoDS_Shape &c = fc.second;
           int fi = fc.first;
           try {
-            for (const Dev &d : edge_devs(TopoDS::Edge(k), TopoDS::Face(c))) {
+            for (const Dev &d : edge_devs(TopoDS::Edge(k), TopoDS::Face(c), exact)) {
               jd += std::string(fd ? "" : ",") + "[" + std::to_string(i) + "," + std::to_string(fi) + "," +
                     std::to_string(d.rep) + "," + std::to_string(d.kind) + "," + (d.done ? "true" : "false") + "," +
                     num(d.dist) + "]";
@@ -362,5 +362,11 @@ inline std::string analyze_case(const std::string &name, const TopoDS_Shape &sha
   j += ",\"map\":" + jm + "],\"own\":" + jo + "],\"ctx\":" + jc + "],\"valid\":" + jv + "],\"tol\":" + jt +
        "],\"dev\":" + jd + "],\"devthrow\":" + jdt + "]";
   return j + "}";
+}
+
+/// One case: analyze OCCT's reading of the shape's .brep text.
+inline std::string analyze_case(const std::string &name, const TopoDS_Shape &shape0) {
+  std::string text = brep_text(shape0);
+  return "{\"name\":" + jstr(name) + ",\"brep\":" + jstr(text) + analyze_text(text, false);
 }
 }  // namespace check

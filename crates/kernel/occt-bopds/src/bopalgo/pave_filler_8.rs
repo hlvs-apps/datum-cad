@@ -194,7 +194,7 @@ impl PaveFiller {
                 } else {
                     pb.borrow().pave2().parameter()
                 };
-                let nearest = c2d.value(t).ok().and_then(|p| ProjectPointOnCurve2d::init(&p, &c2d_de, td1, td2).ok()?.lower_distance_parameter());
+                let nearest = c2d.value(t).ok().and_then(|p| ProjectPointOnCurve2d::init(&p, &c2d_de, td1, td2).ok()?.lower_distance_parameter().ok());
                 if let Some(t) = nearest {
                     add_split_point(pbd, Pave::from(n_vd, t), tol_cmp);
                 }

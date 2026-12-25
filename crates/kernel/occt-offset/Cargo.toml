@@ -9,6 +9,7 @@ description = "Port of OCCT 8.0.2 TKOffset/{BRepOffset, BRepOffsetAPI, Draft} (o
 [dependencies]
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
+occt-mat2d = { path = "../occt-mat2d" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
@@ -17,6 +18,7 @@ occt-gprop = { path = "../occt-gprop" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-brepfill = { path = "../occt-brepfill" }
 occt-extrema = { path = "../occt-extrema" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-brepextrema = { path = "../occt-brepextrema" }
@@ -39,7 +41,6 @@ occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }
 occt-brepalgo = { path = "../occt-brepalgo" }
-occt-brepfill = { path = "../occt-brepfill" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 occt-blend = { path = "../occt-blend" }
 

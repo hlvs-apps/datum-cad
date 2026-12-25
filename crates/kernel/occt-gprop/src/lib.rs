@@ -21,6 +21,7 @@ pub mod face;
 pub mod gauss;
 pub mod gprops;
 pub mod inert;
+pub mod p_equation;
 pub mod vinert_gk;
 
 pub use brep_gprop::{

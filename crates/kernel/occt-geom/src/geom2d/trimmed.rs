@@ -73,6 +73,9 @@ impl TrimmedCurve2d {
             }
         }
         if !same_sense {
+            if matches!(&*self.basis, Curve2d::Other(c) if !c.can_reverse()) {
+                return Err(Error::NotImplemented("Geom2d_Curve::Reverse"));
+            }
             self.reverse();
         }
         Ok(())

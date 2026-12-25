@@ -7,12 +7,13 @@ use crate::error::{Error, Result};
 use crate::reshape::ReShape;
 use occt_gp::cmax;
 use occt_projapprox::curvlin::CurvilinearParameter;
+use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};
 use occt_brepadaptor::{BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_bspl::bsplclib;
-use occt_convert::geom2d_concat::c0_bspline_to_c1_bspline_curve;
+use occt_convert::concat::c0_bspline_to_c1;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{
     Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Shape as Cont,
@@ -134,7 +135,7 @@ fn smooth_pcurve(
     };
     let (f_c0, l_c0) = (before.first_parameter(), before.last_parameter());
     let origin = before.value(f_c0)?;
-    let mut bs2d = c0_bspline_to_c1_bspline_curve(before, tol_conf2d)?;
+    let mut bs2d = c0_bspline_to_c1(before, tol_conf2d)?;
     turn_to(&mut bs2d, &origin)?;
     if bs2d.continuity() == Cont::C0 {
         let (is_near, tolbail) = eval_tol(cur_pc, s, gac, tolerance)?;
@@ -145,7 +146,7 @@ fn smooth_pcurve(
         let d = d2.sqrt() * 0.1;
         let bail = min_res(tolbail)?;
         let tol2dbail = cmax(if d < bail { d } else { bail }, tol_conf2d);
-        bs2d = c0_bspline_to_c1_bspline_curve(before, tol2dbail)?;
+        bs2d = c0_bspline_to_c1(before, tol2dbail)?;
         turn_to(&mut bs2d, &origin)?;
     }
     let smooth = bs2d.continuity() != Cont::C0;
@@ -521,7 +522,8 @@ fn get_edge_tol(e: &Edge, f: &Face) -> Result<Option<f64>> {
         gp = transformed_surface(&gp, &lc)?;
     }
     let gas = GeomAdaptorSurface::new(&gp)?;
-    let proj = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(&gas, &hc)?;
+    let (plane, curve) = (SurfaceAdaptor::Geom(gas.clone()), CurveAdaptor::Geom(hc.clone()));
+    let proj = ProjectedCurve::with_default_tolerance(&plane, &curve)?;
     let pc = proj.make_curve()?;
     let pln = gas.plane()?;
     let mut d2: f64 = 0.;

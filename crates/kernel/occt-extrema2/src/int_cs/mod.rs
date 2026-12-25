@@ -445,7 +445,7 @@ fn compute_transitions<C: Curve + ?Sized>(
 }
 
 /// ComputeAppendPoint
-fn compute_append_point<C: Curve + ?Sized>(
+pub fn compute_append_point<C: Curve + ?Sized>(
     c: &C,
     lw: f64,
     s: &SurfaceAdaptor,

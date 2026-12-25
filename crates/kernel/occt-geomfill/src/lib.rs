@@ -23,8 +23,9 @@ pub mod circular_blend_func;
 pub mod coons;
 pub mod error;
 pub mod filling;
-pub mod geom_convert_approx;
-pub mod geom_convert_approx_surface;
+pub mod geom_convert_approx {
+    pub use occt_convert::approx_curve::GeomConvertApproxCurve;
+}
 pub mod geom_fill_circle;
 pub mod geomlib;
 pub mod geomlib_extend;
@@ -37,6 +38,7 @@ pub mod profiler;
 pub mod section;
 pub mod section_placement;
 pub mod sweep;
+pub mod sweep_section_generator;
 pub(crate) mod sweep_approx;
 pub mod trihedron;
 
