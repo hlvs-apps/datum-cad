@@ -21,7 +21,7 @@ pub struct GapFiller {
     asso: Association,
 }
 
-/// `Contains(F, E)`, TopOpeBRepDS_GapFiller.cxx line 84.
+/// `Contains(F, E)`, TopOpeBRepDS_GapFiller.cxx line 88.
 fn contains(f: &Shape, e: &Shape) -> bool {
     let mut exp = Explorer::find(f, e.shape_type());
     while exp.more() {
@@ -39,7 +39,7 @@ impl GapFiller {
         Self { hds: Rc::clone(hds), gap_tool: GapTool::new(hds), asso: Association::new() }
     }
 
-    /// `Perform`, TopOpeBRepDS_GapFiller.cxx line 51.
+    /// `Perform`, TopOpeBRepDS_GapFiller.cxx line 53.
     pub fn perform(&mut self) -> Result<()> {
         self.gap_tool.init(&self.hds);
         let mut view = BTreeSet::new();
@@ -58,7 +58,7 @@ impl GapFiller {
         self.build_new_geometries()
     }
 
-    /// `FindAssociatedPoints`, TopOpeBRepDS_GapFiller.cxx line 99: the points that are where the point of `i` is.
+    /// `FindAssociatedPoints`, TopOpeBRepDS_GapFiller.cxx line 104: the points that are where the point of `i` is.
     pub fn find_associated_points(&self, i: &HInterference, li: &mut Vec<HInterference>) -> Result<()> {
         if self.gap_tool.same_interferences(i)?.iter().any(|x| self.asso.has_association(x)) {
             return Ok(());
@@ -113,12 +113,12 @@ impl GapFiller {
         Ok(())
     }
 
-    /// `AddPointsOnShape`, TopOpeBRepDS_GapFiller.cxx line 219.
+    /// `AddPointsOnShape`, TopOpeBRepDS_GapFiller.cxx line 214.
     pub fn add_points_on_shape(&self, s: &Shape, li: &mut Vec<HInterference>) {
         li.extend(self.hds.ds().shape_interferences_of(s, true));
     }
 
-    /// `FilterByFace`, TopOpeBRepDS_GapFiller.cxx line 245: only the interferences computed on the face stay.
+    /// `FilterByFace`, TopOpeBRepDS_GapFiller.cxx line 239: only the interferences computed on the face stay.
     pub fn filter_by_face(&self, f: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
@@ -131,12 +131,12 @@ impl GapFiller {
         Ok(())
     }
 
-    /// `IsOnFace`, TopOpeBRepDS_GapFiller.cxx line 269: does the interference come from an intersection with the face?
+    /// `IsOnFace`, TopOpeBRepDS_GapFiller.cxx line 263: does the interference come from an intersection with the face?
     pub fn is_on_face(&self, i: &HInterference, f: &Shape) -> Result<bool> {
         Ok(self.gap_tool.curve(i)?.is_some_and(|c| c.shape1().is_same(f) || c.shape2().is_same(f)))
     }
 
-    /// `FilterByEdge`, TopOpeBRepDS_GapFiller.cxx line 292: only the interferences with the support `e` stay.
+    /// `FilterByEdge`, TopOpeBRepDS_GapFiller.cxx line 285: only the interferences with the support `e` stay.
     pub fn filter_by_edge(&self, e: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
@@ -149,7 +149,7 @@ impl GapFiller {
         Ok(())
     }
 
-    /// `IsOnEdge`, TopOpeBRepDS_GapFiller.cxx line 314: has one of the interferences at the point the support `e`?
+    /// `IsOnEdge`, TopOpeBRepDS_GapFiller.cxx line 307: has one of the interferences at the point the support `e`?
     pub fn is_on_edge(&self, i: &HInterference, e: &Shape) -> Result<bool> {
         Ok(self.gap_tool.same_interferences(i)?.iter().any(|ic| {
             let ic = ic.get();
@@ -157,7 +157,7 @@ impl GapFiller {
         }))
     }
 
-    /// `FilterByIncidentDistance`, TopOpeBRepDS_GapFiller.cxx line 416: only the nearest point stays, and none that is
+    /// `FilterByIncidentDistance`, TopOpeBRepDS_GapFiller.cxx line 399: only the nearest point stays, and none that is
     /// farther away than 20 times the tolerance.
     ///
     /// The C++ also compares the normals of the face `f` at the points (its static function `Normal`), but rejects a
@@ -192,7 +192,7 @@ impl GapFiller {
         Ok(())
     }
 
-    /// `ReBuildGeom`, TopOpeBRepDS_GapFiller.cxx line 493: one point in the middle for all that belong together.
+    /// `ReBuildGeom`, TopOpeBRepDS_GapFiller.cxx line 466: one point in the middle for all that belong together.
     fn rebuild_geom(&mut self, i: &HInterference, view: &mut BTreeSet<i32>) -> Result<()> {
         if !self.asso.has_association(i) {
             return Ok(());
@@ -235,7 +235,7 @@ impl GapFiller {
         Ok(())
     }
 
-    /// `BuildNewGeometries`, TopOpeBRepDS_GapFiller.cxx line 547.
+    /// `BuildNewGeometries`, TopOpeBRepDS_GapFiller.cxx line 518.
     pub fn build_new_geometries(&mut self) -> Result<()> {
         let mut view = BTreeSet::new();
         let nb_points = self.hds.nb_points();

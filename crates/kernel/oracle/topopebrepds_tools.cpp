@@ -4,6 +4,8 @@
 //   make -C oracle bin/topopebrepds_tools && oracle/bin/topopebrepds_tools small > goldens/topopebrepds_tools_small.json
 //   oracle/bin/topopebrepds_tools > $OCCT_GOLDENS/topopebrepds_tools.json
 //   oracle/bin/topopebrepds_tools fuzz > $OCCT_GOLDENS/topopebrepds_fuzz.json
+//   oracle/bin/topopebrepds_tools rest small > goldens/topopebrepds_rest_small.json
+//   oracle/bin/topopebrepds_tools rest > $OCCT_GOLDENS/topopebrepds_rest.json
 //
 // A case: `text` (BREP of a compound: the two solids, then the edges that the builder split), `esp` (the splits ON of
 // the edges), `stages` (`in` and `out` are data structures), `ask` (answers on the last one). A shape is
@@ -11,6 +13,9 @@
 //
 // With `fuzz` the interferences are changed at random before each tool, to reach what the data structures of these pairs
 // do not: other states, shapes and supports, copies, points that are split in two. `out` is "error" where OCCT throws.
+//
+// With `rest` a case has one data structure, `ds`, and in `rest` what the functions say of it that none of these tools
+// calls. `names`: the last entry of all, with the texts for the enumerations.
 //
 // The old booleans crash or hang on some pairs: each case runs in a process of its own, and a pair that fails is left
 // out.
@@ -30,19 +35,27 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopOpeBRepBuild_Builder.hxx>
+#include <TopOpeBRepDS.hxx>
+#include <TopOpeBRepDS_Association.hxx>
 #include <TopOpeBRepDS_BuildTool.hxx>
 #include <TopOpeBRepDS_Check.hxx>
+#include <TopOpeBRepDS_CurveExplorer.hxx>
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_EXPORT.hxx>
 #include <TopOpeBRepDS_EdgeVertexInterference.hxx>
 #include <TopOpeBRepDS_FaceEdgeInterference.hxx>
 #include <TopOpeBRepDS_Filter.hxx>
 #include <TopOpeBRepDS_GapFiller.hxx>
+#include <TopOpeBRepDS_GapTool.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
+#include <TopOpeBRepDS_InterferenceTool.hxx>
+#include <TopOpeBRepDS_PointExplorer.hxx>
 #include <TopOpeBRepDS_ProcessInterferencesTool.hxx>
 #include <TopOpeBRepDS_Reducer.hxx>
+#include <TopOpeBRepDS_ShapeWithState.hxx>
 #include <TopOpeBRepDS_SolidSurfaceInterference.hxx>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
+#include <TopOpeBRepDS_SurfaceExplorer.hxx>
 #include <TopOpeBRepDS_TOOL.hxx>
 #include <TopOpeBRepDS_connex.hxx>
 #include <TopOpeBRepDS_samdom.hxx>
@@ -67,6 +80,8 @@ typedef occ::handle<TopOpeBRepDS_Interference> HI;
 typedef NCollection_List<HI> LI;
 typedef occ::handle<TopOpeBRepDS_HDataStructure> HDS;
 typedef NCollection_DataMap<TopoDS_Shape, TopOpeBRepDS_ListOfShapeOn1State, TopTools_ShapeMapHasher> MSp;
+Standard_EXPORT bool FDSSDM_hass1s2(const TopoDS_Shape &S);
+Standard_EXPORT bool FUN_keepFinterference(const TopOpeBRepDS_DataStructure &DS, const HI &I, const TopoDS_Shape &F);
 
 static std::string brep_text(const TopoDS_Shape &s) {
   std::ostringstream os;
@@ -491,7 +506,10 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
       }
     }
     for (LI::Iterator it(l); it.More(); it.Next()) {
-      if (g.next() % 6 == 0) it.Value()->ChangeTransition().Set(st(), st());
+      if (g.next() % 6 == 0) {
+        TopOpeBRepDS_Transition &t = it.Value()->ChangeTransition();
+        t.Set(st(), st(), t.ShapeBefore(), t.ShapeAfter());
+      }
       if (g.next() % 12 == 0) {
         auto q = occ::down_cast<TopOpeBRepDS_ShapeShapeInterference>(it.Value());
         if (!q.IsNull()) q->SetGBound(g.next() % 2);
@@ -538,7 +556,239 @@ static void select(const HDS &h) {
   }
 }
 
-static std::string run(const Case &c, int fuzz = -1) {
+// A list as JSON
+struct Join {
+  std::string s;
+  void add(const std::string &x) { s += (s.empty() ? "" : ",") + x; }
+  std::string arr() const { return "[" + s + "]"; }
+};
+
+template <class E> static std::string explored(E &x) {
+  Join j;
+  for (; x.More(); x.Next()) j.add(I(x.Index()));
+  return j.arr();
+}
+
+static std::string rest(Dump &d, const HDS &h, const MSp &esp) {
+  TopOpeBRepDS_DataStructure &D = h->ChangeDS();
+  auto id = [&](const HI &i) { return I(d.old_ids.at(i.get())); };
+  auto ids = [&](const LI &l) {
+    Join j;
+    for (LI::Iterator it(l); it.More(); it.Next()) j.add(id(it.Value()));
+    return j.arr();
+  };
+  std::vector<HI> all(d.old_ids.size());
+  for (int i = 1; i <= D.NbSurfaces(); ++i)
+    for (LI::Iterator it(D.SurfaceInterferences(i)); it.More(); it.Next()) all[d.old_ids.at(it.Value().get())] = it.Value();
+  for (int i = 1; i <= D.NbPoints(); ++i)
+    for (LI::Iterator it(D.PointInterferences(i)); it.More(); it.Next()) all[d.old_ids.at(it.Value().get())] = it.Value();
+  for (int i = 1; i <= D.NbShapes(); ++i)
+    for (LI::Iterator it(D.ShapeInterferences(i, false)); it.More(); it.Next()) all[d.old_ids.at(it.Value().get())] = it.Value();
+  for (int i = 1; i <= D.NbCurves(); ++i)
+    for (LI::Iterator it(D.CurveInterferences(i)); it.More(); it.Next()) all[d.old_ids.at(it.Value().get())] = it.Value();
+
+  // some have no orientation to each other
+  for (int i = 4; i <= D.NbShapes(); i += 4) D.SameDomainOri(i, TopOpeBRepDS_UNSHGEOMETRY);
+  Join has, sdm, keepf, tki, edge, asso, make, share, expl;
+  FDSSDM_prepare(h);
+  TopOpeBRepDS_GapFiller gf(h);
+  TopOpeBRepDS_GapTool gt(h);
+  for (int i = 1; i <= D.NbShapes(); ++i) {
+    const TopoDS_Shape S = D.Shape(i);
+    if (S.IsNull()) continue;
+    if (FDSSDM_hass1s2(S)) has.add(I(i));
+    if (h->HasSameDomain(S)) {
+      TopTools_ListOfShape l3, l2;
+      TopoDS_Shape oov;
+      Join j;
+      j.add(I(i));
+      j.add(I(FDS_HasSameDomain3d(D, S)));
+      j.add(I(FDS_HasSameDomain3d(D, S, &l3)));
+      j.add(d.shapes(l3));
+      j.add(I(FDS_HasSameDomain2d(D, S)));
+      j.add(I(FDS_HasSameDomain2d(D, S, &l2)));
+      j.add(d.shapes(l2));
+      j.add(I(FUN_ds_getoov(S, h, oov)));
+      j.add(d.shape(oov));
+      sdm.add(j.arr());
+    }
+    const LI l = D.ShapeInterferences(i);
+    if (l.IsEmpty()) continue;
+    if (S.ShapeType() == TopAbs_FACE) {
+      Join j;
+      for (LI::Iterator it(l); it.More(); it.Next()) j.add(I(FUN_keepFinterference(D, it.Value(), S)));
+      keepf.add("[" + I(i) + "," + j.arr() + "]");
+    }
+    TopOpeBRepDS_TKI t;
+    t.FillOnSupport(l);
+    Join j;
+    for (t.Init(); t.More(); t.Next()) {
+      TopOpeBRepDS_Kind K;
+      int G;
+      const LI &li = t.Value(K, G);
+      j.add("[" + I((int)K) + "," + I(G) + "," + ids(li) + "," + I(t.HasInterferences(K, G)) + "," + I(t.HasInterferences(K, G + 1)) + "]");
+    }
+    t.Clear();
+    t.Init();
+    tki.add("[" + I(i) + "," + j.arr() + "," + I(t.More()) + "]");
+    if (S.ShapeType() == TopAbs_EDGE) {
+      LI p;
+      for (LI::Iterator it(l); it.More(); it.Next()) if (it.Value()->GeometryType() == TopOpeBRepDS_POINT) p.Append(it.Value());
+      Join on, same;
+      for (LI::Iterator it(p); it.More(); it.Next()) {
+        on.add(I(gf.IsOnEdge(it.Value(), TopoDS::Edge(S))));
+        same.add(I(gt.ChangeSameInterferences(it.Value()).Extent()));
+      }
+      // those of another edge: some are on this one too
+      LI o;
+      for (const HI &x : all) if (x->GeometryType() == TopOpeBRepDS_POINT) o.Append(x);
+      gf.FilterByEdge(TopoDS::Edge(S), o);
+      edge.add("[" + I(i) + "," + on.arr() + "," + same.arr() + "," + ids(o) + "]");
+    }
+  }
+  // each with the next of the same parity
+  TopOpeBRepDS_Association as;
+  size_t n = std::min<size_t>(all.size(), 14);
+  for (size_t i = 0; i + 2 < n; ++i) as.Associate(all[i], all[i + 2]);
+  for (size_t i = 0; i < n; ++i) {
+    std::string r;
+    for (size_t k = 0; k < n; ++k) r += as.AreAssociated(all[i], all[k]) ? "1" : "0";
+    asso.add("\"" + r + "\"");
+  }
+  for (const HI &i : all) {
+    const TopOpeBRepDS_Transition &t = i->Transition();
+    make.add(Dump::interference(MakeCPVInterference(t, i->Support(), i->Geometry(), 0.25, i->GeometryType()), -1));
+    make.add(Dump::interference(TopOpeBRepDS_InterferenceTool::MakeSolidSurfaceInterference(t, i->Support(), i->Geometry()), -1));
+    make.add(Dump::interference(TopOpeBRepDS_InterferenceTool::MakeFaceCurveInterference(t, i->Support(), i->Geometry(), occ::handle<Geom2d_Curve>()), -1));
+    if (i->IsKind(STANDARD_TYPE(TopOpeBRepDS_CurvePointInterference))) {
+      HI k = TopOpeBRepDS_InterferenceTool::DuplicateCurvePointInterference(i);
+      make.add(Dump::interference(k, -1));
+      TopOpeBRepDS_InterferenceTool::Parameter(k, 0.5 * TopOpeBRepDS_InterferenceTool::Parameter(k));
+      make.add(Dump::interference(k, -1));
+    }
+  }
+  // two edges of one domain with a split ON in common, and no orientation to each other
+  for (int i = 1; i <= D.NbShapes(); ++i) {
+    const TopoDS_Shape S = D.Shape(i);
+    if (S.IsNull() || S.ShapeType() != TopAbs_EDGE || !h->HasSameDomain(S)) continue;
+    for (int j = 1; j <= D.NbShapes(); ++j) {
+      const TopoDS_Shape T = D.Shape(j);
+      if (i == j || T.IsNull() || T.ShapeType() != TopAbs_EDGE) continue;
+      if (!TopOpeBRepDS_TOOL::ShareG(h, i, j)) continue;
+      TopoDS_Shape common = esp.IsBound(S) && !esp.Find(S).ListOnState().IsEmpty() ? esp.Find(S).ListOnState().First() : S;
+      TopOpeBRepDS_ListOfShapeOn1State a, b;
+      a.Split(true);
+      b.Split(true);
+      if (i % 3) a.ChangeListOnState().Append(T);
+      a.ChangeListOnState().Append(common);
+      b.ChangeListOnState().Append(S);
+      b.ChangeListOnState().Append(common);
+      MSp m;
+      m.Bind(S, a);
+      m.Bind(T, b);
+      TopoDS_Shape on;
+      bool ok = TopOpeBRepDS_TOOL::ShareSplitON(h, m, i, j, on);
+      TopOpeBRepDS_Config ci = D.SameDomainOri(i), cj = D.SameDomainOri(j);
+      int c0 = 0, c1 = 0;
+      bool g0 = TopOpeBRepDS_TOOL::GetConfig(h, m, i, j, c0);
+      D.SameDomainOri(i, TopOpeBRepDS_UNSHGEOMETRY);
+      bool g1 = TopOpeBRepDS_TOOL::GetConfig(h, m, i, j, c1);
+      D.SameDomainOri(i, ci);
+      D.SameDomainOri(j, cj);
+      share.add("[" + I(i) + "," + I(j) + "," + I(ok) + "," + d.shape(on) + "," + I(g0) + "," + I(c0) + "," + I(g1) + "," + I(c1) + "]");
+    }
+  }
+  if (D.NbCurves() > 1) D.ChangeKeepCurve(2, false);
+  if (D.NbSurfaces() > 1) D.ChangeKeepSurface(2, false);
+  if (D.NbPoints() > 1) D.ChangeKeepPoint(2, false);
+  for (bool keep : {true, false}) {
+    TopOpeBRepDS_CurveExplorer c(D, keep);
+    TopOpeBRepDS_SurfaceExplorer u(D, keep);
+    TopOpeBRepDS_PointExplorer p(D, keep);
+    expl.add(explored(c));
+    expl.add(I(c.NbCurve()));
+    expl.add(I(c.IsCurve(D.NbCurves() + 1)));
+    expl.add(explored(u));
+    expl.add(I(u.NbSurface()));
+    expl.add(I(u.IsSurface(D.NbSurfaces() + 1)));
+    expl.add(explored(p));
+    expl.add(I(p.NbPoint()));
+    expl.add(I(p.IsPoint(D.NbPoints() + 1)));
+  }
+  TopOpeBRepDS_ShapeWithState w;
+  Join sw;
+  sw.add(I(w.State()));
+  sw.add(I(w.IsSplitted()));
+  TopTools_ListOfShape two;
+  two.Append(D.Shape(1));
+  two.Append(D.Shape(2));
+  w.AddPart(D.Shape(3), TopAbs_IN);
+  w.AddParts(two, TopAbs_IN);
+  w.AddParts(two, TopAbs_OUT);
+  w.AddPart(D.Shape(1), TopAbs_ON);
+  w.AddPart(D.Shape(1), TopAbs_UNKNOWN);
+  w.SetState(TopAbs_ON);
+  w.SetIsSplitted(true);
+  for (TopAbs_State s : {TopAbs_IN, TopAbs_OUT, TopAbs_ON, TopAbs_UNKNOWN}) sw.add(d.shapes(w.Part(s)));
+  sw.add(I(w.State()));
+  sw.add(I(w.IsSplitted()));
+  TopOpeBRepDS_Check chk(h);
+  chk.ChkIntg();
+  Join pr;
+  for (int i = 0; i <= D.NbShapes() + 1; ++i) {
+    std::ostringstream os;
+    chk.PrintShape(i, os);
+    pr.add(esc(os.str()));
+  }
+  return "{\"has\":" + has.arr() + ",\"sdm\":" + sdm.arr() + ",\"keepf\":" + keepf.arr() + ",\"tki\":" + tki.arr() + ",\"edge\":" +
+         edge.arr() + ",\"asso\":" + asso.arr() + ",\"make\":" + make.arr() + ",\"share\":" + share.arr() + ",\"explore\":" +
+         expl.arr() + ",\"state\":" + sw.arr() + ",\"print\":" + pr.arr() + "}";
+}
+
+static std::string names() {
+  Join j;
+  auto text = [&](const TCollection_AsciiString &a) { j.add(esc(a.ToCString())); };
+  for (int i = TopAbs_IN; i <= TopAbs_UNKNOWN; ++i) text(TopOpeBRepDS::SPrint((TopAbs_State)i));
+  for (int i = TopAbs_FORWARD; i <= TopAbs_EXTERNAL; ++i) text(TopOpeBRepDS::SPrint((TopAbs_Orientation)i));
+  for (int i = 0; i < 3; ++i) text(TopOpeBRepDS::SPrint((TopOpeBRepDS_Config)i));
+  for (int i = TopOpeBRepDS_POINT; i <= TopOpeBRepDS_UNKNOWN; ++i) {
+    TopOpeBRepDS_Kind k = (TopOpeBRepDS_Kind)i;
+    text(TopOpeBRepDS::SPrint(k));
+    text(TopOpeBRepDS::SPrint(k, i));
+    text(TopOpeBRepDS::SPrint(k, 17 * i, "a", "b"));
+    j.add(I(TopOpeBRepDS::IsGeometry(k)));
+    j.add(I(TopOpeBRepDS::IsTopology(k)));
+    j.add(I(TopOpeBRepDS::KindToShape(k)));
+  }
+  TopOpeBRepDS_Check chk;
+  for (int i = TopAbs_COMPOUND; i <= TopAbs_SHAPE; ++i) {
+    TopAbs_ShapeEnum t = (TopAbs_ShapeEnum)i;
+    std::ostringstream os;
+    chk.PrintShape(t, os);
+    j.add(esc(os.str()));
+    if (t == TopAbs_SHAPE) continue;
+    text(TopOpeBRepDS::SPrint(t));
+    text(TopOpeBRepDS::SPrint(t, i));
+    j.add(I(TopOpeBRepDS::ShapeToKind(t)));
+  }
+  for (TopOpeBRepDS_CheckStatus x : {TopOpeBRepDS_OK, TopOpeBRepDS_NOK}) {
+    std::ostringstream os;
+    chk.Print(x, os);
+    j.add(esc(os.str()));
+  }
+  TopOpeBRepDS_BuildTool T;
+  for (int k = 0; k < 2; ++k) {
+    j.add(I(T.OverWrite()));
+    j.add(I(T.Translate()));
+    j.add(I(T.Approximation()));
+    T.OverWrite(false);
+    T.Translate(false);
+    T.ChangeGeomTool().Define(TopOpeBRepTool_BSPLINE1);
+  }
+  return "{\"names\":" + j.arr() + "}";
+}
+
+static std::string run(const Case &c, int fuzz = -1, bool others = false) {
   // The splits of the edges, from one run
   TopoDS_Compound comp;
   BRep_Builder BB;
@@ -617,6 +867,11 @@ static std::string run(const Case &c, int fuzz = -1) {
     if (fuzz >= 0)
       throw "{\"name\":\"" + c.name + "\",\"text\":" + esc(text) + ",\"esp\":" + js + ",\"stages\":[" + st + "]}";
   };
+  if (others) {
+    FUN_ds_PointToVertex(h);
+    std::string in = d.ds(h);
+    return "{\"name\":\"" + c.name + "\",\"text\":" + esc(text) + ",\"esp\":" + js + ",\"ds\":" + in + ",\"rest\":" + rest(d, h, esp) + "}";
+  }
   stage("gap_filler", [&] { TopOpeBRepDS_GapFiller(h).Perform(); });
   FUN_ds_PointToVertex(h);
   FUN_ds_redusamsha(h);
@@ -655,18 +910,20 @@ static std::string run(const Case &c, int fuzz = -1) {
 }
 
 int main(int argc, char **argv) {
-  bool small = argc > 1 && std::string(argv[1]) == "small";
+  bool small = argc > 1 && std::string(argv[argc - 1]) == "small";
+  bool others = argc > 1 && std::string(argv[1]) == "rest";
   bool fuzz = argc > 1 && std::string(argv[1]) == "fuzz";
   std::vector<Case> cs = cases();
   size_t total = fuzz ? 2400 : cs.size();
   Out out;
-  out.begin("topopebrepds_tools");
+  out.begin(others ? "topopebrepds_rest" : "topopebrepds_tools");
   int failed = 0;
   std::fflush(stdout);
   for (size_t k = 0; k < total; ++k) {
     // 245 and 17 have no common factor: each pair meets each tool
     size_t i = k % cs.size();
     // small ones on which every tool but one has something to do
+    if (small && others && i != 60 && i != 114) continue;
     if (small && i != 60 && i != 114 && i != 127 && i != 133 && i != 149 && i != 202) continue;
     int fd[2];
     if (pipe(fd)) return 1;
@@ -677,7 +934,7 @@ int main(int argc, char **argv) {
       struct rlimit rl = {4000000000ul, 4000000000ul};
       setrlimit(RLIMIT_AS, &rl);
       std::string s;
-      try { s = run(cs[i], fuzz ? (int)k : -1); } catch (std::string const &one) { s = one; } catch (Standard_Failure const &e) { std::fprintf(stderr, "%zu %s: %s\n", i, cs[i].name.c_str(), e.what()); std::_Exit(2); }
+      try { s = run(cs[i], fuzz ? (int)k : -1, others); } catch (std::string const &one) { s = one; } catch (Standard_Failure const &e) { std::fprintf(stderr, "%zu %s: %s\n", i, cs[i].name.c_str(), e.what()); std::_Exit(2); }
       size_t at = 0;
       while (at < s.size()) { ssize_t n = write(fd[1], s.data() + at, s.size() - at); if (n <= 0) std::_Exit(5); at += n; }
       close(fd[1]);
@@ -695,6 +952,7 @@ int main(int argc, char **argv) {
     out.case_(s);
     std::fflush(stdout);
   }
+  if (others) out.case_(names());
   out.end();
   std::fprintf(stderr, "%zu cases, %d left out\n", total, failed);
 }

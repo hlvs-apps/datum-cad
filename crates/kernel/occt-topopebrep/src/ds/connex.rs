@@ -24,7 +24,7 @@ thread_local! {
     static CONNEXITY: RefCell<Option<Connexity>> = const { RefCell::new(None) };
 }
 
-/// `FDSCNX_Close`, TopOpeBRepDS_connex.cxx line 42.
+/// `FDSCNX_Close`, TopOpeBRepDS_connex.cxx line 41.
 pub fn fdscnx_close() {
     let old = CONNEXITY.take();
     drop(old);
@@ -68,7 +68,7 @@ fn append(m: &mut IndexedDataMapOfShape<Vec<Shape>>, k: &Shape, v: &Shape) {
     }
 }
 
-/// `FDSCNX_Prepare`, TopOpeBRepDS_connex.cxx line 130; the C++ does not use the two shapes it is given.
+/// `FDSCNX_Prepare`, TopOpeBRepDS_connex.cxx line 127; the C++ does not use the two shapes it is given.
 pub fn fdscnx_prepare(hds: &Rc<HDataStructure>) {
     let mut c = Connexity::default();
     let bds = hds.ds();
@@ -122,7 +122,7 @@ pub fn fdscnx_has_connex_face(s: &Shape, hds: &Rc<HDataStructure>) -> Result<boo
     }))
 }
 
-/// `FDSCNX_FaceEdgeConnexFaces`, TopOpeBRepDS_connex.cxx line 257: the other faces at the edge `e` of the face `f`.
+/// `FDSCNX_FaceEdgeConnexFaces`, TopOpeBRepDS_connex.cxx line 253: the other faces at the edge `e` of the face `f`.
 pub fn fdscnx_face_edge_connex_faces(
     f: &Shape,
     e: &Shape,
