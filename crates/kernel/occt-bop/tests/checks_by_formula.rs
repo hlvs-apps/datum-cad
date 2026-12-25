@@ -4,10 +4,12 @@
 use occt_bnd::{BndBox, BndObb};
 use occt_bop::{ArgumentAnalyzer, CheckStatus};
 use occt_brepbnd::{add, add_obb, add_optimal};
+use occt_brepbuilder::{MakeEdge, MakeWire};
 use occt_check::Analyzer;
-use occt_geom::{HCurve, HSurface, Line, Plane};
+use occt_geom::{BezierCurve, HCurve, HSurface, Line, Plane};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
+use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool;
 use occt_topo::{Builder, Edge, Explorer, Location, Orientation, Shape, ShapeEnum, Vertex};
 use std::sync::Arc;
@@ -391,7 +393,6 @@ fn flat_faces_are_valid_when_they_are_sound() {
 /// The tight box of a dome, a ball cut off at a latitude, that leans a little: it reaches the whole radius wherever a
 /// side of the box looks at the dome, and the edge of the dome elsewhere.
 #[test]
-#[ignore = "fault: AddOptimal leaves out up to 0.007 of a dome that leans, adjust_face_box climbs from one meridian of the pole only"]
 fn boxes_of_domes_that_lean() {
     let mut rng = Rng(14);
     let (mut worst, mut wrong) = (0f64, 0);
@@ -442,7 +443,6 @@ fn a_box() -> Shape {
 /// A box with an edge that ends before it begins, or with a corner that has no place on its edge, cannot be an argument.
 /// OCCT ends with an exception and says BOPAlgo_OperationAborted.
 #[test]
-#[ignore = "fault: BOPDS_DS::Init and InitPaveBlocks swallow the exception, the analyzer finds nothing"]
 fn a_box_with_a_broken_edge_is_no_argument() {
     assert!(!is_faulty(&a_box()));
     let turned = a_box();
@@ -461,6 +461,31 @@ fn a_box_with_a_broken_edge_is_no_argument() {
     let valid = |s: &Shape| Analyzer::new(s, true).and_then(|a| a.is_valid_shape());
     assert_eq!((valid(&turned), valid(&loose)), (Ok(false), Ok(false)));
     assert_eq!((is_faulty(&turned), is_faulty(&loose)), (true, true));
+}
+
+/// The sheet above an outline of cubic Bezier curves, whose poles follow one after another: three for each curve.
+fn drawn_up(poles: &[P2]) -> Shape {
+    let p: Vec<Pnt> = poles.iter().map(|q| Pnt::new(q[0], q[1], 0.)).collect();
+    let mut w = MakeWire::new();
+    for c in p.windows(4).step_by(3) {
+        let curve: HCurve = Arc::new(BezierCurve::new(c.to_vec()).unwrap().into());
+        w.add_edge(MakeEdge::curve(&curve).unwrap().edge().unwrap()).unwrap();
+    }
+    MakePrism::new(&w.wire().unwrap().clone().into(), &Vec3::new(0., 0., 3.), false, true).unwrap().shape
+}
+
+/// Sheets above Bezier curves, as letters have them. A cubic whose ends are near and whose arms cross has a loop; an oval
+/// and an arch have none. OCCT gives up on each of them (ProjLib::MakePCurveOfType).
+#[test]
+fn drawn_up_bezier_curves_cross_themselves_when_they_have_a_loop() {
+    let k = 0.55;
+    let oval = [
+        [2., 0.], [2., k * 3.], [k * 2., 3.], [0., 3.], [-k * 2., 3.], [-2., k * 3.], [-2., 0.],
+        [-2., -k * 3.], [-k * 2., -3.], [0., -3.], [k * 2., -3.], [2., -k * 3.], [2., 0.],
+    ];
+    assert!(!is_faulty(&drawn_up(&oval)));
+    assert!(!is_faulty(&drawn_up(&[[0., 0.], [1., 2.], [2., 2.], [3., 0.]])));
+    assert!(is_faulty(&drawn_up(&[[0., 0.], [4., 3.], [-3., 3.], [1., 0.]])));
 }
 
 /// No shape at all: nothing is found, no box is made, nothing panics.

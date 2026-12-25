@@ -112,10 +112,7 @@ impl CheckerSI {
             |me| me.perform_sz(ShapeEnum::Edge),
             |me| me.perform_sz(ShapeEnum::Face),
             CheckerSI::perform_zz,
-            |me| {
-                me.post_treat();
-                Ok(())
-            },
+            CheckerSI::post_treat,
         ];
         for step in STEPS {
             if self.has_errors() {
@@ -243,9 +240,9 @@ impl CheckerSI {
     }
 
     /// `PostTreat`: the pairs of source shapes from the results of every kind.
-    fn post_treat(&mut self) {
+    fn post_treat(&mut self) -> Result<()> {
         let fuzz = self.filler.fuzzy_value();
-        let Some((ds, ctx)) = self.filler.ds_and_context() else { return };
+        let (ds, ctx) = self.state()?;
         let mut found: Vec<(i32, i32)> = Vec::new();
         found.extend(ds.interf_vv().iter().map(|i| i.indices()));
         found.extend(ds.interf_ve().iter().map(|i| i.indices()));
@@ -266,7 +263,7 @@ impl CheckerSI {
                 true
             } else if ff.tangent_faces() {
                 match (ds.shape(n1).as_face(), ds.shape(n2).as_face()) {
-                    (Some(f1), Some(f2)) => tools::are_faces_same_domain(&f1, &f2, ctx, fuzz),
+                    (Some(f1), Some(f2)) => tools::are_faces_same_domain(&f1, &f2, ctx, fuzz)?,
                     _ => false,
                 }
             } else {
@@ -282,5 +279,6 @@ impl CheckerSI {
         for (a, b) in found {
             ds.add_interference(a, b);
         }
+        Ok(())
     }
 }
