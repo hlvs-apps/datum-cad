@@ -18,6 +18,8 @@ pub enum Error {
     BRepAdaptor(occt_brepadaptor::Error),
     BRepBuilder(occt_brepbuilder::Error),
     Extrema(occt_extrema::Error),
+    Extrema2(occt_extrema2::Error),
+    Check(occt_check::Error),
     InvalidInput(&'static str),
     Failed(&'static str),
 }
@@ -33,6 +35,8 @@ impl std::fmt::Display for Error {
             Error::BRepAdaptor(e) => write!(f, "brepadaptor: {e}"),
             Error::BRepBuilder(e) => write!(f, "brepbuilder: {e}"),
             Error::Extrema(e) => write!(f, "extrema: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema: {e}"),
+            Error::Check(e) => write!(f, "check: {e}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Error::Failed(msg) => write!(f, "failed: {msg}"),
         }
@@ -41,6 +45,16 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<occt_extrema2::Error> for Error {
+    fn from(e: occt_extrema2::Error) -> Self {
+        Error::Extrema2(e)
+    }
+}
+impl From<occt_check::Error> for Error {
+    fn from(e: occt_check::Error) -> Self {
+        Error::Check(e)
+    }
+}
 impl From<occt_topo::Error> for Error {
     fn from(e: occt_topo::Error) -> Self {
         Error::Topo(e)
@@ -90,6 +104,7 @@ pub enum BopAlertKind {
     // Inherited from `occt_bopds::AlertKind`
     UserBreak,
     TooFewArguments,
+    MultipleArguments,
     NullInputShapes,
     IntersectionFailed,
     IntersectionOfPairOfShapesFailed,
@@ -125,6 +140,7 @@ impl From<BopdsAlertKind> for BopAlertKind {
         match a {
             BopdsAlertKind::UserBreak => BopAlertKind::UserBreak,
             BopdsAlertKind::TooFewArguments => BopAlertKind::TooFewArguments,
+            BopdsAlertKind::MultipleArguments => BopAlertKind::MultipleArguments,
             BopdsAlertKind::NullInputShapes => BopAlertKind::NullInputShapes,
             BopdsAlertKind::IntersectionFailed => BopAlertKind::IntersectionFailed,
             BopdsAlertKind::IntersectionOfPairOfShapesFailed => {
@@ -146,6 +162,7 @@ impl BopAlertKind {
         match self {
             BopAlertKind::UserBreak => "BOPAlgo_AlertUserBreak",
             BopAlertKind::TooFewArguments => "BOPAlgo_AlertTooFewArguments",
+            BopAlertKind::MultipleArguments => "BOPAlgo_AlertMultipleArguments",
             BopAlertKind::NullInputShapes => "BOPAlgo_AlertNullInputShapes",
             BopAlertKind::IntersectionFailed => "BOPAlgo_AlertIntersectionFailed",
             BopAlertKind::IntersectionOfPairOfShapesFailed => {

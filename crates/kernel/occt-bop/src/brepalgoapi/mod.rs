@@ -5,6 +5,7 @@
 pub mod algo;
 pub mod boolean_op;
 pub mod builder_algo;
+pub mod check;
 pub mod common;
 pub mod cut;
 pub mod defeaturing;
@@ -15,6 +16,7 @@ pub mod splitter;
 pub use algo::AlgoState;
 pub use boolean_op::BooleanOperation;
 pub use builder_algo::BuilderAlgo;
+pub use check::Check;
 pub use common::Common;
 pub use cut::Cut;
 pub use defeaturing::Defeaturing;

@@ -25,12 +25,12 @@ pub mod shape_ext;
 pub mod tools;
 
 pub use bopalgo::{
-    Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
+    ArgumentAnalyzer, CheckResult, CheckStatus, CheckerSI, Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
     EdgeInfo, Operation, RemoveFeatures, Section, ShellSplitter, Splitter, ToolsProvider,
     WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
-    AlgoState, BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
+    AlgoState, BooleanOperation, BuilderAlgo, Check, Common, Cut, Defeaturing, Fuse, SectionApi,
     SplitterApi,
 };
 pub use error::{BopAlert, BopAlertKind, BopReport, Error, Result};
