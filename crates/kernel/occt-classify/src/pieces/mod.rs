@@ -14,6 +14,7 @@ mod trim;
 pub mod vec3;
 
 pub use body::{point_of, Body, Node, Part, Piece, Sheet, What};
+pub use carrier::{Seen, Side};
 pub use geometry::{At, Bend, Geometry, Jet, Range};
 pub use line::{Crosser, Crossing, Line, Met};
 pub use trim::{Stretch, Trim};

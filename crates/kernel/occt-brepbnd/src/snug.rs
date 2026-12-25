@@ -9,7 +9,7 @@
 //! Where a surface rises all the way along a parameter, its piece goes farthest at that end, or on an edge of the face:
 //! only that end is looked at further. (An edge that lies level would need thousands of pieces else.)
 
-use crate::optimal::can_use_edges;
+use crate::optimal::{add_optimal, can_use_edges};
 use crate::Result;
 use occt_bnd::{brep_bnd_lib, BndBox};
 use occt_brepadaptor::BRepAdaptorSurface;
@@ -23,10 +23,15 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-/// How far a side of the box may lie from the shape, as a part of the longest side of the plain box.
-const ROOM: f64 = 2e-4;
-/// So many pieces are looked at for one side. Then it stays where it is known to hold the shape.
-const MOST: usize = 4000;
+/// How close a box has to be.
+#[derive(Clone, Copy)]
+struct Close {
+    /// How far a side of the box may lie from the shape, as a part of the longest side of the plain box.
+    room: f64,
+    /// So many pieces are looked at for one side. Then it stays where it is known to hold the shape.
+    most: usize,
+    tolerances: bool,
+}
 
 type Range = [f64; 2];
 /// A pole times its weight, and the weight.
@@ -34,8 +39,28 @@ type Heavy = [f64; 4];
 
 /// Adds the box of `s` to `b`, with the tolerances as `BRepBndLib::Add` has them.
 pub fn add_snug(s: &Shape, b: &mut BndBox) -> Result<()> {
+    add_close_to(s, b, Close { room: 2e-4, most: 4000, tolerances: true })
+}
+
+/// The same without the tolerances, and closer to the shape: by about a twenty thousandth of its size. Each side is the closer
+/// one of two boxes that hold the shape. [`add_optimal`] finds the places farthest out and may miss that they lie outside of a
+/// face; the other one shuts out all that lies farther, and ends early where a surface is level for long.
+pub fn add_tight(s: &Shape, b: &mut BndBox) -> Result<()> {
+    let (mut found, mut shut) = (BndBox::new(), BndBox::new());
+    add_optimal(s, &mut found, false, false)?;
+    add_close_to(s, &mut shut, Close { room: 5e-5, most: 40_000, tolerances: false })?;
+    if found.is_void() || shut.is_void() || found.is_open() || shut.is_open() {
+        b.add(&found);
+        return Ok(());
+    }
+    let (p, q) = (found.get()?, shut.get()?);
+    b.update(p.0.max(q.0), p.1.max(q.1), p.2.max(q.2), p.3.min(q.3), p.4.min(q.4), p.5.min(q.5));
+    Ok(())
+}
+
+fn add_close_to(s: &Shape, b: &mut BndBox, close: Close) -> Result<()> {
     let mut plain = BndBox::new();
-    let mut parts = Parts::default();
+    let mut parts = Parts { close, all: Vec::new(), known: IndexedMapOfShape::default(), numbers: Vec::new() };
     for (kind, within) in [(ShapeEnum::Face, None), (ShapeEnum::Edge, Some(ShapeEnum::Face)), (ShapeEnum::Vertex, Some(ShapeEnum::Edge))] {
         let mut all = match within {
             None => Explorer::find(s, kind),
@@ -54,7 +79,7 @@ pub fn add_snug(s: &Shape, b: &mut BndBox) -> Result<()> {
     }
     let first = parts.all.len();
     let (x0, y0, z0, x1, y1, z1) = plain.get()?;
-    let room = ROOM * (x1 - x0).max(y1 - y0).max(z1 - z0);
+    let room = close.room * (x1 - x0).max(y1 - y0).max(z1 - z0);
     if !room.is_finite() || plain.is_open() {
         b.add(&plain);
         return Ok(());
@@ -69,8 +94,8 @@ pub fn add_snug(s: &Shape, b: &mut BndBox) -> Result<()> {
 }
 
 /// The faces and edges that were met.
-#[derive(Default)]
 struct Parts {
+    close: Close,
     all: Vec<Part>,
     known: IndexedMapOfShape,
     /// The number of each shape in `known`, or none for one without a box.
@@ -192,7 +217,7 @@ impl Parts {
         let mut count = 0;
         while let Some(piece) = pieces.pop() {
             count += 1;
-            if piece.bound <= reached + room || count > MOST {
+            if piece.bound <= reached + room || count > self.close.most {
                 return Ok(piece.bound.max(reached));
             }
             if self.all[piece.part].form.is_none() {
@@ -271,7 +296,7 @@ impl Parts {
         match shape.shape_type() {
             ShapeEnum::Edge => {
                 let e = Edge::from_shape_unchecked(shape);
-                form.tolerance = bt::tolerance_edge(&e);
+                form.tolerance = if self.close.tolerances { bt::tolerance_edge(&e) } else { 0.0 };
                 if let (Some(c), from, to) = bt::curve_transformed(&e)? {
                     form.range[0] = [from, to];
                     form.kind = Line::new(&c).map_or(Kind::Unknown, Kind::Line);
@@ -279,7 +304,7 @@ impl Parts {
             }
             ShapeEnum::Face => {
                 let f = Face::from_shape_unchecked(shape);
-                form.tolerance = bt::tolerance_face(&f);
+                form.tolerance = if self.close.tolerances { bt::tolerance_face(&f) } else { 0.0 };
                 let mut edges = Explorer::find(f.as_shape(), ShapeEnum::Edge);
                 while edges.more() {
                     form.edges.extend(self.number(edges.current())?);

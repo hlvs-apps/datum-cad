@@ -101,7 +101,7 @@ pub fn say_box(s: &Shape) {
         Ok(()) => say_or_why("", "box_plain", sides(&plain)),
         Err(e) => say!("box_plain unknown: {e}"),
     }
-    match occt_brepbnd::add_optimal(s, &mut tight, false, false) {
+    match occt_brepbnd::add_tight(s, &mut tight) {
         Ok(()) => say_or_why("", "box_tight", sides(&tight)),
         Err(e) => say!("box_tight unknown: {e}"),
     }

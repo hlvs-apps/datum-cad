@@ -1,7 +1,7 @@
 //! Booleans and compounds.
 
 use occt_bndbase::uv_bounds::uv_bounds;
-use occt_bop::{BooleanOperation, Operation};
+use occt_bop::{BooleanOperation, BopAlertKind, Operation};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
@@ -52,15 +52,43 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
     }
 }
 
+/// Two faces that are nowhere farther apart than this (mm) cannot be told from one. A track and the parts that are made to fit
+/// it often are: their curves come from the same points, by other ways. Which of the two lies outside may change along them,
+/// and where it does the lines in which they cross are not certain.
+const AS_ONE: f64 = 1e-5;
+
 /// The boolean of all `objects` with all `tools`, at once.
 pub(crate) fn boolean_of_groups(
     kind: Operation,
     objects: Vec<Shape>,
     tools: Vec<Shape>,
 ) -> Answer<BooleanOperation> {
-    let mut op = BooleanOperation::with_multi(objects, tools, kind);
-    op.set_non_destructive(true);
-    op.build();
+    let build = |objects, tools, as_one: Option<f64>| {
+        let mut op = BooleanOperation::with_multi(objects, tools, kind);
+        op.set_non_destructive(true);
+        if let Some(near) = as_one {
+            op.set_fuzzy_value(near);
+        }
+        op.build();
+        op
+    };
+    let wrong = |op: &BooleanOperation| {
+        let errors = op.report().errors();
+        errors.iter().any(|e| e.kind == BopAlertKind::WrongPieces)
+    };
+    let mut op = build(objects.clone(), tools.clone(), None);
+    if wrong(&op) {
+        let again = build(objects, tools, Some(AS_ONE));
+        if again.is_done() {
+            op = again;
+        }
+    }
+    if wrong(&op) {
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: the pieces of its faces do not fit together"
+        );
+    }
     if !op.is_done() {
         let why: Vec<&str> = op
             .report()

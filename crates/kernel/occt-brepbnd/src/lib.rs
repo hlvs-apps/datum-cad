@@ -11,4 +11,4 @@ pub use error::{Error, Result};
 pub use obb::add_obb;
 pub use occt_bnd::brep_bnd_lib::{add, add_close};
 pub use optimal::add_optimal;
-pub use snug::add_snug;
+pub use snug::{add_snug, add_tight};

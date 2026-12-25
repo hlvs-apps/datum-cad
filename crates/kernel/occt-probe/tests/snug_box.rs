@@ -41,3 +41,22 @@ fn the_box_of_a_turned_oval_holds_it_and_is_close() {
         }
     }
 }
+
+/// The tight box, which datum tells the user, of a leaning ring beside its mirror image. How far they reach along the axes is
+/// known by formula.
+#[test]
+fn the_tight_box_of_joined_rings() {
+    let (r, tube, by, lean) = (11.0f64, 2.0f64, 3.0f64, 30.0f64);
+    let ring = format!("(move {by} 0 0 (rot 0 1 0 {lean} (torus {r} {tube})))");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_occt-probe"))
+        .args(["tightbox", &format!("(union {ring} (mirrorx {ring}))")])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<f64> = text.lines().find(|l| l.starts_with("box_tight ")).unwrap().split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    let (sin, cos) = lean.to_radians().sin_cos();
+    let right = [by + r * cos + tube, r + tube, r * sin + tube];
+    for k in 0..3 {
+        assert!((said[k + 3] - right[k]).abs() < 1e-4 * r && (said[k] + right[k]).abs() < 1e-4 * r, "{text}: {right:?}");
+    }
+}

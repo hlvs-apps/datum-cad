@@ -55,7 +55,7 @@ impl Bend {
 }
 
 /// How much more than what was seen at a few places a second derivative may be between them.
-const UNSEEN: f64 = 1.5;
+pub(super) const UNSEEN: f64 = 1.5;
 
 fn point(p: Pnt) -> V {
     [p.x(), p.y(), p.z()]

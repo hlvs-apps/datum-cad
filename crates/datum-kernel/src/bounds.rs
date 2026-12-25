@@ -5,7 +5,7 @@ use std::pin::Pin;
 use occt_bnd::brep_bnd_lib;
 use occt_bndbase::uv_bounds::uv_bounds;
 use occt_bndbase::BndBox;
-use occt_brepbnd::{add_optimal, add_snug};
+use occt_brepbnd::{add_snug, add_tight};
 use occt_convert::geom_convert::{curve_to_bspline_curve, surface_to_bspline_surface};
 use occt_convert::ParameterisationType;
 use occt_geom::{Curve, HCurve, HSurface, RectangularTrimmedSurface, Surface, TrimmedCurve};
@@ -44,9 +44,9 @@ fn close_box(s: &Shape) -> Answer<BndBox> {
     box_of(s, |s, out| Ok(add_snug(s, out)?))
 }
 
-/// The box of the geometry of `s`, without its tolerances.
+/// The box of the geometry of `s`, without its tolerances, no more than about a ten thousandth of its size too large.
 pub(crate) fn tight_box(s: &Shape) -> Answer<BndBox> {
-    box_of(s, |s, out| Ok(add_optimal(s, out, false, false)?))
+    box_of(s, |s, out| Ok(add_tight(s, out)?))
 }
 
 fn told(b: &BndBox) -> Answer<BBoxResult> {

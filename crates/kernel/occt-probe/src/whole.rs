@@ -21,7 +21,7 @@ fn angle_of([a, b, c]: &[V3; 3], p: V3) -> f64 {
 }
 
 /// How far `p` is from a triangle, or a little less.
-fn distance(t: &[V3; 3], p: V3) -> f64 {
+pub fn distance(t: &[V3; 3], p: V3) -> f64 {
     let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
     let area = dot(normal, normal);
     let (mut inside, mut least) = (area > 0.0, f64::INFINITY);
@@ -88,7 +88,7 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
     let start = std::time::Instant::now();
     occt_bnd::brep_bnd_lib::add(s, &mut plain, false)?;
     let plain_done = start.elapsed().as_secs_f64();
-    occt_brepbnd::add_optimal(s, &mut tight, false, false)?;
+    occt_brepbnd::add_tight(s, &mut tight)?;
     let tight_done = start.elapsed().as_secs_f64();
     occt_brepbnd::add_snug(s, &mut snug)?;
     let snug_done = start.elapsed().as_secs_f64();
