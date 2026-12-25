@@ -17,7 +17,7 @@ use occt_geom::SurfaceType;
 use occt_topo::{topods, Edge, Face, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
-use super::walk_tests::common::{equal, map, nearly, read, side_by_side, Index, Tally, L};
+use super::walk_tests::common::{equal, map, must_end, nearly, read, side_by_side, Index, Tally, L};
 use super::walk_tests::compute::{differs, made};
 use super::{ChBuilder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
@@ -80,7 +80,17 @@ fn set_later(b: &mut ChBuilder, c: i32, a: &[f64], f: &Face) -> Value {
     s.list()
 }
 
-fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>)> {
+/// Which chamfer to make, and how.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// The sections alone.
+    Simulate,
+    AsOcct,
+    /// Without the faults of OCCT that DEPARTURES.md names.
+    Repaired,
+}
+
+fn chamfer(brep: &Value, r: &Value, way: Way) -> Result<(Value, Option<Shape>)> {
     // The tolerances of a body may grow: each run takes a new one.
     let s = &read(brep);
     let ix = &Index::new(s);
@@ -93,6 +103,9 @@ fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>
     let mut o = L::new();
     if kind == 7 {
         let mut b = FilBuilder::new(s, FilletShape::Rational, 1.0e-2);
+        if way == Way::Repaired {
+            b.repair();
+        }
         for e in &es {
             b.add(a[0], e)?;
         }
@@ -104,6 +117,9 @@ fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>
         return made(o, &mut b, s, ix, &refs);
     }
     let mut b = ChBuilder::new(s, 1.0e-2);
+    if way == Way::Repaired {
+        b.repair();
+    }
     b.set_mode(match kind {
         3 => ChamfMode::ConstThroatChamfer,
         4 => ChamfMode::ConstThroatWithPenetrationChamfer,
@@ -135,7 +151,7 @@ fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>
     if b.nb_elements() == 0 {
         return Ok((o.list(), None));
     }
-    if simul {
+    if way == Way::Simulate {
         sections(&mut o, &mut b)?;
         return Ok((o.list(), None));
     }
@@ -226,6 +242,8 @@ fn run_body(c: &Value) -> Counts {
                 let mut count = |why: &str| lost.entry(why.to_string()).or_default().push(what.clone());
                 if y == &json!(["crash"]) || y == &json!(["hangs"]) {
                     count(&format!("OCCT {}", y[0]));
+                    let way = if simul { Way::Simulate } else { Way::AsOcct };
+                    must_end(&what, || drop(chamfer(&c["brep"], r, way)));
                     continue;
                 }
                 let mut y = y.as_array().unwrap().clone();
@@ -234,7 +252,7 @@ fn run_body(c: &Value) -> Counts {
                     thrown += 1;
                 }
                 let y = Value::Array(y);
-                let (o, shape) = match chamfer(&c["brep"], r, simul) {
+                let (o, shape) = match chamfer(&c["brep"], r, if simul { Way::Simulate } else { Way::AsOcct }) {
                     Err(Error::NotImplemented(f)) => {
                         count(&format!("not ported: {f}"));
                         continue;
@@ -352,4 +370,60 @@ fn chamfers_of_random_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_open_bodies() {
     run("chfi3d_chamfer_open", &[(TEXT, 16)]);
+}
+
+/// Chamfers without the faults of OCCT: where OCCT makes a sound body, there is one too, and it differs only a little.
+fn repaired(name: &str) {
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let told = side_by_side(&occt_testkit::golden(name), |c| {
+        let body = c["name"].as_str().unwrap();
+        let (mut n, mut told) = (0, Vec::new());
+        for (i, r) in c["runs"].as_array().unwrap().iter().enumerate() {
+            if !only.is_empty() && body != only {
+                break;
+            }
+            let made = std::panic::catch_unwind(|| chamfer(&c["brep"], r, Way::AsOcct));
+            if made.is_err() {
+                told.push(format!("{body} {i} k{} {} {}: PANIC", r["k"], r["e"], r["a"]));
+            }
+            let Ok(Ok((o, Some(theirs)))) = made else { continue };
+            if !valid(&theirs) {
+                continue;
+            }
+            n += 1;
+            let what = format!("{body} {i} k{} {} {}", r["k"], r["e"], r["a"]);
+            match chamfer(&c["brep"], r, Way::Repaired) {
+                Err(e) => told.push(format!("{what}: LOST {e}")),
+                Ok((_, None)) => told.push(format!("{what}: LOST not done")),
+                Ok((_, Some(s))) if !valid(&s) => told.push(format!("{what}: LOST not sound")),
+                Ok((p, Some(s))) => {
+                    if let Some(d) = occt_testkit_difference(&p, &o) {
+                        let (v, w) = (volume(&s), volume(&theirs));
+                        told.push(format!("{what}: {:e} of {w}, {d}", v - w));
+                    }
+                }
+            }
+        }
+        (n, told)
+    });
+    println!("{name}: {} sound bodies", told.iter().map(|t| t.0).sum::<usize>());
+    for t in told.iter().flat_map(|t| &t.1) {
+        println!("{t}");
+    }
+}
+
+fn occt_testkit_difference(a: &Value, b: &Value) -> Option<String> {
+    super::walk_tests::common::difference(a, b, "")
+}
+
+fn volume(s: &Shape) -> f64 {
+    occt_gprop::brep_gprop::volume_properties(s, false, false).unwrap().mass()
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn repaired_chamfers() {
+    for name in ["chfi3d_chamfer", "chfi3d_chamfer_more", "chfi3d_chamfer_random"] {
+        repaired(name);
+    }
 }

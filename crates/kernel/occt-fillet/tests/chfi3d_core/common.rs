@@ -247,6 +247,18 @@ pub fn nearly(port: &Value, occt: &Value) -> bool {
     }
 }
 
+/// Runs a case that OCCT crashes in or does not end: here it must not panic, and it has to end.
+#[allow(dead_code)] // Not every program with this file asks.
+pub fn must_end(what: &str, f: impl FnOnce()) {
+    let start = std::time::Instant::now();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        panic!("{what}: a panic where OCCT crashes");
+    }
+    if start.elapsed().as_secs() > 60 {
+        println!("{what}: {:?} where OCCT crashes or never ends", start.elapsed());
+    }
+}
+
 /// What `f` makes of each case, in the order of the cases, on all processors.
 #[allow(dead_code)] // Not every program with this file asks.
 pub fn side_by_side<T: Send>(cases: &[Value], f: impl Fn(&Value) -> T + Sync) -> Vec<T> {
