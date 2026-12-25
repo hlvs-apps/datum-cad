@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Where the rules that DEPARTURES.md lists for occt-mesh give less than OCCT's own: outlines with small loops, parameters
-//! far beyond a surface; and an edge without an end.
+//! The rules that DEPARTURES.md lists for occt-mesh do not give less than OCCT's own: outlines with small loops, parameters
+//! far beyond a surface. And edges without an end.
 
 use occt_brepbuilder::{make_face, MakeEdge, MakeFace, MakePolygon};
 use occt_geom::BSplineCurve;
@@ -142,21 +142,32 @@ fn an_outline_far_beyond_a_ball() {
     assert!(ours < 100 * occt, "{ours} nodes, {occt} by OCCT's rules");
 }
 
-/// Edges on splines whose range has no end, or one very far away: one number of a .brep file. OCCT crashes, never ends or
-/// fills the memory.
+/// Edges on splines whose range has no end, or whose last knot is very far away: one number of a .brep file. OCCT crashes,
+/// never ends or fills the memory.
 #[test]
 fn an_edge_without_an_end_is_an_error() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     for is_closed in [false, true] {
         let poles = (0..8).map(|i| Pnt::new((i as f64 * 0.8).cos(), (i as f64 * 0.8).sin(), 0.0)).collect();
         let (nb, mults) = if is_closed { (9, vec![1; 9]) } else { (6, vec![4, 1, 1, 1, 1, 4]) };
-        let knots = (0..nb).map(f64::from).collect();
-        let curve = Arc::new(BSplineCurve::new(poles, knots, mults, 3, is_closed).unwrap().into());
+        let knots: Vec<f64> = (0..nb).map(f64::from).collect();
+        let spline = BSplineCurve::new(poles, knots, mults, 3, is_closed).unwrap();
+        let curve = Arc::new(spline.clone().into());
         for end in [1e100, f64::INFINITY, f64::NAN] {
             let edge = MakeEdge::curve(&curve).unwrap().edge().unwrap().clone();
             Builder.range(&edge, 2.0, end, false).unwrap();
             let mesh = IncrementalMesh::perform(&edge, Parameters { in_parallel: false, ..Parameters::default() });
             assert!(mesh.is_err() || mesh.is_ok_and(|m| m.status_flags() != 0), "closed {is_closed}, to {end}");
+        }
+        for last in [1e6, 1e300, 1.7e308] {
+            let mut spline = spline.clone();
+            spline.set_knot(nb, last).unwrap();
+            for end in [None, Some(3.0)] {
+                let edge = MakeEdge::curve(&Arc::new(spline.clone().into())).unwrap().edge().unwrap().clone();
+                end.into_iter().for_each(|end| Builder.range(&edge, 2.0, end, false).unwrap());
+                // Any end will do, but there has to be one.
+                let _ = IncrementalMesh::perform(&edge, Parameters { in_parallel: false, ..Parameters::default() });
+            }
         }
     }
 }
