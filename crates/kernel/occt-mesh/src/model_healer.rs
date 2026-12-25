@@ -263,7 +263,7 @@ fn connect_closest_points(edges: &mut [EdgeData], prev: (usize, usize), curr: (u
 }
 
 /// fixFaceBoundaries
-fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &mut [EdgeData], params: &Parameters) -> Result<()> {
+pub(crate) fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &mut [EdgeData], params: &Parameters) -> Result<()> {
     for w in 0..face.wires.len() {
         compute_wire_deflection(&mut face.wires[w], edges, params);
         let nb = face.wires[w].edges.len();

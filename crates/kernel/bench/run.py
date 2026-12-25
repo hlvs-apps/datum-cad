@@ -284,6 +284,8 @@ class Faults:
             self.add("mesh volume", f"the mesh holds {mesh:.6g} of {volume:.6g} mm3", abs(mesh - volume))
         if self.number("faces_without_mesh") != 0:
             self.add("faces without a mesh", f"{self.line('faces_without_mesh')} faces without a mesh", self.number("faces_without_mesh"))
+        if self.number("mesh_crossings") != 0:
+            self.add("mesh crossings", f"{self.line('mesh_crossings')} pairs of triangles cross", self.number("mesh_crossings"))
         if "mesh_bad_face" in self.said:
             self.add("mesh of a face", f"a mesh of {self.said['mesh_bad_face']}")
         for off in ("mesh_off_surface", "mesh_off_formula") if self.has_formula else ("mesh_off_surface",):

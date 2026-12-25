@@ -362,16 +362,16 @@ impl LocalFace {
             .surface
             .as_ref()
             .map_or(SurfaceType::OtherSurface, |s| s.get_type());
-        let found = MeshAlgo::get_algo(kind, &params)
-            .perform(face, 0, &self.model.edges, &params)
-            .on_face(face);
+        let found = MeshAlgo::get_algo(kind, &params).perform(face, 0, &self.model.edges, &params);
+        found.store(face, &mut self.model.edges);
         if face.is_set(STATUS_FAILURE) {
             fail!("face {ordinal} could not be meshed");
         }
         let Some(mut meshed) = MeshedFace::of(&self.face)? else {
             fail!("face {ordinal} could not be meshed");
         };
-        let mut sides: Vec<_> = found.iter().flat_map(|f| sides_along(&f.nodes)).collect();
+        let borders = self.model.edges.iter().flat_map(|e| &e.pcurves);
+        let mut sides: Vec<_> = borders.flat_map(|side| sides_along(&side.indices)).collect();
         sides.sort_unstable();
         sides.dedup();
         meshed.on_edges = Some(sides);
@@ -389,12 +389,12 @@ impl LocalFace {
             first.push(first[first.len() - 1] + edge.curve.len() as u32);
         }
         // (A node on several edges belongs to the first one.)
-        let mut sides: Vec<_> = found.iter().collect();
-        sides.sort_by_key(|side| (side.edge_idx, side.pcurve_idx));
-        for side in sides {
-            for (i, &node) in (0..).zip(&side.nodes) {
-                if node != 0 && on_border[node - 1] == INSIDE {
-                    on_border[node - 1] = first[side.edge_idx] + i;
+        for (edge, first) in self.model.edges.iter().zip(&first) {
+            for side in &edge.pcurves {
+                for (i, &node) in (0..).zip(&side.indices) {
+                    if node != 0 && on_border[node - 1] == INSIDE {
+                        on_border[node - 1] = first + i;
+                    }
                 }
             }
         }

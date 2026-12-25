@@ -5,6 +5,7 @@
 //! Left out: BRepMesh_DiscretFactory and BRepMesh_DiscretAlgoFactory, which look for other meshers in libraries, the
 //! environment variable CSF_MeshAlgo, and the progress indicator.
 
+use crate::crossings::uncross_faces;
 use crate::data::{MeshResult, ModelData, Parameters, STATUS_FAILURE, STATUS_NO_ERROR};
 use crate::edge_discret::discretize_edges;
 use crate::error::{Error, Result};
@@ -45,6 +46,13 @@ impl MeshContext {
     pub fn discretize_faces(&mut self) -> bool {
         self.model.as_mut().is_some_and(|m| discretize_faces(m, &self.parameters))
     }
+    /// Other than in OCCT (DEPARTURES.md) the faces of a body do not cross in the mesh.
+    fn uncross_faces(&mut self) -> Result<bool> {
+        if let (Some(model), false) = (&mut self.model, crate::as_occt()) {
+            uncross_faces(model, &self.parameters)?;
+        }
+        Ok(true)
+    }
     pub fn post_process_model(&mut self) -> Result<bool> {
         self.model.as_mut().map_or(Ok(false), |m| post_process_model(m, &self.parameters))
     }
@@ -55,6 +63,7 @@ impl MeshContext {
             && self.heal_model()
             && self.pre_process_model()?
             && self.discretize_faces()
+            && self.uncross_faces()?
             && self.post_process_model()?)
     }
 }

@@ -746,12 +746,14 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            // Second derivatives that are no numbers have no smallest eigenvalue. OCCT then reads what lies before the
-            // vector: the comparisons may go either way, the matrix has no solution in all cases.
-            self.min_eigen_value = match values.min() {
-                0 => f64::NAN,
-                i => values[i],
-            };
+            let smallest = values.min();
+            if smallest == 0 {
+                // No eigenvalue is a number. OCCT reads outside the vector here.
+                self.done = false;
+                self.status = Status::FunctionError;
+                return;
+            }
+            self.min_eigen_value = values[smallest];
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {
