@@ -567,47 +567,6 @@ fn create_closed_shell(open: &mut Vec<Shape>, multi_edges: &IndexedMapOfShape) -
     Ok(())
 }
 
-/// Which faces of a shell are turned against the others, or have wires that run the wrong way round: two neighbours that
-/// agree use the edge between them in opposite directions. Of two parts that do not agree it is the one with fewer faces, or
-/// either.
-fn faces_against_the_others(faces: &[Shape]) -> Vec<bool> {
-    let mut uses: IndexedDataMapOfShape<Vec<(usize, Orientation)>> = IndexedDataMapOfShape::new();
-    for (i, f) in faces.iter().enumerate() {
-        for e in Explorer::find(f, ShapeEnum::Edge).filter(|e| !bt::degenerated(&as_e(e))) {
-            let k = uses.add(&e, Vec::new());
-            uses.change_from_index(k).push((i, e.orientation()));
-        }
-    }
-    let mut ways: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    for (_, l) in uses.iter() {
-        if let [(f, a), (g, b)] = l[..] {
-            if f != g {
-                ways[f].push((g, a == b));
-                ways[g].push((f, a == b));
-            }
-        }
-    }
-    let mut against = vec![false; faces.len()];
-    let mut part: Vec<Option<bool>> = vec![None; faces.len()];
-    for start in 0..faces.len() {
-        let mut open = vec![(start, false)];
-        let mut found = Vec::new();
-        while let Some((f, turned)) = open.pop() {
-            if part[f].is_none() {
-                part[f] = Some(turned);
-                found.push((f, turned));
-                open.extend(ways[f].iter().map(|&(g, not)| (g, turned != not)));
-            }
-        }
-        let turned = found.iter().filter(|x| x.1).count();
-        let others = found.len() - turned;
-        for (f, t) in found {
-            against[f] = turned > 0 && others > 0 && if t { turned <= others } else { others <= turned };
-        }
-    }
-    against
-}
-
 impl ShapeFixShell {
     pub fn new() -> Self {
         ShapeFixShell { fix_face_mode: -1, fix_orientation_mode: -1, status: encode_status(Status::Ok), ..Default::default() }
@@ -677,11 +636,8 @@ impl ShapeFixShell {
         self.fix_face.set_context(Some(ctx.clone()));
         if ShapeFixRoot::need_fix(self.fix_face_mode, true) {
             let s = ctx.apply(&self.shell);
-            let faces: Vec<Shape> = TIter::new(&s, true, true).collect();
-            let doubtful = faces_against_the_others(&faces);
-            for (f, doubtful) in faces.iter().zip(doubtful) {
-                self.fix_face.init(&as_f(f))?;
-                self.fix_face.doubtful = doubtful;
+            for f in TIter::new(&s, true, true) {
+                self.fix_face.init(&as_f(&f))?;
                 if self.fix_face.perform()? {
                     status = true;
                     self.status |= encode_status(Status::Done1);

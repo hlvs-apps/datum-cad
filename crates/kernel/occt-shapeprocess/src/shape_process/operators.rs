@@ -360,6 +360,7 @@ fn fix_shape(ctx: &mut ShapeContext) -> Result<bool> {
     f.fix_loop_wires = mode("FixLoopWiresMode");
     f.fix_split_face = mode("FixSplitFaceMode");
     let sfw = sfs.fix_wire_tool();
+    sfw.by_sectors = ctx.by_sectors.clone();
     let w = &mut sfw.modes;
     w.modify_topology = on("ModifyTopologyMode", false);
     w.modify_geometry = on("ModifyGeometryMode", true);
