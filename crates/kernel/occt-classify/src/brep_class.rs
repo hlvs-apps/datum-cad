@@ -956,38 +956,42 @@ fn get_tangent_as_chord(pc: &HCurve2d, tang: &mut Dir2d, param: f64, first: f64,
     Ok(())
 }
 
-/// BRepClass_FClass2dOfFClassifier (TopClass_Classifier2d)
+/// TopClass_Classifier2d: the state of a point from the crossings of a ray with the edges, one edge after another. The
+/// intersector is the caller's.
 #[derive(Clone)]
-pub struct FClass2d {
+pub struct Classifier2d {
     lin: Lin2d,
     param: f64,
     tolerance: f64,
     trans: CurveTransition,
-    intersector: Intersector,
     closest: i32,
     state: State,
     first_compare: bool,
     first_trans: bool,
-    is_set: bool,
     is_head_or_end: bool,
 }
 
-impl Default for FClass2d {
+impl Default for Classifier2d {
     fn default() -> Self {
-        FClass2d {
+        Classifier2d {
             lin: Lin2d::new(Pnt2d::default(), Dir2d::DX),
             param: 0.0,
             tolerance: 0.0,
             trans: CurveTransition::default(),
-            intersector: Intersector::default(),
             closest: 0,
             state: State::Unknown,
             first_compare: true,
             first_trans: true,
-            is_set: false,
             is_head_or_end: false,
         }
     }
+}
+
+/// BRepClass_FClass2dOfFClassifier
+#[derive(Clone, Default)]
+pub struct FClass2d {
+    core: Classifier2d,
+    intersector: Intersector,
 }
 
 fn trans_or(t1: &Transition, or: Orientation) -> Result<Option<Orientation>> {
@@ -1028,7 +1032,7 @@ fn trans_or(t1: &Transition, or: Orientation) -> Result<Option<Orientation>> {
     }))
 }
 
-impl FClass2d {
+impl Classifier2d {
     /// Reset(L, P, Tol)
     pub fn reset(&mut self, l: &Lin2d, p: f64, tol: f64) {
         self.lin = *l;
@@ -1038,11 +1042,16 @@ impl FClass2d {
         self.first_compare = true;
         self.first_trans = true;
         self.closest = 0;
-        self.is_set = true;
         self.is_head_or_end = false;
+    }
+    pub fn lin(&self) -> &Lin2d {
+        &self.lin
     }
     pub fn parameter(&self) -> f64 {
         self.param
+    }
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
     }
     pub fn state(&self) -> State {
         self.state
@@ -1050,38 +1059,31 @@ impl FClass2d {
     pub fn closest_intersection(&self) -> i32 {
         self.closest
     }
-    pub fn intersector(&self) -> &Intersector {
-        &self.intersector
+    /// The intersector has no answer for the current edge.
+    pub fn clear_closest(&mut self) {
+        self.closest = 0;
     }
     pub fn is_head_or_end(&self) -> bool {
         self.is_head_or_end
     }
 
-    /// Compare(E, Or)
-    pub fn compare(&mut self, e: &BRepClassEdge, or: Orientation) -> Result<()> {
+    /// Compare(E, Or), with the crossings of the edge already found. `local_geometry` gives tangent, normal and curvature
+    /// of the edge at a parameter.
+    pub fn compare(
+        &mut self,
+        points: &[IntersectionPoint],
+        segments: &[IntersectionSegment],
+        or: Orientation,
+        local_geometry: impl FnOnce(f64) -> Result<(Dir2d, Dir2d, f64)>,
+    ) -> Result<()> {
         self.closest = 0;
-        self.intersector.perform(&self.lin, self.param, self.tolerance, e)?;
-        self.finish_compare(e, or)
-    }
-
-    fn compare_cached(&mut self, e: &BRepClassEdge, ce: &CachedWireEdge, or: Orientation) -> Result<()> {
-        self.closest = 0;
-        self.intersector.perform_cached(&self.lin, self.param, self.tolerance, e, ce)?;
-        self.finish_compare(e, or)
-    }
-
-    fn finish_compare(&mut self, e: &BRepClassEdge, or: Orientation) -> Result<()> {
-        if !self.intersector.is_done() {
-            return Ok(());
-        }
-        let it = &self.intersector;
-        if it.points.is_empty() && it.segments.is_empty() {
+        if points.is_empty() && segments.is_empty() {
             return Ok(());
         }
         let mut closest: Option<IntersectionPoint> = None;
         let mut dmin = REAL_LAST;
-        let np = it.points.len() as i32;
-        for (k, pi) in it.points.iter().enumerate() {
+        let np = points.len() as i32;
+        for (k, pi) in points.iter().enumerate() {
             if pi.transition_of_first().position_on_curve() == Position::Head {
                 self.closest = k as i32 + 1;
                 self.state = State::On;
@@ -1094,7 +1096,7 @@ impl FClass2d {
                 dmin = pf;
             }
         }
-        for (k, s) in it.segments.iter().enumerate() {
+        for (k, s) in segments.iter().enumerate() {
             let seg = k as i32 + 1;
             let pi = s.first_point()?;
             if pi.transition_of_first().position_on_curve() == Position::Head {
@@ -1137,7 +1139,7 @@ impl FClass2d {
                 Orientation::Reversed | Orientation::Internal => State::In,
             };
         } else {
-            let (t2d, n2d, curv) = self.intersector.local_geometry(e, pc.param_on_second())?;
+            let (t2d, n2d, curv) = local_geometry(pc.param_on_second())?;
             let tang = dir_nc(t2d.x(), t2d.y(), 0.0);
             let norm = dir_nc(n2d.x(), n2d.y(), 0.0);
             if self.first_trans {
@@ -1150,6 +1152,49 @@ impl FClass2d {
             self.state = self.trans.state_before();
         }
         Ok(())
+    }
+}
+
+impl FClass2d {
+    /// Reset(L, P, Tol)
+    pub fn reset(&mut self, l: &Lin2d, p: f64, tol: f64) {
+        self.core.reset(l, p, tol);
+    }
+    pub fn parameter(&self) -> f64 {
+        self.core.param
+    }
+    pub fn state(&self) -> State {
+        self.core.state
+    }
+    pub fn closest_intersection(&self) -> i32 {
+        self.core.closest
+    }
+    pub fn intersector(&self) -> &Intersector {
+        &self.intersector
+    }
+    pub fn is_head_or_end(&self) -> bool {
+        self.core.is_head_or_end
+    }
+
+    /// Compare(E, Or)
+    pub fn compare(&mut self, e: &BRepClassEdge, or: Orientation) -> Result<()> {
+        self.core.closest = 0;
+        self.intersector.perform(&self.core.lin, self.core.param, self.core.tolerance, e)?;
+        self.finish_compare(e, or)
+    }
+
+    fn compare_cached(&mut self, e: &BRepClassEdge, ce: &CachedWireEdge, or: Orientation) -> Result<()> {
+        self.core.closest = 0;
+        self.intersector.perform_cached(&self.core.lin, self.core.param, self.core.tolerance, e, ce)?;
+        self.finish_compare(e, or)
+    }
+
+    fn finish_compare(&mut self, e: &BRepClassEdge, or: Orientation) -> Result<()> {
+        let it = &self.intersector;
+        if !it.is_done() {
+            return Ok(());
+        }
+        self.core.compare(&it.points, &it.segments, or, |u| it.local_geometry(e, u))
     }
 }
 

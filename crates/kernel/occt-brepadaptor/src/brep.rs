@@ -12,7 +12,7 @@ use crate::curve::TransformedCurve;
 use crate::curve_on_surface::CurveOnSurface;
 use crate::error::{Error, Result};
 use crate::surface::{SurfaceAdaptor, TransformedSurface};
-use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface};
+use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HSurface};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face};
 
@@ -200,6 +200,12 @@ impl BRepAdaptorSurface {
             self.ts.load(&s, l.transformation())?;
         }
         Ok(())
+    }
+    /// Load(S, UFirst, ULast, VFirst, VLast, Trsf(), ToleranceU(), ToleranceV()): another surface or other bounds for the
+    /// same face.
+    pub fn load_with_bounds(&mut self, s: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64) -> Result<()> {
+        let (trsf, tol_u, tol_v) = (*self.ts.trsf(), self.ts.tolerance_u(), self.ts.tolerance_v());
+        self.ts.load_with_bounds(s, u1, u2, v1, v2, &trsf, tol_u, tol_v)
     }
     pub fn face(&self) -> &Face {
         &self.face

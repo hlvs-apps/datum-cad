@@ -155,3 +155,15 @@ macro_rules! ask_not_implemented {
 }
 
 ask_not_implemented!(occt_approx2::Error, occt_projapprox::Error, occt_geomint::Error);
+
+impl From<occt_bnd::bnd_box::VoidBox> for Error {
+    fn from(_: occt_bnd::bnd_box::VoidBox) -> Self {
+        Error::Construction("Bnd_Box is void")
+    }
+}
+
+impl From<occt_intana::Error> for Error {
+    fn from(e: occt_intana::Error) -> Self {
+        Error::Message(format!("{e:?}"))
+    }
+}

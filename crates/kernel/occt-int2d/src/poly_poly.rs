@@ -260,6 +260,13 @@ impl Polygon2d {
         self.params[index] + param_on_line * du
     }
 
+    /// AutoIntersectionIsPossible: some segment runs against the first one.
+    fn auto_intersection_is_possible(&self) -> bool {
+        let pnt = |i: i32| self.pnts[self.idx(i)];
+        let v_ref = Vec2d::from_points(&pnt(1), &pnt(2));
+        (3..=self.nb_pnt_in).any(|i| Vec2d::from_points(&pnt(i - 1), &pnt(i)).dot(&v_ref) < 0.0)
+    }
+
     fn segment(&self, i: i32) -> Result<(Pnt2d, Pnt2d)> {
         let mut ind = i;
         let b = self.pnts[self.idx(i)];
@@ -431,11 +438,13 @@ struct InterferencePolygon2d {
     spoins: Vec<SectionPoint>,
     tzones: Vec<TangentZone>,
     tolerance: f64,
+    /// SelfIntf: one polygon against itself.
+    self_intf: bool,
 }
 
 impl InterferencePolygon2d {
     fn new(o1: &Polygon2d, o2: &Polygon2d) -> Result<Self> {
-        let mut s = InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance: 0.0 };
+        let mut s = InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance: 0.0, self_intf: false };
         if !o1.bx.is_out(&o2.bx) {
             s.tolerance = o1.deflection_over_estimation() + o2.deflection_over_estimation();
             if s.tolerance == 0.0 {
@@ -444,6 +453,37 @@ impl InterferencePolygon2d {
             s.interference(o1, o2)?;
             s.clean();
         }
+        Ok(s)
+    }
+
+    /// Intf_InterferencePolygon2d(Obje): the crossings of a polygon with itself.
+    fn of_one(o: &Polygon2d) -> Result<Self> {
+        let mut s =
+            InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance: o.deflection_over_estimation() * 2.0, self_intf: true };
+        if s.tolerance == 0.0 {
+            s.tolerance = epsilon(1000.0);
+        }
+        let n = o.nb_segments();
+        let mut segments = Vec::with_capacity(n.max(0) as usize);
+        for i in 1..=n {
+            let (b, e) = o.segment(i)?;
+            let mut bx = BndBox2d::default();
+            bx.add_pnt(&b);
+            bx.add_pnt(&e);
+            bx.enlarge(o.deflection_over_estimation());
+            segments.push((b, e, bx));
+        }
+        for (i1, (b1, e1, bx1)) in segments.iter().enumerate() {
+            if o.bx.is_out(bx1) {
+                continue;
+            }
+            for (i2, (b2, e2, bx2)) in segments.iter().enumerate().skip(i1 + 1) {
+                if !bx1.is_out(bx2) {
+                    s.intersect(i1 as i32 + 1, i2 as i32 + 1, b1, e1, b2, e2);
+                }
+            }
+        }
+        s.clean();
         Ok(s)
     }
 
@@ -541,6 +581,9 @@ impl InterferencePolygon2d {
 
     #[allow(clippy::too_many_arguments)]
     fn intersect(&mut self, i_obje1: i32, i_obje2: i32, beg_o: &Pnt2d, end_o: &Pnt2d, beg_t: &Pnt2d, end_t: &Pnt2d) {
+        if self.self_intf && (i_obje1 - i_obje2).abs() <= 1 {
+            return;
+        }
         let tolerance = self.tolerance;
         let mut nbpi: usize = 0;
         // OCCT's arrays hold 8 doubles, indexed from 1; a little slack keeps the rare 8th entry in bounds.
@@ -816,8 +859,7 @@ impl InterferencePolygon2d {
                 // (OCCT also stores parOSP/parTSP in parO[1]/parT[1], never read afterwards.)
                 the_pi[0] = SectionPoint::new(pnt_at(par_osp), Edge, i_obje1, par_osp, Edge, i_obje2, par_tsp, sin_teta);
             }
-            let contains = self.spoins.iter().any(|s| the_pi[0].is_equal(s));
-            if !contains {
+            if self.self_intf || !self.spoins.iter().any(|s| the_pi[0].is_equal(s)) {
                 self.spoins.push(the_pi[0]);
             }
         } else if nbpi >= 2 {
@@ -1263,6 +1305,51 @@ fn head_or_end_point(
     }
 }
 
+/// The parameters that a tangent zone spans: from and to on the first curve, from and to on the second.
+fn zone_range(zone: &TangentZone, poly1: &Polygon2d, poly2: &Polygon2d) -> [f64; 4] {
+    let mut sup2 = -f64::MAX;
+    let mut sup1 = -f64::MAX;
+    let mut inf2 = f64::MAX;
+    let mut inf1 = f64::MAX;
+    for spnt1 in &zone.result {
+        let mut seg = spnt1.index_o2;
+        let mut pol = spnt1.param_obje;
+        if seg > poly1.nb_segments() {
+            seg -= 1;
+            pol = 1.0;
+        }
+        if seg <= 0 {
+            seg = 1;
+            pol = 0.0;
+        }
+        let pu = poly1.approx_param_on_curve(seg, pol);
+        let mut seg = spnt1.index_t2;
+        let mut pol = spnt1.param_tool;
+        if seg > poly2.nb_segments() {
+            seg -= 1;
+            pol = 1.0;
+        }
+        if seg <= 0 {
+            seg = 1;
+            pol = 0.0;
+        }
+        let pv = poly2.approx_param_on_curve(seg, pol);
+        if inf1 > pu {
+            inf1 = pu;
+        }
+        if inf2 > pv {
+            inf2 = pv;
+        }
+        if sup1 < pu {
+            sup1 = pu;
+        }
+        if sup2 < pv {
+            sup2 = pv;
+        }
+    }
+    [inf1, sup1, inf2, sup2]
+}
+
 impl IntPolyPoly {
     pub(crate) fn new() -> Self {
         IntPolyPoly { base: Intersection::default(), dom1: Domain::default(), dom2: Domain::default(), min_pnt_nb: 20 }
@@ -1332,6 +1419,85 @@ impl IntPolyPoly {
                 self.base.insert(int_pt);
             }
         }
+        Ok(())
+    }
+
+    /// Perform(C1, D1, TolConf, Tol): the crossings of a curve with itself.
+    pub(crate) fn perform_self(&mut self, c: &CurveTool, d: &Domain, the_tol_conf: f64, the_tol: f64) -> Result<()> {
+        self.base.reset_fields();
+        self.dom1 = *d;
+        self.dom2 = *d;
+        let tol = if the_tol < TOL_MINI { TOL_MINI } else { the_tol };
+        let tol_conf = if the_tol_conf < TOL_CONF_MINI { TOL_CONF_MINI } else { the_tol_conf };
+        self.base.done = false;
+        let nbsamples = 2 * c.nb_samples(d.first_parameter()?, d.last_parameter()?)?;
+        let mut poly = Polygon2d::new(c, nbsamples, d, tol)?;
+        if !poly.auto_intersection_is_possible() {
+            self.base.done = true;
+            return Ok(());
+        }
+        if poly.deflection_over_estimation() < tol_conf {
+            poly.set_deflection_over_estimation(tol_conf);
+        }
+        let inter_pp = InterferencePolygon2d::of_one(&poly)?;
+        let mut eip = ExactIntersectionPoint::new(c, c, tol_conf);
+
+        // Crossings in the order of the segments, one for each pair.
+        let mut points: Vec<&SectionPoint> = inter_pp.spoins.iter().collect();
+        points.sort_by_key(|p| (p.index_o2, p.index_t2));
+        for (sp, spnt) in points.iter().enumerate() {
+            let same_pair = points.get(sp + 1).is_some_and(|n| (n.index_o2, n.index_t2) == (spnt.index_o2, spnt.index_t2));
+            // The C++ marks the first of two equal pairs with -i of its place, which leaves out just that one.
+            if same_pair || (spnt.index_o2 - spnt.index_t2).abs() <= 1 {
+                continue;
+            }
+            let (mut seg1, mut seg2) = (spnt.index_o2, spnt.index_t2);
+            let (mut param1, mut param2) = (spnt.param_obje, spnt.param_tool);
+            eip.perform(&poly, &poly, &mut seg1, &mut seg2, &mut param1, &mut param2)?;
+            if eip.nbroots < 1 {
+                continue;
+            }
+            let (u, v) = (eip.root[1], eip.root[2]);
+            let (mut p1, mut tan1) = c.d1(u)?;
+            let (p2, mut tan2) = c.d1(v)?;
+            let eps = 10.0 * c.eps_x();
+            self.base.done = true;
+            let known = |p: &IntersectionPoint| (u - p.param_on_first()).abs() <= eps && (v - p.param_on_second()).abs() <= eps;
+            if (u - v).abs() <= eps || p1.distance(&p2) > tol_conf || self.base.points().iter().any(known) {
+                continue;
+            }
+            let pos1 = domain_position(&p1, d)?;
+            let pos2 = domain_position(&p2, d)?;
+            let mut trans1 = Transition::default();
+            let mut trans2 = Transition::default();
+            if !determine_transition_tan(pos1, &tan1, &mut trans1, pos2, &tan2, &mut trans2) {
+                let mut n1 = Vec2d::new(0.0, 0.0);
+                let mut n2 = Vec2d::new(0.0, 0.0);
+                (p1, tan1) = c.d2(u, &mut n1)?;
+                (_, tan2) = c.d2(v, &mut n2)?;
+                determine_transition(pos1, &mut tan1, &n1, &mut trans1, pos2, &mut tan2, &n2, &mut trans2);
+            }
+            self.base.insert(IntersectionPoint::new(p1, u, v, trans1, trans2, false));
+        }
+
+        // Pieces where the curve runs along itself.
+        for zone in &inter_pp.tzones {
+            let [inf1, sup1, inf2, sup2] = zone_range(zone, &poly, &poly);
+            let (mut u_inf, mut u_sup, mut v_inf, mut v_sup) = (inf1, sup1, inf2, sup2);
+            let p1 = c.value(u_inf)?;
+            if p1.square_distance(&c.value(v_inf)?) > p1.square_distance(&c.value(v_sup)?) {
+                std::mem::swap(&mut v_inf, &mut v_sup);
+            }
+            let (pt_seg1, _, _) = self.zone_end(c, d, c, d, &mut u_inf, &mut v_inf, inf1, sup1, inf2, sup2)?;
+            if (u_inf - u_sup).abs() <= c.eps_x() || (v_inf - v_sup).abs() <= c.eps_x() {
+                continue;
+            }
+            let (pt_seg2, tan1, tan2) = self.zone_end(c, d, c, d, &mut u_sup, &mut v_sup, inf1, sup1, inf2, sup2)?;
+            let oppos = tan1.dot(&tan2) <= 0.0;
+            let (a, b) = if inf1 > sup1 { (pt_seg2, pt_seg1) } else { (pt_seg1, pt_seg2) };
+            self.base.append_segment(IntersectionSegment::new(a, b, oppos, false));
+        }
+        self.base.done = true;
         Ok(())
     }
 
@@ -1478,46 +1644,7 @@ impl IntPolyPoly {
         }
 
         for zone in &inter_pp.tzones {
-            let mut sup2 = -f64::MAX;
-            let mut sup1 = -f64::MAX;
-            let mut inf2 = f64::MAX;
-            let mut inf1 = f64::MAX;
-            for spnt1 in &zone.result {
-                let mut seg = spnt1.index_o2;
-                let mut pol = spnt1.param_obje;
-                if seg > poly1.nb_segments() {
-                    seg -= 1;
-                    pol = 1.0;
-                }
-                if seg <= 0 {
-                    seg = 1;
-                    pol = 0.0;
-                }
-                let pu = poly1.approx_param_on_curve(seg, pol);
-                let mut seg = spnt1.index_t2;
-                let mut pol = spnt1.param_tool;
-                if seg > poly2.nb_segments() {
-                    seg -= 1;
-                    pol = 1.0;
-                }
-                if seg <= 0 {
-                    seg = 1;
-                    pol = 0.0;
-                }
-                let pv = poly2.approx_param_on_curve(seg, pol);
-                if inf1 > pu {
-                    inf1 = pu;
-                }
-                if inf2 > pv {
-                    inf2 = pv;
-                }
-                if sup1 < pu {
-                    sup1 = pu;
-                }
-                if sup2 < pv {
-                    sup2 = pv;
-                }
-            }
+            let [inf1, sup1, inf2, sup2] = zone_range(zone, poly1, poly2);
             let mut poly_u_inf = inf1;
             let mut poly_u_sup = sup1;
             let mut poly_v_inf = inf2;

@@ -16,11 +16,11 @@ use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, HElSpine, HSpine, HSurfDa
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{Geom2dAdaptorCurve, HSurface};
-use occt_geomfill::app_blend::AppBlendApprox;
 use occt_math::Vector;
 use occt_topo::{Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 
 use super::Builder;
+use crate::brep_blend::app_surface::AppSurface;
 use crate::brep_blend::{HArc, HDomain, Line};
 use crate::error::{Error, Result};
 
@@ -151,7 +151,7 @@ impl Builder {
     pub fn store_data(
         &mut self,
         data: &mut HSurfData,
-        approx: &dyn AppBlendApprox,
+        approx: &AppSurface<'_>,
         lin: &Arc<Line>,
         s1: &SurfaceAdaptor,
         s2: &SurfaceAdaptor,
@@ -308,12 +308,12 @@ impl Builder {
     }
 
     /// `ChFi3d_Builder::ComputeData`, ChFi3d_Builder_6.cxx line 1677.
-    /// C++ defaults: `rec_on_s1 = false`, `rec_on_s2 = false`.
+    /// C++ defaults: `rec_on_s1 = false`, `rec_on_s2 = false`. A corner of three fillets has no spine.
     pub fn compute_data(
         &mut self,
         data: &mut HSurfData,
         h_guide: &HElSpine,
-        spine: &HSpine,
+        spine: Option<&HSpine>,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
@@ -349,7 +349,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         h_guide: &HElSpine,
-        additional_h_guide: &HElSpine,
+        additional_h_guide: Option<&HElSpine>,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
