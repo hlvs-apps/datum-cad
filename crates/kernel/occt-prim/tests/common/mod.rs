@@ -481,6 +481,7 @@ impl Fp {
                             q.i(l2);
                             q.i(*continuity as i64);
                         }
+                        _ => {}
                     }
                     crs.raw(q.arr());
                 }

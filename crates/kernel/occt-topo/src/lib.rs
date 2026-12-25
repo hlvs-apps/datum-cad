@@ -6,8 +6,10 @@
 
 pub mod brep;
 pub mod brep_tools;
+mod brep_tools_mesh;
 pub mod error;
 pub mod nc_map;
+pub mod poly;
 pub mod top_abs;
 pub mod top_exp;
 pub mod top_loc;

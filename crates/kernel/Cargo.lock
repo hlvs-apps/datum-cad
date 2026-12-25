@@ -451,7 +451,6 @@ dependencies = [
  "occt-intss",
  "occt-inttools",
  "occt-math",
- "occt-mesh",
  "occt-prim",
  "occt-projapprox",
  "occt-shapediff",
@@ -564,6 +563,7 @@ dependencies = [
 name = "occt-mesh"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-brepbuilder",
@@ -577,7 +577,6 @@ dependencies = [
  "occt-math",
  "occt-parallel",
  "occt-prim",
- "occt-sewing",
  "occt-shapeanalysis",
  "occt-testkit",
  "occt-topo",
