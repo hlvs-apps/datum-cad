@@ -756,11 +756,16 @@ pub fn judge(want: &str, says: &str, said: &str, got: &Result<Shape, String>) ->
         (Ok(s), true) if s.is_null() => format!("same: null{says_differ}"),
         (Err(e), false) => format!("ERR {e}"),
         (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
-        (Ok(s), false) if without_checked(&occt_shapediff::brep_write::write(s)) == without_checked(want) => format!("same{says_differ}"),
-        (Ok(s), false) => match read_text(want) {
-            Err(e) => format!("INPUT {e}"),
-            Ok(w) => {
-                let r = compare(&w, s, &Options::default());
+        (Ok(s), false) => {
+            let text = occt_shapediff::brep_write::write(s);
+            if without_checked(&text) == without_checked(want) {
+                return format!("same{says_differ}");
+            }
+            // Both are read back, so that a direction is normalised as often in one as in the other.
+            match (read_text(want), read_text(&text)) {
+                (Err(e), _) | (_, Err(e)) => format!("INPUT {e}"),
+                (Ok(w), Ok(s)) => {
+                let r = compare(&w, &s, &Options::default());
                 // Distances and areas are measured on what was read back, so they follow the written digits.
                 let written = |d: &Difference| match d.category {
                     Category::Tolerance | Category::Range | Category::Vertex => d.ulps <= 60,
@@ -773,8 +778,9 @@ pub fn judge(want: &str, says: &str, said: &str, got: &Result<Shape, String>) ->
                     Verdict::Equivalent if !first.is_empty() => format!("close {first}{says_differ}"),
                     _ => format!("same{says_differ}"),
                 }
+                }
             }
-        },
+        }
     }
 }
 
