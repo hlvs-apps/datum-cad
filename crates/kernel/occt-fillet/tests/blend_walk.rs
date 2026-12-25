@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use occt_blend::blend::{
     BlendAppFunction, BlendCSFunction, BlendCurvPointFuncInv, BlendFuncInv, BlendFunction, BlendPoint,
