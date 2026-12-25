@@ -6,8 +6,8 @@
 //! is not: the coarse mesh that gives the start points does not see it, and a line of two points is dropped. The loop
 //! stays open, the faces are not cut, and the boolean builds its result from whole faces without an error (two rings
 //! nearly stacked). Here every line that ends on a seam is looked at from the other side of the seam. Where no line
-//! goes on there, it is walked on, to the end of another line or to the next border. A line that runs along a seam does
-//! not end there.
+//! goes on or passes there, it is walked on, to the end of another line or to the next border. A line that runs along a
+//! seam does not end there.
 //!
 //! `near_parallel_starts`: two cylinders whose axes are nearly parallel. IntPatch_ImpImpIntersection's own method goes
 //! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Points of the
@@ -171,29 +171,83 @@ impl<'a> Two<'a> {
         any.then_some(o)
     }
 
-    fn same(&self, a: &Uv, b: &Uv) -> bool {
-        (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6 * self.width(i))
+    /// How far a parameter of a point of a line may be off. Where the surfaces nearly touch, a point that is off both by
+    /// the tolerance is far from the line.
+    fn slack(&self, x: &Uv) -> Uv {
+        let least = std::array::from_fn(|i| 1e-6 * self.width(i));
+        let normals = |g: &Ders| Some((unit(cross(g.d[0], g.d[1]), 1e-12)?, unit(cross(g.d[2], g.d[3]), 1e-12)?));
+        let Some((g, (n, m))) = self.ders(x).and_then(|g| normals(&g).map(|n| (g, n))) else { return least };
+        let off = self.tol / norm(cross(n, m)).max(1e-30);
+        std::array::from_fn(|i| least[i].max(off / norm(g.d[i]).max(1e-30)))
+    }
+
+    /// Whether one of the lines goes through `x`, or through the same place beyond another seam that is as near.
+    fn passes(&self, lines: &[Vec<(Uv, V)>], x: &Uv) -> bool {
+        let slack = self.slack(x);
+        let mut images = vec![*x];
+        for i in (0..4).filter(|&i| self.closed[i]) {
+            for k in 0..images.len() {
+                let mut o = images[k];
+                if (o[i] - self.lo[i]).abs() <= slack[i] {
+                    o[i] += self.width(i);
+                } else if (o[i] - self.hi[i]).abs() <= slack[i] {
+                    o[i] -= self.width(i);
+                } else {
+                    continue;
+                }
+                images.push(o);
+            }
+        }
+        // The point of the piece from `a` to `b` that is nearest to `x`, measured in slacks.
+        let near = |a: &Uv, b: &Uv, x: &Uv| {
+            let (mut ab, mut ax) = (0.0, 0.0);
+            for i in 0..4 {
+                let d = (b[i] - a[i]) / slack[i];
+                ab += d * d;
+                ax += d * (x[i] - a[i]) / slack[i];
+            }
+            let w = if ab > 0.0 { (ax / ab).clamp(0.0, 1.0) } else { 0.0 };
+            (0..4).all(|i| (a[i] + (b[i] - a[i]) * w - x[i]).abs() <= slack[i])
+        };
+        lines.iter().any(|l| l.windows(2).any(|w| images.iter().any(|x| near(&w[0].0, &w[1].0, x))))
+    }
+
+    /// Where a line with these points, from its end on, leaves the range of the parameters, and the next point. The walk
+    /// may go over a seam by a little before it ends.
+    fn end_of<'b>(&self, mut points: impl Iterator<Item = &'b (Uv, V)>) -> Option<((Uv, V), (Uv, V))> {
+        let inside = |x: &Uv| (0..4).all(|i| x[i] >= self.lo[i] - 1e-9 && x[i] <= self.hi[i] + 1e-9);
+        let mut beyond: Option<(Uv, V)> = None;
+        let last = loop {
+            let x = *points.next()?;
+            if inside(&x.0) {
+                break x;
+            }
+            beyond = Some(x);
+        };
+        let Some(b) = beyond else { return Some((last, *points.next()?)) };
+        let room = (0..4).filter_map(|i| {
+            let by = b.0[i] - last.0[i];
+            let border = if b.0[i] > self.hi[i] { self.hi[i] } else { self.lo[i] };
+            (!(self.lo[i]..=self.hi[i]).contains(&b.0[i])).then(|| ((border - last.0[i]) / by).clamp(0.0, 1.0))
+        });
+        let w = room.fold(1.0, f64::min);
+        if norm(sub(b.1, last.1)) * w < self.tol {
+            return Some((last, *points.next()?));
+        }
+        let at = std::array::from_fn(|i| last.0[i] + (b.0[i] - last.0[i]) * w);
+        Some(((at, along(last.1, sub(b.1, last.1), w)), last))
     }
 
     /// The ends of all lines, and those of them beyond whose seam no line goes on, seen from the other side of the seam.
-    fn ends(&self, lines: &[Line]) -> (Vec<End>, Vec<End>) {
-        let (mut all, mut over) = (Vec::new(), Vec::new());
+    fn ends(&self, lines: &[Vec<(Uv, V)>]) -> (Vec<End>, Vec<End>) {
+        let (mut all, mut open) = (Vec::new(), Vec::new());
         for l in lines {
-            let Ok(n) = l.nb_pnts() else { continue };
-            if !l.is_point_line() || n < 2 {
-                continue;
-            }
-            for (at, next) in [(1, 2), (n, n - 1)] {
-                let (Ok(a), Ok(b)) = (l.point(at), l.point(next)) else { continue };
-                let uv = |p: &PntOn2S| <Uv>::from(p.parameters());
-                let p = xyz(a.value());
-                over.push(self.over_seam(&uv(a), &uv(b)));
-                all.push(End { at: uv(a), p, out: sub(p, xyz(b.value())) });
+            for (last, next) in [self.end_of(l.iter()), self.end_of(l.iter().rev())].into_iter().flatten() {
+                let e = End { at: last.0, p: last.1, out: sub(last.1, next.1) };
+                all.push(e);
+                open.extend(self.over_seam(&last.0, &next.0).filter(|at| !self.passes(lines, at)).map(|at| End { at, ..e }));
             }
         }
-        let goes_on = |i: usize, at: &Uv| all.iter().enumerate().any(|(k, f)| k != i && self.same(&f.at, at));
-        let is_open = |(i, at): (usize, Option<Uv>)| at.filter(|at| !goes_on(i, at)).map(|at| End { at, ..all[i] });
-        let open = over.into_iter().enumerate().filter_map(is_open).collect();
         (all, open)
     }
 
@@ -334,6 +388,10 @@ fn gauss(mut m: [[f64; 5]; 4]) -> Option<Uv> {
     Some(std::array::from_fn(|c| m[c][4] / m[c][c]))
 }
 
+fn points_of(l: &Line) -> Result<Vec<(Uv, V)>> {
+    (1..=l.nb_pnts()?).map(|i| l.point(i).map(|p| (Uv::from(p.parameters()), xyz(p.value())))).collect()
+}
+
 /// Adds the pieces that are missing between two seams to `lines`. How many it was.
 pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut Vec<Line>) -> Result<usize> {
     let two = Two::new(s1, s2, tol)?;
@@ -342,9 +400,12 @@ pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut 
         return Ok(0);
     }
     for _ in 0..40 {
-        let (mut ends, open) = two.ends(lines);
+        let points: Vec<Vec<(Uv, V)>> = lines.iter().filter(|l| l.is_point_line()).filter_map(|l| points_of(l).ok()).collect();
+        let (mut ends, open) = two.ends(&points);
         ends.extend_from_slice(&open);
-        let Some(w) = open.iter().find_map(|e| two.walk(e, &ends).and_then(|at| two.line(&at))) else { break };
+        // A piece that runs along a line that is there is not missing.
+        let missing = |at: &Vec<Uv>| !two.passes(&points, &at[at.len() / 2]);
+        let Some(w) = open.iter().find_map(|e| two.walk(e, &ends).filter(missing).and_then(|at| two.line(&at))) else { break };
         lines.push(Line::W(w));
         added += 1;
     }

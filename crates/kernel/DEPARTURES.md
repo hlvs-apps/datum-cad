@@ -2,7 +2,7 @@
 
 | where | what | why |
 |---|---|---|
-| `occt-intss`, `intersection/seams.rs`, `close_seam_gaps` | A crossing line that ends on a seam is looked at from the seam's other side and walked on, to the next border or the end of the next line. | The kernel left out the short piece between the seams of two rings. The loop stayed open, and the boolean lost the overlap without a word (#66, #225). |
+| `occt-intss`, `intersection/seams.rs`, `close_seam_gaps` | A crossing line that ends on a seam is looked at from the seam's other side. Where no line goes on or passes there, within what the tolerance makes of a parameter, it is walked on, to the next border or the end of the next line. | The kernel left out the short piece between the seams of two rings. The loop stayed open, and the boolean lost the overlap without a word (#66, #225). |
 | `occt-intss`, `intersection/seams.rs`, `near_parallel_starts` | Points where two cylinders with axes up to 0.02 rad apart cross are computed. Where OCCT's lines do not hold them all, or go on beyond the ends of the cylinders, the pair is walked along the line from these points. | The method that goes round the cylinder in steps of its angle steps over such lines (#226). |
 | `occt-intana`, `int_quad_quad.rs` | Any number of curves instead of 12; curves without length are left out. | Pairs of cones need 14 (#115); a curve without length made a boolean run for ever (#86). |
 | `occt-classify`, `fclass2d.rs`, `wide_class` | A point near the wire of a narrow face is looked at exactly wherever the polygon may be off, by the largest distance over all its points, and within the bounds of the finer polygon. | OCCT measures it at the end of each edge only and keeps the bounds of the first polygon. Points inside a sliver of 0.0001 between two arcs were outside. |
@@ -66,6 +66,7 @@
 | the same | The messages of `ShapeExtend_MsgRegistrator` are not kept. | Nothing here reads them; the status of each tool tells the same. |
 | `occt-shapefix`, `compose_shell.rs` | The cutting along the grid ends with an error after 1000 turns; the size of a patch beyond the grid is 0. | OCCT can turn for ever, and reads behind the array. |
 | `occt-shapeupgrade`, `face_divide.rs`, `split_surface.rs` | A division by area ends with an error after 50 steps into each other or when it asks for more than a million patches. | OCCT runs out of stack or memory where the area does not go down. |
+| `occt-shapeupgrade`, `unify_same_domain/faces.rs`, `place_on_closed_surface` | Faces over both seams of a surface become one: the move along V begins with the curves that the move along U has made. | OCCT begins with the curves from before, does not find a closed wire, and joins none of the faces. |
 | `occt-shapeupgrade`, `split_curve.rs` | Behind the last knot the search for a kink ends; a piece without a curve is an error. | OCCT reads behind the array and leaves an empty curve in the edge. |
 | `occt-shapeupgrade`, `split_surface.rs`, `Continuity` | The curve under an extrusion or a revolution is not changed in the surface of the input. | OCCT puts the cut curve into the surface that the input still holds. |
 | `occt-shapeanalysis`, `shape_construct` | `ConvertSurfaceToBSpline` gives up when C0 fails too; `MakeTriangulation` cuts at most 1000 times. | OCCT tries again without end. |
