@@ -36,7 +36,7 @@ pub fn path_beside(main: &str, name: &str) -> String {
 
 #[derive(Default)]
 pub struct ExternFile {
-    /// What goes into the file when it is written.
+    /// What is in the file, or goes into it when it is written.
     pub ws: WorkSession,
     pub name: String,
     /// The product whose shape is in the file: the first one of the file, if it was read.

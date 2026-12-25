@@ -18,7 +18,7 @@ use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
 use crate::booleans::compound_of;
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
-use crate::skins::{bodies_of, Why};
+use crate::skins::{bodies_of, Why, OPEN};
 use crate::volumes::volume_of;
 
 /// A shape where it was made: without the place it is moved to.
@@ -283,6 +283,18 @@ impl Operands {
             Piece { body, ..p.clone() }
         };
         Ok(known.iter().map(placed).collect())
+    }
+
+    /// The bodies that the volume of `s` adds up. They may overlap. An error where a mesh in it is no sum of bodies; an
+    /// open surface has no volume.
+    pub fn bodies_that_add_up(&self, s: &Shape) -> Answer<Vec<Piece>> {
+        let pieces = self.pieces_of(s, true)?;
+        if let Some((_, why)) = pieces.iter().find_map(|p| p.body.as_ref().err()) {
+            if !why.starts_with(OPEN) {
+                fail!(whole "a mesh in it is {why}");
+            }
+        }
+        Ok(pieces)
     }
 
     /// The same, anew. `overlap`: whether the bodies of one mesh may overlap one another.

@@ -11,12 +11,11 @@ use occt_geom::SurfaceType;
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt2d, Vec3};
 use occt_prim::prism::MakePrism;
-use occt_topo::brep::tool::{pnt, tolerance_edge};
+use occt_topo::brep::tool::pnt;
 use occt_topo::top_exp::map_shapes;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{
-    Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State,
-    Vertex,
+    Builder, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State, Vertex,
 };
 
 use crate::batch::side_by_side;
@@ -25,8 +24,9 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
+use crate::integral::Integral;
 use crate::primitives::{finite, valid_positive_solid};
-use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
+use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
 fn operation(op: u8) -> Answer<(Operation, &'static str)> {
@@ -96,7 +96,7 @@ struct Boolean {
     /// Where its faces come from.
     hist: FaceHist,
     /// `None`: a surface that is open, or a body whose volume cannot be measured.
-    volume: Option<f64>,
+    volume: Option<Integral>,
 }
 
 impl OcctCtx {
@@ -118,9 +118,13 @@ impl OcctCtx {
             fail!(code "E0417", "the geometry kernel returned a wrong solid: an open surface{remedy}");
         }
         // (Whoever asks for a volume that cannot be measured gets the error.)
-        let volume = if open { None } else { volume_of(&shape).ok() };
+        let volume = if open {
+            None
+        } else {
+            measured_volume_of(&shape).ok()
+        };
         if let Some(volume) = volume {
-            self.require_volume(kind, parts, &shapes, (&shape, volume))?;
+            self.require_volume(kind, parts, &shapes, volume)?;
         }
         let operands: Vec<(usize, Shape)> = parts.iter().copied().zip(shapes).collect();
         let hist = FaceHist::of_builder(&shape, &operands, |face| op.modified(face));
@@ -131,7 +135,7 @@ impl OcctCtx {
         })
     }
 
-    /// An error when a result of this `volume` contradicts its operands: a cut has a - b to a, a fuse the
+    /// An error when a `result` of this volume contradicts its operands: a cut has a - b to a, a fuse the
     /// largest operand to their sum, an intersect at most the smallest. An operand whose volume is none of its
     /// material allows everything.
     fn require_volume(
@@ -139,42 +143,35 @@ impl OcctCtx {
         kind: Operation,
         parts: &[usize],
         shapes: &[Shape],
-        (result, volume): (&Shape, f64),
+        result: Integral,
     ) -> Answer<()> {
         let mut volumes = Vec::with_capacity(parts.len());
+        let mut unsure = result.error;
         for (&h, s) in parts.iter().zip(shapes) {
             if has_open_surface(s) || may_overlap_itself(s)? {
                 return Ok(());
             }
             match self.measured_volume(h) {
-                Ok(volume) if volume > 0.0 => volumes.push(volume),
+                Ok(volume) if volume.value > 0.0 => {
+                    volumes.push(volume.value);
+                    unsure += volume.error;
+                }
                 _ => return Ok(()),
             }
         }
         let sum: f64 = volumes.iter().sum();
         let (low, high) = allowed(kind, &volumes);
-        let outside = f64::max(low - volume, volume - high) - VOLUME_OFF * sum;
-        if outside > 0.0 && outside > Self::unsure(shapes, result)? {
+        let outside = f64::max(low - result.value, result.value - high);
+        // (An error nobody knows is infinite, and allows everything.)
+        if outside > VOLUME_OFF * sum + unsure {
             fail!(
                 code "E0417",
-                "the geometry kernel returned a wrong solid: its volume is {volume:.3} mm^3, and the \
-                 operands allow only {low:.3} to {high:.3} mm^3"
+                "the geometry kernel returned a wrong solid: its volume is {:.3} mm^3, and the operands allow \
+                 only {low:.3} to {high:.3} mm^3",
+                result.value
             );
         }
         Ok(())
-    }
-
-    /// How far (mm³) the volumes of these bodies may be off together, because faces end beside the edges they
-    /// share: by the tolerance of the edges over all of the surface. (Next to nothing for exact faces; much for
-    /// a sweep along a point path.)
-    fn unsure(shapes: &[Shape], result: &Shape) -> Answer<f64> {
-        let mut off = 0.0;
-        for s in shapes.iter().chain([result]) {
-            let edges = Explorer::find(s, ShapeEnum::Edge).map(Edge::from_shape_unchecked);
-            let gap = edges.map(|e| tolerance_edge(&e)).fold(0.0, f64::max);
-            off += gap * area_of(s)?;
-        }
-        Ok(off)
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {
@@ -285,7 +282,10 @@ impl OcctCtx {
             let costs: Vec<usize> = a.iter().zip(b).map(|(&a, &b)| this.cost(&[a, b])).collect();
             let measured = side_by_side(&costs, threads, |k| {
                 let rest = message("cut", || this.boolean_of(Operation::Cut, &[a[k], b[k]]))?;
-                let volume = || rest.volume.map_or_else(|| volume_of(&rest.shape), Ok);
+                let volume = || {
+                    rest.volume
+                        .map_or_else(|| volume_of(&rest.shape), |v| Ok(v.value))
+                };
                 Ok::<_, String>(VolumeArea::of(volume, || Ok(&rest.shape)))
             });
             for one in measured {
@@ -314,7 +314,7 @@ impl OcctCtx {
             let this = &*self;
             let costs: Vec<usize> = h.iter().map(|&h| this.cost(&[h])).collect();
             let measured = side_by_side(&costs, threads, |k| {
-                VolumeArea::of(|| this.measured_volume(h[k]), || this.at(h[k]))
+                VolumeArea::of(|| Ok(this.measured_volume(h[k])?.value), || this.at(h[k]))
             });
             for one in measured {
                 VolumeArea::told(Some(one), codes, errors);
