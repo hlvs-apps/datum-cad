@@ -572,14 +572,192 @@ fn plain_designs_with_slots_are_decided() {
         if why != "a seat" {
             continue;
         }
-        let d = design(&body);
-        let (g, mut b) = (build_graph(&d), OcctBackend::new());
-        let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
-        let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
-        let top = b
-            .measure_bbox_tight(screw.expect("a screw").handle)
-            .unwrap()
-            .max[2];
+        let top = head_ends_at(&body);
         assert!((top - 6.0).abs() < 1e-4, "its head ends at {top}");
+    }
+}
+
+/// How high the head of the one bolt of `body` ends where that is drawn.
+fn head_ends_at(body: &str) -> f64 {
+    let d = design(body);
+    let (g, mut b) = (build_graph(&d), OcctBackend::new());
+    let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
+    let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
+    let screw = screw.expect("a screw").handle;
+    b.measure_bbox_tight(screw).unwrap().max[2]
+}
+
+/// The solid `made`, moved along X and Y.
+fn at(x: f64, y: f64, made: &str) -> String {
+    format!("move({made}, {x}mm, {y}mm, 0mm)")
+}
+
+/// A square opening so wide between two heights.
+fn square(wide: f64, from: f64, to: f64) -> String {
+    let opening = Opening {
+        shape: Shape::Square,
+        wide,
+        long: 0.0,
+    };
+    opening.solid(from, to)
+}
+
+/// A straight slot whose middle is so long along X.
+fn slot(long: f64, wide: f64, from: f64, to: f64) -> String {
+    let opening = Opening {
+        shape: Shape::Slot,
+        wide,
+        long,
+    };
+    opening.solid(from, to)
+}
+
+fn round(d: f64, from: f64, to: f64) -> String {
+    format!("bar({d}mm, {from}mm, {to}mm)")
+}
+
+/// Two parts and a bolt so `long` between them.
+fn held(base: &str, lid: &str, long: f64) -> String {
+    format!(
+        "    let base = {base};\n    let lid = {lid};\n{}",
+        bolted(long)
+    )
+}
+
+// Value: protects=one place of each kind speaks for the others only where the tip of the bolt is on the same side of
+// where the thread begins, and a hole is as wide as the kernel measures it: a few hundredths of a millimetre more or
+// less of depth, or of width, decide; fails_when=places are put together by heights that are rounded, or a hole a
+// little wider than the thread counts as open because the facets of round walls get some play (a bolt that ends
+// before its thread at one of two places is ordered, or one that holds there refused); why_new=all other depths and
+// widths are tenths apart; seam=none; no_claim=an STL, which has no exact walls
+#[test]
+fn a_few_hundredths_decide() {
+    let two = |a: &str, b: &str| [at(-12.0, 0.0, a), at(12.0, 0.0, b)];
+    let through = square(3.4, -1.0, 5.0);
+    let lid = cut("plate(50mm, 0mm, 4mm)", &two(&through, &through));
+    let thread = square(2.5, -15.0, 1.0);
+    let recess = |deep: f64| square(8.0, -deep, 1.0);
+    let base = |holes: [String; 2], recesses: [String; 2]| {
+        cut("plate(50mm, -25mm, 0mm)", &[holes, recesses].concat())
+    };
+    // The tip of an M3x8 is 4 mm below the lid.
+    for (a, b, outcome) in [
+        (3.995, 4.005, OrderOutcome::Indeterminate),
+        (3.985, 3.995, OrderOutcome::Ordered),
+        (4.005, 4.015, OrderOutcome::Blocked),
+    ] {
+        let base = base(two(&thread, &thread), two(&recess(a), &recess(b)));
+        let order = ordered(&held(&base, &lid, 8.0));
+        is(&order, outcome, &format!("recesses of {a} and {b}"));
+    }
+    // A thread is in what stands within 3.06 mm.
+    for (wide, outcome) in [
+        (3.04, OrderOutcome::Indeterminate),
+        (3.08, OrderOutcome::Ordered),
+    ] {
+        let holes = two(&thread, &square(wide, -26.0, 1.0));
+        let recesses = [at(12.0, 0.0, &recess(12.0))];
+        let base = cut("plate(50mm, -25mm, 0mm)", &[&holes[..], &recesses].concat());
+        let order = ordered(&held(&base, &lid, 10.0));
+        is(&order, outcome, &format!("a hole of {wide}"));
+    }
+    // The head is 5.5 mm wide: it sits on a window of 5.48 mm, over a bore the bolt hangs in.
+    let base = [
+        at(-12.0, 0.0, &round(3.4, -26.0, 1.0)),
+        at(12.0, 0.0, &square(9.0, -26.0, 1.0)),
+    ];
+    let base = cut("plate(50mm, -25mm, 0mm)", &base);
+    let lid = two(&round(3.4, -1.0, 5.0), &square(5.48, -1.0, 5.0));
+    let order = ordered(&held(&base, &cut("plate(50mm, 0mm, 4mm)", &lid), 10.0));
+    is(&order, OrderOutcome::Indeterminate, "a window");
+}
+
+// Value: protects=the head of a bolt is drawn in its seat on the stack's axis only when no other place is as good, in
+// another opening, however high the seat of that is, and none over a thread anywhere; fails_when=places whose head
+// sits as high as on the axis are left out before it is asked where they are and whether they have a thread (the
+// drawing and the tool room take the hole over a cable's bore, the length the thread); why_new=the other cases have
+// one opening; seam=none; no_claim=where on top of the stack is for a part that is cut
+#[test]
+fn a_head_is_drawn_on_the_axis_only_when_that_is_its_place() {
+    let seated = |hole: String, seat: String| [hole, seat];
+    let on_the_axis = seated(round(3.4, -1.0, 6.0), round(6.4, 3.0, 6.0));
+    let beside = seated(square(3.4, -1.0, 6.0), square(6.4, 3.0, 6.0));
+    let beside = beside.map(|s| at(15.0, 0.0, &s));
+    let both = cut(
+        "plate(50mm, 0mm, 5mm)",
+        &[on_the_axis.clone(), beside].concat(),
+    );
+    let alone = cut("plate(50mm, 0mm, 5mm)", &on_the_axis);
+    let along = seated(slot(9.0, 3.4, -1.0, 6.0), slot(9.0, 6.4, 3.0, 6.0));
+    let along = cut("plate(50mm, 0mm, 5mm)", &along);
+    let base = |holes: &[String]| cut("plate(50mm, -20mm, 0mm)", holes);
+    let thread = at(15.0, 0.0, &square(2.5, -15.0, 1.0));
+    let clear = at(15.0, 0.0, &square(3.4, -21.0, 1.0));
+    let on_axis = |d: f64| round(d, -21.0, 1.0);
+    for (why, base, lid, in_its_seat) in [
+        ("alone", base(&[on_axis(3.4)]), &alone, true),
+        (
+            "a thread beside",
+            base(&[on_axis(10.0), thread]),
+            &both,
+            false,
+        ),
+        ("a hole beside", base(&[on_axis(3.4), clear]), &both, false),
+        ("a slot", base(&[slot(9.0, 2.5, -15.0, 1.0)]), &along, true),
+    ] {
+        let top = head_ends_at(&held(&base, lid, 10.0));
+        assert_eq!((top - 6.0).abs() < 1e-4, in_its_seat, "{why}: {top}");
+    }
+}
+
+// Value: protects=openings that hold no bolt, or that are merely open beside tapped holes, leave a right design as it
+// is, however many they are and however their walls and faces are shaped: 25 vents with rounded edges, 100 round ones,
+// a slot along a sloped lid and a short one in a domed lid, where the head sits at another height at each place;
+// fails_when=an opening costs as much as its walls have facets, or places that do not count, or differ only in a
+// height, use up a limit (INDETERMINATE); why_new=the other vents are few, plain and in a flat lid; seam=none;
+// no_claim=how long it takes
+#[test]
+fn many_openings_beside_the_bolts_leave_it_decided() {
+    let corners = |made: &str| {
+        let each = [[-26.0, -26.0], [26.0, -26.0], [-26.0, 26.0], [26.0, 26.0]];
+        each.map(|[x, y]| at(x, y, made)).to_vec()
+    };
+    let room = "plate(44mm, -17mm, 1mm)".to_string();
+    let base = [corners(&round(2.5, -15.0, 1.0)), vec![room]].concat();
+    let base = cut("plate(62mm, -20mm, 0mm)", &base);
+    let vents = |n: i32, apart: f64, made: &str| -> Vec<String> {
+        let place = |i: i32| (f64::from(i) - 0.5 * f64::from(n - 1)) * apart;
+        let all = (0..n * n).map(|k| at(place(k % n), place(k / n), made));
+        all.collect()
+    };
+    let through = corners(&round(3.4, -1.0, 5.0));
+    let rounded = cut(
+        "plate(62mm, 0mm, 4mm)",
+        &vents(5, 8.2, &round(6.5, -1.0, 5.0)),
+    );
+    let rounded = cut(&format!("fillet({rounded}, 0.5mm)"), &through);
+    let many = [vents(10, 4.2, &round(3.4, -1.0, 5.0)), through].concat();
+    let many = cut("plate(62mm, 0mm, 4mm)", &many);
+    let seated = [
+        corners(&round(3.4, -1.0, 40.0)),
+        corners(&round(6.4, 3.0, 40.0)),
+    ]
+    .concat();
+    let over = |made: &str, slot: String| cut(made, &[seated.clone(), vec![slot]].concat());
+    let inside = |of: &str| format!("intersect(plate(62mm, 0mm, 30mm), {of})");
+    let sloped = inside("rotate(plate(140mm, -40mm, 8mm), 0, 1, 0, 5deg)");
+    let sloped = over(&sloped, slot(34.0, 3.4, -1.0, 40.0));
+    let domed = inside("move(sphere(200mm), 0mm, 0mm, -80mm)");
+    let domed = over(&domed, slot(8.0, 3.4, -1.0, 40.0));
+    for (why, lid, deep) in [
+        ("rounded vents", rounded, 6.0),
+        ("round vents", many, 6.0),
+        ("a sloped lid", sloped, 7.0),
+        ("a domed lid", domed, 7.0),
+    ] {
+        let order = ordered(&held(&base, &lid, 10.0));
+        is(&order, OrderOutcome::Ordered, why);
+        let found = order.hardware[0].engaged;
+        assert!((found - deep).abs() < 1e-4, "{why}: {found}, not {deep}");
     }
 }
