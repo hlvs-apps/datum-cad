@@ -17,13 +17,14 @@ use occt_gp::{
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::{in_period, ChFiKPartDS};
+use crate::chfikpart::fcts::{in_period, index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeChAsym` (plane / cylinder, circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_cyl_circ(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -126,7 +127,7 @@ pub fn make_ch_asym_pln_cyl_circ(
         gcon.set_position(con_ax3);
     }
 
-    data.change_surf(dstr.add_surface(Surface::Cone(gcon)));
+    data.change_surf(index_surface_in_ds(Surface::Cone(gcon), dstr));
 
     let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
     let mut nor_con = Dir::from_vec(deru.crossed(&derv))?;
@@ -172,13 +173,13 @@ pub fn make_ch_asym_pln_cyl_circ(
         Orientation::Reversed
     };
 
-    let idx_pln = dstr.add_curve(g_cir_pln);
+    let idx_pln = index_curve_in_ds(g_cir_pln, dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+            .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+            .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
     }
 
     // Cylindrical face.
@@ -229,13 +230,13 @@ pub fn make_ch_asym_pln_cyl_circ(
         Orientation::Forward
     };
 
-    let idx_cyl = dstr.add_curve(Some(g_cir_cyl));
+    let idx_cyl = index_curve_in_ds(Some(g_cir_cyl), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl), Some(g_lin2d_ch2));
+            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl.into()), Some(g_lin2d_ch2.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl), Some(g_lin2d_ch2));
+            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl.into()), Some(g_lin2d_ch2.into()));
     }
 
     Ok(true)
@@ -244,7 +245,7 @@ pub fn make_ch_asym_pln_cyl_circ(
 /// Port of `ChFiKPart_MakeChAsym` (plane / cylinder, linear spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_cyl_lin(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -379,7 +380,7 @@ pub fn make_ch_asym_pln_cyl_lin(
     let ax_ch = Ax3::new(p_on_pln, zdir, xdir)?;
 
     let chamfer = Plane::new(ax_ch);
-    data.change_surf(dstr.add_surface(Surface::Plane(chamfer)));
+    data.change_surf(index_surface_in_ds(Surface::Plane(chamfer), dstr));
 
     // Plane-chamfer edge.
     let v_pln_2d = Dir2d::new(xdir.dot(ax_pln.x_direction()), xdir.dot(ax_pln.y_direction()))?;
@@ -408,15 +409,15 @@ pub fn make_ch_asym_pln_cyl_lin(
     if (!plandab && toreverse) || (plandab && !toreverse) {
         trans = Orientation::Reversed;
     }
-    let idx1 = dstr.add_curve(Some(Curve::Line(Line::from_lin(&c3d))));
+    let idx1 = index_curve_in_ds(Some(Curve::Line(Line::from_lin(&c3d))), dstr);
     let l_fac = Some(Curve2d::Line(Line2d::from_lin2d(&lin2d_pln)));
     let l_fil = Some(Curve2d::Line(Line2d::from_lin2d(&l_on_chamfer)));
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans, l_fac, l_fil);
+            .set_interference(idx1, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans, l_fac, l_fil);
+            .set_interference(idx1, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     }
 
     // Cylinder-chamfer edge.
@@ -443,15 +444,15 @@ pub fn make_ch_asym_pln_cyl_lin(
     if (!plandab && toreverse) || (plandab && !toreverse) {
         trans = Orientation::Forward;
     }
-    let idx2 = dstr.add_curve(Some(Curve::Line(Line::from_lin(&c3d))));
+    let idx2 = index_curve_in_ds(Some(Curve::Line(Line::from_lin(&c3d))), dstr);
     let l_fac = Some(Curve2d::Line(Line2d::from_lin2d(&lin2d_cyl)));
     let l_fil = Some(Curve2d::Line(Line2d::from_lin2d(&l_on_chamfer)));
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans, l_fac, l_fil);
+            .set_interference(idx2, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans, l_fac, l_fil);
+            .set_interference(idx2, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     }
 
     Ok(true)

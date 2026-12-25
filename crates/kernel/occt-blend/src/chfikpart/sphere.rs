@@ -15,7 +15,8 @@ use occt_gp::{elslib, precision, Ax2, Ax3, Circ, Dir, Dir2d, Lin2d, Pnt, Pnt2d, 
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::{pcurve, proj_pc, translate_curve2d, ChFiKPartDS};
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds, pcurve, proj_pc, translate_curve2d};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::{Error, Result};
 
 /// Private port of `gce_MakeCirc(P1, P2, P3)` (circumcircle of 3 non-collinear points).
@@ -63,7 +64,7 @@ fn make_circ_3p(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> Result<Circ> {
 /// Port of `ChFiKPart_Sphere`.
 #[allow(clippy::too_many_arguments)]
 pub fn make_sphere(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     s1: &SurfaceAdaptor,
     s2: &SurfaceAdaptor,
@@ -123,7 +124,7 @@ pub fn make_sphere(
         dddx.reverse();
     }
     let gsph = Surface::Sphere(SphericalSurface::new(fil_ax3, rad)?);
-    data.change_surf(dstr.add_surface(gsph.clone()));
+    data.change_surf(index_surface_in_ds(gsph.clone(), dstr));
 
     *data.change_orientation() = if ddz.dot(&df1) <= 0.0 {
         Orientation::Reversed
@@ -145,9 +146,9 @@ pub fn make_sphere(
     } else {
         Orientation::Reversed
     };
-    let c_idx1 = dstr.add_curve(None);
+    let c_idx1 = index_curve_in_ds(None, dstr);
     data.change_interference_on_s1()
-        .set_interference(c_idx1, trans1, None, Some(c2d_fil1));
+        .set_interference(c_idx1, trans1, None, Some(c2d_fil1.into()));
 
     // Other side (S2).
     let ang = ddx.angle(&ddy);
@@ -177,14 +178,14 @@ pub fn make_sphere(
     } else {
         Orientation::Reversed
     };
-    let c_idx2 = dstr.add_curve(Some(c_circ));
+    let c_idx2 = index_curve_in_ds(Some(c_circ), dstr);
     data.change_interference_on_s2()
-        .set_interference(c_idx2, trans2, Some(c2d_s2), Some(c2d_fil2));
+        .set_interference(c_idx2, trans2, Some(c2d_s2.into()), Some(c2d_fil2.into()));
 
-    data.vertex_mut(true, 1).set_point(p1);
-    data.vertex_mut(false, 1).set_point(p1);
-    data.vertex_mut(true, 2).set_point(p2);
-    data.vertex_mut(false, 2).set_point(p3);
+    data.change_vertex(true, 1).set_point(p1);
+    data.change_vertex(false, 1).set_point(p1);
+    data.change_vertex(true, 2).set_point(p2);
+    data.change_vertex(false, 2).set_point(p3);
     data.change_interference_on_s1().set_first_parameter(0.0);
     data.change_interference_on_s1().set_last_parameter(uu2);
     data.change_interference_on_s2().set_first_parameter(0.0);

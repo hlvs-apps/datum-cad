@@ -13,6 +13,7 @@ occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-convert = { path = "../occt-convert" }
 occt-topo = { path = "../occt-topo" }
+occt-topopebrep = { path = "../occt-topopebrep" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-extrema = { path = "../occt-extrema" }

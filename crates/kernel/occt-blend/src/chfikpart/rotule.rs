@@ -16,13 +16,14 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeRotule`.
 #[allow(clippy::too_many_arguments)]
 pub fn make_rotule(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pl: &Pln,
     pl1: &Pln,
@@ -72,7 +73,7 @@ pub fn make_rotule(
         ppos.y_reverse();
     }
     let gtor = Surface::Torus(ToroidalSurface::new(ppos, r, r)?);
-    data.change_surf(dstr.add_surface(gtor));
+    data.change_surf(index_surface_in_ds(gtor, dstr));
 
     let (mut pp, du, dv) = elslib::torus_d1(0.0, FRAC_PI_2, &ppos, r, r);
     let drot = Dir::from_vec(du.crossed(&dv))?;
@@ -102,18 +103,18 @@ pub fn make_rotule(
     } else {
         Orientation::Reversed
     };
-    let c_idx1 = dstr.add_curve(Some(gc));
+    let c_idx1 = index_curve_in_ds(Some(gc), dstr);
     data.change_interference_on_s1()
-        .set_interference(c_idx1, trans, Some(gc2d), Some(gl2d));
+        .set_interference(c_idx1, trans, Some(gc2d.into()), Some(gl2d.into()));
 
     let gl2dcoin = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(0.0, PI), Dir2d::DX)));
-    let c_idx2 = dstr.add_curve(None);
+    let c_idx2 = index_curve_in_ds(None, dstr);
     data.change_interference_on_s2()
-        .set_interference(c_idx2, trans, None, Some(gl2dcoin));
+        .set_interference(c_idx2, trans, None, Some(gl2dcoin.into()));
 
-    data.vertex_mut(true, 1).set_point(pp);
+    data.change_vertex(true, 1).set_point(pp);
     pp = elslib::torus_d0(alpha, FRAC_PI_2, &ppos, r, r);
-    data.vertex_mut(false, 1).set_point(pp);
+    data.change_vertex(false, 1).set_point(pp);
     data.change_interference_on_s1().set_first_parameter(0.0);
     data.change_interference_on_s1().set_last_parameter(alpha);
     data.change_interference_on_s2().set_first_parameter(0.0);

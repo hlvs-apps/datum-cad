@@ -17,13 +17,14 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeFillet` (plane / cone along a circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_con(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     con: &Cone,
@@ -112,10 +113,10 @@ pub fn make_fillet_pln_con(
     }
     if c1sphere {
         let gsph = Surface::Sphere(SphericalSurface::new(fil_ax3, radius)?);
-        data.change_surf(dstr.add_surface(gsph));
+        data.change_surf(index_surface_in_ds(gsph, dstr));
     } else {
         let gtor = Surface::Torus(ToroidalSurface::new(fil_ax3, rad, radius)?);
-        data.change_surf(dstr.add_surface(gtor));
+        data.change_surf(index_surface_in_ds(gtor, dstr));
     }
 
     let mut p = Pnt::new(
@@ -171,13 +172,13 @@ pub fn make_fillet_pln_con(
     } else {
         Orientation::Reversed
     };
-    let idx1 = dstr.add_curve(g_circ_pln);
+    let idx1 = index_curve_in_ds(g_circ_pln, dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     }
 
     // Conic face.
@@ -237,13 +238,13 @@ pub fn make_fillet_pln_con(
     } else {
         Orientation::Forward
     };
-    let idx2 = dstr.add_curve(Some(g_circ_con));
+    let idx2 = index_curve_in_ds(Some(g_circ_con), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans2, Some(g_lin2d_con), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_con.into()), Some(g_lin2d_fil2.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans2, Some(g_lin2d_con), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_con.into()), Some(g_lin2d_fil2.into()));
     }
     Ok(true)
 }

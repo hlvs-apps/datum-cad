@@ -14,7 +14,8 @@ use occt_blend::blend_func::{
     BlendFuncChAsym, BlendFuncConstRad, BlendFuncEvolRad, SectionShape,
 };
 use occt_blend::chfids::ChFiDSSurfData;
-use occt_blend::chfikpart::{make_fillet_pln_cyl_circ, ChFiKPartDS};
+use occt_topopebrep::ds::DataStructure;
+use occt_blend::chfikpart::{make_fillet_pln_cyl_circ};
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_geom::{
     Circle, Curve, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface, Line, Plane, Surface,
@@ -164,11 +165,11 @@ fn main() {
         let mut rng = Rng(0x2468_ace0_1357_9bdf);
         let mut acc = 0.0;
         for _ in 0..M {
-            let mut ds = ChFiKPartDS::new();
+            let ds = DataStructure::new();
             let mut sd = ChFiDSSurfData::new();
             let r = rng.uniform(0.2, 2.0);
             if make_fillet_pln_cyl_circ(
-                &mut ds,
+                &ds,
                 &mut sd,
                 &pl_xy,
                 &cyl_z,

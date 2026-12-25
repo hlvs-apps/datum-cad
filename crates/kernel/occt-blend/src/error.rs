@@ -75,3 +75,12 @@ from_err!(occt_brepbuilder2::Error, BRepBuilder);
 from_err!(occt_topo::Error, Topo);
 from_err!(occt_extrema::Error, Extrema);
 from_err!(occt_intana::Error, IntAna);
+
+impl From<occt_topopebrep::Error> for Error {
+    fn from(e: occt_topopebrep::Error) -> Self {
+        match e {
+            occt_topopebrep::Error::NotImplemented(s) => Error::NotImplemented(s),
+            e => Error::Topo(e.to_string()),
+        }
+    }
+}

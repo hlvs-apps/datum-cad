@@ -12,3 +12,4 @@ pub mod chfikpart;
 pub mod error;
 
 pub use error::{Error, Result};
+pub use occt_topopebrep::Handle;

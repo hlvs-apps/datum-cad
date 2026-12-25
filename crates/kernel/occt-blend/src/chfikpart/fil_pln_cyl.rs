@@ -18,7 +18,8 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::{in_period, ChFiKPartDS};
+use crate::chfikpart::fcts::{in_period, index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 fn reverse_ori(o: Orientation) -> Orientation {
@@ -32,7 +33,7 @@ fn reverse_ori(o: Orientation) -> Orientation {
 /// Port of `ChFiKPart_MakeFillet` (plane / cylinder along a line spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_cyl_lin(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -121,7 +122,7 @@ pub fn make_fillet_pln_cyl_lin(
         ax_fil.y_reverse();
     }
     let fillet = Surface::Cylinder(CylindricalSurface::new(ax_fil, radius)?);
-    data.change_surf(dstr.add_surface(fillet));
+    data.change_surf(index_surface_in_ds(fillet, dstr));
 
     // Edge plane-Fillet.
     let v_pln_2d = Dir2d::new(
@@ -149,13 +150,13 @@ pub fn make_fillet_pln_cyl_lin(
     } else {
         Orientation::Forward
     };
-    let idx1 = dstr.add_curve(Some(l3d));
+    let idx1 = index_curve_in_ds(Some(l3d), dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans1, Some(l_fac), Some(l_fil));
+            .set_interference(idx1, trans1, Some(l_fac.into()), Some(l_fil.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans1, Some(l_fac), Some(l_fil));
+            .set_interference(idx1, trans1, Some(l_fac.into()), Some(l_fil.into()));
     }
 
     // Edge cylinder-Fillet.
@@ -184,13 +185,13 @@ pub fn make_fillet_pln_cyl_lin(
     } else {
         Orientation::Reversed
     };
-    let idx2 = dstr.add_curve(Some(l3d));
+    let idx2 = index_curve_in_ds(Some(l3d), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans2, Some(l_fac), Some(l_fil));
+            .set_interference(idx2, trans2, Some(l_fac.into()), Some(l_fil.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans2, Some(l_fac), Some(l_fil));
+            .set_interference(idx2, trans2, Some(l_fac.into()), Some(l_fil.into()));
     }
     Ok(true)
 }
@@ -198,7 +199,7 @@ pub fn make_fillet_pln_cyl_lin(
 /// Port of `ChFiKPart_MakeFillet` (plane / cylinder along a circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_cyl_circ(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -281,10 +282,10 @@ pub fn make_fillet_pln_cyl_circ(
     }
     if c1sphere {
         let gsph = Surface::Sphere(SphericalSurface::new(fil_ax3, radius)?);
-        data.change_surf(dstr.add_surface(gsph));
+        data.change_surf(index_surface_in_ds(gsph, dstr));
     } else {
         let gtor = Surface::Torus(ToroidalSurface::new(fil_ax3, rad, radius)?);
-        data.change_surf(dstr.add_surface(gtor));
+        data.change_surf(index_surface_in_ds(gtor, dstr));
     }
 
     let mut p = Pnt::new(
@@ -356,13 +357,13 @@ pub fn make_fillet_pln_cyl_circ(
     } else {
         Orientation::Reversed
     };
-    let idx1 = dstr.add_curve(g_circ_pln);
+    let idx1 = index_curve_in_ds(g_circ_pln, dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     }
 
     // Cylindrical face.
@@ -421,13 +422,13 @@ pub fn make_fillet_pln_cyl_circ(
     } else {
         Orientation::Forward
     };
-    let idx2 = dstr.add_curve(Some(g_circ_cyl));
+    let idx2 = index_curve_in_ds(Some(g_circ_cyl), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans2, Some(g_lin2d_cyl), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_cyl.into()), Some(g_lin2d_fil2.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans2, Some(g_lin2d_cyl), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_cyl.into()), Some(g_lin2d_fil2.into()));
     }
     Ok(true)
 }

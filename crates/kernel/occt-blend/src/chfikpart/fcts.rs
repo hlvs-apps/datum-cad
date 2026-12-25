@@ -6,51 +6,24 @@
 
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/ChFiKPart/ChFiKPart_ComputeData_Fcts.{hxx,cxx}`.
 
+use std::sync::Arc;
+
 use occt_extrema::proj_lib::projected_curve::ProjectedCurve;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, Line2d};
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, Surface, SurfaceType};
-use occt_gp::{Pnt2d, Vec2d};
+use occt_gp::{precision, Pnt2d, Vec2d};
+use occt_topopebrep::ds::{self, DataStructure};
 
 use crate::error::{Error, Result};
 
-/// Minimal stand-in for `TopOpeBRepDS_DataStructure` (curves and surfaces only)
-/// with 1-based indexing matching OCCT's `DStr.AddCurve` / `AddSurface`.
-#[derive(Clone, Debug, Default)]
-pub struct ChFiKPartDS {
-    pub surfaces: Vec<Surface>,
-    pub curves: Vec<Option<Curve>>,
+/// `ChFiKPart_IndexSurfaceInDS`: puts a surface into the data structure and gives its index.
+pub fn index_surface_in_ds(s: Surface, dstr: &DataStructure) -> i32 {
+    dstr.add_surface(&ds::Surface::new(Some(Arc::new(s)), precision::confusion()))
 }
 
-impl ChFiKPartDS {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// `ChFiKPart_IndexSurfaceInDS`: returns 1-based surface index.
-    pub fn add_surface(&mut self, s: Surface) -> i32 {
-        self.surfaces.push(s);
-        self.surfaces.len() as i32
-    }
-
-    /// `ChFiKPart_IndexCurveInDS`: returns 1-based curve index.
-    pub fn add_curve(&mut self, c: Option<Curve>) -> i32 {
-        self.curves.push(c);
-        self.curves.len() as i32
-    }
-
-    pub fn surface(&self, index: i32) -> Option<&Surface> {
-        if index <= 0 {
-            return None;
-        }
-        self.surfaces.get((index - 1) as usize)
-    }
-
-    pub fn curve(&self, index: i32) -> Option<&Curve> {
-        if index <= 0 {
-            return None;
-        }
-        self.curves.get((index - 1) as usize).and_then(|c| c.as_ref())
-    }
+/// `ChFiKPart_IndexCurveInDS`: the same for a curve, which may be null.
+pub fn index_curve_in_ds(c: Option<Curve>, dstr: &DataStructure) -> i32 {
+    dstr.add_curve(&mut ds::Curve::new(c.map(Arc::new), precision::confusion(), false))
 }
 
 /// `ChFiKPart_InPeriod`.

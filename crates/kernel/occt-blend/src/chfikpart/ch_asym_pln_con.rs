@@ -17,13 +17,14 @@ use occt_gp::{
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeChAsym` (plane / cone, circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_con(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     con: &Cone,
@@ -177,7 +178,7 @@ pub fn make_ch_asym_pln_con(
             chamf_ax3.y_reverse();
             gcyl.set_position(chamf_ax3);
         }
-        data.change_surf(dstr.add_surface(Surface::Cylinder(gcyl)));
+        data.change_surf(index_surface_in_ds(Surface::Cylinder(gcyl), dstr));
 
         let mut torevcha = !chamf_ax3.direct();
         let mut cylaxe = *chamf_ax3.direction();
@@ -223,20 +224,20 @@ pub fn make_ch_asym_pln_con(
             Orientation::Reversed
         };
 
-        let idx_pln = dstr.add_curve(Some(g_cir_pln));
+        let idx_pln = index_curve_in_ds(Some(g_cir_pln), dstr);
         if plandab {
             data.change_interference_on_s1().set_interference(
                 idx_pln,
                 trans,
-                Some(g_cir2d_pln),
-                Some(g_lin2d_ch1),
+                Some(g_cir2d_pln.into()),
+                Some(g_lin2d_ch1.into()),
             );
         } else {
             data.change_interference_on_s2().set_interference(
                 idx_pln,
                 trans,
-                Some(g_cir2d_pln),
-                Some(g_lin2d_ch1),
+                Some(g_cir2d_pln.into()),
+                Some(g_lin2d_ch1.into()),
             );
         }
 
@@ -298,20 +299,20 @@ pub fn make_ch_asym_pln_con(
             Orientation::Forward
         };
 
-        let idx_con = dstr.add_curve(Some(g_cir_con));
+        let idx_con = index_curve_in_ds(Some(g_cir_con), dstr);
         if plandab {
             data.change_interference_on_s2().set_interference(
                 idx_con,
                 trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
+                Some(g_lin2d_con.into()),
+                Some(g_lin2d_ch2.into()),
             );
         } else {
             data.change_interference_on_s1().set_interference(
                 idx_con,
                 trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
+                Some(g_lin2d_con.into()),
+                Some(g_lin2d_ch2.into()),
             );
         }
     } else {
@@ -328,7 +329,7 @@ pub fn make_ch_asym_pln_con(
             gcon.set_position(chamf_ax3);
         }
         let gcon_dir = *gcon.position().direction();
-        data.change_surf(dstr.add_surface(Surface::Cone(gcon)));
+        data.change_surf(index_surface_in_ds(Surface::Cone(gcon), dstr));
 
         let v_ch = if plandab {
             (dis * dis + move_dist * move_dist).sqrt()
@@ -392,13 +393,13 @@ pub fn make_ch_asym_pln_con(
             Orientation::Reversed
         };
 
-        let idx_pln = dstr.add_curve(g_cir_pln);
+        let idx_pln = index_curve_in_ds(g_cir_pln, dstr);
         if plandab {
             data.change_interference_on_s1()
-                .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+                .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
         } else {
             data.change_interference_on_s2()
-                .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+                .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
         }
 
         // Conical face.
@@ -463,20 +464,20 @@ pub fn make_ch_asym_pln_con(
             Orientation::Forward
         };
 
-        let idx_con = dstr.add_curve(Some(g_cir_con));
+        let idx_con = index_curve_in_ds(Some(g_cir_con), dstr);
         if plandab {
             data.change_interference_on_s2().set_interference(
                 idx_con,
                 trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
+                Some(g_lin2d_con.into()),
+                Some(g_lin2d_ch2.into()),
             );
         } else {
             data.change_interference_on_s1().set_interference(
                 idx_con,
                 trans,
-                Some(g_lin2d_con),
-                Some(g_lin2d_ch2),
+                Some(g_lin2d_con.into()),
+                Some(g_lin2d_ch2.into()),
             );
         }
     }

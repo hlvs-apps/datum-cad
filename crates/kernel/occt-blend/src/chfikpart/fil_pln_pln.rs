@@ -13,13 +13,14 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeFillet` (plane / plane).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_pln(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pl1: &Pln,
     pl2: &Pln,
@@ -65,7 +66,7 @@ pub fn make_fillet_pln_pln(
         cyl_ax3.y_reverse();
     }
     let gcyl = Surface::Cylinder(CylindricalSurface::new(cyl_ax3, radius)?);
-    data.change_surf(dstr.add_surface(gcyl));
+    data.change_surf(index_surface_in_ds(gcyl, dstr));
 
     let (p, deru, derv) = elslib::cylinder_d1(0.0, 0.0, &cyl_ax3, radius);
     let norcyl = Dir::from_vec(deru.crossed(&derv))?;
@@ -95,9 +96,9 @@ pub fn make_fillet_pln_pln(
     } else {
         Orientation::Forward
     };
-    let idx1 = dstr.add_curve(Some(g_lin_pln1));
+    let idx1 = index_curve_in_ds(Some(g_lin_pln1), dstr);
     data.change_interference_on_s1()
-        .set_interference(idx1, trans1, Some(g_lin2d_pln1), Some(g_lin2d_cyl1));
+        .set_interference(idx1, trans1, Some(g_lin2d_pln1.into()), Some(g_lin2d_cyl1.into()));
 
     // Face 2.
     let (p2, deru, derv) = elslib::cylinder_d1(ang, 0.0, &cyl_ax3, radius);
@@ -118,8 +119,8 @@ pub fn make_fillet_pln_pln(
     } else {
         Orientation::Reversed
     };
-    let idx2 = dstr.add_curve(Some(g_lin_pln2));
+    let idx2 = index_curve_in_ds(Some(g_lin_pln2), dstr);
     data.change_interference_on_s2()
-        .set_interference(idx2, trans2, Some(g_lin2d_pln2), Some(g_lin2d_cyl2));
+        .set_interference(idx2, trans2, Some(g_lin2d_pln2.into()), Some(g_lin2d_cyl2.into()));
     Ok(true)
 }

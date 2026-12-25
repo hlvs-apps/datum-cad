@@ -15,13 +15,14 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::{ChFiDSSurfData, ChamfMode};
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeChamfer` (plane / plane).
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_pln(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     mode: ChamfMode,
     pl1: &Pln,
@@ -124,7 +125,7 @@ pub fn make_chamfer_pln_pln(
         .position()
         .x_direction()
         .crossed(gpl.pln().position().y_direction())?;
-    data.change_surf(dstr.add_surface(Surface::Plane(gpl)));
+    data.change_surf(index_surface_in_ds(Surface::Plane(gpl), dstr));
 
     let mut norpl = pos1.x_direction().crossed(pos1.y_direction())?;
     let mut norface1 = norpl;
@@ -161,9 +162,9 @@ pub fn make_chamfer_pln_pln(
     } else {
         Orientation::Reversed
     };
-    let idx1 = dstr.add_curve(Some(g_lin_pln1));
+    let idx1 = index_curve_in_ds(Some(g_lin_pln1), dstr);
     data.change_interference_on_s1()
-        .set_interference(idx1, trans1, Some(g_lin2d_pln1), Some(g_lin2d_pln_ch1));
+        .set_interference(idx1, trans1, Some(g_lin2d_pln1.into()), Some(g_lin2d_pln_ch1.into()));
 
     // Face 2.
     let g_lin_pln2 = Curve::Line(Line::from_lin(&Lin::from_pnt_dir(p2, xdir)));
@@ -184,9 +185,9 @@ pub fn make_chamfer_pln_pln(
     } else {
         Orientation::Forward
     };
-    let idx2 = dstr.add_curve(Some(g_lin_pln2));
+    let idx2 = index_curve_in_ds(Some(g_lin_pln2), dstr);
     data.change_interference_on_s2()
-        .set_interference(idx2, trans2, Some(g_lin2d_pln2), Some(g_lin2d_pln_ch2));
+        .set_interference(idx2, trans2, Some(g_lin2d_pln2.into()), Some(g_lin2d_pln_ch2.into()));
 
     Ok(true)
 }

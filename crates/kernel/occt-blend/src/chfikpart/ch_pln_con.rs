@@ -13,13 +13,13 @@ use occt_topo::Orientation;
 
 use crate::chfids::{ChFiDSSurfData, ChamfMode};
 use crate::chfikpart::ch_asym_pln_con::make_ch_asym_pln_con;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 
 /// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_con(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     mode: ChamfMode,
     pln: &Pln,
