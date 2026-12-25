@@ -1629,7 +1629,7 @@ impl Walking {
                                     continue;
                                 }
                                 dir0.divide(length);
-                                let Some(dir_plane) = plane_normal(&pnt0, &pnt1, &pnt2)? else {
+                                let Some(dir_plane) = plane_normal(&pnt0, &pnt1, &pnt2) else {
                                     continue;
                                 };
                                 let the_prod = dir0.crossed(&Vec3::from_dir(&dir_plane));
@@ -2097,7 +2097,7 @@ impl Walking {
         // The old section has to lie in a plane that is nearly normal to the guide at the vertex.
         let old_p_on_guide = guide.value(the_param)?;
         let pnt_on_surf2 = another_surf.value(the_u, the_v)?;
-        let Some(old_dir) = plane_normal(the_pnt_on_rst, &old_p_on_guide, &pnt_on_surf2)? else {
+        let Some(old_dir) = plane_normal(the_pnt_on_rst, &old_p_on_guide, &pnt_on_surf2) else {
             return Ok(None);
         };
         let mut angle = old_dir.angle(&dir0);
@@ -2112,7 +2112,7 @@ impl Walking {
         let a_vec = Vec3::from_points(&pnt0, &pnt_on_surf2);
         let a_translation = Vec3::from_xyz(dir0.xyz() * a_vec.xyz().dot(dir0.xyz()));
         let pnt_on_plane = pnt_on_surf2.translated(&-a_translation);
-        let Some(dir_of_new_plane) = plane_normal(the_pnt_on_rst, &pnt0, &pnt_on_plane)? else {
+        let Some(dir_of_new_plane) = plane_normal(the_pnt_on_rst, &pnt0, &pnt_on_plane) else {
             return Ok(None);
         };
         angle = dir0.angle(&dir_of_new_plane);

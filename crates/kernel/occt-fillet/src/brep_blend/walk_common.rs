@@ -7,11 +7,12 @@
 //! What the four walkers share: the transition of the blend line across a restriction.
 
 use occt_blend::blend::BlendPoint;
-use occt_blend::blend_func::cslib::{normal_d1, normal_singular, NormalStatus, VecArray2};
 use occt_blend::error::Result;
 use occt_blend::linear::{dir_unchecked, linear2};
 use occt_brepadaptor::SurfaceAdaptor;
-use occt_gp::{Dir, Pnt, Pnt2d, Vec3, XYZ};
+use occt_gce::gce::MakePln;
+use occt_geom::cslib::{normal_d1, normal_singular, NormalStatus, VecArray2};
+use occt_gp::{Dir, Pnt, Pnt2d, Vec3};
 use occt_intss::intsurf::transition::Transition;
 use occt_intss::intsurf::util::make_transition;
 
@@ -115,12 +116,6 @@ fn normal_at(surf: &SurfaceAdaptor, u: f64, v: f64, d1u: Vec3, d1v: Vec3) -> Res
 }
 
 /// `gce_MakePln(P1, P2, P3)`: the normal of the plane, `None` when the points lie on a line.
-pub(super) fn plane_normal(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> Result<Option<Dir>> {
-    let v1: XYZ = p2.xyz() - p1.xyz();
-    let v2: XYZ = p3.xyz() - p1.xyz();
-    let norm = v1.crossed(v2);
-    if norm.modulus() < occt_gp::gp::resolution() {
-        return Ok(None);
-    }
-    Ok(Some(Dir::from_xyz(norm)?))
+pub(super) fn plane_normal(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> Option<Dir> {
+    MakePln::pnt_pnt_pnt(p1, p2, p3).ok().map(|p| *p.axis().direction())
 }
