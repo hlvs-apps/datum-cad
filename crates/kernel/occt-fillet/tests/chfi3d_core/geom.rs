@@ -19,37 +19,12 @@ use occt_geom::{
     Circle, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Line, SurfaceType,
     TrimmedCurve,
 };
-use occt_gp::{elclib, Ax2, Circ, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3, XYZ};
+use occt_gp::{elclib, Ax2, Circ, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, topods, Edge, Explorer, Face, Orientation, ShapeEnum};
 use serde_json::Value;
 
-use crate::common::{map, read, Tally, L};
-
-/// `oracle::Rng`: splitmix64.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn uniform(&mut self, a: f64, b: f64) -> f64 {
-        a + (b - a) * ((self.next() >> 11) as f64 * (1.0 / 9007199254740992.0))
-    }
-    fn two(&mut self, a: f64) -> Pnt2d {
-        let x = self.uniform(-a, a);
-        Pnt2d::new(x, self.uniform(-a, a))
-    }
-    fn three(&mut self, a: f64) -> XYZ {
-        let x = self.uniform(-a, a);
-        let y = self.uniform(-a, a);
-        XYZ::new(x, y, self.uniform(-a, a))
-    }
-}
+use crate::common::{a_box, map, read, Rng, Tally, L};
 
 fn boundary(o: &mut L, b: &HBoundary) {
     let b = b.get();
@@ -62,19 +37,6 @@ fn boundary(o: &mut L, b: &HBoundary) {
     for k in 0..=4 {
         let d = c.d1(f + (l - f) * f64::from(k) / 4.0).unwrap();
         o.p(&d.p).v(&d.d1);
-    }
-}
-
-fn a_box(o: &mut L, b: &BndBox) {
-    match b.get() {
-        Err(_) => {
-            o.i(-1);
-        }
-        Ok((a, b, c, d, e, f)) => {
-            for x in [a, b, c, d, e, f] {
-                o.n(x);
-            }
-        }
     }
 }
 

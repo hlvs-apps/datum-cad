@@ -9,55 +9,6 @@
 
 using namespace cf;
 
-static TopoDS_Edge oriented(const TopoDS_Edge &e, bool from, const TopoDS_Vertex &v) {
-  // The edge so that it starts (or ends) in the vertex.
-  TopoDS_Vertex a, b;
-  TopExp::Vertices(e, a, b);
-  bool fwd = from ? a.IsSame(v) : b.IsSame(v);
-  return TopoDS::Edge(e.Oriented(fwd ? TopAbs_FORWARD : TopAbs_REVERSED));
-}
-static gp_Vec tangent(const TopoDS_Edge &e, bool atEnd) {
-  BRepAdaptor_Curve c(e);
-  bool rev = e.Orientation() == TopAbs_REVERSED;
-  gp_Pnt p;
-  gp_Vec d;
-  c.D1(atEnd != rev ? c.LastParameter() : c.FirstParameter(), p, d);
-  if (d.Magnitude() > 1e-12) d.Normalize();
-  return rev ? d.Reversed() : d;
-}
-
-struct Contour {
-  std::vector<TopoDS_Edge> es;
-  bool closed = false;
-};
-
-/// The edges that go on smoothly from the end of an edge.
-static Contour chain(const TopoDS_Edge &start, const ChFiDS_Map &VE) {
-  Contour c;
-  c.es.push_back(start);
-  TopoDS_Vertex first = TopExp::FirstVertex(start, true);
-  for (int guard = 0; guard < 50; ++guard) {
-    TopoDS_Vertex v = TopExp::LastVertex(c.es.back(), true);
-    gp_Vec t = tangent(c.es.back(), true);
-    if (v.IsSame(first)) {
-      c.closed = t.Dot(tangent(c.es.front(), false)) > 1 - 1e-6;
-      return c;
-    }
-    bool found = false;
-    for (List::Iterator it(VE(v)); it.More() && !found; it.Next()) {
-      TopoDS_Edge e = TopoDS::Edge(it.Value());
-      if (BRep_Tool::Degenerated(e)) continue;
-      bool used = false;
-      for (auto &x : c.es) used = used || x.IsSame(e);
-      if (used) continue;
-      e = oriented(e, true, v);
-      if (t.Dot(tangent(e, false)) > 1 - 1e-6) { c.es.push_back(e); found = true; }
-    }
-    if (!found) return c;
-  }
-  return c;
-}
-
 static occ::handle<ChFiDS_Spine> spineOf(const Contour &c) {
   occ::handle<ChFiDS_Spine> sp = new ChFiDS_Spine(1.e-4);
   for (auto &e : c.es) { sp->SetEdges(e); sp->SetOffsetEdges(e); }
