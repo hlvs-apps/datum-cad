@@ -395,8 +395,12 @@ inline TopoDS_Shape exact(int k, std::string& name) {
   }
 }
 
-/// The solid of a number: null when OCCT cannot make it.
+}  // namespace nasty
+#include "blend_more.hxx"
+namespace nasty {
+/// The solid of a number: null when OCCT cannot make it. From 2000 on they come from blend_more.hxx.
 inline TopoDS_Shape solid(int seed, std::string& name) {
+  if (seed >= kMore) return moreSolid(seed, name);
   if (seed >= kExact) {
     try { return seed < kExactEnd ? exact(seed - kExact, name) : TopoDS_Shape(); } catch (Standard_Failure const&) { return TopoDS_Shape(); }
   }

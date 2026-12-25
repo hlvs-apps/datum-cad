@@ -350,20 +350,131 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
     Ok(z)
 }
 
+/// Several elementary spines with their laws (`oracle/blend_laws.cpp`), and radii that are changed when they are there.
+fn pieces(edges: &IndexedMapOfShape, c: &Value, z: &mut Vec<f64>) -> Result<()> {
+    let nan = f64::NAN;
+    let used = fs(&c["edges"]);
+    let mut sp = ChFiDSFilSpine::with_tol(1.0e-4);
+    for k in &used {
+        let or = if *k < 0.0 {
+            Orientation::Reversed
+        } else {
+            Orientation::Forward
+        };
+        sp.spine
+            .set_edges(Edge::try_from(edges.find_key(k.abs() as usize).oriented(or)).unwrap());
+    }
+    if c["closed"] == true {
+        sp.spine.set_first_status(State::Closed);
+        sp.spine.set_last_status(State::Closed);
+    }
+    sp.spine.load()?;
+    let total = sp.spine.last_parameter();
+    for r in fs(&c["radii"]).chunks(4) {
+        let e = r[1] as usize;
+        match r[0] as i32 {
+            0 => sp.set_radius_const(r[2])?,
+            1 => {
+                let ed = sp.spine.edges(e)?.clone();
+                sp.set_radius_on_edge(r[2], &ed)?;
+            }
+            _ => sp.set_radius_xy(XY::new(r[3], r[2]), e)?,
+        }
+    }
+    if let [a, b] = fs(&c["ends"])[..] {
+        sp.spine.set_first_tgt(0.0)?;
+        sp.spine.set_last_tgt(total)?;
+        sp.spine.set_first_parameter(-a);
+        sp.spine.set_last_parameter(total + b);
+    }
+    if c["again"] == true {
+        sp.reset(false);
+    }
+    let mut els = Vec::new();
+    for p in fs(&c["pieces"]).chunks(3) {
+        let mut el = ChFiDSElSpine::new();
+        el.set_first_parameter(p[0]);
+        el.set_last_parameter(p[1]);
+        if p[2] != 0.0 {
+            el.set_periodic(true);
+        }
+        #[allow(clippy::arc_with_non_send_sync)]
+        els.push(Arc::new(el));
+    }
+    let tell = |sp: &mut ChFiDSFilSpine, z: &mut Vec<f64>| -> Result<()> {
+        for el in &els {
+            let (a, b) = (el.first_parameter(), el.last_parameter());
+            let l = sp.law_mut(el).unwrap();
+            z.push(l.laws().len() as f64);
+            for f in l.laws_mut() {
+                let (p, q) = f.bounds()?;
+                z.extend([p, q]);
+            }
+            for k in 0..=6 {
+                let (f, d, d2) = l.d2(a + (b - a) * f64::from(k) / 6.0)?;
+                z.extend([f, d, d2]);
+            }
+        }
+        z.push(sp.max_rad_from_seq_and_laws()?);
+        Ok(())
+    };
+    for el in &els {
+        sp.append_el_spine(el.clone())?;
+    }
+    sp.spine.set_split_done(true);
+    tell(&mut sp, z)?;
+    for i in 1..=used.len() {
+        let ed = sp.spine.edges(i)?.clone();
+        let h = sp.spine.el_spine_by_edge(&ed)?;
+        let at = h.as_ref().and_then(|h| els.iter().rposition(|e| Arc::ptr_eq(e, h)));
+        z.push(at.map_or(-1.0, |k| k as f64));
+        if h.is_none() {
+            continue;
+        }
+        match sp.change_law(&ed).and_then(|f| Ok(f.bounds()?)) {
+            Ok((p, q)) => z.extend([p, q]),
+            Err(_) => z.push(nan),
+        }
+    }
+    z.push(sp.radius().unwrap_or(nan));
+    for r in fs(&c["late"]).chunks(4) {
+        let e = r[3] as usize;
+        if r[0] != 0.0 {
+            let v = first_vertex(sp.spine.edges(e)?, false);
+            sp.set_radius_on_vertex(r[1], &v)?;
+        } else {
+            sp.set_radius_xy(XY::new(r[2], r[1]), e)?;
+        }
+        tell(&mut sp, z)?;
+    }
+    Ok(())
+}
+
 fn run_ops(file: &str) -> Vec<String> {
     let cases = golden(file);
-    let Some(solid) = cases.first() else {
-        return Vec::new();
-    };
-    let shape = occt_topo::brep_tools::read(solid["brep"].as_str().unwrap())
-        .unwrap()
-        .shape;
     let mut edges = IndexedMapOfShape::new();
-    map_shapes(&shape, ShapeEnum::Edge, &mut edges);
     let mut ag = Agreement::default();
     let mut wrong = Vec::new();
-    for (i, c) in cases.iter().enumerate().skip(1) {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ops(&edges, c)));
+    let mut n = 0;
+    for (i, c) in cases.iter().enumerate() {
+        if c["kind"] == "solid" {
+            let shape = occt_topo::brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
+            edges = IndexedMapOfShape::new();
+            map_shapes(&shape, ShapeEnum::Edge, &mut edges);
+            continue;
+        }
+        n += 1;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if c["kind"] != "laws" {
+                return ops(&edges, c);
+            }
+            let mut z = Vec::new();
+            match (pieces(&edges, c, &mut z), c["raised"] == true) {
+                (Err(e), false) => Err(e),
+                (Ok(()), true) => Err(occt_blend::Error::Failure("no exception, OCCT has one")),
+                _ => Ok(z),
+            }
+        }));
         let want = fs(&c["out"]);
         let name = format!("{file} #{i}");
         match r {
@@ -383,8 +494,8 @@ fn run_ops(file: &str) -> Vec<String> {
     }
     eprintln!(
         "{file}: {} of {} cases equal; {} of {} numbers",
-        cases.len() - 1 - wrong.len(),
-        cases.len() - 1,
+        n - wrong.len(),
+        n,
         ag.exact,
         ag.compared
     );
@@ -401,6 +512,20 @@ fn calls_in_any_order() {
 #[test]
 fn closed_spine_with_a_very_short_edge() {
     let wrong = run_ops("blend_ops_short_edge");
+    assert!(wrong.is_empty(), "{}", wrong[0]);
+}
+
+/// Contours in several pieces, and radii that change afterwards (`oracle/blend_laws.cpp`).
+#[test]
+fn laws_of_contours_in_pieces() {
+    let wrong = run_ops("blend_laws");
+    assert!(wrong.is_empty(), "{}", wrong[0]);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_laws_of_contours_in_pieces() {
+    let wrong = run_ops("blend_laws_all");
     assert!(wrong.is_empty(), "{}", wrong[0]);
 }
 

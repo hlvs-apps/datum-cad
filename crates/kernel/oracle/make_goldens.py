@@ -10,9 +10,11 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
-    "blend_free": {},  # These three take the number of a body; the stored files are cases picked from many bodies.
+    "blend_free": {},  # These five take the number of a body; the stored files are cases picked from many bodies.
+    "blend_laws": {},
     "blend_nasty": {},
     "blend_ops": {},
+    "blend_rest": {},
     "blend_kpart": {"blend_kpart": ["small"], "blend_kpart_all": []},
     "blend_spine": {"blend_spine": ["60"], "blend_spine_all": ["2000"]},
     "blend_walk": {"blend_walk": ["small"], "blend_walk_all": []},

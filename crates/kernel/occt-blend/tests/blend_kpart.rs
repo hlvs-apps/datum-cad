@@ -16,7 +16,9 @@ use occt_blend::chfikpart::{
 use occt_blend::error::Result;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
-use occt_geom::{CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, Plane, Surface};
+use occt_geom::{
+    CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, Plane, SphericalSurface, Surface, ToroidalSurface,
+};
 use occt_gp::{Ax3, Circ, Cone, Dir, Pln, Pnt, Pnt2d, Vec3};
 use occt_testkit::{fs, golden, Agreement};
 use occt_topo::top_abs::{Orientation, ShapeEnum};
@@ -144,8 +146,44 @@ fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) ->
     Ok(dump(&ds, &d, ok))
 }
 
+/// What needs no kernel: each border of the new surface is the same curve in space, on the face and on the new surface,
+/// and a fillet touches both faces there.
+fn sides_meet(ds: &ChFiKPartDS, d: &ChFiDSSurfData, faces: [&SurfaceAdaptor; 2], smooth: bool) -> Option<String> {
+    let new = ds.surface(d.surf())?;
+    for on in 1..=2 {
+        let i = d.interference(on);
+        let (Some(c), Some(f), Some(s)) = (ds.curve(i.line_index()), i.p_curve_on_face(), i.p_curve_on_surf()) else {
+            continue;
+        };
+        for t in [0.0, 0.7, 2.9] {
+            let at = c.d0(t).unwrap();
+            let (p, q) = (f.d0(t).unwrap(), s.d0(t).unwrap());
+            let a = faces[on as usize - 1].d1(p.x(), p.y()).unwrap();
+            let b = new.d1(q.x(), q.y()).unwrap();
+            let size = [at.x(), at.y(), at.z(), p.x(), p.y(), q.x(), q.y()]
+                .iter()
+                .fold(1.0e-3, |m: f64, x| m.max(x.abs()));
+            let (on_face, on_new) = (at.distance(&a.p), at.distance(&b.p));
+            if !(on_face < 1.0e-9 * size && on_new < 1.0e-9 * size) {
+                return Some(format!("side {on} at {t}: {on_face:e} from the face, {on_new:e} from the new surface"));
+            }
+            let (n, m) = (a.d1u.crossed(&a.d1v), b.d1u.crossed(&b.d1v));
+            let sin = n.crossed(&m).magnitude() / (n.magnitude() * m.magnitude());
+            if smooth && sin > 1.0e-6 {
+                return Some(format!("side {on} at {t}: a kink of {sin:e}"));
+            }
+        }
+    }
+    None
+}
+
 /// A case with chance numbers (`blend_nasty kfree`), and the 2D points of a sphere.
-fn free_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) -> Result<(Vec<f64>, Vec<f64>)> {
+fn free_case(
+    faces: &IndexedMapOfShape,
+    edges: &IndexedMapOfShape,
+    v: &Value,
+    bad: &mut Option<String>,
+) -> Result<(Vec<f64>, Vec<f64>)> {
     let surf = |i: usize| {
         let f = Face::try_from(faces.find_key(v["faces"][i].as_u64().unwrap() as usize).clone()).unwrap();
         BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
@@ -170,15 +208,22 @@ fn free_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) ->
         match what {
             4 => chamf.set_dist(n[0]),
             5 => chamf.set_dists(n[0], n[1]),
-            6 => chamf.set_dist_angle(n[0], n[2]),
-            _ => {
-                chamf.set_dist(n[0]);
-                chamf.set_mode(ChamfMode::ConstThroatChamfer);
-            }
+            6 | 11 => chamf.set_dist_angle(n[0], n[2]),
+            8 | 9 => chamf.set_dists(n[0], n[1]),
+            _ => chamf.set_dist(n[0]),
+        }
+        match what {
+            7 | 9 | 11 => chamf.set_mode(ChamfMode::ConstThroatChamfer),
+            8 | 10 => chamf.set_mode(ChamfMode::ConstThroatWithPenetrationChamfer),
+            _ => {}
         }
         ComputeSpine::Chamfer(&mut chamf)
     };
-    let ok = compute(&mut ds, &mut d, &surf(0), &surf(1), o(2), o(3), o(0), o(1), sp, 1)?;
+    let (s1, s2) = (surf(0), surf(1));
+    let ok = compute(&mut ds, &mut d, &s1, &s2, o(2), o(3), o(0), o(1), sp, 1)?;
+    if ok {
+        *bad = sides_meet(&ds, &d, [&s1, &s2], what < 4);
+    }
     let mut points = Vec::new();
     if ok {
         for first in [true, false] {
@@ -260,6 +305,89 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
     Ok(dump(&ds, &d, ok))
 }
 
+/// A corner of a ball that does touch its two faces (`blend_rest ball`), and what of the answer is wrong by its formula:
+/// the ball lies at the given centre, and each curve of a side is the same in space, on the face and on the ball.
+fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
+    let (x, radii, uv) = (fs(&v["in"]), fs(&v["radii"]), fs(&v["uv"]));
+    let (turned, centre) = (fs(&v["turned"]), fs(&v["centre"]));
+    let r = x[0];
+    let ax = |i: usize| -> Result<Ax3> {
+        let a = &x[1 + 10 * i..11 + 10 * i];
+        let mut ax = Ax3::new(
+            Pnt::new(a[0], a[1], a[2]),
+            Dir::new(a[3], a[4], a[5])?,
+            Dir::new(a[6], a[7], a[8])?,
+        )?;
+        if a[9] == 0.0 {
+            ax.y_reverse();
+        }
+        Ok(ax)
+    };
+    let kind = |i: usize| v["what"][i].as_u64().unwrap();
+    let first = match kind(0) {
+        0 => Surface::Plane(Plane::new(ax(0)?)),
+        1 => Surface::Cylinder(CylindricalSurface::new(ax(0)?, radii[0])?),
+        _ => Surface::Sphere(SphericalSurface::new(ax(0)?, radii[0])?),
+    };
+    let second = match kind(1) {
+        0 => Surface::Cylinder(CylindricalSurface::new(ax(1)?, r)?),
+        1 => Surface::Torus(ToroidalSurface::new(ax(1)?, radii[1], r)?),
+        _ => Surface::Sphere(SphericalSurface::new(ax(1)?, r)?),
+    };
+    let on = |s: &Surface| -> Result<SurfaceAdaptor> { Ok(GeomAdaptorSurface::new(&Arc::new(s.clone()))?.into()) };
+    let ori = |i: usize| turn(turned[i] != 0.0);
+    let p = |k: usize| Pnt2d::new(uv[2 * k], uv[2 * k + 1]);
+    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (s1, s2) = (on(&first)?, on(&second)?);
+    let ok = compute_corner_sphere(
+        &mut ds,
+        &mut d,
+        &s1,
+        &s2,
+        ori(0),
+        ori(1),
+        ori(2),
+        ori(3),
+        r,
+        p(0),
+        p(1),
+        p(2),
+    )?;
+    let numbers = dump(&ds, &d, ok);
+    if !ok {
+        return Ok((numbers, None));
+    }
+    let Some(Surface::Sphere(ball)) = ds.surface(d.surf()) else {
+        return Ok((numbers, Some("no ball".into())));
+    };
+    // The curve on the ball is approximated within 1e-7.
+    let far = centre.iter().fold(r + radii[1], |m, c| m.max(c.abs()));
+    let near = 5.0e-7 + 1.0e-7 * r + 1.0e-13 * far;
+    let on_ball = |q: Pnt2d| ball.d0(q.x(), q.y()).unwrap();
+    let mut gaps = vec![(
+        "the centre",
+        ball.position()
+            .location()
+            .distance(&Pnt::new(centre[0], centre[1], centre[2])),
+    )];
+    let i = d.interference_on_s2();
+    let circle = ds.curve(i.line_index()).unwrap();
+    let (a, b) = (i.first_parameter(), i.last_parameter());
+    for k in 0..=8 {
+        let t = a + (b - a) * f64::from(k) / 8.0;
+        let at = on_ball(i.p_curve_on_surf().unwrap().d0(t).unwrap());
+        gaps.push(("the curve on the ball", at.distance(&circle.d0(t).unwrap())));
+    }
+    for (t, k) in [(a, 1), (b, 2)] {
+        let q = i.p_curve_on_face().unwrap().d0(t).unwrap();
+        gaps.push(("the end on the second face", q.distance(&p(k))));
+    }
+    let pole = on_ball(d.interference_on_s1().p_curve_on_surf().unwrap().d0(0.3).unwrap());
+    gaps.push(("the pole", pole.distance(&first.d0(uv[0], uv[1]).unwrap())));
+    let bad = gaps.iter().find(|g| g.1 >= near || g.1.is_nan());
+    Ok((numbers, bad.map(|(what, gap)| format!("{what} is {gap:e} away, r {r}"))))
+}
+
 /// A corner between a plane face and any other face (`blend_nasty kfree`).
 fn free_corner(faces: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
     let surf = |i: usize| {
@@ -297,10 +425,12 @@ fn free_corner(faces: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
     Ok(dump(&ds, &d, ok))
 }
 
-fn run(file: &str) {
+/// Compares with OCCT, and gives back what is wrong by its formula.
+fn run(file: &str) -> Vec<String> {
     let mut ag = Agreement::default();
     let mut solids = BTreeMap::new();
     let (mut n, mut wrong) = (0, Vec::new());
+    let mut by_formula: Vec<String> = Vec::new();
     for (i, v) in golden(file).iter().enumerate() {
         if v["kind"] == "solid" {
             let shape = occt_topo::brep_tools::read(v["brep"].as_str().unwrap()).unwrap().shape;
@@ -314,8 +444,9 @@ fn run(file: &str) {
         let (r, name) = if v["kind"] == "free" {
             let name = v["solid"].as_str().unwrap();
             let (faces, edges) = &solids[name];
+            let mut bad = None;
             let one = || {
-                let (r, points) = free_case(faces, edges, v)?;
+                let (r, points) = free_case(faces, edges, v, &mut bad)?;
                 if v["points"].is_array() {
                     ag.check_all(name, &points, &fs(&v["points"]));
                     if points != fs(&v["points"]) {
@@ -325,13 +456,14 @@ fn run(file: &str) {
                 Ok(r)
             };
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(one));
-            (
-                r.unwrap_or(Err(occt_blend::Error::Failure("panic"))),
-                format!(
-                    "#{i} {name} edge {} what {} {} turned {}",
-                    v["edge"], v["what"], v["num"], v["turned"]
-                ),
-            )
+            let name = format!(
+                "#{i} {name} edge {} what {} {} turned {}",
+                v["edge"], v["what"], v["num"], v["turned"]
+            );
+            if let Some(b) = bad {
+                by_formula.push(format!("{name}: {b}"));
+            }
+            (r.unwrap_or(Err(occt_blend::Error::Failure("panic"))), name)
         } else if v["kind"] == "corner_free" {
             let name = v["solid"].as_str().unwrap();
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free_corner(&solids[name].0, v)));
@@ -339,6 +471,14 @@ fn run(file: &str) {
                 r.unwrap_or(Err(occt_blend::Error::Failure("panic"))),
                 format!("#{i} {name} corner {} faces {} {}", v["what"], v["faces"], v["num"]),
             )
+        } else if v["kind"] == "ball" {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ball_case(v)));
+            let name = format!("#{i} ball {} {}", v["what"], v["in"]);
+            let r = r.unwrap_or(Err(occt_blend::Error::Failure("panic")));
+            if let Ok((_, Some(bad))) = &r {
+                by_formula.push(format!("{name}: {bad}"));
+            }
+            (r.map(|r| r.0), name)
         } else if v["kind"] == "edge" {
             let name = v["solid"].as_str().unwrap();
             let (faces, edges) = &solids[name];
@@ -379,7 +519,12 @@ fn run(file: &str) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(40);
     wrong.iter().take(show).for_each(|w| eprintln!("  {w}"));
+    by_formula
+        .iter()
+        .take(show)
+        .for_each(|w| eprintln!("  wrong by its formula: {w}"));
     assert!(wrong.is_empty(), "{}", wrong[0]);
+    by_formula
 }
 
 #[test]
@@ -407,6 +552,40 @@ fn many_known_parts_with_chance_numbers() {
 #[test]
 fn ball_that_fits_into_a_cone() {
     run("blend_ball_in_cone");
+}
+
+/// Known parts on the solids of `blend_more.hxx`, with every mode of a chamfer.
+#[test]
+fn known_parts_on_more_solids() {
+    run("blend_kmore");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_known_parts_on_more_solids() {
+    run("blend_kmore_all");
+}
+
+/// Corners of balls that do touch their faces: as OCCT has them, and right by their formula.
+#[test]
+fn balls_in_corners() {
+    let wrong = run("blend_ball");
+    assert!(wrong.is_empty(), "{}", wrong[0]);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_balls_in_corners() {
+    run("blend_ball_all");
+}
+
+/// The three contacts lie on a great circle of the ball: by rounding their circle is larger than the ball, and the centre
+/// is no number. The answer is the same as OCCT's.
+#[test]
+#[ignore = "fault: OCCT's, a corner whose contacts lie on a great circle of the ball gets a surface of NaN"]
+fn balls_with_contacts_on_a_great_circle() {
+    let wrong = run("blend_ball_great_circle");
+    assert!(wrong.is_empty(), "{}", wrong[0]);
 }
 
 /// A ball on the bottom of a conical cup, just as large as the cup lets in: its centre lies on the axis, as far from the
@@ -465,5 +644,7 @@ fn parts_without_a_sensible_answer() {
 #[ignore = "needs BLEND_FILES"]
 fn files_like_occt() {
     let files = std::env::var("BLEND_FILES").unwrap_or_default();
-    files.split_whitespace().for_each(run);
+    files.split_whitespace().for_each(|f| {
+        run(f);
+    });
 }

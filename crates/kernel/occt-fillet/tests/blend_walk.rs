@@ -5,6 +5,7 @@
 //! The walkers of `BRepBlend` against `oracle/blend_walk.cpp` and `oracle/blend_ways.cpp`: every section, the ends with
 //! their transitions, and the surfaces through the sections. `oracle/blend_nasty.cpp` runs both on many other solids,
 //! `oracle/blend_free.cpp` with chance radii, laws, tolerances and steps, and asks every function at single points.
+//! `oracle/blend_rest.cpp` adds walks along splines near an edge and walks to a curve with chance numbers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use occt_brepadaptor::{
     SurfaceAdaptor,
 };
 use occt_fillet::brep_blend::*;
-use occt_geom::Shape as Cont;
+use occt_geom::{BSplineCurve, Curve, Shape as Cont};
 use occt_geomfill::app_blend::AppBlendApprox;
 use occt_geomfill::law::{LawComposite, LawConstant, LawFunc, LawInterpol, LawLinear, LawS};
 use occt_geomfill::sweep_approx::ApproxSweepFunction;
@@ -940,6 +941,154 @@ fn to_curve(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     Ok(())
 }
 
+/// Between a face and a curve, with the numbers of `oracle/blend_rest.cpp`.
+fn to_curve_free(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let curve = || CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(&solid.edge(&v["edge"])).unwrap()));
+    let r = f(&v["r"]);
+    let mut func: Box<dyn BlendCSFunction> = if v["circular"] == true {
+        let law = law("", s.first, s.first, s.last, s.last);
+        let mut q = BlendFuncCSCircular::new(s.s1.clone(), curve(), s.guide.clone(), law);
+        q.set(r, s.choix);
+        Box::new(q)
+    } else {
+        let mut q = BlendFuncCSConstRad::new(s.s1.clone(), curve(), s.guide.clone());
+        q.set(r, s.choix);
+        Box::new(q)
+    };
+    let n = fs(&v["num"]);
+    let (to, other) = if v["back"] == true { (s.first, s.last) } else { (s.last, s.first) };
+    let mut walk = CSWalking::new(curve(), s.s1.clone(), Domain::from_face(&s.f1)?);
+    let start = vector(&fs(&v["start"]));
+    walk.perform(&mut *func, s.pdep, to, n[0], n[1], n[3], &start, n[2], v["appro"] == true)?;
+    if c.same("done", walk.is_done(), v["done"] == true) && walk.is_done() {
+        if v["complete"] == true {
+            walk.complete(&mut *func, other)?;
+        }
+        check_line(c, walk.line()?, v);
+    }
+    Ok(())
+}
+
+/// Between two faces along a spline near their edge.
+#[allow(clippy::arc_with_non_send_sync)]
+fn along_a_spline(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let (poles, knots) = (fs(&v["poles"]), fs(&v["knots"]));
+    let poles: Vec<Pnt> = poles.chunks(3).map(|p| Pnt::new(p[0], p[1], p[2])).collect();
+    let closed = v["periodic"] == true;
+    let curve = BSplineCurve::new(
+        poles,
+        knots.iter().step_by(2).copied().collect(),
+        knots.iter().skip(1).step_by(2).map(|m| *m as i32).collect(),
+        v["degree"].as_i64().unwrap() as i32,
+        closed,
+    )?;
+    let mut el = ChFiDSElSpine::new();
+    el.set_curve(Curve::BSpline(curve))?;
+    el.set_first_parameter(s.first);
+    el.set_last_parameter(s.last);
+    if closed {
+        el.set_periodic(true);
+    }
+    if f(&v["origin"]) != 0.0 {
+        el.set_origin(f(&v["origin"]))?;
+    }
+    let n = fs(&v["num"]);
+    c.nums("tolerance on the guide", &[el.resolution(TOL3D)], &Value::from(vec![n[2]]));
+    let (r, k, guide) = (f(&v["r"]), s.choix, el.adaptor());
+    let g = || (s.s1.clone(), s.s2.clone(), guide.clone());
+    let ((a, b, e), (a2, b2, e2)) = (g(), g());
+    let (mut func, mut inv): (Box<dyn BlendFunction>, Box<dyn BlendFuncInv>) = match v["what"].as_i64().unwrap() {
+        0 => {
+            let (mut q, mut i) = (BlendFuncConstRad::new(a, b, e), BlendFuncConstRadInv::new(a2, b2, e2));
+            q.set(r, k);
+            q.set_section_shape(SectionShape::Rational);
+            i.set(r, k);
+            (Box::new(q), Box::new(i))
+        }
+        1 => {
+            let law = law("evol_rad_s", s.first, r, s.last, 1.3 * r);
+            let mut q = BlendFuncEvolRad::new(a, b, e, law.clone());
+            let mut i = BlendFuncEvolRadInv::new(a2, b2, e2, law);
+            q.set_choix(k);
+            q.set_section_shape(SectionShape::Rational);
+            i.set_choix(k);
+            (Box::new(q), Box::new(i))
+        }
+        _ => {
+            let (mut q, mut i) = (BlendFuncChamfer::new(a, b, e), BlendFuncChamfInv::new(a2, b2, e2));
+            q.set(r, 0.7 * r, k);
+            i.set(r, 0.7 * r, k);
+            (Box::new(q), Box::new(i))
+        }
+    };
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let mut walk = Walking::new(s.s1.clone(), s.s2.clone(), d1, d2, Arc::new(el));
+    walk.check2d(false);
+    let (to, other) = if v["back"] == true { (s.first, s.last) } else { (s.last, s.first) };
+    let start = vector(&fs(&v["start"]));
+    let (q, i) = (&mut *func, &mut *inv);
+    walk.perform(q, i, s.pdep, to, n[0], TOL3D, n[2], &start, n[1], true)?;
+    if c.same("done", walk.is_done(), v["done"] == true) && walk.is_done() {
+        walk.complete(q, i, other)?;
+        let mut line = walk.line()?.clone();
+        check_line(c, &line, v);
+        if v["what"] == 0 {
+            for p in line.points() {
+                if let Some(bad) = no_ball(s, &guide, r, p)? {
+                    c.say(format!("wrong by its formula at {}: {bad}", p.parameter()));
+                }
+            }
+        }
+        if c.bad.is_none() && line.nb_points() > 1 {
+            let (a, b) = ends_of(&line);
+            let mut app = AppFunc::new(&mut line, q, TOL3D, TOL2D)?;
+            check_approx(c, &mut app, a, b, &v["app"]);
+        }
+    }
+    Ok(())
+}
+
+/// What needs no kernel: a ball of the radius touches both faces at the two contacts, and its centre lies with them in the
+/// plane across the guide.
+fn no_ball(s: &Setup, guide: &CurveAdaptor, r: f64, p: &BlendPoint) -> Result<Option<String>> {
+    let at = guide.d1(p.parameter())?;
+    let across = at.d1.multiplied(1.0 / at.d1.magnitude());
+    let mut centres = Vec::new();
+    for (surf, (u, v), on) in [
+        (&s.s1, p.parameters_on_s1()?, p.point_on_s1()),
+        (&s.s2, p.parameters_on_s2()?, p.point_on_s2()),
+    ] {
+        let d = surf.d1(u, v)?;
+        let off = d.p.distance(&on);
+        let slope = Vec3::from_points(&at.p, &on).dot(&across);
+        if off > 1.0e-9 * (1.0 + on.xyz().modulus()) || slope.abs() > 3.0e-3 {
+            return Ok(Some(format!("a contact is {off:e} off its face, {slope:e} off the plane")));
+        }
+        // In the plane across the guide the centre lies on the normal of the face, laid into that plane.
+        let n = d.d1u.crossed(&d.d1v);
+        let n = n.subtracted(&across.multiplied(n.dot(&across)));
+        let n = n.multiplied(r / n.magnitude());
+        centres.push([on.xyz().added(n.xyz()), on.xyz().subtracted(n.xyz())]);
+    }
+    let gap = (0..4)
+        .map(|i| centres[0][i / 2].subtracted(centres[1][i % 2]).modulus())
+        .fold(f64::INFINITY, f64::min);
+    Ok((gap > 3.0e-3).then(|| format!("the centres are {gap:e} apart, r {r}")))
+}
+
+/// `BlendFunc_ConstRad::AxeRot` at some places of the guide.
+fn axes(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let mut q = BlendFuncConstRad::new(s.s1.clone(), s.s2.clone(), s.guide.clone());
+    let mut n = Vec::new();
+    for w in fs(&v["at"]) {
+        let a = q.axe_rot(w)?;
+        push3(&mut n, *a.location());
+        push_vec(&mut n, Vec3::from_dir(a.direction()));
+    }
+    c.nums("axes", &n, &v["axes"]);
+    Ok(())
+}
+
 type Ends<C> = Result<(f64, f64, C)>;
 
 fn circle(v: &mut Vec<f64>, r: Ends<Circ>) {
@@ -1771,6 +1920,14 @@ fn domain_numbers(f: &Face) -> Vec<f64> {
     v
 }
 
+fn read_solid(v: &Value) -> Solid {
+    let shape = occt_topo::brep_tools::read(v["brep"].as_str().unwrap()).unwrap().shape;
+    let (mut faces, mut edges) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+    map_shapes(&shape, ShapeEnum::Face, &mut faces);
+    map_shapes(&shape, ShapeEnum::Edge, &mut edges);
+    Solid { faces, edges }
+}
+
 fn run(file: &str) -> Report {
     let mut rep = Report {
         ag: Agreement::default(),
@@ -1782,10 +1939,7 @@ fn run(file: &str) -> Report {
     let only = std::env::var("BLEND_CASE").ok().and_then(|s| s.parse::<usize>().ok());
     for (n, v) in golden(file).iter().enumerate() {
         if v["kind"] == "solid" {
-            let shape = occt_topo::brep_tools::read(v["brep"].as_str().unwrap()).unwrap().shape;
-            let (mut faces, mut edges) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
-            map_shapes(&shape, ShapeEnum::Face, &mut faces);
-            map_shapes(&shape, ShapeEnum::Edge, &mut edges);
+            let solid = read_solid(v);
             let name = format!("#{n} domains of {}", v["name"].as_str().unwrap());
             let mut c = Cmp {
                 name,
@@ -1793,7 +1947,7 @@ fn run(file: &str) -> Report {
                 bad: None,
             };
             for (i, want) in v["domains"].as_array().unwrap().iter().enumerate() {
-                let f = Face::try_from(faces.find_key(i + 1).oriented(Orientation::Forward)).unwrap();
+                let f = Face::try_from(solid.faces.find_key(i + 1).oriented(Orientation::Forward)).unwrap();
                 c.nums(&format!("face {}", i + 1), &domain_numbers(&f), want);
             }
             rep.cases += 1;
@@ -1801,7 +1955,7 @@ fn run(file: &str) -> Report {
                 Some(b) => rep.wrong.push(format!("{}: {b}", c.name)),
                 None => rep.good += 1,
             }
-            solids.insert(v["name"].as_str().unwrap().to_string(), Solid { faces, edges });
+            solids.insert(v["name"].as_str().unwrap().to_string(), solid);
             continue;
         }
         if only.is_some_and(|o| o != n) {
@@ -1832,6 +1986,9 @@ fn run(file: &str) -> Report {
             "ss" => between_surfaces(&s, v, &mut c),
             "way" => by_a_way(&s, v, &mut c),
             "cs" => to_curve(solid, &s, v, &mut c),
+            "cs_free" => to_curve_free(solid, &s, v, &mut c),
+            "axe" => axes(&s, v, &mut c),
+            "guide" => along_a_spline(&s, v, &mut c),
             "section" => sections(solid, &s, v, &mut c),
             "sr" | "back" => on_restriction(solid, &s, v, &mut c),
             "free" => free_surfaces(&s, v, &mut c),
@@ -1931,6 +2088,48 @@ fn walks_to_a_curve_go_back_to_the_start() {
 fn walks_that_end_at_a_pole() {
     let r = run("blend_walk_to_pole");
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+/// Cases of `blend_rest` and `blend_free` on a few solids of `blend_more.hxx`.
+#[test]
+fn walks_on_more_solids() {
+    let r = run("blend_more");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn walks_on_many_more_solids() {
+    let r = run("blend_more_all");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+/// A walk whose tolerance on the guide is 0 has to end, or to fail. OCCT halves the step for ever, too.
+#[test]
+#[ignore = "fault: a walk with a tolerance of 0 on the guide never ends"]
+fn a_walk_without_a_tolerance_on_the_guide_ends() {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ag = Agreement::default();
+        let mut solid = None;
+        for v in golden("blend_walk_no_tolerance") {
+            if v["kind"] == "solid" {
+                solid = Some(read_solid(&v));
+                continue;
+            }
+            let solid = solid.as_ref().unwrap();
+            let mut s = setup(solid, &v);
+            s.tolguide = 0.0;
+            let mut c = Cmp {
+                name: String::new(),
+                ag: &mut ag,
+                bad: None,
+            };
+            let _ = on_restriction(solid, &s, &v, &mut c);
+        }
+        tell.send(()).unwrap();
+    });
+    assert!(told.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "still walking after 20 s");
 }
 
 /// The files of `oracle/blend_nasty.cpp` and `oracle/blend_free.cpp`: `BLEND_FILES` holds their paths without `.json`,

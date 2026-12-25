@@ -31,7 +31,8 @@ std::vector<std::pair<std::string, TopoDS_Shape>> solids() {
 #undef main
 
 /// ChFiKPart_ComputeData with chance numbers: radii as large as the cylinder or the foot of the cone, or larger, any
-/// distances and angles, every orientation, bodies of any size. Prints the 2D points of a sphere, too.
+/// distances and angles, every orientation, bodies of any size. Prints the 2D points of a sphere, too. On the solids of
+/// blend_more.hxx also welds with a penetration, and modes that do not belong to the distances.
 static int mainKFree(int want) {
   oracle::Out out;
   out.begin("blend_kfree");
@@ -78,7 +79,7 @@ static int mainKFree(int want) {
     for (const auto& s : {s1, s2}) if (s->GetType() == GeomAbs_Cylinder) foot = s->Cylinder().Radius();
     BRepAdaptor_Curve ec(e);
     if (ec.GetType() == GeomAbs_Circle) foot = ec.Circle().Radius();
-    int what = pick(8);
+    int what = pick(theSeed >= nasty::kMore ? 12 : 8);
     double d1 = size * std::pow(10, rng.uniform(-2, 1)), d2 = d1 * rng.uniform(0.2, 3), angle = rng.uniform(0.02, 1.55);
     if (foot > 0 && pick(3) == 0) d1 = foot * (pick(2) ? 1 : pick(2) ? 1 + 1e-9 : rng.uniform(0.9, 1.1));
     // The ball that just fits into the bottom of a cone.
@@ -103,6 +104,9 @@ static int mainKFree(int want) {
         if (what == 4) f->SetDist(d1);
         else if (what == 5) f->SetDists(d1, d2);
         else if (what == 6) f->SetDistAngle(d1, angle);
+        else if (what == 8 || what == 9) { f->SetDists(d1, d2); f->SetMode(what == 8 ? ChFiDS_ConstThroatWithPenetrationChamfer : ChFiDS_ConstThroatChamfer); }
+        else if (what == 10) { f->SetDist(d1); f->SetMode(ChFiDS_ConstThroatWithPenetrationChamfer); }
+        else if (what == 11) { f->SetDistAngle(d1, angle); f->SetMode(ChFiDS_ConstThroatChamfer); }
         else { f->SetDist(d1); f->SetMode(ChFiDS_ConstThroatChamfer); }
         sp = f;
       }
