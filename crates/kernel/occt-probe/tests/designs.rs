@@ -71,10 +71,10 @@ fn bodies_are_right_where_occts_are() {
                 wrong.push(format!("{name} {}, OCCT {}", said[name], occt[name]));
             }
         }
-        for name in ["volume_plain", "area"] {
+        for (name, of_occt) in [("volume_plain", "volume_plain"), ("area_plain", "area")] {
             // A crossing line that is followed over a seam, or a wider box, moves the last digits.
-            if !((number(&said, name) - f(&occt[name])).abs() <= 1e-3 * f(&occt[name]).abs()) {
-                wrong.push(format!("{name} {}, OCCT {}", said[name], occt[name]));
+            if !((number(&said, name) - f(&occt[of_occt])).abs() <= 1e-3 * f(&occt[of_occt]).abs()) {
+                wrong.push(format!("{name} {}, OCCT {}", said[name], occt[of_occt]));
             }
         }
         (!wrong.is_empty()).then(|| wrong.join(", "))
@@ -90,10 +90,9 @@ fn gaps_are_occts() {
     });
 }
 
-/// The word `ray` asks IntCurvesFace_Intersector without the tolerances of the borders, where datum and the bench's
-/// first program ask BRepIntCurveSurface_Inter, which is ported (occt-classify/src/inter.rs).
+/// BRepIntCurveSurface_Inter, as datum asks: a ray along an edge or through a corner meets the body.
 #[test]
-#[ignore = "fault: occt-probe misses where a ray runs along an edge or through a corner"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn rays_meet_a_body_where_occt_says() {
     all_right("ray", 120, |arguments, occt| match probe(arguments) {
         Ok(said) => {

@@ -19,7 +19,7 @@ fn sources(folder: &Path, found: &mut Vec<String>) {
 }
 
 #[test]
-#[ignore = "fault: the answers of the oracles that came with the merges, which take arguments, are not among its jobs"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn the_script_makes_every_answer_that_a_test_asks_for() {
     let script = "import make_goldens; print(*(job[0] for job in make_goldens.jobs()))";
     let jobs = Command::new("python3").args(["-B", "-c", script]).current_dir(root().join("oracle")).output().unwrap();

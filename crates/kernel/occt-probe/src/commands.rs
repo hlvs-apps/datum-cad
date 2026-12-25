@@ -1,9 +1,9 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What a case can ask for.
 
-use crate::measure::{measure, measure_mesh, say_box};
+use crate::measure::{measure, measure_mesh, say_box, TEST_POINTS};
 use crate::shape_text::parse;
-use crate::shapes::{boolean, build, distinct, each, strip_of_issue_162};
+use crate::shapes::{boolean, build, distinct, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
@@ -11,10 +11,10 @@ use occt_brepbuilder::MakeFace;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_classify::curves_face::CurvesFaceIntersector;
+use occt_classify::inter::Inter;
 use occt_geom::{HSurface, Plane, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Lin, Pnt};
-use occt_topo::{Face, Shape, ShapeEnum, State};
+use occt_topo::{Shape, ShapeEnum, State};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -30,14 +30,15 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let s = shape(1)?;
             say!("built {:.2}", start.elapsed().as_secs_f64());
             let formula = known(1).ok();
-            measure(&s, "", formula.as_ref());
+            let points = formula.as_ref().map(|b| b.test_points(TEST_POINTS));
+            measure(&s, "", points.as_deref());
             if what == "body" && arguments.len() > 2 {
                 say_box(&s);
             }
             if what == "step" {
                 std::fs::write(text(2)?, occt_io::write_step(&s, "part")?)?;
                 say!("written 1");
-                measure(&read_step(text(2)?)?, "back_", formula.as_ref());
+                measure(&read_step(text(2)?)?, "back_", points.as_deref());
             }
             if what == "mesh" {
                 measure_mesh(&s, number(2)?, formula.as_ref())?;
@@ -54,7 +55,8 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
                 other => return Err(format!("no such operation: {other}").into()),
             };
             let formula = parse(&format!("({} {} {})", text(1)?, text(2)?, text(3)?)).and_then(|n| Body::new(&n));
-            measure(&boolean(operation, vec![a, b])?, "", formula.ok().as_ref());
+            let points = formula.map(|b| b.test_points(number(4).map_or(TEST_POINTS, |n| n as usize)));
+            measure(&boolean(operation, vec![a, b])?, "", points.ok().as_deref());
         }
         "ds" => crate::ds::run(arguments)?,
         "gap" => {
@@ -78,7 +80,8 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
         }
         "breptext" => {
             std::fs::write(text(2)?, occt_topo::brep_tools::write(&shape(1)?))?;
-            measure(&occt_shapediff::read_file(std::path::Path::new(text(2)?))?, "", known(1).ok().as_ref());
+            let points = known(1).ok().map(|b| b.test_points(TEST_POINTS));
+            measure(&occt_shapediff::read_file(std::path::Path::new(text(2)?))?, "", points.as_deref());
         }
         "section" => {
             let lines = section(shape(1)?, number(2)?)?;
@@ -127,8 +130,9 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("volume {} +- {:.1e}", v.value, v.error);
             say!("box {}", b.extent(lines as usize).map(|x| format!("{x:.6}")).join(" "));
         }
+        "pieces" => say!("solids {}", known(1)?.pieces(200)),
         "points" => {
-            for (p, inside) in known(1)?.test_points(300) {
+            for (p, inside) in known(1)?.test_points(TEST_POINTS) {
                 say!("p {} {} {} {}", p[0], p[1], p[2], if inside { 'i' } else { 'o' });
             }
         }
@@ -163,10 +167,10 @@ fn section(s: Shape, x: f64) -> Outcome<Shape> {
 /// Where a line crosses a shape: each place once, in order.
 fn ray(s: &Shape, line: &Lin) -> Outcome<Vec<f64>> {
     let mut hits = vec![];
-    for f in each(s, ShapeEnum::Face) {
-        let mut i = CurvesFaceIntersector::new(&Face::try_from(f)?, true)?;
-        i.perform(line, -1e6, 1e6)?;
-        hits.extend((1..=i.nb_pnt()).map(|k| i.w_parameter(k)));
+    let mut met = Inter::with_line(s, line, 1e-7)?;
+    while met.more() {
+        hits.push(met.point()?.w);
+        met.next()?;
     }
     hits.sort_by(f64::total_cmp);
     hits.dedup_by(|a, b| (*a - *b).abs() < 1e-7);
