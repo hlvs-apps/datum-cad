@@ -3,5 +3,6 @@
 
 pub mod error;
 pub mod shape_custom;
+pub mod shape_process;
 
 pub use error::{Error, Result};

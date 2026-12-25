@@ -11,6 +11,7 @@ use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalys
 
 use occt_shapefix::{
     shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+use occt_shapeprocess::shape_process::{self as sp, Operation, ShapeContext};
 use occt_shapeprocess::shape_custom::{self as sc, ConvertToBSpline, Restriction, RestrictionParameters};
 use occt_shapeupgrade::shell_sewing::apply_sewing;
 use occt_shapeupgrade::{AreaOptions, BezierModes, ContinuityOptions, RemoveInternalWires, RemoveLocations, ShapeDivide, UnifySameDomain};
@@ -352,6 +353,49 @@ fn custom(k: &str, s: &Shape) -> R {
     Ok(sc::bspline_restriction(s, r)?)
 }
 
+/// Sets of operators, as in the oracle: name, operators, down to which kind of shape changes are recorded, parameters.
+const PROCESSES: [(&str, &str, i32, &str); 9] = [
+    ("step", "FixShape", 7, "FixShape.Tolerance3d:1e-6|FixShape.MaxTolerance3d:1|FixShape.MinTolerance3d:1e-7|FixShape.CreateOpenSolidMode:0|FixShape.FixEdgeSameParameterMode:0"),
+    ("write", "DirectFaces SplitCommonVertex", 4, ""),
+    ("split", "SplitAngle SplitContinuity SplitClosedFaces SplitClosedEdges", 6, "SplitAngle.Angle:1.5707963267948966|SplitClosedFaces.NbSplitPoints:2|SplitContinuity.Tolerance3d:1e-5"),
+    ("convert", "ElementaryToRevolution SurfaceToBSpline BSplineRestriction", 4, "SurfaceToBSpline.RevolutionMode:0|BSplineRestriction.RequiredDegree:5|BSplineRestriction.Tolerance3d:1e-3|BSplineRestriction.Tolerance2d:1e-4|BSplineRestriction.PlaneMode:1"),
+    ("bezier", "ToBezier", 8, "ToBezier.Curve3dMode:1|ToBezier.Curve2dMode:1|ToBezier.SurfaceMode:1|ToBezier.PlaneMode:0|ToBezier.Conic3dMode:0|ToBezier.EdgeMode:1|ToBezier.MinCurveLength:1e-3"),
+    ("small", "SameParameter SetTolerance FixWireGaps FixFaceSize DropSmallSolids DropSmallEdges", 7, "SameParameter.Force:1|SetTolerance.Mode:1|SetTolerance.Value:1e-4|SetTolerance.Ratio:10|SetTolerance.Regularity:0.01|FixWireGaps.Tolerance3d:1e-4|FixFaceSize.Tolerance:1e-3|DropSmallSolids.VolumeThreshold:20|DropSmallSolids.MergeSolids:1|DropSmallEdges.Tolerance3d:& FixFaceSize.Tolerance"),
+    ("tails", "FixShape DropSmallEdges", 6, "FixShape.FixTailMode:1|FixShape.MaxTailAngle:5|FixShape.MaxTailWidth:1e-2|FixShape.FixSmallAreaWireMode:1|FixShape.RemoveSmallAreaFaceMode:1|FixShape.FixSplitFaceMode:1|FixShape.FixVertexPositionMode:1|FixShape.FixSelfIntersectingEdgeMode:1|FixShape.FixIntersectingEdgesMode:1|FixShape.FixNonAdjacentIntersectingEdgesMode:1|FixShape.MaxTolerance3d:1e-2|DropSmallEdges.Tolerance3d:2e-3"),
+    ("elementary", "SweptToElementary DirectFaces", 8, ""),
+    ("sequence", "", 4, "s.exec.op:SplitAngle,FixShape;nothing DirectFaces|s.SplitAngle.Angle:2|s.FixShape.FixFaceMode:0"),
+];
+
+const KINDS: [ShapeEnum; 9] = [
+    ShapeEnum::Compound, ShapeEnum::CompSolid, ShapeEnum::Solid, ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge, ShapeEnum::Vertex, ShapeEnum::Shape,
+];
+
+fn process(k: &str, s: &Shape, said: &mut String) -> R {
+    let &(_, operators, until, parameters) = PROCESSES.iter().find(|p| p.0 == k).ok_or("unknown process")?;
+    let mut c = ShapeContext::new(s);
+    c.until = KINDS[until as usize];
+    c.resources.parse(&parameters.replace('|', "\n"));
+    let names: Vec<_> = operators.split(' ').filter_map(Operation::from_name).collect();
+    let done = if k == "sequence" { sp::perform_sequence(&mut c, "s") } else { sp::perform(&mut c, &names) };
+    if std::env::var("LOUD").is_ok() {
+        eprintln!("{:?}", c.failed);
+    }
+    write!(said, "{} ", i32::from(done))?;
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes_all(s, &mut m, true, true);
+    for x in m.iter() {
+        match c.map().seek(x) {
+            None => *said += ".",
+            Some(r) if r.is_null() => *said += "x",
+            Some(r) => {
+                let n = Explorer::find(r, x.shape_type()).count();
+                write!(said, "{}/{n}{} ", r.shape_type() as i32, if r.orientation() == Orientation::Reversed { "-" } else { "" })?;
+            }
+        }
+    }
+    Ok(c.result().clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
@@ -409,6 +453,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
         }
         _ if op.starts_with("unify") => unify(op, s, said),
         _ if op.starts_with("custom-") => custom(&op[7..], s),
+        _ if op.starts_with("process-") => process(&op[8..], s, said),
         _ if op.starts_with("divide-") => divide(&op[7..], s, said),
         "internalwires" => {
             let mut r = RemoveInternalWires::new(s);

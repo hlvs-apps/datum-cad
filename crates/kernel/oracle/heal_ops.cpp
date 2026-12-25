@@ -31,6 +31,10 @@
 #include <ShapeFix_SplitCommonVertex.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <ShapeFix_Wireframe.hxx>
+#include <ShapeProcess.hxx>
+#include <ShapeProcess_OperLibrary.hxx>
+#include <ShapeProcess_ShapeContext.hxx>
+#include <Resource_Manager.hxx>
 #include <ShapeUpgrade_FaceDivideArea.hxx>
 #include <ShapeUpgrade_RemoveInternalWires.hxx>
 #include <ShapeUpgrade_RemoveLocations.hxx>
@@ -130,7 +134,59 @@ static TopoDS_Shape custom(const std::string &k, const TopoDS_Shape &s) {
   return ShapeCustom::BSplineRestriction(s, 1e-3, 1e-4, seg ? 3 : 5, seg ? 20 : 200, GeomAbs_C1, GeomAbs_C1, !seg, k == "conics", p);
 }
 
+// Sets of operators: name, operators, down to which kind of shape changes are recorded, parameters. In tests/ops too.
+struct Process { const char *name, *operators; int until; const char *parameters; };
+static const Process PROCESSES[] = {
+  {"step", "FixShape", 7, "FixShape.Tolerance3d:1e-6|FixShape.MaxTolerance3d:1|FixShape.MinTolerance3d:1e-7|FixShape.CreateOpenSolidMode:0|FixShape.FixEdgeSameParameterMode:0"},
+  {"write", "DirectFaces SplitCommonVertex", 4, ""},
+  {"split", "SplitAngle SplitContinuity SplitClosedFaces SplitClosedEdges", 6, "SplitAngle.Angle:1.5707963267948966|SplitClosedFaces.NbSplitPoints:2|SplitContinuity.Tolerance3d:1e-5"},
+  {"convert", "ElementaryToRevolution SurfaceToBSpline BSplineRestriction", 4, "SurfaceToBSpline.RevolutionMode:0|BSplineRestriction.RequiredDegree:5|BSplineRestriction.Tolerance3d:1e-3|BSplineRestriction.Tolerance2d:1e-4|BSplineRestriction.PlaneMode:1"},
+  {"bezier", "ToBezier", 8, "ToBezier.Curve3dMode:1|ToBezier.Curve2dMode:1|ToBezier.SurfaceMode:1|ToBezier.PlaneMode:0|ToBezier.Conic3dMode:0|ToBezier.EdgeMode:1|ToBezier.MinCurveLength:1e-3"},
+  {"small", "SameParameter SetTolerance FixWireGaps FixFaceSize DropSmallSolids DropSmallEdges", 7, "SameParameter.Force:1|SetTolerance.Mode:1|SetTolerance.Value:1e-4|SetTolerance.Ratio:10|SetTolerance.Regularity:0.01|FixWireGaps.Tolerance3d:1e-4|FixFaceSize.Tolerance:1e-3|DropSmallSolids.VolumeThreshold:20|DropSmallSolids.MergeSolids:1|DropSmallEdges.Tolerance3d:& FixFaceSize.Tolerance"},
+  {"tails", "FixShape DropSmallEdges", 6, "FixShape.FixTailMode:1|FixShape.MaxTailAngle:5|FixShape.MaxTailWidth:1e-2|FixShape.FixSmallAreaWireMode:1|FixShape.RemoveSmallAreaFaceMode:1|FixShape.FixSplitFaceMode:1|FixShape.FixVertexPositionMode:1|FixShape.FixSelfIntersectingEdgeMode:1|FixShape.FixIntersectingEdgesMode:1|FixShape.FixNonAdjacentIntersectingEdgesMode:1|FixShape.MaxTolerance3d:1e-2|DropSmallEdges.Tolerance3d:2e-3"},
+  {"elementary", "SweptToElementary DirectFaces", 8, ""},
+  {"sequence", "", 4, "s.exec.op:SplitAngle,FixShape;nothing DirectFaces|s.SplitAngle.Angle:2|s.FixShape.FixFaceMode:0"},
+};
+
+static TopoDS_Shape process(const std::string &k, const TopoDS_Shape &s) {
+  ShapeProcess_OperLibrary::Init();
+  for (const Process &p : PROCESSES) {
+    if (k != p.name) continue;
+    occ::handle<ShapeProcess_ShapeContext> c = new ShapeProcess_ShapeContext(s, nullptr);
+    c->SetDetalisation(static_cast<TopAbs_ShapeEnum>(p.until));
+    std::istringstream all(p.parameters);
+    for (std::string one; std::getline(all, one, '|');) {
+      size_t colon = one.find(':');
+      c->ResourceManager()->SetResource(one.substr(0, colon).c_str(), one.substr(colon + 1).c_str());
+    }
+    bool done;
+    if (k == "sequence") done = ShapeProcess::Perform(c, "s");
+    else {
+      ShapeProcess::OperationsFlags f;
+      std::istringstream names(p.operators);
+      for (std::string n; names >> n;) f.set(ShapeProcess::ToOperationFlag(n.c_str()).first);
+      done = ShapeProcess::Perform(c, f);
+    }
+    said << done << " ";
+    TopTools_IndexedMapOfShape m;
+    TopExp::MapShapes(s, m);
+    for (int i = 1; i <= m.Extent(); ++i) {
+      const TopoDS_Shape *r = c->Map().Seek(m(i));
+      if (!r) said << ".";
+      else if (r->IsNull()) said << "x";
+      else {
+        int n = 0;
+        for (TopExp_Explorer e(*r, m(i).ShapeType()); e.More(); e.Next()) ++n;
+        said << r->ShapeType() << "/" << n << (r->Orientation() == TopAbs_REVERSED ? "-" : "") << " ";
+      }
+    }
+    return c->Result();
+  }
+  throw Standard_Failure("unknown process");
+}
+
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("process-", 0) == 0) return process(op.substr(8), s);
   if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);
   if (op.rfind("divide-", 0) == 0) return divide(op.substr(7), s);
   if (op == "internalwires") {
