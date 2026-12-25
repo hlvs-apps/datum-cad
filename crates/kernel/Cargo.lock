@@ -548,6 +548,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-mat2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-convert",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-math"
 version = "0.1.0"
 dependencies = [
