@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Where the rules that DEPARTURES.md lists for occt-mesh give less than OCCT's own: outlines with small loops, parameters
-//! far beyond a surface; and an edge without an end.
+//! The rules that DEPARTURES.md lists for occt-mesh do not give less than OCCT's own: outlines with small loops, parameters
+//! far beyond a surface. And edges without an end.
 
 use occt_brepbuilder::{make_face, MakeEdge, MakeFace, MakePolygon};
 use occt_geom::BSplineCurve;
