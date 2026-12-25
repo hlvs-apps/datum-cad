@@ -77,7 +77,7 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
         }
     }
     // Bubble
-    params.sort_by(|a, b| a.on_bisector.partial_cmp(&b.on_bisector).unwrap_or(std::cmp::Ordering::Equal));
+    params.sort_by(|a, b| occt_gp::ccmp(a.on_bisector, b.on_bisector));
     Ok(params)
 }
 

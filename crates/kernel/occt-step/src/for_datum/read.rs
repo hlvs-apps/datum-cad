@@ -164,8 +164,7 @@ pub fn import_assembly(name: &str, bytes: Vec<u8>, facets: &mut Facets) -> Resul
         ));
     }
     members.sort_by(|a, b| {
-        let first = a.0.iter().zip(&b.0).find(|(a, b)| a != b);
-        first.and_then(|(a, b)| a.partial_cmp(b)).unwrap_or(std::cmp::Ordering::Equal)
+        a.0.iter().zip(&b.0).map(|(&a, &b)| occt_gp::ccmp(a, b)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
     });
     // Far above what another writer makes of a number, and far below a real distance.
     let twins = |a: &[f64; 4], b: &[f64; 4]| {

@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::{CurveType, Shape, SurfaceType};
-use occt_gp::{elclib, elslib, precision, Lin, Pnt, Vec3};
+use occt_gp::{ccmp, elclib, elslib, precision, Lin, Pnt, Vec3};
 use occt_intana::{IntConicQuad, IntLinTorus, Quadric as AnaQuadric};
 use occt_math::{FunctionSetRoot, Vector};
 
@@ -1023,11 +1023,7 @@ impl HInter {
             return Ok(());
         }
         // std::sort on (W, U, V) with operator<: equal keys are identical, so any order of them agrees.
-        starts.sort_by(|a, b| {
-            let ka = (a.2, a.0, a.1);
-            let kb = (b.2, b.0, b.1);
-            ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        starts.sort_by(|a, b| ccmp(a.2, b.2).then(ccmp(a.0, b.0)).then(ccmp(a.1, b.1)));
         let refine = Refine {
             winf,
             wsup,

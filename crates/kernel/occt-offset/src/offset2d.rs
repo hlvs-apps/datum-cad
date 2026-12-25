@@ -1239,7 +1239,7 @@ fn offset_ccw_arrangement(
     let mut kept_subs: Vec<Prim> = Vec::new();
     for i in 0..nc {
         let ts = &mut splits[i];
-        ts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        ts.sort_by(|&a, &b| occt_gp::ccmp(a, b));
         let mut uniq: Vec<f64> = Vec::with_capacity(ts.len());
         for &t in ts.iter() {
             if uniq.last().is_none_or(|&prev| (t - prev).abs() > 1e-7) {

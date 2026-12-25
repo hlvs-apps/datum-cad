@@ -704,7 +704,7 @@ impl IntSS {
         let int_tol = 10.0 * precision::confusion();
         intersect_curve_and_boundary(c2d1, &b1, int_tol, params)?;
         intersect_curve_and_boundary(c2d2, &b2, int_tol, params)?;
-        params.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        params.sort_by(|&a, &b| occt_gp::ccmp(a, b));
         Ok(())
     }
 

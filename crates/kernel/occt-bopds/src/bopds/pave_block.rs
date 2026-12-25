@@ -202,11 +202,7 @@ impl PaveBlock {
         self.ext_paves.clear();
         self.fence.clear();
 
-        paves.sort_by(|a, b| {
-            a.parameter()
-                .partial_cmp(&b.parameter())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        paves.sort_by(|a, b| occt_gp::ccmp(a.parameter(), b.parameter()));
 
         let mut pave1 = paves[0];
         for &pave2 in &paves[1..] {

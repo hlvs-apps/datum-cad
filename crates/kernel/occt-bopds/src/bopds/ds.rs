@@ -1084,11 +1084,7 @@ impl DS {
                 }
             }
         }
-        paves.sort_by(|a, b| {
-            a.parameter()
-                .partial_cmp(&b.parameter())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        paves.sort_by(|a, b| occt_gp::ccmp(a.parameter(), b.parameter()));
         out.extend(paves);
     }
 
