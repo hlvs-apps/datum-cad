@@ -7,7 +7,7 @@
 //! ends of that are measured ([`super::openings`]). That none is worse than those is for [`super::proof`] to show.
 
 use super::seen::{outwards, Seen, Triangle, Work};
-use super::{hole, under_the_head, Shank};
+use super::{falls_beside, hole, under_the_head, Shank};
 use crate::bearing::{
     any_of_triangles, highest_of_all, highest_of_mesh, of_triangles, round, seen_between,
     washer_seat, Footprint, Lies, Of, Stretch, CHORD_MM,
@@ -244,6 +244,12 @@ impl Two {
             }
         }
         if !self.threads_only && self.apart && self.keeps_it_out(&here) {
+            return None;
+        }
+        // (Nothing holds it right beside a spot where its head falls through.)
+        let far = 0.5 * bolt.bears + bolt.beside_a_fall();
+        let (upper, _) = self.upper.round(at, far, &self.work);
+        if falls_beside(upper.iter().map(|t| (t, 0.0)), bolt, 0.0) {
             return None;
         }
         let found = self.read(at, &here);

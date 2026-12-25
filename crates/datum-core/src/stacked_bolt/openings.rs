@@ -30,6 +30,10 @@ const PLACES: f64 = 0.4;
 /// Places nearer to each other than this (mm) are one.
 const SAME_MM: f64 = 0.02;
 
+/// Walls whose middles are so high (mm) are of one opening where they are as far from the middle of one of them. (Those of
+/// a fine STL may all be at heights of their own.)
+const LEVEL_MM: f64 = 0.1;
+
 /// Places where a bolt has the same.
 pub(super) type Alike = Vec<[f64; 2]>;
 
@@ -93,7 +97,7 @@ pub(super) struct Openings {
 
 /// A hole of a mesh that is narrower than the core of the thread, but no less than this share of it, may be a
 /// round one of few facets.
-const FEW_FACETS: f64 = 0.9;
+pub(super) const FEW_FACETS: f64 = 0.9;
 
 /// The triangles of `part`, and whether it is nothing but a mesh: then its own.
 fn triangles(
@@ -337,7 +341,7 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
         let level = if shadow {
             0
         } else {
-            (height / SAME_MM).round() as i64
+            (height / LEVEL_MM).round() as i64
         };
         let line = less(ends[1], ends[0]);
         let long = line[0].hypot(line[1]);
@@ -702,6 +706,7 @@ pub(super) fn openings(
     };
     let mut kinds: BTreeMap<(bool, Vec<i64>), Found> = BTreeMap::new();
     let known = RefCell::new(Points::new(SAME_MM));
+    let mut asked = Points::new(SAME_MM);
     let of_lower = of_lower.iter().map(|lane| (lane, false));
     for (lane, of_upper) in of_lower.chain(of_upper.iter().map(|lane| (lane, true))) {
         let look = |s: f64| match of_upper {
@@ -715,6 +720,10 @@ pub(super) fn openings(
         };
         let other = if of_upper { &two.lower } else { &two.upper };
         let [mut s, end] = lane.ends;
+        // (The facets of a round opening that leans, a countersink, all have the same middle.)
+        if of_upper && s == end && !asked.add(lane.point(s)) {
+            continue;
+        }
         let mut here = look(s);
         loop {
             if two.work.is_too_much() {

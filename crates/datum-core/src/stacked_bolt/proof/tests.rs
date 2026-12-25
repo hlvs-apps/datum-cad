@@ -66,13 +66,13 @@ fn part(whole: Block, cuts: &[Block]) -> Part {
                             1 => [[a, b, c], [a, c, d]],
                             _ => [[a, c, b], [a, d, c]],
                         };
-                        walls.extend(both.map(|t| Wall { t, off: 0.0 }));
+                        walls.extend(both.map(Wall::exact));
                     }
                 }
             }
         }
     }
-    Part::from(walls, false)
+    Part::from(walls, [false; 2])
 }
 
 /// An M3 so long.
@@ -106,8 +106,12 @@ fn proof(lid: &[Block], base: &[Block], threaded: bool, held: &[[f64; 2]]) -> Pr
     let whole = |heights| block([0.0; 2], [60.0, 30.0], heights);
     let parts = [part(whole(LID), lid), part(whole(BASE), base)];
     let there = [[-30.0, -15.0], [30.0, 15.0]];
-    let mut proof = Proof::new(vec![(parts, [0, 1])], there, (bolt(8.0), threaded));
-    held.iter().for_each(|at| proof.holds_at(*at));
+    let goal = Goal {
+        threaded,
+        short: false,
+    };
+    let mut proof = Proof::new(Some(vec![(parts, [0, 1])]), there, (bolt(8.0), goal));
+    (held.iter()).for_each(|at| proof.takes_note(*at, threaded, true));
     proof
 }
 
@@ -181,6 +185,108 @@ fn a_place_the_search_missed_is_found() {
         let near = |at: [f64; 2]| (at[0] - B[0]).hypot(at[1] - B[1]) < 1.6;
         assert!(at.is_some_and(near), "{why}: {at:?}");
     }
+}
+
+/// As [`proof`], of a base that is `a_mesh`, or not.
+fn of_facets(lid: &[Block], base: &[Block], goal: Goal, a_mesh: bool) -> Proof {
+    let whole = |heights| block([0.0; 2], [60.0, 30.0], heights);
+    let mut parts = [part(whole(LID), lid), part(whole(BASE), base)];
+    (parts[1].is_mesh, parts[1].has_a_mesh) = (a_mesh, a_mesh);
+    let there = [[-30.0, -15.0], [30.0, 15.0]];
+    Proof::new(Some(vec![(parts, [0, 1])]), there, (bolt(8.0), goal))
+}
+
+// Value: protects=a hole of a mesh that is a little too narrow for the bolt, but would let it in if it were a round one of
+// few facets, is one for the proof, too, whatever the search said of it, and whether another place has a thread or none;
+// fails_when=only the search knows of such holes (a limit of that hides them, and a bolt that ends over one is ordered);
+// why_new=a design whose search ends at its limit takes the kernel minutes; seam=what the search found is handed in here;
+// no_claim=round holes of few facets that are as wide as the core
+#[test]
+fn a_narrow_hole_of_a_mesh_may_be_a_round_one() {
+    let lid = [square(A, 3.4, THROUGH), square(B, 3.4, THROUGH)];
+    let pilot = |wide| square(B, wide, [-18.0, 1.0]);
+    let pit = block(B, [10.0, 16.0], [-7.0, 1.0]);
+    let thread = square(A, 2.6, [-18.0, 1.0]);
+    let open = square(A, 3.4, [-21.0, 1.0]);
+    for (own, threaded) in [(thread, true), (open, false)] {
+        let goal = Goal {
+            threaded,
+            short: false,
+        };
+        let asks = |base: &[Block], a_mesh: bool| {
+            let mut proof = of_facets(&lid, base, goal, a_mesh);
+            proof.takes_note(A, threaded, true);
+            // (The kernel finds nothing there.)
+            loop {
+                match proof.next() {
+                    Step::Proven => return false,
+                    Step::Open(_) => return true,
+                    Step::Measure(..) => {}
+                }
+            }
+        };
+        assert!(asks(&[own, pilot(2.2), pit], true), "in a pit, {threaded}");
+        // (Of a solid it is as narrow as it looks, one much narrower is none, and in one at the top it is long enough.)
+        if threaded {
+            assert!(!asks(&[own, pilot(2.2), pit], false));
+            assert!(!asks(&[own, pilot(2.0), pit], true));
+        }
+        assert!(!asks(&[own, pilot(2.2)], true), "at the top, {threaded}");
+    }
+}
+
+// Value: protects=a hole of very many facets, each of which begins at a height of its own, costs what is there at each
+// height and not all of them again at every one, and a part that is too much ends the proof as not known; fails_when=the
+// time grows with the square of the facets (minutes for an STL of a threaded hole) or the limit is asked for between
+// squares alone; why_new=a time says nothing on a busy machine, what was looked at does; seam=the hole is made here;
+// no_claim=how long the kernel takes for such a part
+#[test]
+fn a_hole_of_many_facets_costs_what_is_at_each_height() {
+    // Rings of facets, whose corners are all at heights of their own.
+    let looked = |rings: usize| {
+        const ROUND: usize = 40;
+        let corner = |ring: usize, k: usize| {
+            let turn = TAU * k as f64 / ROUND as f64;
+            let off = if ring.is_multiple_of(rings) {
+                0.0
+            } else {
+                (k % ROUND) as f64 / ROUND as f64
+            };
+            let z = -18.0 * (ring as f64 + 0.9 * off) / rings as f64;
+            [A[0] + 1.25 * turn.cos(), A[1] + 1.25 * turn.sin(), z]
+        };
+        let mut base = part(block([0.0; 2], [60.0, 30.0], BASE), &[]);
+        for (ring, k) in (0..rings).flat_map(|ring| (0..ROUND).map(move |k| (ring, k))) {
+            let [a, b, c, d] = [(ring, k), (ring, k + 1), (ring + 1, k + 1), (ring + 1, k)]
+                .map(|(ring, k)| corner(ring, k));
+            base.walls.extend([[a, b, c], [a, c, d]].map(Wall::exact));
+        }
+        // (Its top is open there, for all that this is about.)
+        base.walls.retain(|w| !(w.t.iter().all(|p| p[2] == 0.0)));
+        let lid = part(
+            block([0.0; 2], [60.0, 30.0], LID),
+            &[square(A, 3.4, THROUGH)],
+        );
+        let there = [[-30.0, -15.0], [30.0, 15.0]];
+        let goal = Goal {
+            threaded: true,
+            short: false,
+        };
+        let mut proof = Proof::new(Some(vec![([lid, base], [0, 1])]), there, (bolt(8.0), goal));
+        assert!(matches!(proof.next(), Step::Proven), "{rings}");
+        proof.looked.get()
+    };
+    let [few, many] = [10, 80].map(looked);
+    assert!(many < 12 * few, "{few}, {many}");
+
+    let mut proof = proof(
+        &[square(A, 3.4, THROUGH)],
+        &[square(A, 2.6, [-18.0, 1.0])],
+        true,
+        &[],
+    );
+    proof.looked.set(MAX_LOOKED);
+    assert!(matches!(proof.next(), Step::Open(LIMIT)));
 }
 
 /// What it is, the openings of the lid and of the base, whether one has a thread, and where the bolt holds.
@@ -554,7 +660,7 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         state ^= state << 17;
         (state >> 20) as usize % n
     };
-    let mut met = [0; 4];
+    let (mut met, mut short) = ([0; 4], [0; 4]);
     for case in 0..DESIGNS {
         let ([lid, base], length) = random_design(&mut random);
         let heights = |[low, high]: [f64; 2]| block([0.0; 2], [60.0, 30.0], [low, high]);
@@ -600,31 +706,57 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         let right = points.iter().all(|(p, at)| {
             !counts(at, 1) || at.holds[0] || falls(*p, 2.78, 2.40) || one(*p, 0, 1.4)
         });
-        let mut parts = Vec::new();
-        for (whole, cuts) in [(wholes[0], &lid), (wholes[1], &base)] {
-            parts.push(part(whole, cuts));
-        }
-        let [Some(lower), Some(upper)] = [parts.pop(), parts.pop()] else {
-            unreachable!()
-        };
         let there = [[-30.0, -15.0], [30.0, 15.0]];
-        let mut proof = Proof::new(vec![([upper, lower], [0, 1])], there, (bolt(length), sure));
         let mut asked_for = 0;
-        let proven = loop {
-            match proof.next() {
-                Step::Proven => break true,
-                Step::Open(_) => break false,
-                Step::Measure(p, _) => {
-                    asked_for += 1;
-                    let at = asked(&exact[0], &exact[1], p, length);
-                    match counts(&at, 0) {
-                        true if at.holds[0] => proof.holds_at(p),
-                        true if !at.holds[1] => break false,
-                        _ => {}
+        // Whether it is shown that the bolt is long enough wherever it can be, or too `short`.
+        let mut shown = |short: bool| {
+            let parts =
+                [(wholes[0], &lid), (wholes[1], &base)].map(|(whole, cuts)| part(whole, cuts));
+            let goal = Goal {
+                threaded: sure,
+                short,
+            };
+            let mut proof = Proof::new(Some(vec![(parts, [0, 1])]), there, (bolt(length), goal));
+            loop {
+                match proof.next() {
+                    Step::Proven => return true,
+                    Step::Open(_) => return false,
+                    Step::Measure(p, _) => {
+                        asked_for += 1;
+                        let at = asked(&exact[0], &exact[1], p, length);
+                        if !counts(&at, 0) || !proof.asks_for(sure) {
+                            continue;
+                        }
+                        if at.holds[0] || !at.holds[1] {
+                            if at.holds[0] == short {
+                                return false;
+                            }
+                            proof.takes_note(p, sure, !short);
+                        }
                     }
                 }
             }
         };
+        let proven = shown(false);
+        let holds = points
+            .iter()
+            .find(|(p, at)| counts(at, 0) && at.holds[0] && !falls(*p, 2.70, 2.68));
+        let nowhere = points
+            .iter()
+            .all(|(p, at)| !counts(at, 1) || !at.holds[1] || falls(*p, 2.78, 2.40));
+        let too_short = shown(true);
+        if let Some((p, _)) = holds {
+            assert!(
+                !too_short,
+                "{case}: too short everywhere, but not at {p:?}: M3x{length}, {lid:?}, {base:?}"
+            );
+        }
+        short[match (holds, nowhere, too_short) {
+            (Some(_), _, _) => 0,
+            (_, true, true) => 1,
+            (_, true, false) => 2,
+            _ => 3,
+        }] += 1;
         if let Some((p, _)) = bad {
             assert!(
                 !proven,
@@ -642,6 +774,7 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         }
     }
     println!("does not hold, proven, right but not proven, too close to say: {met:?}");
+    println!("holds somewhere, shown to be too short, too short but not shown, too close to say: {short:?}");
     // (Some places are smaller than the grid is fine: there the proof is right to refuse.)
     let few = met[2] * 4 < DESIGNS;
     assert!(

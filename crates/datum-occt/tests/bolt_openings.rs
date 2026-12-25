@@ -938,3 +938,177 @@ fn a_short_gap_in_a_groove_leaves_it_one_place() {
         is(&order, outcome, &format!("{wide} at {x}"));
     }
 }
+
+/// Asks for the outcome of each of these (what it is, its lid, its base, the length of its M3, and what the report says).
+fn are(cases: &[(&str, String, String, f64, OrderOutcome, &str)]) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((why, lid, base, long, outcome, says)) = cases.get(i) else {
+                    return;
+                };
+                let order = ordered(&held(base, lid, *long));
+                is(&order, *outcome, why);
+                assert!(order.detail.contains(says), "{why}: {}", order.detail);
+            });
+        }
+    });
+}
+
+// Value: protects=what is under the corner of a window, where the head falls through right beside it, is no place of the
+// bolt, with a thread or without: neither does it make the holes that are the bolt's own stop counting, nor is a right
+// design refused for it; fails_when=a hole there with a thread is one that counts (a bolt that ends inside the lid at both
+// of its holes is ordered); why_new=the other windows have nothing under their corners; seam=none; no_claim=a hole under
+// the middle of a window's side
+#[test]
+fn a_thread_under_the_corner_of_a_window_is_no_place() {
+    let window = |thick: f64| {
+        let own = [-22.0, 22.0].map(|x| at(x, 0.0, &round(3.4, -1.0, 11.0)));
+        let opening = "move(box(20mm, 16mm, 12mm), -10mm, -8mm, -1mm)".to_string();
+        let seat = "move(box(26mm, 22mm, 7mm), -13mm, -11mm, 4mm)".to_string();
+        let all = [&own[..], &[opening, seat]].concat();
+        cut(&format!("plate(60mm, 0mm, {thick}mm)"), &all)
+    };
+    let base = |own: [String; 2], corner: &[String]| {
+        let own = [at(-22.0, 0.0, &own[0]), at(22.0, 0.0, &own[1])];
+        let corner: Vec<String> = corner.iter().map(|c| at(8.3, 6.3, c)).collect();
+        cut("plate(60mm, -20mm, 0mm)", &[&own[..], &corner].concat())
+    };
+    let (open, thread) = (|| round(3.4, -21.0, 1.0), || square(2.6, -18.0, 1.0));
+    let pit = format!("fuse({}, {})", open(), square(9.0, -10.0, 1.0));
+    let deep = [thread(), square(8.0, -10.0, 1.0)];
+    let [no, not_known] = [OrderOutcome::Blocked, OrderOutcome::Indeterminate];
+    are(&[
+        (
+            "inside the lid",
+            window(10.0),
+            base([open(), open()], &[thread()]),
+            8.0,
+            no,
+            "does not reach",
+        ),
+        (
+            "over a pit",
+            window(4.0),
+            base([pit, open()], &[thread()]),
+            8.0,
+            not_known,
+            "",
+        ),
+        (
+            "a deep one",
+            window(4.0),
+            base([thread(), thread()], &deep),
+            8.0,
+            OrderOutcome::Ordered,
+            "",
+        ),
+    ]);
+}
+
+/// A square hole 2.5 mm wide at the height `top`, and wider from there down: 12.5 mm at 1.5 mm, and through a plate of
+/// 25 mm. (The search for openings passes over walls that lean so far, and over what is under them.)
+fn wider_below(top: f64) -> String {
+    let wedge = format!(
+        "move(rotate(extrude(polygon_profile([(-1.25mm, 0mm), (1.25mm, 0mm), (6.25mm, -1.5mm), \
+         (-6.25mm, -1.5mm)]), 40mm, datum_z()), 1, 0, 0, 90deg), 0mm, 20mm, {top}mm)"
+    );
+    let flared = format!("intersect({wedge}, rotate({wedge}, 0, 0, 1, 90deg))");
+    let mouth = square(2.5, top - 0.05, top + 0.05);
+    format!(
+        "fuse({flared}, {mouth}, {})",
+        square(12.5, -26.0, top - 1.45)
+    )
+}
+
+// Value: protects=a verdict about a bolt never comes from the holes alone that the search happened to find: one that is
+// too short at each of those is refused only when it is shown that it holds nowhere else, and one that is long enough
+// for the open recess it stands in is ordered only when no thread is under that, a little beside its middle;
+// fails_when=the proof is asked for bolts that are long enough alone (OBSTRUCTED where it is not known), or asks for
+// other threads only where one is known (ORDERED for a bolt that ends over its thread); why_new=a hole that gets wider
+// so quickly is the one the search does not see; seam=none; no_claim=that the search will never see it
+#[test]
+fn a_hole_the_search_does_not_see_is_judged_too() {
+    let lid = |x: &[f64]| {
+        let holes: Vec<String> = x
+            .iter()
+            .map(|x| at(*x, 0.0, &square(3.4, -1.0, 5.0)))
+            .collect();
+        cut("plate(60mm, 0mm, 4mm)", &holes)
+    };
+    let base = |holes: &[String]| cut("plate(60mm, -25mm, 0mm)", holes);
+    let short = [square(9.0, -7.0, 1.0), square(2.5, -18.0, 1.0)];
+    let other = at(18.0, 0.0, &wider_below(0.0));
+    let both = [&short[..], &[other]].concat();
+    let recess = |off: f64| base(&[square(5.0, -8.0, 1.0), at(off, 0.0, &wider_below(-8.0))]);
+    let [no, not_known] = [OrderOutcome::Blocked, OrderOutcome::Indeterminate];
+    are(&[
+        (
+            "another holds",
+            lid(&[0.0, 18.0]),
+            base(&both),
+            8.0,
+            not_known,
+            "and not at another",
+        ),
+        (
+            "no other",
+            lid(&[0.0, 18.0]),
+            base(&short),
+            8.0,
+            no,
+            "11 mm from where",
+        ),
+        (
+            "under a recess",
+            lid(&[0.0]),
+            recess(0.3),
+            8.0,
+            not_known,
+            "",
+        ),
+        (
+            "no thread",
+            lid(&[0.0]),
+            base(&[square(5.0, -8.0, 1.0)]),
+            8.0,
+            OrderOutcome::Ordered,
+            "",
+        ),
+    ]);
+}
+
+// Value: protects=two plates with clearance holes a little out of line, and a bolt that goes through both, are ordered:
+// it stands in the middle of the lower hole, also where its tip is below that; fails_when=that middle is looked for at
+// the height of the tip, where nothing of the plate is (INDETERMINATE for an everyday bolt with a nut); why_new=one such
+// hole is measured where it is right, of two the other one is left to the proof; seam=none; no_claim=holes so far out of
+// line that the bolt touches one
+#[test]
+fn a_bolt_through_two_plates_a_little_out_of_line_is_ordered() {
+    let two = |x: f64, y: f64, hole: &str| [at(-x, y, hole), at(x, y, hole)];
+    let hexagon = "move(extrude(regular_profile(6, 3.2mm), 10mm, datum_z()), 0mm, 0mm, -5mm)";
+    let case = |why, thick: f64, hole: &str, other: &str, off: [f64; 2]| {
+        let lid = cut("plate(80mm, 0mm, 2.5mm)", &two(25.0, 0.0, hole));
+        let base = cut(
+            &format!("plate(80mm, -{thick}mm, 0mm)"),
+            &two(25.0 + off[0], off[1], other),
+        );
+        (why, lid, base, 8.0, OrderOutcome::Ordered, "")
+    };
+    let (small, wide, bore) = (
+        &square(3.2, -7.0, 5.0),
+        &square(3.4, -7.0, 5.0),
+        &round(3.4, -7.0, 5.0),
+    );
+    are(&[
+        case("in line", 1.5, small, small, [0.0, 0.0]),
+        case("0.2 of pitch", 1.5, small, small, [0.1, 0.0]),
+        case("both to one side", 1.5, small, small, [0.0, 0.1]),
+        case("0.4 of pitch", 1.5, wide, wide, [0.2, 0.0]),
+        case("hexagons", 1.5, hexagon, hexagon, [0.1, 0.0]),
+        case("round over square", 1.5, bore, wide, [0.2, 0.0]),
+        case("a thick plate", 6.0, small, small, [0.1, 0.0]),
+    ]);
+}

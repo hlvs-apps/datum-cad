@@ -20,8 +20,8 @@ use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{
-    hole_from, place_at, places, proof, upper_and_lower, Level, Order, Place, Points, Proof, Shank,
-    Step, Unseen,
+    hole_from, place_at, places, proof, upper_and_lower, Goal, Level, Order, Place, Points, Proof,
+    Shank, Step, Unseen,
 };
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -364,8 +364,9 @@ fn stacked(
     known
 }
 
-/// `known` of a bolt at the holes that were `found`, when it is not long enough: that is told as it is. When it is, no
-/// place may have been missed where it is not ([`Proof`]). What that finds is judged with the others.
+/// `known` of a bolt at the holes that were `found`, once it is shown that no place was missed where it is otherwise
+/// ([`Proof`]): neither is it ordered, nor told to be too short, for the holes alone that the search came upon. What the
+/// proof finds is judged with the others.
 fn proven(
     design: &Design,
     conn: &Connector,
@@ -380,46 +381,55 @@ fn proven(
             e.message
         ))
     };
-    let mut of: Option<(bool, Proof)> = None;
+    let levels = (parts[order[0]], parts[order[1]]);
+    let mut of: Option<(Goal, Proof)> = None;
     loop {
         let threaded = found.threaded();
-        if of.as_ref().is_none_or(|(of, _)| *of != threaded) {
+        if of
+            .as_ref()
+            .is_none_or(|(goal, _)| goal.threaded != threaded)
+        {
             // (A place that does not hold may be one with one that does.)
             let differ = found.differ();
-            if known.kind() != Some(true) && !differ {
+            if known.kind().is_none() && !differ {
                 return known;
             }
-            let mut new = match proof((parts, order), bolt, threaded, backend) {
+            let short = known.kind() == Some(false) && !differ;
+            // (It may be so short that this needs no other proof.)
+            if short && wherever_it_is(bolt, levels, backend).kind() == Some(false) {
+                return known;
+            }
+            let goal = Goal { threaded, short };
+            let mut new = match proof((parts, order), bolt, goal, backend) {
                 Ok(new) => new,
                 Err(e) => return lost(e),
             };
             for (place, reach) in &found.all {
-                if reach.kind() == Some(true) && place.threaded == threaded {
-                    new.holds_at(place.at);
-                }
+                new.takes_note(place.at, place.threaded, reach.kind() == Some(true));
             }
             if differ {
                 found.all.retain(|(place, reach)| {
                     reach.kind() == Some(true) || !new.is_one_with_a_place(place.at)
                 });
             }
-            of = Some((threaded, new));
+            of = Some((goal, new));
         }
-        known = found.known(
-            bolt,
-            (parts[order[0]], parts[order[1]], order[1]),
-            None,
-            backend,
-        );
-        let Some((_, proof)) = of.as_mut().filter(|_| known.kind() == Some(true)) else {
+        known = found.known(bolt, (levels.0, levels.1, order[1]), None, backend);
+        let Some((goal, proof)) = of.as_mut().filter(|(g, _)| known.kind() == Some(!g.short))
+        else {
             return known;
         };
         match proof.next() {
             Step::Proven => return known,
             Step::Open(why) => {
+                let is = if goal.short {
+                    "too short"
+                } else {
+                    "long enough"
+                };
                 return not_known(&format!(
-                    "it is long enough at every place that was found, but there may be another one: {why}"
-                ))
+                    "it is {is} at every place that was found, but there may be another one: {why}"
+                ));
             }
             Step::Measure(at, over) => {
                 let line = (at, over, found.kinds.len());
@@ -431,10 +441,8 @@ fn proven(
                 });
                 match place {
                     Err(e) => return lost(e),
-                    Ok(Some((place, reach))) if place.threaded || !threaded => {
-                        if reach.kind() == Some(true) && place.threaded == threaded {
-                            proof.holds_at(place.at);
-                        }
+                    Ok(Some((place, reach))) if proof.asks_for(place.threaded) => {
+                        proof.takes_note(place.at, place.threaded, reach.kind() == Some(true));
                         found.kinds.push(vec![place.at]);
                         found.all.push((place, reach));
                     }

@@ -1,7 +1,8 @@
 //! That no place of a bolt was missed.
 //!
 //! [`super::openings`] looks for places and may miss one. Before a bolt is told to be long enough wherever it can
-//! be, all of the plane is gone over here, and nothing of that search is used but whether some place has a thread.
+//! be, all of the plane is gone over here, and nothing of that search is used but that some place has a thread, which was
+//! measured. (Where none is known, it is gone over twice: first no hole with a thread may be there that the bolt misses.)
 //! The plane is cut into squares, and each into four until one look at its middle speaks for all of it: a point of
 //! the square is no farther than half its diagonal `h` from the middle, so no wall is nearer to it, or farther from it,
 //! by more than `h`. What a bolt may meet at any point of the square is thus among the walls that reach within
@@ -17,12 +18,16 @@
 //!
 //! A square that is not done is never left out: it is cut up, then measured by the kernel, and where that does not
 //! settle it the answer is that it is not known. So a mistake in the search costs an answer, and not a bolt.
+//!
+//! That a bolt is too short wherever it can be is shown the same way ([`Proof::short`]): then a square is done when there
+//! is no place at any point of it, or none where the bolt gets into its hole.
 
-use super::openings::Points;
+use super::openings::{Points, FEW_FACETS};
 use super::seen::Triangle;
 use super::{Order, Shank, Unseen};
-use crate::bearing::{highest_of_all, in_triangles, over, Footprint, CHORD_MM, ON_THE_LINE};
+use crate::bearing::{highest_of_all, over, Footprint, CHORD_MM, ON_THE_LINE};
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
+use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
@@ -32,13 +37,16 @@ const LEAST_MM: f64 = 0.005;
 /// So much of a bolt (mm) is in its thread at least where it holds: well over the noise of plain faces.
 const HOLDS_MM: f64 = 2e-4;
 
+/// And less than this of one is as good as nothing: it ends where its thread begins.
+const REACHES_MM: f64 = 5e-5;
+
 /// Faces off their triangles by less than this (mm) are plain ones, and as high as those say.
 const PLAIN_MM: f64 = 1e-4;
 
 /// So many points are given to the kernel at most.
 const MAX_ASKED: usize = 32;
 
-/// So many triangles are looked at at most, one as often as squares are near it.
+/// So many triangles are looked at at most, one as often as squares and heights are near it.
 const MAX_LOOKED: usize = 400_000_000;
 
 const LIMIT: Unseen =
@@ -46,6 +54,7 @@ const LIMIT: Unseen =
                        for it";
 const NOT_SHOWN: Unseen =
     "right beside one of their walls it is too close to call whether there is another place";
+const NO_MESH: Unseen = "one of the parts has a face whose shape could not be read closely enough";
 
 /// What [`Proof::next`] comes to.
 pub(crate) enum Step {
@@ -60,8 +69,19 @@ pub(crate) enum Step {
 
 struct Wall {
     t: Triangle,
-    /// How far (mm) the real face may be from it.
+    /// How far (mm) the real face may be from it, and how far from its plane.
     off: f64,
+    lean: f64,
+}
+
+impl Wall {
+    fn exact(t: Triangle) -> Wall {
+        Wall {
+            t,
+            off: 0.0,
+            lean: 0.0,
+        }
+    }
 }
 
 /// A part as triangles.
@@ -69,36 +89,42 @@ struct Part {
     walls: Vec<Wall>,
     /// Whether it is nothing but a mesh. (Its round walls stand a little inside their circles: [`CHORD_MM`].)
     is_mesh: bool,
+    /// Whether some of it is one: a hole in that may be a round one of [`FEW_FACETS`].
+    has_a_mesh: bool,
     top: f64,
 }
 
 impl Part {
-    fn of(backend: &mut impl GeometryBackend, part: Handle) -> GeometryResult<Part> {
+    /// `None`: nobody knows how far its triangles are from its faces.
+    fn of(backend: &mut impl GeometryBackend, part: Handle) -> GeometryResult<Option<Part>> {
         let mesh = backend.mesh_triangles(part)?;
-        let is_mesh = !mesh.is_empty() && backend.face_count(part)? == mesh.len();
+        let has_a_mesh = !mesh.is_empty();
+        let is_mesh = has_a_mesh && backend.face_count(part)? == mesh.len();
         let walls: Vec<Wall> = if is_mesh {
-            mesh.into_iter().map(|t| Wall { t, off: 0.0 }).collect()
-        } else if let Some(shown) = backend.collision_mesh(part).filter(|_| mesh.is_empty()) {
-            let each = shown
-                .triangles(&crate::assembly::Transform::IDENTITY)
-                .into_iter();
-            let off = |k: usize| shown.mesh.reach(k as u32);
-            each.enumerate()
-                .map(|(k, t)| Wall { t, off: off(k) })
-                .collect()
+            mesh.into_iter().map(Wall::exact).collect()
         } else {
-            let each = in_triangles(backend, part)?.into_iter();
-            each.map(|t| Wall { t, off: CHORD_MM }).collect()
+            let Some(shown) = backend.coarse_mesh(part) else {
+                return Ok(None);
+            };
+            let each = shown.triangles(&crate::assembly::Transform::IDENTITY);
+            let least = if has_a_mesh { CHORD_MM } else { 0.0 };
+            let wall = |(k, t): (usize, Triangle)| Wall {
+                t,
+                off: shown.mesh.reach(k as u32).max(least),
+                lean: shown.mesh.off_the_plane(k as u32),
+            };
+            each.into_iter().enumerate().map(wall).collect()
         };
-        Ok(Part::from(walls, is_mesh))
+        Ok(Some(Part::from(walls, [is_mesh, has_a_mesh])))
     }
 
-    fn from(walls: Vec<Wall>, is_mesh: bool) -> Part {
+    fn from(walls: Vec<Wall>, [is_mesh, has_a_mesh]: [bool; 2]) -> Part {
         let heights = walls.iter().flat_map(|w| w.t.map(|p| p[2]));
         Part {
             top: heights.fold(f64::NEG_INFINITY, f64::max),
             walls,
             is_mesh,
+            has_a_mesh,
         }
     }
 }
@@ -107,6 +133,7 @@ impl Part {
 struct Near {
     t: Triangle,
     off: f64,
+    lean: f64,
     id: u32,
     /// How far it is, seen from above.
     far: f64,
@@ -304,6 +331,9 @@ fn must_see(walls: impl Iterator<Item = [[f64; 2]; 2]>, h: f64, r: f64) -> Vec<T
 struct Around {
     near: Vec<Near>,
     is_mesh: bool,
+    has_a_mesh: bool,
+    /// [`Proof::looked`].
+    looked: Rc<Cell<usize>>,
 }
 
 /// How high a bolt's head sits, at any point of a square.
@@ -324,7 +354,67 @@ enum Thread {
     Below(f64),
 }
 
+/// What of a part is there at one height after the other, from above down: so not all of it is asked at each of them.
+struct Down<'a> {
+    around: &'a Around,
+    /// The walls that have a height, the ones that begin the highest first, and how many of them were met.
+    walls: Vec<&'a Near>,
+    met: usize,
+    /// Those that are there, all along between the two heights it was last asked for.
+    there: Vec<&'a Near>,
+    /// Where the point itself goes into its material, and out of it.
+    crossed: Vec<(f64, f64)>,
+}
+
+impl<'a> Down<'a> {
+    fn of(around: &'a Around) -> Down<'a> {
+        let with_a_height = around.near.iter().filter(|w| !w.level);
+        let mut walls: Vec<&Near> = with_a_height.collect();
+        walls.sort_by(|a, b| b.high.total_cmp(&a.high));
+        let crossed = around.near.iter().filter_map(|w| {
+            let [a, b, c] = w.t.map(flat);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            Some((over(&w.t, ON_THE_LINE)?, area.signum()))
+        });
+        around.look(2 * around.near.len());
+        Down {
+            around,
+            crossed: crossed.collect(),
+            walls,
+            met: 0,
+            there: Vec::new(),
+        }
+    }
+
+    /// On to these two heights, which are between two of its corners and no higher than the last ones.
+    fn to(&mut self, [low, high]: [f64; 2]) -> &[&'a Near] {
+        while let Some(w) = self.walls.get(self.met).filter(|w| w.high >= high - 1e-9) {
+            self.there.push(*w);
+            self.met += 1;
+        }
+        self.around.look(self.there.len());
+        self.there.retain(|w| w.low <= low + 1e-9);
+        &self.there
+    }
+
+    /// Whether all within `h` of the point is inside of the material at the height `z`, which is between those two.
+    fn is_solid(&self, z: f64, h: f64) -> bool {
+        self.around.look(self.crossed.len());
+        let over = self.crossed.iter().filter(|c| c.0 > z);
+        over.map(|c| c.1).sum::<f64>() != 0.0 && self.there.iter().all(|w| w.far - w.off > h)
+    }
+}
+
 impl Around {
+    fn look(&self, n: usize) {
+        self.looked.set(self.looked.get().saturating_add(n));
+    }
+
+    /// Then nothing more is found out: whatever may be so is taken to be so, and nothing to be sure.
+    fn is_too_much(&self) -> bool {
+        self.looked.get() > MAX_LOOKED
+    }
+
     /// The radius within which a wall of it counts as one within this width of the bolt.
     fn within(&self, width: f64) -> f64 {
         0.5 * width - if self.is_mesh { CHORD_MM } else { 0.0 }
@@ -335,10 +425,11 @@ impl Around {
         each.fold(f64::INFINITY, f64::min) + h
     }
 
-    /// What of it is at every height between these two, which are between two of its corners.
-    fn at(&self, [low, high]: [f64; 2]) -> impl Iterator<Item = &Near> + Clone {
-        let there = move |w: &&Near| !w.level && w.low <= low + 1e-9 && w.high >= high - 1e-9;
-        self.near.iter().filter(there)
+    /// From where to where what it has beside the point goes. `None`: nothing is there.
+    fn ends(&self) -> Option<[f64; 2]> {
+        let walls = || self.near.iter().filter(|w| !w.level);
+        let low = walls().map(|w| w.low).reduce(f64::min)?;
+        Some([low, walls().map(|w| w.high).reduce(f64::max)?])
     }
 
     /// The heights at which something within `r` of the point begins or ends, from `high` down.
@@ -352,43 +443,43 @@ impl Around {
         heights
     }
 
-    /// Whether all within `h` of the point is inside of its material at the height `z`.
-    fn is_solid(&self, z: f64, h: f64) -> bool {
-        let beside = |w: &Near| w.far - w.off <= h && w.low <= z && w.high >= z && !w.level;
-        if self.near.iter().any(beside) {
-            return false;
-        }
-        let up = |w: &Near| {
-            let over = over(&w.t, ON_THE_LINE).is_some_and(|there| there > z);
-            let [a, b, c] = w.t.map(flat);
-            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            f64::from(u8::from(over)) * area.signum()
-        };
-        self.near.iter().map(up).sum::<f64>() != 0.0
-    }
-
-    /// Whether what stands at the height `z` is within the radius `r` of every point within `h`, and so that it `is`
-    /// round them.
-    fn must(&self, z: f64, (h, r): (f64, f64), is: fn([f64; 2]) -> bool) -> bool {
+    /// How far the real faces may be from the triangles that are within `r`.
+    fn off_within(&self, r: f64) -> f64 {
         let off = self.near.iter().filter(|w| w.far <= r);
-        let off = off.map(|w| w.off).fold(0.0, f64::max);
-        let cut = self.at([z, z]).filter_map(|w| cut(&w.t, z));
-        is(gaps(must_see(cut, h + off, r)))
+        off.map(|w| w.off).fold(0.0, f64::max)
     }
 
-    /// Whether what stands between two heights may, at any of them, be within the radius `r` of a point within `h` so
-    /// that it `is` round that, and at least `free` away from it: how high at most.
+    /// Whether the `walls`, that stand at the height `z`, are within the radius `r` of every point within `h`, and so
+    /// that it `is` round them. `off`: [`Self::off_within`] that.
+    fn must(
+        &self,
+        walls: &[&Near],
+        z: f64,
+        (h, r, off): (f64, f64, f64),
+        is: fn([f64; 2]) -> bool,
+    ) -> bool {
+        let cut = walls.iter().filter_map(|w| cut(&w.t, z));
+        !self.is_too_much() && is(gaps(must_see(cut, h + off, r)))
+    }
+
+    /// Whether the `walls`, that stand between two heights, may, at any of them, be within the radius `r` of a point
+    /// within `h` so that it `is` round that, and at least `free` away from it: how high at most.
     fn may(
         &self,
+        walls: &[&Near],
         ends: [f64; 2],
         (h, r, free): (f64, f64, f64),
         is: fn([f64; 2]) -> bool,
     ) -> Option<f64> {
         let [low, high] = ends;
+        if self.is_too_much() {
+            return Some(high);
+        }
+        self.look(walls.len());
         let middle = 0.5 * (low + high);
         let (mut turns, mut lean) = (Vec::new(), 0.0_f64);
         let mut nearest = f64::INFINITY;
-        for w in self.at(ends).filter(|w| w.far - w.off <= r + h) {
+        for w in walls.iter().filter(|w| w.far - w.off <= r + h) {
             if let Some([p, q]) = cut(&w.t, middle) {
                 nearest = nearest.min(long(nearest_between(p, q)) + w.off);
             }
@@ -414,12 +505,13 @@ impl Around {
             return Some(high);
         }
         // (A wall that leans is somewhere else at each height.)
-        self.may([middle, high], (h, r, free), is)
-            .or_else(|| self.may([low, middle], (h, r, free), is))
+        self.may(walls, [middle, high], (h, r, free), is)
+            .or_else(|| self.may(walls, [low, middle], (h, r, free), is))
     }
 
     /// How far what it has between two heights is, at every point within `h` no more than that much farther.
     fn far_between(&self, ends: [f64; 2]) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.look(self.near.len());
         let there = move |w: &&Near| w.high >= ends[0] && w.low <= ends[1];
         self.near.iter().filter(there).map(move |w| {
             let far = match w.low >= ends[0] && w.high <= ends[1] {
@@ -515,17 +607,66 @@ fn outline(part: &Part) -> Vec<[f64; 2]> {
     all
 }
 
+/// What is to be shown of a bolt.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Goal {
+    /// Some place has a thread: one that is merely open is none then.
+    pub threaded: bool,
+    /// That it is too short wherever it can be, and not that it is long enough.
+    pub short: bool,
+}
+
 /// The proof for one bolt. It goes on where it was after a point was measured.
 pub(crate) struct Proof {
-    planes: Vec<Plane>,
+    /// `None`: of one of the parts nobody knows how far its triangles are from its faces.
+    planes: Option<Vec<Plane>>,
     bolt: Shank,
-    /// Some place has a thread: one that is merely open is none then.
+    goal: Goal,
+    /// Whether it is gone over for holes with a thread. (First for those, and where none is known then for all.)
     threaded: bool,
     there: [[f64; 2]; 2],
-    /// Where the bolt holds for sure.
-    held: Points,
+    /// Where the bolt holds for sure: in merely open holes, and in ones with a thread.
+    held: [Points; 2],
+    /// Where it is known to be too short.
+    short: Points,
     asked: usize,
-    looked: usize,
+    looked: Rc<Cell<usize>>,
+}
+
+impl Seat {
+    /// The tip of the bolt is no lower than this.
+    fn lowest_tip(&self, bolt: Shank) -> f64 {
+        self.under[0] - bolt.length
+    }
+}
+
+/// Whether the head of a bolt falls through a part, that has these `walls` round the line (and how far each may be off),
+/// right beside every point within `h` of that: going away from the walls it comes to where nothing is under it.
+pub(super) fn falls_beside<'a>(
+    walls: impl Iterator<Item = (&'a Triangle, f64)> + Clone,
+    bolt: Shank,
+    h: f64,
+) -> bool {
+    let need = 0.5 * bolt.bears;
+    let mut p = [0.0; 2];
+    for _ in 0..24 {
+        let each = walls.clone().map(|(t, by)| {
+            let (far, at) = off(&t.map(|q| [q[0] - p[0], q[1] - p[1]]));
+            (far - by, at)
+        });
+        let Some((far, wall)) = each.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return true;
+        };
+        if long(p) + h > bolt.beside_a_fall() || long(wall) < 1e-9 {
+            return false;
+        }
+        if far >= need {
+            return true;
+        }
+        let by = (need - far + 1e-4) / long(wall);
+        p = [p[0] - by * wall[0], p[1] - by * wall[1]];
+    }
+    false
 }
 
 /// What a square comes to.
@@ -537,105 +678,154 @@ enum Is {
 
 impl Proof {
     /// `orders`: with which of the two as the upper one, the one of the two as a whole first (the other one only where
-    /// they reach into each other). `there`: where both are. `threaded`: whether a place is known with a thread.
+    /// they reach into each other). `there`: where both are.
     pub(crate) fn of(
         backend: &mut impl GeometryBackend,
         (solids, orders): ([Handle; 2], &[Order]),
         there: [[f64; 2]; 2],
-        (bolt, threaded): (Shank, bool),
+        (bolt, goal): (Shank, Goal),
     ) -> GeometryResult<Proof> {
-        let mut planes = Vec::new();
+        let mut planes = Some(Vec::new());
         for order in orders {
             let [upper, lower] = order.map(|k| Part::of(backend, solids[k]));
-            planes.push(([upper?, lower?], *order));
+            planes = match (planes, upper?, lower?) {
+                (Some(mut planes), Some(upper), Some(lower)) => {
+                    planes.push(([upper, lower], *order));
+                    Some(planes)
+                }
+                _ => None,
+            };
         }
-        Ok(Proof::new(planes, there, (bolt, threaded)))
+        Ok(Proof::new(planes, there, (bolt, goal)))
     }
 
     fn new(
-        parts: Vec<([Part; 2], Order)>,
+        parts: Option<Vec<([Part; 2], Order)>>,
         there: [[f64; 2]; 2],
-        (bolt, threaded): (Shank, bool),
+        (bolt, goal): (Shank, Goal),
     ) -> Proof {
+        let plane = |(k, (parts, order)): (usize, ([Part; 2], Order))| Plane {
+            order,
+            // (Where only a thread counts it is not asked for.)
+            outline: if goal.threaded {
+                Vec::new()
+            } else {
+                outline(&parts[1])
+            },
+            parts,
+            as_a_whole: k == 0,
+            open: Vec::new(),
+        };
+        let half = 0.5 * bolt.nominal;
+        let mut proof = Proof {
+            planes: parts.map(|parts| parts.into_iter().enumerate().map(plane).collect()),
+            bolt,
+            goal,
+            threaded: true,
+            there,
+            held: [half; 2].map(Points::new),
+            short: Points::new(half),
+            asked: 0,
+            looked: Rc::default(),
+        };
+        proof.begin();
+        proof
+    }
+
+    /// All of the plane is to be gone over.
+    fn begin(&mut self) {
+        let there = self.there;
         let wide = [0, 1].map(|k| there[1][k] - there[0][k]);
-        let half = 0.5 * wide[0].max(wide[1]) + 0.01;
-        let planes = parts.into_iter().enumerate().map(|(k, (parts, order))| {
-            let near = [0, 1].map(|k| Rc::new((0..parts[k].walls.len() as u32).collect()));
+        for plane in self.planes.iter_mut().flatten() {
+            let near = [0, 1].map(|k| Rc::new((0..plane.parts[k].walls.len() as u32).collect()));
             let whole = Square {
                 // (No round number: a wall through the middle of a square is the worst place for it.)
                 at: [0, 1].map(|k| 0.5 * (there[0][k] + there[1][k]) + 0.00317),
-                half,
+                half: 0.5 * wide[0].max(wide[1]) + 0.01,
                 near,
                 tried: 0,
                 asked: false,
                 last: false,
             };
             let empty = wide.iter().any(|w| *w < 0.0);
-            Plane {
-                order,
-                // (Where only a thread counts it is not asked for.)
-                outline: if threaded {
-                    Vec::new()
-                } else {
-                    outline(&parts[1])
-                },
-                parts,
-                as_a_whole: k == 0,
-                open: if empty { Vec::new() } else { vec![whole] },
-            }
-        });
-        Proof {
-            planes: planes.collect(),
-            bolt,
-            threaded,
-            there,
-            held: Points::new(0.5 * bolt.nominal),
-            asked: 0,
-            looked: 0,
+            plane.open = if empty { Vec::new() } else { vec![whole] };
         }
     }
 
-    /// Takes note of a place that was measured, and where the bolt holds.
-    pub(crate) fn holds_at(&mut self, at: [f64; 2]) {
-        self.held.put(at);
+    /// Takes note of a place that was measured (`threaded`: with a thread): whether the bolt holds there.
+    pub(crate) fn takes_note(&mut self, at: [f64; 2], threaded: bool, holds: bool) {
+        if holds {
+            self.held[usize::from(threaded)].put(at);
+        } else if threaded == self.goal.threaded {
+            self.short.put(at);
+        }
+    }
+
+    /// Whether a place of this kind is one of those that are gone over now.
+    pub(crate) fn asks_for(&self, threaded: bool) -> bool {
+        threaded || !self.threaded
     }
 
     /// Goes on until the proof is done, or something has to be measured.
     pub(crate) fn next(&mut self) -> Step {
-        for k in 0..self.planes.len() {
-            while let Some(mut square) = self.planes[k].open.pop() {
-                if self.looked > MAX_LOOKED {
-                    return Step::Open(LIMIT);
+        let Some(planes) = self.planes.as_ref().map(Vec::len) else {
+            return Step::Open(NO_MESH);
+        };
+        loop {
+            for k in 0..planes {
+                if let Some(step) = self.next_in(k) {
+                    return step;
                 }
-                let h = square.half * std::f64::consts::SQRT_2;
-                let Is::Open(height) = self.look(k, &mut square) else {
-                    continue;
-                };
-                let smallest = square.half <= 0.5 * LEAST_MM;
-                if !smallest && (square.asked || h >= 0.04) {
-                    self.cut(k, square);
-                    continue;
-                }
-                if square.last || self.asked == MAX_ASKED {
-                    return Step::Open(NOT_SHOWN);
-                }
-                // The kernel is asked at the middle of what the square is in, and last at the smallest one itself.
-                let at = match square.asked {
-                    true => square.at,
-                    false => self.middle(k, &square, height),
-                };
-                (square.last, square.asked) = (square.asked, true);
-                if !square.last && self.is_done_at(k, &square, at) {
-                    self.cut(k, square);
-                    continue;
-                }
-                self.asked += 1;
-                let order = self.planes[k].order;
-                self.planes[k].open.push(square);
-                return Step::Measure(at, order);
             }
+            if !self.threaded || self.goal.threaded {
+                return Step::Proven;
+            }
+            self.threaded = false;
+            self.begin();
         }
-        Step::Proven
+    }
+
+    fn plane(&self, k: usize) -> Option<&Plane> {
+        self.planes.as_ref()?.get(k)
+    }
+
+    fn open(&mut self, k: usize) -> Option<&mut Vec<Square>> {
+        Some(&mut self.planes.as_mut()?.get_mut(k)?.open)
+    }
+
+    /// [`Self::next`] with one of the two as the upper one. `None`: all of that is done.
+    fn next_in(&mut self, k: usize) -> Option<Step> {
+        while let Some(mut square) = self.open(k)?.pop() {
+            let h = square.half * std::f64::consts::SQRT_2;
+            let is = self.look(k, &mut square);
+            if self.looked.get() > MAX_LOOKED {
+                return Some(Step::Open(LIMIT));
+            }
+            let Is::Open(height) = is else { continue };
+            let smallest = square.half <= 0.5 * LEAST_MM;
+            if !smallest && (square.asked || h >= 0.04) {
+                self.cut(k, square);
+                continue;
+            }
+            if square.last || self.asked == MAX_ASKED {
+                return Some(Step::Open(NOT_SHOWN));
+            }
+            // The kernel is asked at the middle of what the square is in, and last at the smallest one itself.
+            let at = match square.asked {
+                true => square.at,
+                false => self.middle(k, &square, height),
+            };
+            (square.last, square.asked) = (square.asked, true);
+            if !square.last && self.is_done_at(k, &square, at) {
+                self.cut(k, square);
+                continue;
+            }
+            self.asked += 1;
+            let order = self.plane(k)?.order;
+            self.open(k)?.push(square);
+            return Some(Step::Measure(at, order));
+        }
+        None
     }
 
     /// Four squares for this one.
@@ -649,37 +839,41 @@ impl Proof {
             if beside(0) || beside(1) {
                 continue;
             }
-            self.planes[k].open.push(Square {
-                at,
-                half,
-                ..square.clone()
-            });
+            if let Some(open) = self.open(k) {
+                open.push(Square {
+                    at,
+                    half,
+                    ..square.clone()
+                });
+            }
         }
     }
 
     fn core(&self) -> f64 {
-        0.5 * self.bolt.core() - CHORD_MM
+        self.bolt.room()
     }
 
-    /// Nearer than this to a point where the head falls through nothing holds it: as far as its core goes to the
-    /// side from there in a round hole, and in a corner of a square one, and a little more.
-    fn beside_a_fall(&self) -> f64 {
-        1.6 * (0.5 * self.bolt.bears - self.core())
+    /// Less than this between its line and the lower part, and that has no hole for it there. (Of a mesh nobody knows
+    /// whether one that is a little too narrow is a round one of few facets.)
+    fn room_in(&self, l: &Around) -> f64 {
+        match l.has_a_mesh {
+            true => 0.5 * FEW_FACETS * self.bolt.core(),
+            false => self.core(),
+        }
     }
 
     /// How far round a square anything counts.
     fn reaches(&self) -> [f64; 2] {
         let half = 0.5 * self.bolt.nominal;
         let head = 0.5 * self.bolt.bears.max(self.bolt.head) + 0.1;
-        [head + half.max(self.beside_a_fall()), head + half]
+        [head + half.max(self.bolt.beside_a_fall()), head + half]
     }
 
     /// What of the part `side` is within `r` of `at`, of what is `known` to be near.
-    fn around(&mut self, k: usize, side: usize, known: &[u32], at: [f64; 2], r: f64) -> Around {
-        self.looked += known.len();
-        let part = &self.planes[k].parts[side];
+    fn around(&self, k: usize, side: usize, known: &[u32], at: [f64; 2], r: f64) -> Around {
+        let part = self.plane(k).map(|plane| &plane.parts[side]);
         let near = known.iter().filter_map(|&id| {
-            let wall = &part.walls[id as usize];
+            let wall = part?.walls.get(id as usize)?;
             for i in 0..2 {
                 let x = wall.t.map(|p| p[i]);
                 let [low, high] = [x[0].min(x[1]).min(x[2]), x[0].max(x[1]).max(x[2])];
@@ -695,6 +889,7 @@ impl Proof {
                 upright: slope(&t) * (high - low) < PLAIN_MM,
                 t,
                 off: wall.off,
+                lean: wall.lean,
                 id,
                 far,
                 low,
@@ -702,10 +897,35 @@ impl Proof {
                 level: high - low < 1e-9,
             })
         });
-        Around {
+        let around = Around {
             near: near.collect(),
-            is_mesh: part.is_mesh,
-        }
+            is_mesh: part.is_some_and(|part| part.is_mesh),
+            has_a_mesh: part.is_some_and(|part| part.has_a_mesh),
+            looked: Rc::clone(&self.looked),
+        };
+        around.look(known.len());
+        around
+    }
+
+    /// Whether a wall of the upper part, of those that are `known` to be near, is nearer than `far` to `at`: a few tell,
+    /// where most are.
+    fn is_under(&self, k: usize, known: &[u32], at: [f64; 2], far: f64) -> bool {
+        let Some(plane) = self.plane(k).filter(|_| far > 0.0) else {
+            return false;
+        };
+        let nearer = |id: &u32| {
+            let wall = plane.parts[0].walls.get(*id as usize);
+            wall.is_some_and(|w| off(&w.t.map(|p| [p[0] - at[0], p[1] - at[1]])).0 + w.off < far)
+        };
+        let met = known.iter().position(nearer);
+        let looked = met.map_or(known.len(), |k| k + 1);
+        self.looked.set(self.looked.get().saturating_add(looked));
+        met.is_some()
+    }
+
+    /// How high the lower part is.
+    fn top_of_lower(&self, k: usize) -> f64 {
+        (self.plane(k)).map_or(f64::INFINITY, |plane| plane.parts[1].top)
     }
 
     fn look(&mut self, k: usize, square: &mut Square) -> Is {
@@ -715,14 +935,23 @@ impl Proof {
         let corners = corners.map(|c| c.map(|x| x * square.half));
         let covers = |w: &&Near| w.far == 0.0 && corners.iter().all(|c| over(&w.t, *c).is_some());
         let core = self.core();
+        let half = 0.5 * self.bolt.nominal;
+        let held = usize::from(self.threaded);
+        if !self.goal.short && h < half && self.held[held].has_within(square.at, half - h) {
+            return Is::Done;
+        }
         let covered = |u: &Around| u.nearest(h) < core || u.near.iter().any(|w| covers(&w));
         // (The part that tells more is looked at first: most small squares are under the upper one.)
-        let of_upper = |proof: &mut Proof| {
+        let of_upper = |proof: &Proof| {
+            if proof.is_under(k, &square.near[0], square.at, core - h) {
+                return None;
+            }
             let u = proof.around(k, 0, &square.near[0], square.at, h + upper);
             (!covered(&u)).then_some(u)
         };
         let mut u = None;
-        if !self.threaded || h <= core {
+        let [of_u, of_l] = [0, 1].map(|side| square.near[side].len());
+        if !self.threaded || h <= core && of_u <= of_l {
             u = of_upper(self);
             if u.is_none() {
                 return Is::Done;
@@ -739,16 +968,12 @@ impl Proof {
             return Is::Done;
         };
         square.near = [&u, &l].map(|a| Rc::new(a.near.iter().map(|w| w.id).collect()));
-        let least = self.planes[k].parts[1].top - self.bolt.least_hole() + 0.02;
+        let least = self.top_of_lower(k) - self.bolt.least_hole() + 0.02;
         if !self.threaded && l.near.iter().filter(covers).any(|w| w.low > least) {
             return Is::Done;
         }
         if h > core {
             return Is::Open(None);
-        }
-        let half = 0.5 * self.bolt.nominal;
-        if self.held.has_within(square.at, half - h) {
-            return Is::Done;
         }
         let is = self.is(k, (&u, &l), square.at, h);
         let Is::Open(height) = is else { return is };
@@ -756,8 +981,8 @@ impl Proof {
             square.tried += 1;
             let at = self.middle(k, square, height);
             let by = long([at[0] - square.at[0], at[1] - square.at[1]]) + h;
-            if by <= half && self.holds(k, &square.near.clone(), at) {
-                self.held.put(at);
+            if !self.goal.short && by <= half && self.holds(k, &square.near, at) {
+                self.held[held].put(at);
                 return Is::Done;
             }
             // (In a hole a little too wide for a thread it is only pushed to the side of that.)
@@ -770,7 +995,7 @@ impl Proof {
                 return Is::Done;
             }
             // (Where the thread is cut away, it may hold beside that.)
-            if self.finds_one_beside(k, &square.near.clone(), at, (square.at, h)) {
+            if !self.goal.short && self.finds_one_beside(k, &square.near, at, (square.at, h)) {
                 return Is::Done;
             }
         }
@@ -779,11 +1004,11 @@ impl Proof {
 
     /// The point near the square's middle, less than half the bolt's width away, that is the farthest from the walls of
     /// both parts: the middle of the hole it is in, at this height (`None`: of the upper part's).
-    fn middle(&mut self, k: usize, square: &Square, height: Option<f64>) -> [f64; 2] {
+    fn middle(&self, k: usize, square: &Square, height: Option<f64>) -> [f64; 2] {
         let most = 0.49 * self.bolt.nominal - square.half * std::f64::consts::SQRT_2;
         let [upper, lower] = self.reaches();
-        let u = self.around(k, 0, &square.near[0].clone(), square.at, upper);
-        let l = self.around(k, 1, &square.near[1].clone(), square.at, lower);
+        let u = self.around(k, 0, &square.near[0], square.at, upper);
+        let l = self.around(k, 1, &square.near[1], square.at, lower);
         let cuts: Vec<[[f64; 2]; 2]> = height.map_or(Vec::new(), |z| {
             l.near.iter().filter_map(|w| cut(&w.t, z)).collect()
         });
@@ -811,16 +1036,16 @@ impl Proof {
                 None => by *= 0.4,
             }
         }
-        self.looked += turns * (covered.len() + cuts.len());
+        u.look(turns * (covered.len() + cuts.len()));
         [square.at[0] + p[0], square.at[1] + p[1]]
     }
 
     /// How far from `at`, the middle of a hole of the lower part at the height `z`, a bolt in that is still in
     /// it, only pushed to its side. 0: it has a thread there.
-    fn play(&mut self, k: usize, square: &Square, at: [f64; 2], z: f64) -> f64 {
+    fn play(&self, k: usize, square: &Square, at: [f64; 2], z: f64) -> f64 {
         let [upper, lower] = self.reaches();
-        let u = self.around(k, 0, &square.near[0].clone(), at, upper);
-        let l = self.around(k, 1, &square.near[1].clone(), at, lower);
+        let u = self.around(k, 0, &square.near[0], at, upper);
+        let l = self.around(k, 1, &square.near[1], at, lower);
         let seat = self.seat(k, &u, 0.0);
         if self.thread(&l, &seat, 0.0, None) != Thread::None {
             return 0.0;
@@ -830,40 +1055,70 @@ impl Proof {
     }
 
     /// Whether nothing has to be measured at this one point.
-    fn is_done_at(&mut self, k: usize, square: &Square, at: [f64; 2]) -> bool {
+    fn is_done_at(&self, k: usize, square: &Square, at: [f64; 2]) -> bool {
         let [upper, lower] = self.reaches();
-        let u = self.around(k, 0, &square.near[0].clone(), at, upper);
-        let l = self.around(k, 1, &square.near[1].clone(), at, lower);
+        let u = self.around(k, 0, &square.near[0], at, upper);
+        let l = self.around(k, 1, &square.near[1], at, lower);
         u.nearest(0.0) < self.core() || matches!(self.is(k, (&u, &l), at, 0.0), Is::Done)
     }
 
     /// What is so at every point within `h` of `at`.
-    fn is(&mut self, k: usize, (u, l): (&Around, &Around), at: [f64; 2], h: f64) -> Is {
+    fn is(&self, k: usize, (u, l): (&Around, &Around), at: [f64; 2], h: f64) -> Is {
         let bears = 0.5 * self.bolt.bears;
-        self.looked += 20 * (u.near.len() + l.near.len());
+        u.look(4 * u.near.len());
         if u.near.iter().all(|w| w.far - w.off > bears + h) {
             return Is::Done;
         }
         let seat = self.seat(k, u, h);
-        let height = if self.threaded {
-            match self.thread(l, &seat, h, None) {
+        let height = match (self.threaded, self.goal.short) {
+            (true, false) => match self.thread(l, &seat, h, None) {
                 Thread::Below(z) => Some(z),
-                _ => return Is::Done,
+                _ => None,
+            },
+            (true, true) => {
+                let within = (h, self.bolt.thread(), self.room_in(l));
+                let over = self.over_the_tip(l, &seat, within);
+                over.filter(|_| self.thread(l, &seat, h, None) != Thread::None)
             }
-        } else {
-            if self.lets_none_in(k, l, &seat, h) {
-                return Is::Done;
+            (false, short) => {
+                let none = self.lets_none_in(k, l, &seat, h)
+                    || short && self.is_short_in_the_open(k, l, &seat, (at, h));
+                // (Its tip may be below that part: then half way down.)
+                (!none).then(|| match l.ends() {
+                    Some([low, high]) if seat.tip <= low => 0.5 * (low + high),
+                    _ => seat.tip,
+                })
             }
-            Some(seat.tip)
         };
-        let done = !self.may_bear(u, h)
-            || !self.planes[k].as_a_whole && self.is_the_other_way(u, l, h)
-            || self.lets_the_head_fall(u, h)
+        let done = height.is_none()
+            || !self.may_bear(u, h)
+            || self.plane(k).is_some_and(|plane| !plane.as_a_whole)
+                && self.is_the_other_way(u, l, h)
+            || falls_beside(u.near.iter().map(|w| (&w.t, w.off)), self.bolt, h)
             || !self.threaded && self.is_beside(k, at, h);
         match done {
             true => Is::Done,
             false => Is::Open(height),
         }
+    }
+
+    /// Whether the bolt gets nowhere into the lower part where that is merely open, at every point within `h` of `at`: it
+    /// ends over all of that, or right beside a place where it is known to be too short, and nothing is round it within the
+    /// width of its head.
+    fn is_short_in_the_open(
+        &self,
+        k: usize,
+        l: &Around,
+        seat: &Seat,
+        (at, h): ([f64; 2], f64),
+    ) -> bool {
+        let half = 0.5 * self.bolt.nominal;
+        seat.lowest_tip(self.bolt) >= self.top_of_lower(k) - REACHES_MM
+            || h < half
+                && self.short.has_within(at, half - h)
+                && self
+                    .over_the_tip(l, seat, (h, self.bolt.head, 0.0))
+                    .is_none()
     }
 
     /// Whether the upper part may have something under the head on both sides of a point.
@@ -873,8 +1128,9 @@ impl Proof {
         let all = near.filter_map(|w| may_see(&w.t.map(flat), h + w.off, r));
         both_sides(gaps(all.collect())) && {
             let heights = u.heights(r + h, f64::INFINITY);
-            let mut between = heights.windows(2);
-            between.any(|z| u.may([z[1], z[0]], (h, r, 0.0), both_sides).is_some())
+            let mut between = heights.windows(2).map(|z| [z[1], z[0]]);
+            let mut walls = Down::of(u);
+            between.any(|z| u.may(walls.to(z), z, (h, r, 0.0), both_sides).is_some())
         }
     }
 
@@ -901,68 +1157,52 @@ impl Proof {
         looks_up.map(|w| w[0]).fold(f64::INFINITY, f64::min) >= highest - 1e-6
     }
 
-    /// Whether the head falls through the upper part right beside every point: going away from the walls it comes to
-    /// where nothing is under it.
-    fn lets_the_head_fall(&self, u: &Around, h: f64) -> bool {
-        let need = 0.5 * self.bolt.bears;
-        let mut p = [0.0; 2];
-        for _ in 0..24 {
-            let each = u.near.iter().map(|w| {
-                let corners = w.t.map(|q| [q[0] - p[0], q[1] - p[1]]);
-                let (far, at) = off(&corners);
-                (far - w.off, at)
-            });
-            let Some((far, wall)) = each.min_by(|a, b| a.0.total_cmp(&b.0)) else {
-                return true;
-            };
-            if long(p) + h > self.beside_a_fall() || long(wall) < 1e-9 {
-                return false;
-            }
-            if far >= need {
-                return true;
-            }
-            let by = (need - far + 1e-4) / long(wall);
-            p = [p[0] - by * wall[0], p[1] - by * wall[1]];
-        }
-        false
-    }
-
     fn seat(&self, k: usize, u: &Around, h: f64) -> Seat {
         let bolt = self.bolt;
-        let top = self.planes[k].parts[0].top;
+        let top = (self.plane(k)).map_or(f64::INFINITY, |plane| plane.parts[0].top);
+        // How high a wall reaches in a ring round every point within `h` (`more`: -1), or round any (1).
+        let reaches = |w: &Near, ring: Footprint, more: f64| {
+            let by = 2.0 * more * (h + w.off);
+            let play = if more < 0.0 && u.is_mesh {
+                2.0 * CHORD_MM
+            } else {
+                0.0
+            };
+            let ring = Footprint {
+                inner: (ring.inner - by).max(0.0),
+                outer: ring.outer + by - play,
+            };
+            let there = highest_of_all(std::slice::from_ref(&w.t), ring, f64::INFINITY);
+            there.filter(|_| ring.outer > ring.inner)
+        };
+        let up = |w: &Near| super::seen::normal(&w.t).map_or(1.0, |n| n[2]);
+        // (A round face is higher than its triangles, or lower.)
+        let lean = |w: &Near| match w.lean > PLAIN_MM {
+            true => w.lean / up(w).abs().max(0.1),
+            false => 0.0,
+        };
         let highest = |ring: Footprint, more: f64| {
-            let each = u.near.iter().filter_map(|w| {
-                let by = 2.0 * more * (h + w.off);
-                let play = if more < 0.0 && u.is_mesh {
-                    2.0 * CHORD_MM
-                } else {
-                    0.0
-                };
-                let ring = Footprint {
-                    inner: (ring.inner - by).max(0.0),
-                    outer: ring.outer + by - play,
-                };
-                let there = highest_of_all(std::slice::from_ref(&w.t), ring, f64::INFINITY);
-                // (A round face is higher than its triangles, or lower.)
-                let up = super::seen::normal(&w.t).map_or(1.0, |n| n[2].abs());
-                let lean = if w.off > PLAIN_MM {
-                    w.off / up.max(0.1)
-                } else {
-                    0.0
-                };
-                (ring.outer > ring.inner).then_some(there? + more * lean)
-            });
+            let each = u.near.iter();
+            let each = each.filter_map(|w| Some(reaches(w, ring, more)? + more * lean(w)));
             each.reduce(f64::max)
         };
+        // How low the highest in the ring may be. `None`: at no point there is anything. (That is on a face that looks up.)
+        let lowest = |ring: Footprint| {
+            highest(ring, -1.0).or_else(|| {
+                let faces = u.near.iter().filter(|w| up(w) > 1e-9);
+                let there = faces.filter(|w| reaches(w, ring, 1.0).is_some());
+                there.map(|w| w.low - lean(w)).reduce(f64::min)
+            })
+        };
         let ring = bolt.seats.ring;
-        let [sure, maybe] = [highest(ring, -1.0), highest(ring, 1.0)];
         // (With nothing there it is on top of the part.)
-        let high = maybe.filter(|_| sure.is_some()).unwrap_or(top);
-        let mut low = sure.unwrap_or(f64::NEG_INFINITY);
+        let sure = highest(ring, -1.0).is_some();
+        let high = highest(ring, 1.0).filter(|_| sure).unwrap_or(top);
+        let mut low = lowest(ring).map_or(top, |z| z.min(high));
         if bolt.washer > 0.0 {
             // (Or its washer lies under a roof that lets only the head through.)
-            let head = bolt.seats.head.and_then(|head| highest(head, -1.0));
-            low = low.min(head.unwrap_or(f64::NEG_INFINITY));
+            let head = bolt.seats.head.and_then(lowest);
+            low = head.map_or(low, |head| low.min(head));
         }
         Seat {
             tip: high + bolt.washer - bolt.length,
@@ -976,7 +1216,8 @@ impl Proof {
         let r = l.within(self.bolt.thread());
         let in_thread = seat.tip + HOLDS_MM;
         let heights = l.heights(r + h, seat.under[1]);
-        let may = |ends: [f64; 2]| l.may(ends, (h, r, self.core()), all_round);
+        let within = (h, r, self.room_in(l));
+        let mut walls = Down::of(l);
         let mut from: Option<f64> = None;
         let mut below: Option<f64> = None;
         let mut floor = f64::NEG_INFINITY;
@@ -984,20 +1225,26 @@ impl Proof {
         let mut goes_on: Option<Vec<u32>> = None;
         for z in heights.windows(2) {
             let ends = [z[1], z[0]];
-            if l.is_solid(0.5 * (z[0] + z[1]), h) {
+            if l.is_too_much() {
+                return Thread::Below(z[1]);
+            }
+            walls.to(ends);
+            if walls.is_solid(0.5 * (z[0] + z[1]), h) {
                 floor = z[0];
                 break;
             }
-            let near = l.at(ends).filter(|w| w.far - w.off <= r + h);
+            let there = walls.there.as_slice();
+            let near = there.iter().filter(|w| w.far - w.off <= r + h);
             // (A round hole in it is the same one at every height.)
             let upright = near.clone().all(|w| w.upright);
             if upright && but.is_some_and(|but| ends[0] < but && but < ends[1]) {
                 goes_on = None;
                 continue;
             }
-            from = from.or_else(|| may(ends));
-            let own: Vec<u32> = near.map(|w| w.id).collect();
-            let as_over_it = |over: &Vec<u32>| own.iter().all(|w| over.contains(w));
+            from = from.or_else(|| l.may(there, ends, within, all_round));
+            let mut own: Vec<u32> = near.map(|w| w.id).collect();
+            own.sort_unstable();
+            let as_over_it = |over: &Vec<u32>| own.iter().all(|w| over.binary_search(w).is_ok());
             goes_on = if upright && (z[0] > in_thread || goes_on.as_ref().is_some_and(as_over_it)) {
                 Some(own)
             } else {
@@ -1005,7 +1252,8 @@ impl Proof {
             };
             if goes_on.is_none() && z[1] < in_thread && below.is_none() {
                 let ends = [z[1], z[0].min(in_thread)];
-                below = may(ends).map(|high| 0.5 * (high + z[1]));
+                let begins = l.may(there, ends, within, all_round);
+                below = begins.map(|high| 0.5 * (high + z[1]));
             }
         }
         let deep = |from: &f64| from - floor > self.bolt.least_hole() - 0.02;
@@ -1018,6 +1266,27 @@ impl Proof {
             }
             _ => Thread::Held,
         }
+    }
+
+    /// Where, over the lowest that the tip may be at and under the head, the lower part may be all round a point within
+    /// `h`, within this `width`, and at least `free` away from it: at about which height.
+    fn over_the_tip(
+        &self,
+        l: &Around,
+        seat: &Seat,
+        (h, width, free): (f64, f64, f64),
+    ) -> Option<f64> {
+        let r = l.within(width);
+        let tip = seat.lowest_tip(self.bolt) + REACHES_MM;
+        let heights = l.heights(r + h, seat.under[1]);
+        let mut walls = Down::of(l);
+        let mut over = heights.windows(2).take_while(|z| z[0] > tip);
+        over.find_map(|z| {
+            let there = walls.to([z[1], z[0]]);
+            let ends = [z[1].max(tip), z[0]];
+            let high = l.may(there, ends, (h, r, free), all_round)?;
+            Some(0.5 * (high + ends[0]))
+        })
     }
 
     /// Whether the lower part is all round every point within `h`, within this `width`, somewhere over the tip and
@@ -1042,10 +1311,17 @@ impl Proof {
         let ends = heights.into_iter().scan(f64::INFINITY, |over, z| {
             Some([z, std::mem::replace(over, z)])
         });
+        let ends = ends.take_while(move |z| z[1] > low);
         let ends = ends.map(move |[z, over]| [z.max(low), over.min(high)]);
         let each = ends.filter(|z| z[1] - z[0] > 1e-5);
-        let each = each.flat_map(|[z, over]| [0.5 * (z + over), z + 0.01 * (over - z)]);
-        each.filter(move |&z| l.is_solid(z, h) || l.must(z, (h, r), is))
+        let mut each = each.flat_map(|[z, over]| [0.5 * (z + over), z + 0.01 * (over - z)]);
+        let (mut walls, off) = (Down::of(l), l.off_within(r));
+        std::iter::from_fn(move || {
+            each.find(|&z| {
+                walls.to([z, z]);
+                walls.is_solid(z, h) || l.must(&walls.there, z, (h, r, off), is)
+            })
+        })
     }
 
     /// Whether at no point within `h` the lower part is open for the bolt: its core would cut into it over the tip,
@@ -1056,13 +1332,15 @@ impl Proof {
         if beside.any(|far| far < self.core()) {
             return true;
         }
-        let top = self.planes[k].parts[1].top;
-        l.is_solid(top - self.bolt.least_hole() + 0.02, h)
+        let least = self.top_of_lower(k) - self.bolt.least_hole() + 0.02;
+        let mut walls = Down::of(l);
+        walls.to([least, least]);
+        walls.is_solid(least, h)
     }
 
     /// Whether all of the lower part is on one side of every point within `h` of `at`.
     fn is_beside(&self, k: usize, at: [f64; 2], h: f64) -> bool {
-        let outline = &self.planes[k].outline;
+        let outline = self.plane(k).map_or(&[][..], |plane| &plane.outline);
         (0..outline.len()).any(|i| {
             let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
             let d = [b[0] - a[0], b[1] - a[1]];
@@ -1074,17 +1352,22 @@ impl Proof {
     /// Whether the bolt surely holds at a point within half its width of `at`: then a place there is one with it.
     pub(crate) fn is_one_with_a_place(&mut self, at: [f64; 2]) -> bool {
         let half = 0.5 * self.bolt.nominal;
-        if self.held.has(at) {
+        if self.held[usize::from(self.goal.threaded)].has(at) {
             return true;
         }
-        let all = [0, 1].map(|side| (0..self.planes[0].parts[side].walls.len() as u32).collect());
-        let [upper, lower]: [Vec<u32>; 2] = all;
+        let Some(plane) = self.plane(0) else {
+            return false;
+        };
+        let all: [Vec<u32>; 2] = [0, 1].map(|k| (0..plane.parts[k].walls.len() as u32).collect());
         let reach = self.reaches().map(|r| r + half);
-        let near = [(0, upper), (1, lower)].map(|(side, all)| {
-            let near = self.around(0, side, &all, at, reach[side]).near;
+        let near = [0, 1].map(|side| {
+            let near = self.around(0, side, &all[side], at, reach[side]).near;
             Rc::new(near.iter().map(|w| w.id).collect::<Vec<u32>>())
         });
-        self.finds_one_beside(0, &near, at, (at, 0.0))
+        let now = std::mem::replace(&mut self.threaded, self.goal.threaded);
+        let found = self.finds_one_beside(0, &near, at, (at, 0.0));
+        self.threaded = now;
+        found
     }
 
     /// Whether it holds at one of a few points round `middle` that all within `h` of `at` are one with: the
@@ -1097,7 +1380,7 @@ impl Proof {
         (at, h): ([f64; 2], f64),
     ) -> bool {
         let half = 0.5 * self.bolt.nominal;
-        let mut around = [0.35, 0.6, 0.8, 0.87, 0.92, 0.97]
+        let mut around = [0.12, 0.24, 0.35, 0.6, 0.8, 0.87, 0.92, 0.97]
             .into_iter()
             .flat_map(|share| {
                 (0..24).map(move |i| {
@@ -1110,15 +1393,16 @@ impl Proof {
             });
         let found = around
             .find(|p| long([p[0] - at[0], p[1] - at[1]]) + h < half && self.holds(k, near, *p));
-        found.map(|p| self.held.put(p)).is_some()
+        let held = usize::from(self.threaded);
+        found.map(|p| self.held[held].put(p)).is_some()
     }
 
     /// Whether a bolt at `at` is in a place, and holds: by all that the triangles say.
-    fn holds(&mut self, k: usize, near: &[Rc<Vec<u32>>; 2], at: [f64; 2]) -> bool {
+    fn holds(&self, k: usize, near: &[Rc<Vec<u32>>; 2], at: [f64; 2]) -> bool {
         let [upper, lower] = self.reaches();
         let u = self.around(k, 0, &near[0], at, upper);
         let l = self.around(k, 1, &near[1], at, lower);
-        self.looked += 50 * (u.near.len() + l.near.len());
+        l.look(4 * (u.near.len() + l.near.len()));
         let r = u.within(self.bolt.bears);
         let clear = |a: &Around, ends: [f64; 2], r: f64| {
             a.far_between(ends).all(|(far, off)| far - off > r)
@@ -1126,8 +1410,10 @@ impl Proof {
         let everywhere = [f64::NEG_INFINITY, f64::INFINITY];
         let heights = u.heights(r, f64::INFINITY);
         let mut middles = heights.windows(2).map(|z| 0.5 * (z[0] + z[1]));
-        let bears = middles.any(|z| u.must(z, (0.0, r), both_sides));
-        if !bears || !clear(&u, everywhere, self.core()) || !self.planes[k].as_a_whole {
+        let (mut walls, off) = (Down::of(&u), u.off_within(r));
+        let bears = middles.any(|z| u.must(walls.to([z, z]), z, (0.0, r, off), both_sides));
+        let as_a_whole = self.plane(k).is_some_and(|plane| plane.as_a_whole);
+        if !bears || !clear(&u, everywhere, self.core()) || !as_a_whole {
             return false;
         }
         let seat = self.seat(k, &u, 0.0);
