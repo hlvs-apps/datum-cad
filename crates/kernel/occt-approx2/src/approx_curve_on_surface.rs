@@ -17,6 +17,41 @@ use occt_geom::{BSplineCurve, Curve, CurveType, GeomCurve, Shape, SurfaceType};
 use occt_gp::{precision, Dir2d, Pnt, Pnt2d, Vec2d};
 use std::sync::Arc;
 
+/// Geom_OffsetSurface_UIsoEvaluator and Geom_OffsetSurface_VIsoEvaluator.
+struct IsoEvaluator<'a> {
+    surface: &'a Surface,
+    iso_par: f64,
+    in_u: bool,
+}
+
+impl EvaluatorFunction for IsoEvaluator<'_> {
+    fn evaluate(&mut self, _: i32, _: [f64; 2], parameter: f64, request: i32, result: &mut [f64]) -> Result<i32> {
+        let (u, v) = if self.in_u { (self.iso_par, parameter) } else { (parameter, self.iso_par) };
+        let p = if request == 0 {
+            self.surface.d0(u, v)?.xyz()
+        } else {
+            let d = self.surface.d1(u, v)?;
+            if self.in_u { d.d1v.xyz() } else { d.d1u.xyz() }
+        };
+        result[..3].copy_from_slice(&[p.x(), p.y(), p.z()]);
+        Ok(0)
+    }
+}
+
+/// UIso(U) or VIso(V) of a surface. The part of Geom_OffsetSurface that approximates lies here and not in `occt-geom`, which
+/// is below AdvApprox.
+fn iso(s: &Surface, param: f64, in_u: bool) -> Result<Curve> {
+    match if in_u { s.u_iso(param) } else { s.v_iso(param) } {
+        Err(occt_geom::Error::NotImplemented(_)) if matches!(s, Surface::Offset(_)) => {}
+        c => return Ok(c?),
+    }
+    let (u1, u2, v1, v2) = s.bounds();
+    let (first, last) = if in_u { (v1, v2) } else { (u1, u2) };
+    let mut ev = IsoEvaluator { surface: s, iso_par: param, in_u };
+    let a = ApproxAFunction::new(0, 0, 1, &[], &[], &[precision::approximation()], first, last, Shape::C1, 14, 100, &mut ev)?;
+    Ok(BSplineCurve::new(a.poles(1), a.knots().to_vec(), a.multiplicities().to_vec(), a.degree(), false)?.into())
+}
+
 /// Adaptor3d_HSurfaceTool::IsSurfG1(Surf, AlongU, AngTol)
 pub fn is_surf_g1(surf: &SurfaceAdaptor, along_u: bool, ang_tol: f64) -> Result<bool> {
     let uf = surf.first_u_parameter();
@@ -496,7 +531,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.u_iso(param)?;
+        let iso = iso(&surf, param, true)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), av1, av2, true, true)?) } else { iso };
     } else {
         let mut au1 = cmin(f2d.x(), l2d.x());
@@ -516,7 +551,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = surf.v_iso(param)?;
+        let iso = iso(&surf, param, false)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), au1, au2, true, true)?) } else { iso };
     }
     let mut bs = occt_convert::geom_convert::curve_to_bspline_curve(&c3d, ParameterisationType::QuasiAngular)?;
