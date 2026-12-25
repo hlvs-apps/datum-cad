@@ -50,7 +50,7 @@ fn guide_parameter(lin: &Line, index: usize) -> Result<f64> {
 }
 
 /// `SearchIndex`, ChFi3d_Builder_6.cxx line 94: the first section of the line that is not before a parameter.
-fn search_index(value: f64, lin: &Line) -> Result<usize> {
+pub(super) fn search_index(value: f64, lin: &Line) -> Result<usize> {
     let mut ind = 1;
     while ind < lin.nb_points() && guide_parameter(lin, ind)? < value {
         ind += 1;
@@ -59,13 +59,13 @@ fn search_index(value: f64, lin: &Line) -> Result<usize> {
 }
 
 /// `nbedconnex`, ChFi3d_Builder_6.cxx line 107: the number of different shapes in a list.
-fn nbedconnex(l: &[Shape]) -> usize {
+pub(super) fn nbedconnex(l: &[Shape]) -> usize {
     l.iter().enumerate().filter(|(i, s)| !l.iter().take(*i).any(|t| s.is_same(t))).count()
 }
 
 /// `IsVois`, ChFi3d_Builder_6.cxx line 132: whether a chain of edges leads from an edge to a vertex. Each vertex with
 /// more than two edges on the way counts, up to `profmax`.
-fn is_vois(
+pub(super) fn is_vois(
     e: &Edge,
     vref: &Vertex,
     ve_map: &ChFiDSMap,
@@ -95,7 +95,7 @@ fn is_vois(
 }
 
 /// `IsObst`, ChFi3d_Builder_6.cxx line 195: whether the edge that a walk ended on is far from the end of the spine.
-fn is_obst(cp: &ChFiDSCommonPoint, vref: &Vertex, ve_map: &ChFiDSMap) -> Result<bool> {
+pub(super) fn is_obst(cp: &ChFiDSCommonPoint, vref: &Vertex, ve_map: &ChFiDSMap) -> Result<bool> {
     if !cp.is_on_arc() {
         return Ok(false);
     }
@@ -104,7 +104,7 @@ fn is_obst(cp: &ChFiDSCommonPoint, vref: &Vertex, ve_map: &ChFiDSMap) -> Result<
 
 /// `CompParam`, ChFi3d_Builder_6.cxx line 209: where a pcurve of the fillet meets a restriction of the face. Gives
 /// `(parc, ptg)`.
-fn comp_param(carc: &Geom2dAdaptorCurve, ctg: &HCurve2d, prefarc: f64, preftg: f64) -> Result<(f64, f64)> {
+pub(super) fn comp_param(carc: &Geom2dAdaptorCurve, ctg: &HCurve2d, prefarc: f64, preftg: f64) -> Result<(f64, f64)> {
     // (1) The parameters may be good already, when the pcurves have the parameters of the spine.
     let point = carc.value(prefarc)?;
     let distini = point.distance(&ctg.value(preftg)?);
@@ -139,7 +139,7 @@ fn comp_param(carc: &Geom2dAdaptorCurve, ctg: &HCurve2d, prefarc: f64, preftg: f
 
 /// `CompBlendPoint`, ChFi3d_Builder_6.cxx line 310: the section where the surface shrinks to a vertex. `None` without a
 /// pcurve.
-fn comp_blend_point(v: &Vertex, e: &Edge, w: f64, f1: &Face, f2: &Face) -> Result<Option<BlendPoint>> {
+pub(super) fn comp_blend_point(v: &Vertex, e: &Edge, w: f64, f1: &Face, f2: &Face) -> Result<Option<BlendPoint>> {
     let p3d = brep_tool::pnt(v);
     let on = |f: &Face| -> Result<Option<Pnt2d>> {
         let param = brep_tool::parameter_on_face(v, e, f)?;
@@ -155,7 +155,7 @@ fn comp_blend_point(v: &Vertex, e: &Edge, w: f64, f1: &Face, f2: &Face) -> Resul
 
 /// `UpdateLine`, ChFi3d_Builder_6.cxx line 346: moves the ends of a line to its first or last section, after others were
 /// taken away.
-fn update_line(line: &mut Line, isfirst: bool) -> Result<()> {
+pub(super) fn update_line(line: &mut Line, isfirst: bool) -> Result<()> {
     let bp = *line.point(if isfirst { 1 } else { line.nb_points() })?;
     let tguide = bp.parameter();
     // The C++ calls the `SetValue` of a point on a curve: V becomes the parameter on the guide.
