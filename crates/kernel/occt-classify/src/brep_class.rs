@@ -820,6 +820,9 @@ impl Intersector {
         ce: &CachedWireEdge,
     ) -> Result<()> {
         let mut tolz = tol;
+        if let Some(e) = ce.failure {
+            return Err(e);
+        }
         let Some(ref c2d) = ce.c2d else {
             self.done = false;
             return Ok(());
@@ -1172,6 +1175,64 @@ struct CachedWireEdge {
     span_bboxes: Vec<[f64; 4]>,
     exact_bnd: Option<BndBox2d>,
     vl_tol: f64,
+    /// Why the curve of the edge could not be loaded. OCCT loads it when it comes to the edge, so an edge that the
+    /// classification does not reach does no harm.
+    failure: Option<Error>,
+}
+
+impl CachedWireEdge {
+    /// An edge without a curve on the face.
+    fn without_curve(edge: Edge, ori: Orientation, next_edge_override: Option<Edge>) -> Self {
+        CachedWireEdge {
+            edge,
+            ori,
+            next_edge_override,
+            c2d: None,
+            deb: 0.0,
+            fin: 0.0,
+            adaptor: None,
+            domain: Domain::default(),
+            bbox: None,
+            span_bboxes: Vec::new(),
+            exact_bnd: None,
+            vl_tol: 0.0,
+            failure: None,
+        }
+    }
+
+    /// Prepares the curve of an edge for the intersections.
+    fn load(&mut self, c2d: HCurve2d, deb: f64, fin: f64, compute_exact_bnd: bool) -> Result<()> {
+        let adaptor = Geom2dAdaptorCurve::with_bounds(&c2d, deb, fin)?;
+        let pdeb = adaptor.d0(deb)?;
+        let pfin = adaptor.d0(fin)?;
+        self.domain = Domain::new(&pdeb, deb, 1.0e-5, &pfin, fin, 1.0e-5);
+        periodic_domain(&adaptor, &mut self.domain)?;
+        self.span_bboxes = curve2d_span_bboxes(&adaptor, deb, fin);
+        self.bbox = if !self.span_bboxes.is_empty() {
+            let (mut x0, mut y0, mut x1, mut y1) =
+                (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for sb in &self.span_bboxes {
+                if sb[0] < x0 { x0 = sb[0]; }
+                if sb[1] < y0 { y0 = sb[1]; }
+                if sb[2] > x1 { x1 = sb[2]; }
+                if sb[3] > y1 { y1 = sb[3]; }
+            }
+            Some([x0, y0, x1, y1])
+        } else {
+            curve2d_fast_bbox(&adaptor, deb, fin, &pdeb, &pfin)
+        };
+        if compute_exact_bnd {
+            let ad = Geom2dAdaptorCurve::new(&c2d)?;
+            let mut b = BndBox2d::new();
+            if occt_bnd::geom_bnd_lib2d::add_curve2d_range(&ad, deb, fin, 0.0, &mut b).is_ok() {
+                self.exact_bnd = Some(b);
+            }
+        }
+        (self.deb, self.fin) = (deb, fin);
+        self.c2d = Some(c2d);
+        self.adaptor = Some(adaptor);
+        Ok(())
+    }
 }
 
 struct CachedWire {
@@ -1253,87 +1314,16 @@ impl CachedFace {
                         }
                     }
                 }
+                let mut ce = CachedWireEdge::without_curve(edge, ori, next_edge_override);
                 if ori == Orientation::Forward || ori == Orientation::Reversed {
-                    let (c2d, deb, fin, _) = bt::curve_on_surface(&edge, &face);
-                    let vl = top_exp::last_vertex(&edge, true);
-                    let vl_tol = if vl.is_null() { 0.0 } else { bt::tolerance_vertex(&vl) };
+                    let (c2d, deb, fin, _) = bt::curve_on_surface(&ce.edge, &face);
+                    let vl = top_exp::last_vertex(&ce.edge, true);
+                    ce.vl_tol = if vl.is_null() { 0.0 } else { bt::tolerance_vertex(&vl) };
                     if let Some(c2d) = c2d {
-                        let adaptor = Geom2dAdaptorCurve::with_bounds(&c2d, deb, fin)?;
-                        let pdeb = adaptor.d0(deb)?;
-                        let pfin = adaptor.d0(fin)?;
-                        let mut domain = Domain::new(&pdeb, deb, 1.0e-5, &pfin, fin, 1.0e-5);
-                        periodic_domain(&adaptor, &mut domain)?;
-                        let span_bboxes = curve2d_span_bboxes(&adaptor, deb, fin);
-                        let bbox = if !span_bboxes.is_empty() {
-                            let (mut x0, mut y0, mut x1, mut y1) =
-                                (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-                            for sb in &span_bboxes {
-                                if sb[0] < x0 { x0 = sb[0]; }
-                                if sb[1] < y0 { y0 = sb[1]; }
-                                if sb[2] > x1 { x1 = sb[2]; }
-                                if sb[3] > y1 { y1 = sb[3]; }
-                            }
-                            Some([x0, y0, x1, y1])
-                        } else {
-                            curve2d_fast_bbox(&adaptor, deb, fin, &pdeb, &pfin)
-                        };
-                        let exact_bnd = if compute_exact_bnd {
-                            let ad = Geom2dAdaptorCurve::new(&c2d)?;
-                            let mut b = BndBox2d::new();
-                            if occt_bnd::geom_bnd_lib2d::add_curve2d_range(&ad, deb, fin, 0.0, &mut b).is_ok() {
-                                Some(b)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        edges.push(CachedWireEdge {
-                            edge,
-                            ori,
-                            next_edge_override,
-                            c2d: Some(c2d),
-                            deb,
-                            fin,
-                            adaptor: Some(adaptor),
-                            domain,
-                            bbox,
-                            span_bboxes,
-                            exact_bnd,
-                            vl_tol,
-                        });
-                    } else {
-                        edges.push(CachedWireEdge {
-                            edge,
-                            ori,
-                            next_edge_override,
-                            c2d: None,
-                            deb,
-                            fin,
-                            adaptor: None,
-                            domain: Domain::default(),
-                            bbox: None,
-                            span_bboxes: Vec::new(),
-                            exact_bnd: None,
-                            vl_tol,
-                        });
+                        ce.failure = ce.load(c2d, deb, fin, compute_exact_bnd).err();
                     }
-                } else {
-                    edges.push(CachedWireEdge {
-                        edge,
-                        ori,
-                        next_edge_override,
-                        c2d: None,
-                        deb: 0.0,
-                        fin: 0.0,
-                        adaptor: None,
-                        domain: Domain::default(),
-                        bbox: None,
-                        span_bboxes: Vec::new(),
-                        exact_bnd: None,
-                        vl_tol: 0.0,
-                    });
                 }
+                edges.push(ce);
                 eex.next();
             }
             wires.push(CachedWire { edges });
