@@ -9,7 +9,7 @@ use occt_geom::geom2d::{
     Circle2d, Curve2d, Ellipse2d, GeomCurve2d, Hyperbola2d, Line2d, OtherGeomCurve2d, Parabola2d, TrimmedCurve2d,
 };
 use occt_geom::{Curve2dD1, Curve2dD2, Curve2dD3, Shape};
-use occt_gp::{elclib, precision, Circ2d, D2d, Dir2d, Lin2d, Pnt2d, Trsf2d, Vec2d};
+use occt_gp::{elclib, precision, Circ2d, D2d, Dir2d, Lin2d, Pnt2d, Trsf2d, Vec2d, XY};
 
 use super::JoinType;
 use crate::gcc_ana::{lin_pnt_2d_bisec, pnt_2d_bisec, Bisec as GccBisec, Circ2dBisec, CircLin2dBisec, CircPnt2dBisec};
@@ -68,9 +68,11 @@ fn distance(s: &Sector, bisector: &GccBisec, mut sense: bool, is_bisec_of_two_li
     };
     let distance = p.distance(&point);
 
-    let first = Dir2d::from_vec(&s.first)?;
-    let second = Dir2d::from_vec(&s.second)?;
-    let tang = Dir2d::from_vec(&tangent)?;
+    // A null vector has no direction. OCCT goes on with numbers that are none, and every comparison with them is false.
+    let dir = |v: &Vec2d| Dir2d::from_vec(v).unwrap_or(Dir2d::from_xy_unchecked(XY::new(f64::NAN, f64::NAN)));
+    let first = dir(&s.first);
+    let second = dir(&s.second);
+    let tang = dir(&tangent);
     let sec_rev = second.reversed();
 
     if sense {
