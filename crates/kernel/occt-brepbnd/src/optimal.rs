@@ -7,7 +7,7 @@ use crate::error::Result;
 use occt_bnd::brep_bnd_lib::{min_max, polygon_of_edge};
 use occt_bnd::geom_bnd_lib::add_curve_optimal;
 use occt_bnd::geom_bnd_lib2d::add_curve2d_optimal_range;
-use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, local_extrema, Part};
+use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, peaks, surface_behind, Part};
 use occt_bnd::{BndBox, BndBox2d};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
@@ -264,33 +264,32 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndB
     let corners = |b: &BndBox| b.get().map(|(x0, y0, z0, x1, y1, z1)| [[x0, y0, z0], [x1, y1, z1]]);
     let (mut sides, edges) = (corners(face_box)?, corners(edge_box)?);
     let gap = max(tol, precision::confusion());
-    let mut classifier = None;
+    let is_beyond = |end: usize, k: usize| if end == 0 { sides[end][k] < edges[end][k] } else { sides[end][k] > edges[end][k] };
+    let beyond: Vec<(usize, usize)> = (0..3).flat_map(|k| [(0, k), (1, k)]).filter(|(end, k)| is_beyond(*end, *k)).collect();
+    if beyond.is_empty() {
+        return Ok(());
+    }
+    let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
+    let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
+    let classifier = FClass2d::new(f, max(tol_u, tol_v))?;
+    let surface = surface_behind(s)?;
+    let peaks = peaks(&surface, part)?;
     let mut is_modified = false;
-    for k in 0..3 {
-        for (end, sign) in [(0, -1.), (1, 1.)] {
-            // Heights over the middle: the side is at the top.
-            let (top, edge) = (sign * sides[end][k], sign * edges[end][k]);
-            if edge >= top {
-                continue;
+    for (end, k) in beyond {
+        // Heights over the middle: the side is at the top.
+        let sign = if end == 0 { -1. } else { 1. };
+        let (top, edge) = (sign * sides[end][k], sign * edges[end][k]);
+        let mut reached = edge;
+        for ([u, v], value) in peaks.of(k, end == 0, edges[end][k])? {
+            let height = sign * value + gap;
+            if height > reached && classifier.perform(&Pnt2d::new(u, v), true)? == State::In {
+                reached = height;
             }
-            if classifier.is_none() {
-                let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
-                let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
-                classifier = Some(FClass2d::new(f, max(tol_u, tol_v))?);
-            }
-            let Some(classifier) = &classifier else { continue };
-            let mut reached = edge;
-            for ([u, v], value) in local_extrema(s, part, tol, k, end == 0)? {
-                let height = sign * value + gap;
-                if height > reached && classifier.perform(&Pnt2d::new(u, v), true)? == State::In {
-                    reached = height;
-                }
-            }
-            // The place that made the side, found a second time, gives other last digits.
-            if reached == edge || top - reached > gap {
-                sides[end][k] = sign * reached;
-                is_modified = true;
-            }
+        }
+        // The place that made the side, found a second time, gives other last digits.
+        if reached == edge || top - reached > gap {
+            sides[end][k] = sign * reached;
+            is_modified = true;
         }
     }
     if is_modified {

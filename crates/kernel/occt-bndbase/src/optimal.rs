@@ -344,7 +344,7 @@ pub fn surface_box_optimal<F: Fn(f64, f64) -> Result<[f64; 3]>>(
                     vmin + f64::from((nv - 1).min(j)) * dv,
                 ];
                 let extr = if is_min { lo[k] } else { hi[k] };
-                let found = adjust_extr_surf(s, part, extr, eps, Side { coordinate: k, is_min })?.1;
+                let found = adjust_extr_surf(s, part, extr, eps, Side { coordinate: k, is_min })?;
                 if is_min && found < lo[k] {
                     lo[k] = found;
                 } else if !is_min && found > hi[k] {
@@ -356,55 +356,93 @@ pub fn surface_box_optimal<F: Fn(f64, f64) -> Result<[f64; 3]>>(
     Ok((lo, hi, eps))
 }
 
-/// Where a coordinate of the surface is greatest, or least, among the points around: the parameters and the value for
-/// each such place, found from the points on the grid of [`surface_box_optimal`]. Along a ridge one place may stand for
-/// all. OCCT has no such function.
-pub fn surface_local_extrema<F: Fn(f64, f64) -> Result<[f64; 3]>>(
-    s: &SurfaceSource<F>,
-    grid: impl FnOnce(&[f64], &[f64]) -> Result<Vec<[f64; 3]>>,
-    [umin, umax, vmin, vmax]: [f64; 4],
-    tol: f64,
-    coordinate: usize,
-    is_min: bool,
-) -> Result<Vec<([f64; 2], f64)>> {
-    let (nu, nv) = (s.nb_u, s.nb_v);
-    let side = Side { coordinate, is_min };
-    let along = |a: f64, b: f64, n: i32| -> Vec<f64> { (0..n).map(|i| a + (b - a) * f64::from(i) / f64::from(n - 1)).collect() };
-    let (us, vs) = (along(umin, umax, nu), along(vmin, vmax, nv));
-    let points = grid(&us, &vs)?;
-    let height = |i: i32, j: i32| -side.sign() * points[(i * nv + j) as usize][coordinate];
-    let mut found = Vec::new();
-    for i in 0..nu {
-        for j in 0..nv {
-            let h = height(i, j);
-            let is_top = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).all(|(a, b)| {
-                let (x, y) = (i + a, j + b);
-                if (a, b) == (0, 0) || x < 0 || y < 0 || x >= nu || y >= nv {
-                    return true;
-                }
-                // Of points as high as each other the first counts.
-                if (a, b) < (0, 0) { h > height(x, y) } else { h >= height(x, y) }
-            });
-            if !is_top {
-                continue;
-            }
-            let near = |list: &[f64], i: i32, n: i32| (list[0.max(i - 1) as usize], list[(n - 1).min(i + 1) as usize]);
-            let ((u1, u2), (v1, v2)) = (near(&us, i, nu), near(&vs, j, nv));
-            found.push(adjust_extr_surf(s, [u1, u2, v1, v2], -side.sign() * h, mx(tol, confusion()), side)?);
-        }
-    }
-    Ok(found)
+/// The places on a part of a surface where a coordinate is greatest, or least, among the points around, found from
+/// points on a grid. OCCT has no such class.
+pub struct SurfacePeaks<F> {
+    source: SurfaceSource<F>,
+    us: Vec<f64>,
+    vs: Vec<f64>,
+    points: Vec<[f64; 3]>,
 }
 
-/// AdjustExtrSurf with SurfCoordFunc: outside its part the surface goes on from the edge with a steep rise. The value,
-/// and the parameters within the part where it is found.
+impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
+    pub fn new(
+        source: SurfaceSource<F>,
+        grid: impl FnOnce(&[f64], &[f64]) -> Result<Vec<[f64; 3]>>,
+        [umin, umax, vmin, vmax]: [f64; 4],
+    ) -> Result<Self> {
+        let along = |a: f64, b: f64, n: i32| -> Vec<f64> { (0..n).map(|i| a + (b - a) * f64::from(i) / f64::from(n - 1)).collect() };
+        let (us, vs) = (along(umin, umax, source.nb_u), along(vmin, vmax, source.nb_v));
+        let points = grid(&us, &vs)?;
+        Ok(SurfacePeaks { source, us, vs, points })
+    }
+
+    /// The parameters and the value for each place of a coordinate (0, 1, 2) on the side `is_min`. Along a ridge one place
+    /// may stand for all. Places that cannot reach as far as `beyond` are left out.
+    pub fn of(&self, coordinate: usize, is_min: bool, beyond: f64) -> Result<Vec<([f64; 2], f64)>> {
+        let side = Side { coordinate, is_min };
+        let (nu, nv) = (self.us.len(), self.vs.len());
+        let height = |i: usize, j: usize| -side.sign() * self.points[i * nv + j][coordinate];
+        let least = -side.sign() * beyond;
+        let mut found = Vec::new();
+        for i in 0..nu {
+            for j in 0..nv {
+                let h = height(i, j);
+                let (mut is_top, mut steepest) = (true, 0.0f64);
+                for x in i.saturating_sub(1)..(i + 2).min(nu) {
+                    for y in j.saturating_sub(1)..(j + 2).min(nv) {
+                        let drop = h - height(x, y);
+                        // Of points as high as each other the first counts.
+                        is_top &= if (x, y) < (i, j) { drop > 0. } else { drop >= 0. };
+                        steepest = mx(steepest, drop);
+                    }
+                }
+                // A peak between two points is above the higher one by less than that one is above the next.
+                if is_top && h + steepest > least {
+                    found.push(self.climb(i, j, side, steepest)?);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// From a point of the grid to the peak beside it. `steepest` is how far the points around are below the point.
+    fn climb(&self, i: usize, j: usize, side: Side, steepest: f64) -> Result<([f64; 2], f64)> {
+        let near = |list: &[f64], i: usize| (list[i.saturating_sub(1)], list[(i + 1).min(list.len() - 1)]);
+        let ((u1, u2), (v1, v2)) = (near(&self.us, i), near(&self.vs, j));
+        let sign = side.sign();
+        let mut best = ([self.us[i], self.vs[j]], sign * self.points[i * self.vs.len() + j][side.coordinate]);
+        if !(u1 < u2 && v1 < v2) {
+            return Ok((best.0, sign * best.1));
+        }
+        // Steps along the parameters, in shares of the cells around the point, and how far they lead out of them.
+        let at = |x: &[f64; 2]| {
+            let (u, v) = (self.us[i] + x[0] * (u2 - u1), self.vs[j] + x[1] * (v2 - v1));
+            let inside = [mn(mx(u, u1), u2), mn(mx(v, v1), v2)];
+            (inside, (u - inside[0]).abs() / (u2 - u1) + (v - inside[1]).abs() / (v2 - v1))
+        };
+        let penalty = 10. * steepest + 1.;
+        let f = |x: &[f64; 2]| -> Result<Option<f64>> {
+            let ([u, v], out) = at(x);
+            Ok(Some(sign * (self.source.value)(u, v)?[side.coordinate] + penalty * out))
+        };
+        if let Some((x, value)) = powell_with_directions(f, &[0., 0.], &[[0.1, 0.], [0., 0.1]], 1e-7, 1e-15, 50)?.1 {
+            if value < best.1 {
+                best = (at(&x).0, value);
+            }
+        }
+        Ok((best.0, sign * best.1))
+    }
+}
+
+/// AdjustExtrSurf with SurfCoordFunc: outside its part the surface goes on from the edge with a steep rise.
 fn adjust_extr_surf<F: Fn(f64, f64) -> Result<[f64; 3]>>(
     s: &SurfaceSource<F>,
     [umin, umax, vmin, vmax]: [f64; 4],
     extr0: f64,
     tol: f64,
     side: Side,
-) -> Result<([f64; 2], f64)> {
+) -> Result<f64> {
     let sign = side.sign();
     let mut extr = sign * extr0;
     let mut rel_tol = 2. * tol;
@@ -447,14 +485,10 @@ fn adjust_extr_surf<F: Fn(f64, f64) -> Result<[f64; 3]>>(
         None => [(umin + umax) / 2.0, (vmin + vmax) / 2.0],
     };
     let (status, found) = powell_with_directions(f, &t, &[[1., 0.], [0., 1.]], rel_tol, tol, 200)?;
-    let mut place = t;
     if status.has_result() {
-        if let Some((at, v)) = found {
-            if v < extr {
-                place = [within(at[0], umin, umax).0, within(at[1], vmin, vmax).0];
-            }
+        if let Some((_, v)) = found {
             extr = mn(extr, v);
         }
     }
-    Ok((place, sign * extr))
+    Ok(sign * extr)
 }
