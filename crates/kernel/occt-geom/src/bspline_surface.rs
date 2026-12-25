@@ -94,6 +94,9 @@ fn check_surface_data(
     if nb_v as i32 != cl::nb_poles(vdeg, vper, vmults) {
         return Err(Error::Construction("Geom_BSplineSurface: # V Poles and degree mismatch"));
     }
+    if (uper && !cl::is_enough_for_period(udeg, umults)) || (vper && !cl::is_enough_for_period(vdeg, vmults)) {
+        return Err(Error::Construction("Geom_BSplineSurface: too few knots for a period"));
+    }
     Ok(())
 }
 
@@ -1041,15 +1044,18 @@ impl BSplineSurface {
         Ok(())
     }
 
-    /// Geom_BSplineSurface::SetUPeriodic.
+    /// Geom_BSplineSurface::SetUPeriodic. A surface with too few knots for a period stays as it is.
     pub fn set_u_periodic(&mut self) {
         let (first, last) = (self.first_u_knot_index() as usize, self.last_u_knot_index() as usize);
-        self.uknots = self.uknots[first - 1..last].to_vec();
         let mut cm = self.umults[first - 1..last].to_vec();
         let n = cm.len();
         let v = self.udeg.min(cm[0].max(cm[n - 1]));
         cm[0] = v;
         cm[n - 1] = v;
+        if !cl::is_enough_for_period(self.udeg, &cm) {
+            return;
+        }
+        self.uknots = self.uknots[first - 1..last].to_vec();
         self.umults = cm;
         let nbp = cl::nb_poles(self.udeg, true, &self.umults) as usize;
         let nbu = self.poles.len() / self.nb_v;
@@ -1066,15 +1072,18 @@ impl BSplineSurface {
         self.uperiodic = true;
         self.update_u_knots();
     }
-    /// Geom_BSplineSurface::SetVPeriodic.
+    /// Geom_BSplineSurface::SetVPeriodic. A surface with too few knots for a period stays as it is.
     pub fn set_v_periodic(&mut self) {
         let (first, last) = (self.first_v_knot_index() as usize, self.last_v_knot_index() as usize);
-        self.vknots = self.vknots[first - 1..last].to_vec();
         let mut cm = self.vmults[first - 1..last].to_vec();
         let n = cm.len();
         let v = self.vdeg.min(cm[0].max(cm[n - 1]));
         cm[0] = v;
         cm[n - 1] = v;
+        if !cl::is_enough_for_period(self.vdeg, &cm) {
+            return;
+        }
+        self.vknots = self.vknots[first - 1..last].to_vec();
         self.vmults = cm;
         let nbp = cl::nb_poles(self.vdeg, true, &self.vmults) as usize;
         let nbu = self.poles.len() / self.nb_v;

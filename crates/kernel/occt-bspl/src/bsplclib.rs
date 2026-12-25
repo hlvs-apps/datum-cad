@@ -251,8 +251,15 @@ pub fn knot_sequence_length(mults: &[i32], degree: i32, periodic: bool) -> i32 {
     l
 }
 
+/// Whether the knots of one period go far enough round for the degree. If they do not, OCCT reads beyond the end of the
+/// knots in [`knot_sequence`], [`first_u_knot_index`] and wherever else a periodic spline is opened.
+pub fn is_enough_for_period(degree: i32, mults: &[i32]) -> bool {
+    mults.iter().map(|&m| i64::from(m)).sum::<i64>() > i64::from(degree)
+}
+
 /// BSplCLib::KnotSequence(Knots, Mults, Degree, Periodic, KnotSeq): the flat knots. `knot_seq` must have
-/// [`knot_sequence_length`] elements (with the same degree/periodic flag).
+/// [`knot_sequence_length`] elements (with the same degree/periodic flag), and of a periodic spline there must be
+/// [`is_enough_for_period`].
 pub fn knot_sequence(knots: &[f64], mults: &[i32], degree: i32, periodic: bool, knot_seq: &mut [f64]) {
     let m1 = degree + 1 - mults[0];
     let mut index: i32 = if periodic { m1 + 1 } else { 1 };
@@ -1764,7 +1771,7 @@ pub fn prepare_insert_knots(
     let (first, last) = if periodic { (1, kupper) } else { (first_u_knot_index(degree, mults), last_u_knot_index(degree, mults)) };
     let adelta_k1 = kn(first) - ak_(1);
     let adelta_k2 = ak_(akupper) - kn(last);
-    if adelta_k1 > tolerance || adelta_k2 > tolerance {
+    if adelta_k1 > tolerance || adelta_k2 > tolerance || add_knots.iter().any(|k| k.is_nan()) {
         return None;
     }
     let mut sigma = 0;

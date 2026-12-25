@@ -856,6 +856,10 @@ fn offset_dn3_aliased(o: &OffsetData, u: f64) -> Result<Vec3> {
 
 // ---------------------------------------------------------------------------------------------- BSplCLib::Intervals
 
+/// How far from the first period of a curve a range may go. OCCT counts the periods one by one and takes the memory for all of
+/// them, or adds a period to a number that is so large that it stays the same.
+const MAX_PERIODS: f64 = 10_000.;
+
 /// BSplCLib::Intervals: the number of intervals of continuity `continuity` of a B-spline on [first, last], and
 /// (when `fill`) their `n + 1` bounds. The fill loops keep OCCT's running index.
 #[allow(clippy::too_many_arguments, clippy::explicit_counter_loop)]
@@ -891,6 +895,9 @@ pub(crate) fn bspl_intervals(
         let lower = knots[0];
         let upper = knots[knots.len() - 1];
         period = upper - lower;
+        if first < lower - MAX_PERIODS * period || last > upper + MAX_PERIODS * period {
+            return Err(Error::Range("BSplCLib::Intervals: a range of too many periods"));
+        }
         while cur_first < lower {
             cur_first += period;
             first_period -= 1;

@@ -76,6 +76,9 @@ pub(crate) fn check_curve_data(npoles: usize, knots: &[f64], mults: &[i32], degr
     if npoles as i32 != bsc::nb_poles(degree, periodic, mults) {
         return Err(Error::Construction("BSpline curve: # Poles and degree mismatch"));
     }
+    if periodic && !bsc::is_enough_for_period(degree, mults) {
+        return Err(Error::Construction("BSpline curve: too few knots for a period"));
+    }
     Ok(())
 }
 
@@ -797,16 +800,19 @@ impl BSplineCurve {
         self.set_knot(index, k)
     }
 
-    /// Geom_BSplineCurve::SetPeriodic.
+    /// Geom_BSplineCurve::SetPeriodic. A curve with too few knots for a period stays as it is.
     pub fn set_periodic(&mut self) {
         let first = self.first_u_knot_index();
         let last = self.last_u_knot_index();
-        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         let mut cmults = self.mults[(first - 1) as usize..last as usize].to_vec();
         let n = cmults.len();
         let v = self.deg.min(cmults[0].max(cmults[n - 1]));
         cmults[0] = v;
         cmults[n - 1] = v;
+        if !bsc::is_enough_for_period(self.deg, &cmults) {
+            return;
+        }
+        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         self.mults = cmults;
         let nbp = bsc::nb_poles(self.deg, true, &self.mults) as usize;
         self.poles.resize(nbp, Pnt::default());
