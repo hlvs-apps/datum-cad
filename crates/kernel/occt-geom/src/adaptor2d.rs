@@ -362,7 +362,7 @@ impl Geom2dAdaptorCurve {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
+                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
                     return Ok(1);
                 }
                 let degree = bs.degree();
@@ -384,7 +384,7 @@ impl Geom2dAdaptorCurve {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
+                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
                     return Ok(vec![self.first, self.last]);
                 }
                 let degree = bs.degree();

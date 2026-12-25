@@ -604,7 +604,7 @@ impl GeomAdaptorSurface {
     }
 
     /// A fresh adaptor of a swept surface's basis curve on the U (extrusion) or V (revolution) bounds, when it is a
-    /// B-spline.
+    /// B-spline or the offset of a curve. (OCCT forgets the spans of the latter.)
     fn swept_bspline_adaptor(&self, along_u: bool) -> Result<Option<GeomAdaptorCurve>> {
         let (c, f, l) = match (self.geom()?, along_u) {
             (Surface::LinearExtrusion(e), true) => (e.basis_curve(), self.u_first, self.u_last),
@@ -612,7 +612,7 @@ impl GeomAdaptorSurface {
             _ => return Ok(None),
         };
         let a = GeomAdaptorCurve::with_bounds(c, f, l)?;
-        Ok(if a.get_type() == CurveType::BSplineCurve { Some(a) } else { None })
+        Ok(matches!(a.get_type(), CurveType::BSplineCurve | CurveType::OffsetCurve).then_some(a))
     }
 
     fn offset_basis(&self) -> &GeomAdaptorSurface {
