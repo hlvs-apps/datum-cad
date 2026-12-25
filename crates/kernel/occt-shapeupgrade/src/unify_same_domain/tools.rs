@@ -564,15 +564,12 @@ impl UvChange {
         c.x_reverse = cross_ref.dot(&cross) < 0.;
         c.y_reverse = ax.direction().dot(ax_ref.direction()) < 0.;
         let (x, x_ref) = (ax.x_direction(), ax_ref.x_direction());
-        c.angle = if !c.x_reverse && !c.y_reverse {
-            let mut dir = *ax_ref.direction();
-            if !ax_ref.direct() {
-                dir.reverse();
-            }
-            x_ref.angle_with_ref(x, &dir)
-        } else {
-            x_ref.angle(x)
-        };
+        // Seen from the reference surface, also when the other one is mirrored or turned round.
+        let mut dir = *ax_ref.direction();
+        if !ax_ref.direct() {
+            dir.reverse();
+        }
+        c.angle = x_ref.angle_with_ref(x, &dir);
         c.to_rotate = c.angle.abs() > P_CONFUSION;
         c.to_translate = c.translation.abs() > P_CONFUSION;
         Ok(c)

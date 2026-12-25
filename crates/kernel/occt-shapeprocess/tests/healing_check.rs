@@ -141,6 +141,20 @@ fn tails_of_a_wire_with_doubled_edges() {
     let _ = ops::run("shape_all", &body(FAULTS, "solids5_small_twice"), &mut String::new());
 }
 
+/// Two cylinders with opposite axes, end to end, become one. The pcurves of both fit their edges.
+#[test]
+fn cylinders_with_opposite_axes() {
+    let s = body("heal_check_repairs", "other_axes18_here_sound");
+    let mut u = UnifySameDomain::from_shape(s, true, true, false);
+    u.build().unwrap();
+    assert_eq!(Explorer::find(u.shape(), ShapeEnum::Face).count(), 3);
+    for v in Explorer::find(u.shape(), ShapeEnum::Vertex) {
+        assert!(tol_of(&as_v(&v)).unwrap() < 1e-6);
+    }
+    let volume = occt_gprop::brep_gprop::volume_properties(u.shape(), false, false).unwrap().mass();
+    assert!((volume - 1271.921872156551).abs() < 1e-8, "{volume}");
+}
+
 /// Vertices as large as their faces: the faces are cut at them without end. OCCT crashes, here it is an error.
 #[test]
 fn faces_that_are_cut_without_end() {
