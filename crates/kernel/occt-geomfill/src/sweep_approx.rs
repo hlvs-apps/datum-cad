@@ -5,7 +5,7 @@
 //! Follow-up: move to `occt-approx2` so other crates can reuse it.
 
 use occt_approx2::adv_approx::{
-    ApproxAFunction, DichoCutting, EvaluatorFunction, PrefAndRec,
+    ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec,
 };
 use occt_geom::Shape;
 use occt_gp::{GTrsf2d, Pnt, Pnt2d, Vec2d, Vec3, XYZ};
@@ -126,6 +126,20 @@ pub struct SweepApproximation<'a> {
     my_order: i32,
     first: f64,
     last: f64,
+    shortest: f64,
+}
+
+/// Cuts as another tool does, but never into pieces shorter than `shortest`.
+struct NotShorter<'a> {
+    tool: &'a dyn Cutting,
+    shortest: f64,
+}
+
+impl Cutting for NotShorter<'_> {
+    fn value(&self, a: f64, b: f64) -> (bool, f64) {
+        let (large, cut) = self.tool.value(a, b);
+        (large && (cut - a).abs() >= self.shortest && (b - cut).abs() >= self.shortest, cut)
+    }
 }
 
 impl<'a> SweepApproximation<'a> {
@@ -171,7 +185,13 @@ impl<'a> SweepApproximation<'a> {
             my_order: -1,
             first: 1.0e100,
             last: -1.0e100,
+            shortest: 0.0,
         }
+    }
+
+    /// Takes a piece of this length or twice as long as it comes, however far it is off, where OCCT cuts it a thousand times.
+    pub fn set_shortest_piece(&mut self, length: f64) {
+        self.shortest = length;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -359,13 +379,14 @@ impl<'a> SweepApproximation<'a> {
         continuity: Shape,
         degmax: i32,
         segmax: i32,
-        cut_tool: &dyn occt_approx2::adv_approx::Cutting,
+        cut_tool: &dyn Cutting,
     ) -> Result<()> {
         let num_1dss = self.num_1dss;
         let num_2dss = self.num_2dss;
         let num_3dss = self.num_3dss;
         let one_d = if num_1dss > 0 { one_d_tol } else { &[] };
         let two_d = if num_2dss > 0 { two_d_tol } else { &[] };
+        let cut_tool = NotShorter { tool: cut_tool, shortest: self.shortest };
         let mut ev = SweepEval { tool: self };
         let approx = ApproxAFunction::with_cutting(
             num_1dss as i32,
@@ -380,7 +401,7 @@ impl<'a> SweepApproximation<'a> {
             degmax,
             segmax,
             &mut ev,
-            cut_tool,
+            &cut_tool,
         )?;
         self.done = approx.has_result();
         if self.done {
