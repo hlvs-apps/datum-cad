@@ -1227,10 +1227,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "datum-view"
+name = "datum-render"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "datum-view-proto",
+ "wgpu",
+]
+
+[[package]]
+name = "datum-view"
+version = "0.0.0"
+dependencies = [
+ "datum-render",
  "datum-view-proto",
  "eframe",
  "egui",

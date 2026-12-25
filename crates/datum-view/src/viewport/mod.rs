@@ -37,20 +37,10 @@
 
 mod arrow;
 mod border;
-mod bvh;
-mod camera;
-pub mod exact;
 mod gizmo;
 pub mod live;
-mod marks;
-pub(crate) mod math;
-mod model;
 mod overlay;
-pub mod palette;
 mod pick;
-pub mod plane;
-mod render;
-mod section;
 pub mod snap;
 
 /// Small solids to test with, shared with the example.
@@ -58,11 +48,13 @@ pub mod snap;
 #[path = "../../examples/viewport/demo.rs"]
 mod demo;
 #[cfg(test)]
-mod model_tests;
-#[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use datum_render::math;
+use datum_render::{camera, marks, model, render, section};
+pub use datum_render::{exact, palette, plane};
 
 pub use arrow::{CutArrow, Pull, PullStep, Reading};
 pub use camera::Covered;
@@ -1441,7 +1433,7 @@ impl Viewport {
                     view: self.camera,
                     size,
                     pixels_per_point: ppp,
-                    dark,
+                    theme: Theme::new(dark),
                     stale: look.stale,
                     cut: self.seen.as_ref().and_then(|s| s.shown.cut),
                     grid: look.grid.as_ref().map(|g| (g.plane, g.on_top)),

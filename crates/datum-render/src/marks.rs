@@ -1,5 +1,4 @@
-//! Turns the app's [`super::Look`] into the colour and the flags of every face, edge and
-//! cap, as the renderer uploads them.
+//! The colour and the flags of every face, edge and cap, as the renderer uploads them.
 
 use super::math::Aabb;
 use super::model::{Model, Shown};

@@ -31,9 +31,11 @@ const PROFILE: [&str; 4] = [
 
 /// Everything that decides what the viewer is, so the script runs again when it changes.
 /// The lock file and the root manifest are watched by `build.rs`.
-const WATCHED: [&str; 4] = [
+const WATCHED: [&str; 6] = [
     "datum-view/src",
     "datum-view/Cargo.toml",
+    "datum-render/src",
+    "datum-render/Cargo.toml",
     "datum-view-proto/src",
     "datum-view-proto/Cargo.toml",
 ];

@@ -11,16 +11,15 @@
 //! polylines and triangles only say what is near; the point itself is exact, or comes with the
 //! question ([`Find`]) the kernel has to answer.
 
-use datum_view_proto::{
-    Curve, PointOn, PointRule, Scene, SectionPlane, SnapKind, Surface as Shape, Target,
-};
+use datum_view_proto::{Curve, PointOn, PointRule, Scene, SnapKind, Surface as Shape, Target};
 
 use super::border::{self, Place, DRAWN};
 use super::camera::Ray;
 use super::exact::{self, Circle, Solved};
 use super::math::*;
-use super::pick::{nearest_on, Picker, Surface, EDGE_LIFT};
+use super::pick::{nearest_on, Picker, Surface};
 use super::plane::{spacing, stepped, Plane, FAR};
+use super::render::EDGE_LIFT;
 use super::section::CutLine;
 
 /// How near (in points) the pointer must be to a point, and to an edge, to take it.
@@ -1220,14 +1219,4 @@ fn half_way(scene: &Scene, edge: u32) -> Option<Vec3> {
         gone += l;
     }
     None
-}
-
-/// The cut plane as the questions to the kernel take it.
-impl super::model::Cut {
-    pub fn plane(&self) -> SectionPlane {
-        SectionPlane {
-            normal: self.normal,
-            offset: self.offset,
-        }
-    }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "datum-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The renderer of datum: the 3D view of the browser viewer and the pictures of the command line, drawn with wgpu."
+
+[dependencies]
+datum-view-proto = { path = "../datum-view-proto" }
+# The version of egui-wgpu, whose device the viewer draws with. Which graphics APIs it can use is
+# up to who opens the device.
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+
+[dev-dependencies]
+# The tests make the scenes they show.
+datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }

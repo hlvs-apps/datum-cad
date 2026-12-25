@@ -1,4 +1,4 @@
-//! Draws the scene with wgpu into a texture of its own, which the widget shows as an image.
+//! Draws the scene with wgpu into a texture of its own.
 //!
 //! ```text
 //! pass 1 (4x MSAA)  faces · caps (stencil) · grid · silhouettes · edges  -> colour with alpha
@@ -15,16 +15,17 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use datum_view_proto::{Curve, Scene};
-use egui_wgpu::wgpu::{self, util::DeviceExt as _};
+use wgpu::util::DeviceExt as _;
 
 use super::camera::View;
-use super::gizmo::axis_colors;
 use super::marks::{flag, CapColor, States};
 use super::math::*;
 use super::model::{Apart, Cut, Model};
-use super::pick::EDGE_LIFT;
 use super::plane::{spacing, Plane, FAR, FLAT};
 use super::section::Section;
+
+/// Edges are drawn this far (in points) in front of their surfaces.
+pub const EDGE_LIFT: f64 = 2.0;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
@@ -111,8 +112,13 @@ pub struct Theme {
     pub hovered: [u8; 3],
     /// What a step of the mounting is about.
     pub moving: [u8; 3],
+    /// The background.
     pub top: [u8; 3],
     pub bottom: [u8; 3],
+    /// The lines of the grid: how light they are, and how much they cover.
+    pub grid: [f32; 2],
+    /// X, Y and Z.
+    pub axes: [[u8; 3]; 3],
 }
 
 impl Theme {
@@ -126,6 +132,8 @@ impl Theme {
                 moving: [40, 210, 140],
                 top: [64, 70, 79],
                 bottom: [33, 37, 43],
+                grid: [0.86, 0.14],
+                axes: [[255, 99, 99], [116, 208, 98], [98, 160, 255]],
             }
         } else {
             Theme {
@@ -136,6 +144,8 @@ impl Theme {
                 moving: [0, 158, 96],
                 top: [250, 251, 253],
                 bottom: [214, 221, 229],
+                grid: [0.16, 0.11],
+                axes: [[214, 48, 49], [42, 148, 48], [32, 98, 220]],
             }
         }
     }
@@ -148,7 +158,7 @@ pub struct Shot {
     /// In pixels.
     pub size: [u32; 2],
     pub pixels_per_point: f32,
-    pub dark: bool,
+    pub theme: Theme,
     pub stale: bool,
     pub cut: Option<Cut>,
     /// The plane the grid is drawn on, and whether it goes over a face in the same place.
@@ -850,7 +860,7 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
     // The shader subtracts the rounded origin, so everything else must too.
     let origin = wide(narrow(origin));
     let (clip, near) = v.clip_matrix(origin, size, center, radius);
-    let theme = Theme::new(shot.dark);
+    let theme = shot.theme;
     let with = |a: Vec3, w: f64| [a[0] as f32, a[1] as f32, a[2] as f32, w as f32];
     let rgba = |c: [u8; 3], a: f32| {
         let [r, g, b] = c.map(|x| f32::from(x) / 255.0);
@@ -908,10 +918,9 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
     let to = sub(plane.origin, origin);
     let with = |a: Vec3, w: f64| [a[0] as f32, a[1] as f32, a[2] as f32, w as f32];
     let (along_u, along_v) = (dot(to, plane.u), dot(to, plane.v));
-    let colors = axis_colors(shot.dark);
     let axis = |dir: Vec3| {
-        let c = colors[plane.axis_of(dir).unwrap_or(0)];
-        [c.r(), c.g(), c.b()].map(|x| f32::from(x) / 255.0)
+        let color = shot.theme.axes[plane.axis_of(dir).unwrap_or(0)];
+        color.map(|x| f32::from(x) / 255.0)
     };
     let ([ur, ug, ub], [vr, vg, vb]) = (axis(plane.u), axis(plane.v));
     // Orthographic there is no horizon.
@@ -919,7 +928,7 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
         true => FAR.map(|f| f * v.distance()),
         false => [1e30, 2e30],
     };
-    let ink = if shot.dark { 0.86 } else { 0.16 };
+    let [ink, cover] = shot.theme.grid;
     Frame {
         grid_u: with(plane.u, along_u),
         grid_v: with(plane.v, along_v),
@@ -933,7 +942,7 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
             if on_top { 1.0 } else { -1.0 },
         ],
         grid_fade: [FLAT[0], FLAT[1], far[0], far[1]].map(|x| x as f32),
-        grid_ink: [ink, ink, ink, if shot.dark { 0.14 } else { 0.11 }],
+        grid_ink: [ink, ink, ink, cover],
         grid_x: [ur, ug, ub, 0.75],
         grid_y: [vr, vg, vb, 0.75],
         ..none

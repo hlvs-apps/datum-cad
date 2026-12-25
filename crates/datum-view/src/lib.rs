@@ -4,7 +4,7 @@
 //! app/       window layout, tree, inspector, measuring, parameters, messages, connection
 //!   │ set_scene · Look            ▲ ViewportOutput (hover, click, arrow, camera moved)
 //!   ▼                             │
-//! viewport/  camera, picking (BVH), wgpu renderer (faces, edges, highlight, cut view)
+//! viewport/  what the pointer does, picking, measuring; drawn by `datum-render`
 //! scroll.rs  what scrolling means: two fingers on a touchpad or the wheel of a mouse
 //! buttons.rs the releases of buttons that a browser does not report
 //! keyboard.rs what the keyboard of a phone leaves of the page
