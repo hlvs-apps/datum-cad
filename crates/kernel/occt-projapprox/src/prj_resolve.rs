@@ -182,7 +182,7 @@ impl<'a> PrjResolve<'a> {
         sr.perform_bounded(&mut f, &start, &b_inf, &b_sup);
         if !sr.is_done() {
             let mut s1 = FunctionSetRoot::with_tolerance(&f, &tol, 100);
-            s1.perform_bounded(&mut f, &start, &b_inf, &b_sup, true);
+            s1.perform_bounded(&mut f, &start, &b_inf, &b_sup, false);
             if !s1.is_done() {
                 return Ok(());
             }
