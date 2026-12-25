@@ -22,12 +22,14 @@ pub struct RectangularTrimmedSurface {
     isvtrimmed: bool,
 }
 
-/// OCCT's "kill trimmed basis" step: a trimmed basis is replaced by its own basis.
+/// OCCT's "kill trimmed basis" step: a trimmed basis is replaced by its own basis. The basis is a copy, as in OCCT: a
+/// surface taken back out of it is not the same handle as the surface that went in.
 fn untrimmed(s: Arc<Surface>) -> (Arc<Surface>, Option<RectangularTrimmedSurface>) {
-    match &*s {
+    let (basis, trimmed) = match &*s {
         Surface::RectangularTrimmed(t) => (t.basis.clone(), Some(t.clone())),
         _ => (s, None),
-    }
+    };
+    (Arc::new(Arc::unwrap_or_clone(basis)), trimmed)
 }
 
 impl RectangularTrimmedSurface {

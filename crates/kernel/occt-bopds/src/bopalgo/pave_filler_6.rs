@@ -218,9 +218,8 @@ impl PaveFiller {
                     return Err(Error::NotDone("IntTools_FaceFace"));
                 }
                 ff.prepare_lines3d(false)?;
-                if let Some(t) = &trsf {
-                    ff.transform(&t.inverted()?)?;
-                }
+                // Without a move too: gp_Ax2::Transform computes the main direction of a conic again.
+                ff.transform(&trsf.map_or(Ok(Trsf::default()), |t| t.inverted())?)?;
                 let lines = ff.lines()?;
                 let mut box_expand = task.tol_ff;
                 if !lines.is_empty() {
