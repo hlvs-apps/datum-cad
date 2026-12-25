@@ -200,6 +200,13 @@ inline std::string text(const TopoDS_Shape &s) {
   BRepTools::Write(s, os, false, false, TopTools_FormatVersion_VERSION_3);
   return os.str();
 }
+inline TopoDS_Shape fromText(const std::string &t) {
+  TopoDS_Shape s;
+  std::istringstream is(t);
+  BRep_Builder B;
+  BRepTools::Read(s, is, B);
+  return s;
+}
 inline TopoDS_Shape compound(const List &l) {
   BRep_Builder B;
   TopoDS_Compound c;

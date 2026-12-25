@@ -34,6 +34,6 @@ pub mod project_on_surface;
 pub mod hcomp;
 pub mod check_curve_on_surface;
 pub mod geom2d_convert_approx;
+pub mod curvlin;
 
 pub use error::{Error, Result};
-pub use occt_brepbuilder2::curvlin;

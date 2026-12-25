@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib tolerance and range utilities (TKTopAlgo/BRepLib/BRepLib.cxx): CheckSameRange, UpdateTolerances (on
-//! the input shape: the mutable-input path, no BRepTools_ReShape), UpdateInnerTolerances.
+//! the input shape: the mutable-input path, no BRepTools_ReShape), UpdateInnerTolerances, SortFaces.
 //!
 //! Not ported: SameRange (GeomLib::SameRange), SameParameter, BuildCurve(s)3d (approximation), EncodeRegularity,
 //! OrientClosedSolid, UpdateTolerances with a BRepTools_ReShape.
@@ -42,6 +42,35 @@ pub fn check_same_range(e: &Edge, tol: f64) -> bool {
         }
     }
     same
+}
+
+/// BRepLib::SortFaces(S, LF): the faces of the shape, planes first, then cylinders, cones, spheres, tori, all other
+/// surfaces, and at the end the faces without a surface.
+pub fn sort_faces(sh: &Shape) -> Result<Vec<Face>> {
+    let mut lists: [Vec<Face>; 7] = Default::default();
+    for x in Explorer::find(sh, ShapeEnum::Face) {
+        let f = Face::try_from(x)?;
+        let (s, _) = bt::surface(&f);
+        let i = match s {
+            None => 6,
+            Some(s) => {
+                let s = match s.as_ref() {
+                    Surface::RectangularTrimmed(rt) => rt.basis_surface().clone(),
+                    _ => s,
+                };
+                match GeomAdaptorSurface::new(&s)?.get_type() {
+                    SurfaceType::Plane => 0,
+                    SurfaceType::Cylinder => 1,
+                    SurfaceType::Cone => 2,
+                    SurfaceType::Sphere => 3,
+                    SurfaceType::Torus => 4,
+                    _ => 5,
+                }
+            }
+        };
+        lists[i].push(f);
+    }
+    Ok(lists.concat())
 }
 
 /// The tolerances to set, in the order shapes were first bound (the values do not depend on the order: each

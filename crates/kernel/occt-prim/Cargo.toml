@@ -10,7 +10,7 @@ publish.workspace = true
 occt-gp = { path = "../occt-gp" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
-occt-gprop = { path = "../occt-gprop" }
+occt-bnd = { path = "../occt-bnd" }
 occt-extrema = { path = "../occt-extrema" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
@@ -19,6 +19,7 @@ occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-sewing = { path = "../occt-sewing" }
 
 [dev-dependencies]
+occt-gprop = { path = "../occt-gprop" }
 occt-check = { path = "../occt-check" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }

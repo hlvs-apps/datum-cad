@@ -15,7 +15,7 @@ use occt_math::{Matrix, MultipleVarFunction, MultipleVarFunctionWithGradient, Mu
 use std::f64::consts::SQRT_2;
 
 use crate::curve::Curve3;
-use crate::gcpnts;
+use occt_extrema::gcpnts::{AbscissaPoint, ToolCurve};
 use crate::glob_opt_min::{FuncKind, GlobOptMin};
 use crate::{Error, Result};
 
@@ -81,7 +81,7 @@ impl<T: Curve3 + ?Sized> CcCurve for T {
         Ok(self.is_closed()?)
     }
     fn cc_length(&self) -> Result<f64> {
-        gcpnts::length(self)
+        Ok(AbscissaPoint::length_all(&ToolCurve(self), None)?)
     }
     fn cc_d0(&self, u: f64) -> Result<[f64; 3]> {
         Ok(p3(self.value(u)?))

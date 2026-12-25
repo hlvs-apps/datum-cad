@@ -1206,6 +1206,10 @@ impl UnifySameDomain {
                 .get(&ShapeKey(a_s.clone()))
                 .unwrap_or(a_s);
             if map_result.contains(lookup_s) {
+                // An unchanged shape is its copy in the result.
+                if !lookup_s.is_same(a_s) {
+                    usd_hist.add_modified(a_s, lookup_s);
+                }
                 continue;
             }
             let images = ctx_hist.modified(lookup_s);

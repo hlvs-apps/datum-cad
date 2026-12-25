@@ -6,7 +6,7 @@
 use crate::shape_ext::ShapeExt;
 use std::sync::Arc;
 
-use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{Geom2dAdaptorCurve, GeomSurface, HSurface, Surface, SurfaceType};
 use occt_gp::{precision, Dir, Dir2d, Pnt, Pnt2d, Vec2d};
@@ -259,7 +259,7 @@ impl AlgoTools3D {
         let (p_mid, v_tgt) = (mid.p, mid.d1);
         let near = |c: &HCurve2d| -> Result<Option<(f64, f64)>> {
             let proj = ProjectPointOnCurve2d::init(&p_mid, c, t1, t2)?;
-            Ok(match proj.lower_distance_parameter() {
+            Ok(match proj.lower_distance_parameter().ok() {
                 Some(t) => Some((proj.lower_distance()?, t)),
                 None => None,
             })

@@ -8,7 +8,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
 use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_extrema::ExtPC;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomCurve, HCurve};
 use occt_gp::{elclib, precision, gp, Dir, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
@@ -17,7 +17,7 @@ use occt_topo::{Edge, ShapeEnum};
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::common_prt::CommonPrt;
 use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 use crate::range::Range;
 use crate::tools::Tools;
 

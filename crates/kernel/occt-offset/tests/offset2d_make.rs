@@ -4,7 +4,8 @@
 
 use occt_offset::api::MakeWireOffset;
 use occt_offset::{JoinType, Result};
-use occt_shapediff::{brep_write, compare_texts, Options, Verdict};
+use occt_shapediff::{compare_texts, Options, Verdict};
+use occt_topo::brep_tools;
 use occt_testkit::{fs, golden};
 use occt_topo::top_exp::map_shapes_all;
 use occt_topo::top_tools::IndexedMapOfShape;
@@ -38,7 +39,7 @@ fn answer(m: &mut MakeWireOffset, input: &Shape, with_gen: bool) -> Answer {
         }
         gen
     });
-    Answer::Done(brep_write::write(&r), gen)
+    Answer::Done(brep_tools::write(&r), gen)
 }
 
 /// The kinds are those of the oracle.

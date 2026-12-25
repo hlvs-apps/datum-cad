@@ -1,10 +1,10 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-sewing tests: one sewing op of oracle/sewing_common.hxx run on the port and recorded the
-//! same way (the sewn shape written with occt_shapediff::brep_write, the query lists as shape references).
+//! same way (the sewn shape written with occt_topo::brep_tools::write, the query lists as shape references).
 #![allow(dead_code)]
 
 use occt_sewing::{Result, Sewing};
-use occt_shapediff::fmt::g;
+use occt_topo::brep_tools::fmt::g;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::top_tools::IndexedMapOfShape;
@@ -142,7 +142,7 @@ pub fn run(inp: &Shape, kids: &[Shape], op: &Value, validate: bool) -> Result<Op
     }
     sew.perform()?;
     let res = sew.sewed_shape().clone();
-    let text = if res.is_null() { String::new() } else { occt_shapediff::brep_write::write(&res) };
+    let text = if res.is_null() { String::new() } else { occt_topo::brep_tools::write(&res) };
     let valid = if res.is_null() || !validate {
         -1
     } else {

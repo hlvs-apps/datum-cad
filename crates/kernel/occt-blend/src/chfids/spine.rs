@@ -35,45 +35,45 @@ impl GcCurve for BRepCurveRef<'_> {
     fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
-    fn nb_intervals(&self, s: GeomAbsShape) -> occt_brepbuilder2::Result<i32> {
+    fn nb_intervals(&self, s: GeomAbsShape) -> occt_extrema::Result<i32> {
         Ok(self.0.nb_intervals(s)?)
     }
-    fn intervals(&self, s: GeomAbsShape) -> occt_brepbuilder2::Result<Vec<f64>> {
+    fn intervals(&self, s: GeomAbsShape) -> occt_extrema::Result<Vec<f64>> {
         Ok(self.0.intervals(s)?)
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
+    fn resolution(&self, r: f64) -> occt_extrema::Result<f64> {
         Ok(self.0.resolution(r)?)
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_periodic(&self) -> occt_extrema::Result<bool> {
         Ok(self.0.is_periodic()?)
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_rational(&self) -> occt_extrema::Result<bool> {
         Ok(self.0.is_rational()?)
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
+    fn degree(&self) -> occt_extrema::Result<i32> {
         Ok(self.0.degree()?)
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
+    fn nb_poles(&self) -> occt_extrema::Result<i32> {
         Ok(self.0.nb_poles()?)
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
+    fn circle_radius(&self) -> occt_extrema::Result<f64> {
         Ok(self.0.circle()?.radius())
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
+    fn d0(&self, u: f64) -> occt_extrema::Result<Pnt> {
         Ok(self.0.d0(u)?)
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
+    fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
         let r = self.0.d1(u)?;
         Ok((r.p, r.d1))
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
+    fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
         let r = self.0.d2(u)?;
         Ok((r.p, r.d1, r.d2))
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         Ok(self.0.dn(u, n)?)
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bezier_facts(&self) -> occt_extrema::Result<PolyFacts> {
         let b = self.0.bezier()?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
@@ -82,7 +82,7 @@ impl GcCurve for BRepCurveRef<'_> {
             first_parameter: 0.0,
         })
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bspline_facts(&self) -> occt_extrema::Result<PolyFacts> {
         let b = self.0.bspline()?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
@@ -91,10 +91,10 @@ impl GcCurve for BRepCurveRef<'_> {
             first_parameter: b.knots()[0],
         })
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bezier_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         Ok(self.0.bezier()?.dn(u, n)?)
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bspline_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         Ok(self.0.bspline()?.dn(u, n)?)
     }
 }

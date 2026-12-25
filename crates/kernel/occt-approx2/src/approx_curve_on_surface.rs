@@ -6,6 +6,7 @@
 //! Also Adaptor3d_HSurfaceTool::IsSurfG1 (Adaptor3d_HSurfaceTool.cxx), which picks the 2D tolerances on C0
 //! surfaces.
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec};
 use crate::error::{Error, Result};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
@@ -380,25 +381,6 @@ impl ApproxCurveOnSurface {
             }
         }
         Ok(())
-    }
-}
-
-/// std::min(a, b): b < a ? b : a.
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-/// std::max(a, b): a < b ? b : a.
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
     }
 }
 

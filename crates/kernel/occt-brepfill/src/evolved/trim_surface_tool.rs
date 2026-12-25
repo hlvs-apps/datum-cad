@@ -6,12 +6,11 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_brepadaptor::{CurveAdaptor, SurfaceOfRevolutionAdaptor};
-use occt_classify::brep_class3d::TopolTool;
-use occt_classify::int_curve_surface::LineSurfInter;
-use occt_classify::util::BRepAdaptorSurface;
+use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, SurfaceOfRevolutionAdaptor};
+use occt_classify::curves_face::TopolTool;
+use occt_extrema2::int_cs::HInter;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HCurve, Shape as Continuity, Surface, SurfaceType, TrimmedCurve};
+use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HCurve, Line, Shape as Continuity, Surface, SurfaceType, TrimmedCurve};
 use occt_gp::{precision, Ax1, Ax3, Dir, Lin, Pnt, Pnt2d, Vec3};
 use occt_int2d::GInter;
 use occt_topo::brep::tool;
@@ -200,7 +199,8 @@ fn line_meets_face(face: &Face, line: &Lin, tol: f64) -> Result<bool> {
     if b.is_out_lin(line) {
         return Ok(false);
     }
-    let inter = LineSurfInter::perform(line, &BRepAdaptorSurface::new(face, true)?)?;
+    let curve: HCurve = Arc::new(Curve::Line(Line::from_lin(line)));
+    let inter = HInter::perform(&GeomAdaptorCurve::new(&curve)?, &BRepAdaptorSurface::new(face, true)?.to_surface())?;
     let mut classifier = TopolTool::new(face);
     for p in &inter.points {
         if matches!(classifier.classify(&Pnt2d::new(p.u, p.v), tol)?, State::On | State::In) {

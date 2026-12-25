@@ -6,7 +6,8 @@ mod common;
 use common::{Agree, check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
 use occt_brepfill::api::{EvolvedOptions, MakeEvolved};
 use occt_brepfill::Result;
-use occt_shapediff::{brep_write, read_text};
+use occt_shapediff::read_text;
+use occt_topo::brep_tools;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{Builder, Location, Shape};
@@ -45,19 +46,24 @@ fn settled(s: &Shape) -> Shape {
     }
 }
 
-fn run(c: &Value, t: &mut Tally) -> Result<()> {
+fn run(c: &Value, volume: bool, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let yes = |k: &str| c[k].as_bool().unwrap();
     let (spine, profile) = (shape(&c["spine"]), wire(&c["profile"]));
-    let mk = MakeEvolved::new(&spine, &profile, &EvolvedOptions { axe_prof: yes("axe"), solid: yes("solid"), ..Default::default() })?;
+    let mk = MakeEvolved::new(&spine, &profile, &EvolvedOptions { axe_prof: yes("axe"), solid: yes("solid"), volume, ..Default::default() })?;
     let mut check = |what: &str, got: &Shape, want: &Value| match want.as_str() {
         Some(w) => t.add(name, what, compare_shape(&format!("{name}.{what}"), got, w)),
         None if got.is_null() => {}
         None => t.fail(name, what, "OCCT has none"),
     };
+    if volume {
+        check("result", mk.shape(), &c["result"]);
+        check_valid(t, name, "result", mk.shape(), &c["valid"]);
+        return Ok(());
+    }
     let text = c["result"].as_str().unwrap();
     match compare_shape(&format!("{name}.result"), mk.shape(), text).0 {
-        Agree::Different => check("result", &settled(mk.shape()), &Value::String(brep_write::write(&settled(&read_text(text).unwrap())))),
+        Agree::Different => check("result", &settled(mk.shape()), &Value::String(brep_tools::write(&settled(&read_text(text).unwrap())))),
         _ => check("result", mk.shape(), &c["result"]),
     }
     check("top", mk.top(), &c["top"]);
@@ -84,16 +90,14 @@ fn run(c: &Value, t: &mut Tally) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn every_profile() {
+fn compare(golden: &str, volume: bool) {
     let mut t = Tally::default();
-    for c in occt_testkit::golden("brepfill_evolved") {
+    for c in occt_testkit::golden(golden) {
         let name = c["name"].as_str().unwrap();
         if !selected(name) {
             continue;
         }
-        match (run(&c, &mut t), c.get("error").and_then(Value::as_str)) {
+        match (run(&c, volume, &mut t), c.get("error").and_then(Value::as_str)) {
             (Ok(()), None) => {}
             (Ok(()), Some(w)) => t.fail(name, "outcome", &format!("no error, OCCT: {w}")),
             (Err(e), Some(_)) if !e.to_string().contains("NotImplemented") => {}
@@ -102,4 +106,17 @@ fn every_profile() {
     }
     t.print();
     assert!(t.bad.is_empty());
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn every_profile() {
+    compare("brepfill_evolved", false);
+}
+
+/// The way of BRepFill_AdvancedEvolved.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn every_volume() {
+    compare("brepfill_evolved_volume", true);
 }

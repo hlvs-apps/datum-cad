@@ -5,7 +5,8 @@
 #![allow(dead_code)]
 
 use occt_check::analyzer::Analyzer;
-use occt_shapediff::{brep_write::write, compare, read_text, Options, Verdict};
+use occt_shapediff::{compare, read_text, Options, Verdict};
+use occt_topo::brep_tools::write;
 use occt_topo::top_abs::ShapeEnum;
 use occt_topo::topods::{self, Shape, Wire};
 use occt_topo::{top_exp, top_tools::IndexedMapOfShape};

@@ -148,6 +148,7 @@ name = "occt-brepadaptor"
 version = "0.1.0"
 dependencies = [
  "occt-bnd",
+ "occt-extrema",
  "occt-geom",
  "occt-gp",
  "occt-math",
@@ -208,10 +209,30 @@ dependencies = [
  "occt-classify",
  "occt-convert",
  "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-projapprox",
  "occt-shapediff",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-brepextrema"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-parallel",
  "occt-testkit",
  "occt-topo",
  "serde_json",
@@ -230,6 +251,7 @@ dependencies = [
  "occt-brepalgo",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-bspl",
  "occt-check",
  "occt-classify",
@@ -250,6 +272,7 @@ dependencies = [
  "occt-sewing",
  "occt-shapediff",
  "occt-shapefix",
+ "occt-shapeupgrade",
  "occt-testkit",
  "occt-topo",
  "serde_json",
@@ -290,6 +313,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-bspl",
  "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-int2d",
@@ -330,9 +354,7 @@ version = "0.1.0"
 dependencies = [
  "occt-bnd",
  "occt-brepadaptor",
- "occt-brepbuilder",
  "occt-bspl",
- "occt-classify",
  "occt-extrema",
  "occt-geom",
  "occt-gp",
@@ -452,7 +474,9 @@ dependencies = [
 name = "occt-gprop"
 version = "0.1.0"
 dependencies = [
- "occt-bspl",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-check",
  "occt-geom",
  "occt-gp",
  "occt-math",
@@ -541,6 +565,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-bspl",
  "occt-classify",
  "occt-extrema",
@@ -644,6 +669,7 @@ dependencies = [
  "occt-brepalgo",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-brepfill",
  "occt-bspl",
  "occt-check",
@@ -683,6 +709,7 @@ version = "0.1.0"
 name = "occt-prim"
 version = "0.1.0"
 dependencies = [
+ "occt-bnd",
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
@@ -710,6 +737,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-brepfill",
  "occt-check",
  "occt-classify",
@@ -738,7 +766,6 @@ dependencies = [
  "occt-approx",
  "occt-approx2",
  "occt-brepadaptor",
- "occt-brepbuilder2",
  "occt-bspl",
  "occt-convert",
  "occt-extrema",
@@ -762,6 +789,7 @@ dependencies = [
  "occt-check",
  "occt-classify",
  "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-shapediff",
@@ -778,6 +806,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepextrema",
  "occt-bspl",
  "occt-convert",
  "occt-extrema",
@@ -787,7 +816,6 @@ dependencies = [
  "occt-gprop",
  "occt-int2d",
  "occt-math",
- "occt-shapediff",
  "occt-testkit",
  "occt-topo",
  "serde_json",
@@ -832,7 +860,6 @@ dependencies = [
  "occt-projapprox",
  "occt-sewing",
  "occt-shapeanalysis",
- "occt-shapediff",
  "occt-testkit",
  "occt-topo",
  "serde_json",

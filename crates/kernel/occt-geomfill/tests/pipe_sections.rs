@@ -7,11 +7,11 @@ use occt_geom::{Curve, GeomAdaptorCurve, HCurve, TrimmedCurve};
 use occt_geomfill::pipe::Pipe;
 use occt_geomfill::trihedron::TrihedronKind;
 use occt_gp::{Dir, Pnt2d};
-use occt_shapediff::{brep_write, compare_texts, Options};
+use occt_shapediff::{compare_texts, Options};
 use occt_testkit::{fs, golden};
 use occt_topo::brep::tool;
 use occt_topo::topods::Iterator;
-use occt_topo::{Builder, Edge, Face, ShapeEnum};
+use occt_topo::{brep_tools, Builder, Edge, Face, ShapeEnum};
 use std::sync::Arc;
 
 fn run(c: &serde_json::Value) -> occt_geomfill::Result<Pipe> {
@@ -80,7 +80,7 @@ fn pipes_of_sections() {
             same += 1;
             continue;
         };
-        let text = brep_write::write(&Builder.make_face(Some(surface.clone()), 1e-7));
+        let text = brep_tools::write(&Builder.make_face(Some(surface.clone()), 1e-7));
         let occt = c["out"].as_str().unwrap();
         let error = [pipe.error_on_surf(), fs(&c["err"])[0]];
         if text == occt && error[0] == error[1] && pipe.exchange_uv() as i64 == c["exch"].as_i64().unwrap() {

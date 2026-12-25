@@ -22,6 +22,8 @@ pub enum Error {
     NotDone(&'static str),
     /// An error from another crate that the sweeps call.
     Below(String),
+    /// An error from Bnd / BRepTools::UVBounds.
+    Bnd(occt_bnd::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -36,6 +38,7 @@ impl std::fmt::Display for Error {
             Error::Gp(e) => write!(f, "{e}"),
             Error::NotDone(m) => write!(f, "StdFail_NotDone: {m}"),
             Error::Below(m) => write!(f, "{m}"),
+            Error::Bnd(e) => write!(f, "{e:?}"),
         }
     }
 }
@@ -55,6 +58,11 @@ impl From<occt_geom::Error> for Error {
 impl From<occt_gp::Error> for Error {
     fn from(e: occt_gp::Error) -> Self {
         Error::Gp(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
     }
 }
 

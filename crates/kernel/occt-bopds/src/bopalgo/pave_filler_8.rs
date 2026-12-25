@@ -4,7 +4,7 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
 use crate::shape_ext::ShapeExt;
-use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
 use occt_geom::geom2d::GeomCurve2d;
 use occt_gp::precision;
 use occt_int2d::GInter;
@@ -194,7 +194,7 @@ impl PaveFiller {
                 } else {
                     pb.borrow().pave2().parameter()
                 };
-                let nearest = c2d.value(t).ok().and_then(|p| ProjectPointOnCurve2d::init(&p, &c2d_de, td1, td2).ok()?.lower_distance_parameter());
+                let nearest = c2d.value(t).ok().and_then(|p| ProjectPointOnCurve2d::init(&p, &c2d_de, td1, td2).ok()?.lower_distance_parameter().ok());
                 if let Some(t) = nearest {
                     add_split_point(pbd, Pave::from(n_vd, t), tol_cmp);
                 }

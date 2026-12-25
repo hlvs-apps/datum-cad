@@ -18,6 +18,7 @@
 #![allow(clippy::needless_range_loop, clippy::explicit_counter_loop, clippy::approx_constant)]
 
 mod buf;
+pub mod bullard;
 pub mod eigen;
 pub mod error;
 pub mod function;
@@ -31,6 +32,7 @@ pub mod minimum1d;
 pub mod minimum_nd;
 pub mod newton_set;
 pub mod poly;
+pub mod pso;
 pub mod recipes;
 pub mod roots1d;
 mod tables;
