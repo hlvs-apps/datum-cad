@@ -842,6 +842,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-topopebrep"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-check",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-prim",
+ "occt-projapprox",
+ "occt-testkit",
+ "occt-topo",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
