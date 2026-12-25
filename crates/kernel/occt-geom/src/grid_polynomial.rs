@@ -8,7 +8,7 @@
 //! `nb_u_poles x nb_v_poles`.
 
 use occt_bspl::{bsplclib, plib};
-use occt_geom::{Error, Result};
+use crate::{Error, Result};
 use occt_gp::Pnt;
 
 /// The result of Convert_GridPolynomialToPoles.

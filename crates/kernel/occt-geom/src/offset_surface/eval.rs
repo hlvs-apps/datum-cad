@@ -1,12 +1,12 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_OffsetSurfaceUtils.pxx: offset surface point and derivatives from the basis surface derivatives, with the
 //! singular-point handling (higher-order normals by CSLib, derivative replacement, shifting the point towards the
-//! middle of the domain). The osculating-surface branch (B-spline/Bezier bases with a degenerate boundary) is not
-//! ported: it behaves as if no osculating surface were found.
+//! middle of the domain). At a side of a B-spline or Bezier basis that is a point, the osculating surface helps.
 
 use occt_gp::{precision, Pnt, Vec3};
 
 use super::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
+use super::osculating::{Osculation, OsculatingSurface};
 use std::sync::Arc;
 
 use crate::{GeomSurface, Result, SurfD1, SurfD2, SurfD3, Surface};
@@ -108,9 +108,10 @@ fn dnormal_v(d1u: &Vec3, d1v: &Vec3, d2v: &Vec3, d2uv: &Vec3, n: &Vec3) -> Vec3 
     r
 }
 
-/// ComputeDerivatives without an osculating surface: fills the basis derivatives of orders above `min_order`
-/// (entries below come from the caller) and the derivatives of D1U ^ D1V. As in OCCT, when nu > nv the entries
-/// (a, b) with a > max_order + nv + 1 are never evaluated and stay null.
+/// ComputeDerivatives: fills the basis derivatives of orders above `min_order` (entries below come from the caller) and
+/// the derivatives of D1U ^ D1V. As in OCCT, when nu > nv the entries (a, b) with a > max_order + nv + 1 are never
+/// evaluated and stay null. With an osculating surface, one factor of the normal comes from it, and only the orders
+/// that are asked for are filled.
 #[allow(clippy::too_many_arguments)]
 fn compute_derivatives<B: OffsetBasis + ?Sized>(
     max_order: usize,
@@ -120,9 +121,13 @@ fn compute_derivatives<B: OffsetBasis + ?Sized>(
     basis: &B,
     nu: usize,
     nv: usize,
+    osc: &Option<Osculation>,
     der_nuv: &mut VecArray2,
     der_surf: &mut VecArray2,
 ) -> Result<()> {
+    if let Some(osc) = osc {
+        return osculating_derivatives(min_order, u, v, basis, nu, nv, osc, der_nuv, der_surf);
+    }
     for i in 0..=max_order + nu + 1 {
         for j in i..=max_order + nv + 1 {
             if i + j > min_order {
@@ -135,7 +140,76 @@ fn compute_derivatives<B: OffsetBasis + ?Sized>(
     }
     for i in 0..=max_order + nu {
         for j in 0..=max_order + nv {
-            der_nuv.set(i, j, dnnuv(i, j, der_surf));
+            der_nuv.set(i, j, dnnuv(i, j, der_surf, der_surf));
+        }
+    }
+    Ok(())
+}
+
+/// The part of ComputeDerivatives for an osculating surface.
+#[allow(clippy::too_many_arguments)]
+fn osculating_derivatives<B: OffsetBasis + ?Sized>(
+    min_order: usize,
+    u: f64,
+    v: f64,
+    basis: &B,
+    nu: usize,
+    nv: usize,
+    osc: &Osculation,
+    der_nuv: &mut VecArray2,
+    der_surf: &mut VecArray2,
+) -> Result<()> {
+    let s = &*osc.surface;
+    let mut der_l = VecArray2::new(nu + 1, nv + 1);
+    match min_order {
+        1 => {
+            let d = s.d1(u, v)?;
+            der_l.set(1, 0, d.d1u);
+            der_l.set(0, 1, d.d1v);
+        }
+        2 => {
+            let d = s.d2(u, v)?;
+            der_l.set(1, 0, d.d1u);
+            der_l.set(0, 1, d.d1v);
+            der_l.set(1, 1, d.d2uv);
+            der_l.set(2, 0, d.d2u);
+            der_l.set(0, 2, d.d2v);
+        }
+        3 => {
+            let d = s.d3(u, v)?;
+            der_l.set(1, 0, d.d1u);
+            der_l.set(0, 1, d.d1v);
+            der_l.set(1, 1, d.d2uv);
+            der_l.set(2, 0, d.d2u);
+            der_l.set(0, 2, d.d2v);
+            der_l.set(3, 0, d.d3u);
+            der_l.set(2, 1, d.d3uuv);
+            der_l.set(1, 2, d.d3uvv);
+            der_l.set(0, 3, d.d3v);
+        }
+        _ => {}
+    }
+    let mut fill = |i: usize, j: usize| -> Result<()> {
+        der_l.set(i, j, s.dn(u, v, i as i32, j as i32)?);
+        der_surf.set(i, j, basis.dn(u, v, i as i32, j as i32)?);
+        Ok(())
+    };
+    let (small, large) = (nu.min(nv), nu.max(nv));
+    for a in 0..=small + 1 {
+        for b in a..=large + 1 {
+            if a + b > min_order {
+                let (i, j) = if nu <= nv { (a, b) } else { (b, a) };
+                fill(i, j)?;
+                if a != b && b <= small + 1 {
+                    fill(j, i)?;
+                }
+            }
+        }
+    }
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let d = if osc.along_u { dnnuv(i, j, &der_l, der_surf) } else { dnnuv(i, j, der_surf, &der_l) };
+            der_nuv.set(i, j, d);
         }
     }
     Ok(())
@@ -238,16 +312,16 @@ fn shift_point(
     true
 }
 
-/// Error for the singular-point branch where OCCT would consult the osculating surface (not ported).
-fn osculating_unported() -> crate::Error {
-    crate::Error::NotImplemented("Geom_OsculatingSurface (singular point of a B-spline/Bezier basis with a degenerate boundary)")
+/// The osculating surface at a singular point, if there is one.
+fn osculation(osc: Option<&OsculatingSurface>, u: f64, v: f64) -> Result<Option<Osculation>> {
+    osc.map_or(Ok(None), |o| o.at(u, v))
 }
 
 /// What a failed evaluation reports: Ok(None) is OCCT's `false` (the caller raises Geom_Undefined*).
 pub(crate) type Eval<T> = Result<Option<T>>;
 
 /// EvaluateD0.
-pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: bool) -> Eval<Pnt> {
+pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<Pnt> {
     let b = basis.d1(u, v)?;
     let mut value = b.p;
     let (mut d1u, mut d1v) = (b.d1u, b.d1v);
@@ -270,15 +344,13 @@ pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
             value.0 += (offset * 1.0) * n.xyz();
             return Ok(Some(value));
         }
-        if osc {
-            return Err(osculating_unported());
-        }
+        let osc = osculation(osc, u, v)?;
         const MAX_ORDER: usize = 3;
         let mut der_nuv = VecArray2::new(MAX_ORDER, MAX_ORDER);
         let mut der_surf = VecArray2::new(MAX_ORDER + 1, MAX_ORDER + 1);
         der_surf.set(1, 0, d1u);
         der_surf.set(0, 1, d1v);
-        compute_derivatives(MAX_ORDER, 1, u, v, basis, 0, 0, &mut der_nuv, &mut der_surf)?;
+        compute_derivatives(MAX_ORDER, 1, u, v, basis, 0, 0, &osc, &mut der_nuv, &mut der_surf)?;
         let (mut status, mut normal, _, _) =
             normal_singular(MAX_ORDER as i32, &der_nuv, D1_MAGNITUDE_TOL, u, v, umin, umax, vmin, vmax);
         if status == NormalStatus::InfinityOfSolutions {
@@ -288,7 +360,7 @@ pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
             }
         }
         if status == NormalStatus::Defined {
-            value.0 += (offset * 1.0) * normal.unwrap().xyz();
+            value.0 += (offset * Osculation::sign(&osc)) * normal.unwrap().xyz();
             return Ok(Some(value));
         }
         if !shift_point(us, vs, &mut u, &mut v, umin, umax, vmin, vmax, u_per, v_per, &d1u, &d1v) {
@@ -298,7 +370,7 @@ pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
 }
 
 /// EvaluateD1.
-pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: bool) -> Eval<SurfD1> {
+pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<SurfD1> {
     let b = basis.d2(u, v)?;
     let mut value = b.p;
     let (mut d1u, mut d1v) = (b.d1u, b.d1v);
@@ -333,21 +405,19 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         }
         const MAX_ORDER: usize = 3;
         let mut norm = au.crossed(&av);
-        let sign = 1.0;
         if norm.square_magnitude() > D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL {
             let d = norm.magnitude();
             norm.divide(d);
-            value.0 += (offset * sign) * norm.xyz();
+            value.0 += (offset * 1.0) * norm.xyz();
             let n0 = norm;
             let n1u = dnormal_u(&d1u, &d1v, &d2u, &d2uv, &n0);
             let n1v = dnormal_v(&d1u, &d1v, &d2v, &d2uv, &n0);
-            d1u += (offset * sign) * n1u;
-            d1v += (offset * sign) * n1v;
+            d1u += (offset * 1.0) * n1u;
+            d1v += (offset * 1.0) * n1v;
             return Ok(Some(SurfD1 { p: value, d1u, d1v }));
         }
-        if osc {
-            return Err(osculating_unported());
-        }
+        let osc = osculation(osc, u, v)?;
+        let sign = Osculation::sign(&osc);
         let mut der_nuv = VecArray2::new(MAX_ORDER + 1, MAX_ORDER + 1);
         let mut der_surf = VecArray2::new(MAX_ORDER + 2, MAX_ORDER + 2);
         der_surf.set(1, 0, d1u);
@@ -355,7 +425,7 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         der_surf.set(1, 1, d2uv);
         der_surf.set(2, 0, d2u);
         der_surf.set(0, 2, d2v);
-        compute_derivatives(MAX_ORDER, 2, u, v, basis, 1, 1, &mut der_nuv, &mut der_surf)?;
+        compute_derivatives(MAX_ORDER, 2, u, v, basis, 1, 1, &osc, &mut der_nuv, &mut der_surf)?;
         let (mut status, mut normal, mut ou, mut ov) =
             normal_singular(MAX_ORDER as i32, &der_nuv, D1_MAGNITUDE_TOL, u, v, umin, umax, vmin, vmax);
         if status == NormalStatus::InfinityOfSolutions {
@@ -363,7 +433,7 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
             if replace_derivative(u, v, umin, umax, vmin, vmax, &mut ndu, &mut ndv, D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL, basis)? {
                 der_surf.set(1, 0, ndu);
                 der_surf.set(0, 1, ndv);
-                compute_derivatives(MAX_ORDER, 2, u, v, basis, 1, 1, &mut der_nuv, &mut der_surf)?;
+                compute_derivatives(MAX_ORDER, 2, u, v, basis, 1, 1, &osc, &mut der_nuv, &mut der_surf)?;
                 (status, normal, ou, ov) =
                     normal_singular(MAX_ORDER as i32, &der_nuv, D1_MAGNITUDE_TOL, u, v, umin, umax, vmin, vmax);
             }
@@ -394,6 +464,7 @@ struct Tables {
     normal: Option<occt_gp::Dir>,
     ou: usize,
     ov: usize,
+    sign: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -405,12 +476,10 @@ fn tables<B: OffsetBasis + ?Sized>(
     n: usize,
     min_order: usize,
     bounds: (f64, f64, f64, f64),
-    osc: bool,
+    osc: Option<&OsculatingSurface>,
 ) -> Result<Tables> {
     let (status0, _) = normal_d1(&d3.d1u, &d3.d1v, D1_MAGNITUDE_TOL);
-    if status0 != NormalStatus::Defined && osc {
-        return Err(osculating_unported());
-    }
+    let osc = if status0 == NormalStatus::Defined { None } else { osculation(osc, u, v)? };
     let max_order = if status0 == NormalStatus::Defined { 0 } else { 3 };
     let mut der_nuv = VecArray2::new(max_order + n, max_order + n);
     let mut der_surf = VecArray2::new(max_order + n + 1, max_order + n + 1);
@@ -423,15 +492,15 @@ fn tables<B: OffsetBasis + ?Sized>(
     der_surf.set(2, 1, d3.d3uuv);
     der_surf.set(1, 2, d3.d3uvv);
     der_surf.set(0, 3, d3.d3v);
-    compute_derivatives(max_order, min_order, u, v, basis, n, n, &mut der_nuv, &mut der_surf)?;
+    compute_derivatives(max_order, min_order, u, v, basis, n, n, &osc, &mut der_nuv, &mut der_surf)?;
     let (umin, umax, vmin, vmax) = bounds;
     let (status, normal, ou, ov) =
         normal_singular(max_order as i32, &der_nuv, D1_MAGNITUDE_TOL, u, v, umin, umax, vmin, vmax);
-    Ok(Tables { der_nuv, der_surf, status, normal, ou: ou.max(0) as usize, ov: ov.max(0) as usize })
+    Ok(Tables { der_nuv, der_surf, status, normal, ou: ou.max(0) as usize, ov: ov.max(0) as usize, sign: Osculation::sign(&osc) })
 }
 
 /// EvaluateD2.
-pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: bool) -> Eval<SurfD2> {
+pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<SurfD2> {
     let mut d3 = basis.d3(u, v)?;
     let (us, vs) = (u, v);
     let bounds = basis.bounds();
@@ -448,7 +517,7 @@ pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         }
         let t = tables(u, v, basis, &d3, 2, 3, bounds, osc)?;
         if t.status == NormalStatus::Defined {
-            let sign = offset * 1.0;
+            let sign = offset * t.sign;
             let mut p = d3.p;
             p.0 += sign * t.normal.unwrap().xyz();
             let dn = |a, b| dnnormal(a, b, &t.der_nuv, t.ou, t.ov).multiplied(sign);
@@ -469,7 +538,7 @@ pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
 }
 
 /// EvaluateD3.
-pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: bool) -> Eval<SurfD3> {
+pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<SurfD3> {
     let (us, vs) = (u, v);
     let bounds = basis.bounds();
     let (umin, umax, vmin, vmax) = bounds;
@@ -481,7 +550,7 @@ pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         }
         let t = tables(u, v, basis, &d3, 3, 3, bounds, osc)?;
         if t.status == NormalStatus::Defined {
-            let sign = offset * 1.0;
+            let sign = offset * t.sign;
             let mut p = d3.p;
             p.0 += sign * t.normal.unwrap().xyz();
             let dn = |a, b| dnnormal(a, b, &t.der_nuv, t.ou, t.ov).multiplied(sign);
@@ -510,7 +579,7 @@ pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
 }
 
 /// EvaluateDN.
-pub(crate) fn evaluate_dn<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, nu: i32, nv: i32, basis: &B, offset: f64, osc: bool) -> Eval<Vec3> {
+pub(crate) fn evaluate_dn<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, nu: i32, nv: i32, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<Vec3> {
     let b = basis.d1(u, v)?;
     let (mut d1u, mut d1v) = (b.d1u, b.d1v);
     let (us, vs) = (u, v);
@@ -529,19 +598,17 @@ pub(crate) fn evaluate_dn<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, nu: i
             return Ok(None);
         }
         let (status0, _) = normal_d1(&d1u, &d1v, D1_MAGNITUDE_TOL);
-        if status0 != NormalStatus::Defined && osc {
-            return Err(osculating_unported());
-        }
+        let osc = if status0 == NormalStatus::Defined { None } else { osculation(osc, u, v)? };
         let max_order = if status0 == NormalStatus::Defined { 0 } else { 3 };
         let mut der_nuv = VecArray2::new(max_order + nu, max_order + nv);
         let mut der_surf = VecArray2::new(max_order + nu + 1, max_order + nv + 1);
         der_surf.set(1, 0, d1u);
         der_surf.set(0, 1, d1v);
-        compute_derivatives(max_order, 1, u, v, basis, nu, nv, &mut der_nuv, &mut der_surf)?;
+        compute_derivatives(max_order, 1, u, v, basis, nu, nv, &osc, &mut der_nuv, &mut der_surf)?;
         let (status, _, ou, ov) =
             normal_singular(max_order as i32, &der_nuv, D1_MAGNITUDE_TOL, u, v, umin, umax, vmin, vmax);
         if status == NormalStatus::Defined {
-            let sign = offset * 1.0;
+            let sign = offset * Osculation::sign(&osc);
             let mut r = basis.dn(u, v, nu as i32, nv as i32)?;
             r += dnnormal(nu, nv, &der_nuv, ou as usize, ov as usize).multiplied(sign);
             return Ok(Some(r));
