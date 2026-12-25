@@ -26,6 +26,7 @@ pub mod geom_convert_approx;
 pub mod geom_convert_approx_surface;
 pub mod geomlib;
 pub mod geomlib_extend;
+pub mod gordon;
 pub mod law;
 pub mod location;
 pub(crate) mod plib;

@@ -3428,6 +3428,72 @@ pub fn interpolate_poles<P: Coords<D>, const D: usize>(degree: i32, flat_knots: 
     Ok(())
 }
 
+/// BSplCLib::FunctionMultiply: the poles, on `flat_knots` with `new_degree`, of the B-spline times a function.
+/// `function` gets the parameter; None is OCCT's error code of the evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn function_multiply(
+    function: &mut dyn FnMut(f64) -> Option<f64>,
+    degree: i32,
+    bspline_flat_knots: &[f64],
+    dim: usize,
+    poles: &[f64],
+    flat_knots: &[f64],
+    new_degree: i32,
+) -> Result<Vec<f64>, Error> {
+    let nb = new_pole_count(flat_knots, new_degree)?;
+    let start_end = [flat_knots[new_degree as usize], flat_knots[nb]];
+    let mut parameters = vec![0.0; nb];
+    build_schoenberg_points(new_degree, flat_knots, &mut parameters);
+    if parameters[0] < start_end[0] {
+        parameters[0] = start_end[0];
+    }
+    if parameters[nb - 1] > start_end[1] {
+        parameters[nb - 1] = start_end[1];
+    }
+    let mut new_poles = vec![0.0; nb * dim];
+    for (&u, out) in parameters.iter().zip(new_poles.chunks_exact_mut(dim)) {
+        let factor = function(u).ok_or(Error::OutOfRange("BSplCLib::FunctionMultiply"))?;
+        eval_extrap(u, false, 0, [degree; 2], degree, bspline_flat_knots, dim, poles, out)?;
+        for x in out {
+            *x *= factor;
+        }
+    }
+    interpolate(new_degree, flat_knots, &parameters, &vec![0; nb], dim, &mut new_poles)?;
+    Ok(new_poles)
+}
+
+/// BSplCLib::FunctionReparameterise: the poles, on `flat_knots` with `new_degree`, of the B-spline after a change
+/// of its parameter. `function` gives the old parameter for a new one; None is OCCT's error code of the evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn function_reparameterise(
+    function: &mut dyn FnMut(f64) -> Option<f64>,
+    degree: i32,
+    bspline_flat_knots: &[f64],
+    dim: usize,
+    poles: &[f64],
+    flat_knots: &[f64],
+    new_degree: i32,
+) -> Result<Vec<f64>, Error> {
+    let nb = new_pole_count(flat_knots, new_degree)?;
+    let mut parameters = vec![0.0; nb];
+    build_schoenberg_points(new_degree, flat_knots, &mut parameters);
+    let mut new_poles = vec![0.0; nb * dim];
+    for (&u, out) in parameters.iter().zip(new_poles.chunks_exact_mut(dim)) {
+        let old = function(u).ok_or(Error::OutOfRange("BSplCLib::FunctionReparameterise"))?;
+        eval_extrap(old, false, 0, [degree; 2], degree, bspline_flat_knots, dim, poles, out)?;
+    }
+    interpolate(new_degree, flat_knots, &parameters, &vec![0; nb], dim, &mut new_poles)?;
+    Ok(new_poles)
+}
+
+fn new_pole_count(flat_knots: &[f64], new_degree: i32) -> Result<usize, Error> {
+    validate_degree(new_degree)?;
+    match flat_knots.len().checked_sub(new_degree as usize + 1) {
+        Some(nb) if nb > 0 => Ok(nb),
+        _ => Err(Error::OutOfRange("BSplCLib: too few flat knots for the degree")),
+    }
+}
+
 /// OCCT's Interpolate keeps the matrix on the stack up to 2048 doubles.
 fn with_matrix<R>(len: usize, f: impl FnOnce(&mut [f64]) -> R) -> R {
     if len <= 2048 {
