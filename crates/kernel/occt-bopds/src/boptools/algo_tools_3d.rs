@@ -6,9 +6,11 @@
 use crate::shape_ext::ShapeExt;
 use std::sync::Arc;
 
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
+use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{Geom2dAdaptorCurve, GeomSurface, HSurface, Surface, SurfaceType};
 use occt_gp::{precision, Dir, Dir2d, Pnt, Pnt2d, Vec2d};
+use occt_inttools::hatch::Domain;
 use occt_inttools::tools::Tools as IntTools;
 use occt_inttools::Context;
 use occt_topo::brep::tool as bt;
@@ -17,6 +19,16 @@ use occt_topo::{Edge, Explorer, Face, MapOfShape, Orientation, Shape, ShapeEnum}
 
 use crate::boptools::algo_tools_2d::AlgoTools2D;
 use crate::error::Result;
+
+/// What `BOPTools_AlgoTools3D::PointNearEdge` finds: its error codes 1, 0 and 2.
+pub enum NearEdge {
+    /// The edge has no curve on the face.
+    NoCurve,
+    /// A point in the face.
+    In(Pnt2d, Pnt),
+    /// No point in the face was found; this one is beside the edge.
+    Out(Pnt2d, Pnt),
+}
 
 /// 3D normal/seam/orientation helpers (`BOPTools_AlgoTools3D`).
 pub struct AlgoTools3D;
@@ -221,13 +233,61 @@ impl AlgoTools3D {
         Ok(true)
     }
 
-    /// `BOPTools_AlgoTools3D::PointNearEdge` (explicit step, no context).
-    pub fn point_near_edge_step(
-        e: &Edge,
-        f: &Face,
-        t: f64,
-        dt2d: f64,
-    ) -> Result<Option<(Pnt2d, Pnt)>> {
+    /// `BOPTools_AlgoTools3D::DoSplitSEAMOnFace(origin, split, face)`: the second curve of a split, from the edge it is
+    /// a part of.
+    pub fn do_split_seam_on_face_by_origin(origin: &Edge, split: &Edge, f: &Face) -> Result<bool> {
+        if !bt::is_closed_on_face(origin, f) {
+            return Ok(false);
+        }
+        if bt::is_closed_on_face(split, f) {
+            return Ok(true);
+        }
+        let mut split = split.clone();
+        split.set_orientation(Orientation::Forward);
+        let mut f = f.clone();
+        f.set_orientation(Orientation::Forward);
+        let (Some(c2d_split), ts1, ts2, _) = bt::curve_on_surface(&split, &f) else {
+            return Ok(false);
+        };
+        let mut origin = origin.clone();
+        origin.set_orientation(Orientation::Forward);
+        let (Some(c2d1), _, _, _) = bt::curve_on_surface(&origin, &f) else { return Ok(false) };
+        origin.set_orientation(Orientation::Reversed);
+        let (Some(c2d2), t1, t2, _) = bt::curve_on_surface(&origin, &f) else { return Ok(false) };
+
+        let mid = c2d_split.d1(AlgoTools2D::intermediate_point(ts1, ts2))?;
+        let (p_mid, v_tgt) = (mid.p, mid.d1);
+        let near = |c: &HCurve2d| -> Result<Option<(f64, f64)>> {
+            let proj = ProjectPointOnCurve2d::init(&p_mid, c, t1, t2)?;
+            Ok(match proj.lower_distance_parameter() {
+                Some(t) => Some((proj.lower_distance()?, t)),
+                None => None,
+            })
+        };
+        let (near1, near2) = (near(&c2d1)?, near(&c2d2)?);
+        let dist1 = near1.map_or(f64::MAX, |n| n.0);
+        let dist2 = near2.map_or(f64::MAX, |n| n.0);
+        // The split lies on one of the two curves of the seam, or it is not a part of it.
+        let first = dist1 < dist2;
+        let (Some((dist, t)), here, other) = (if first { (near1, &c2d1, &c2d2) } else { (near2, &c2d2, &c2d1) }) else {
+            return Ok(false);
+        };
+        if dist > precision::p_confusion() {
+            return Ok(false);
+        }
+        let c1: HCurve2d = Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(c2d_split.clone(), ts1, ts2, true, true)?));
+        let mut moved = (*c2d_split).clone();
+        moved.translate(&Vec2d::from_points(&p_mid, &other.value(t)?))?;
+        let c2: HCurve2d = Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(Arc::new(moved), ts1, ts2, true, true)?));
+        let same_direction = v_tgt.dot(&here.d1(t)?.d1) > 0.0;
+        let (c1, c2) = if first == same_direction { (c1, c2) } else { (c2, c1) };
+        Builder.update_edge_pcurves_face(&split, Some(c1), Some(c2), &f, bt::tolerance_edge(&split))?;
+        Ok(true)
+    }
+
+    /// `BOPTools_AlgoTools3D::PointNearEdge(E, F, T, DT2D)`: a point beside the edge, on the face's side of it. `None`
+    /// when the edge has no curve on the face.
+    fn point_beside_edge(e: &Edge, f: &Face, t: f64, dt2d: f64) -> Result<Option<(Pnt2d, Pnt)>> {
         let (Some(c2d), _, _, _) = bt::curve_on_surface(e, f) else {
             return Ok(None);
         };
@@ -235,8 +295,7 @@ impl AlgoTools3D {
             return Ok(None);
         };
         let d1 = c2d.d1(t)?;
-        let (p2d, v2d) = (d1.p, d1.d1);
-        let dx2d = Dir2d::from_vec(&v2d)?;
+        let (p2d, dx2d) = (d1.p, Dir2d::from_vec(&d1.d1)?);
         let mut dp = Dir2d::new(-dx2d.y(), dx2d.x())?;
         if e.orientation() == Orientation::Reversed {
             dp.reverse();
@@ -247,29 +306,159 @@ impl AlgoTools3D {
         let etol = bt::tolerance_edge(e);
         let mut ftol = bt::tolerance_face(f);
         let gas = occt_geom::GeomAdaptorSurface::new(&s)?;
-        let ts = gas.get_type();
-        if ts == SurfaceType::BSplineSurface && etol > 1.0e-5 {
+        let kind = gas.get_type();
+        if kind == SurfaceType::BSplineSurface && etol > 1.0e-5 {
             ftol = etol;
         }
-        let p2d_near = if etol > 1.0e-5 || ftol > 1.0e-5 {
-            if ts != SurfaceType::Sphere {
-                let mut trans_val = dt2d + etol + ftol;
-                if ts == SurfaceType::Cylinder {
-                    let r = gas.cylinder()?.radius();
-                    let dt = 1.0 - trans_val / r;
-                    if (-1.0..=1.0).contains(&dt) {
-                        trans_val = dt.acos();
-                    }
+        let mut step = dt2d;
+        if (etol > 1.0e-5 || ftol > 1.0e-5) && kind != SurfaceType::Sphere {
+            step = dt2d + etol + ftol;
+            if kind == SurfaceType::Cylinder {
+                let c = 1.0 - step / gas.cylinder()?.radius();
+                if (-1.0..=1.0).contains(&c) {
+                    step = c.acos();
                 }
-                Pnt2d::new(p2d.x() + dp.x() * trans_val, p2d.y() + dp.y() * trans_val)
-            } else {
-                Pnt2d::new(p2d.x() + dt2d * dp.x(), p2d.y() + dt2d * dp.y())
             }
-        } else {
-            Pnt2d::new(p2d.x() + dt2d * dp.x(), p2d.y() + dt2d * dp.y())
+        }
+        let near = Pnt2d::new(p2d.x() + step * dp.x(), p2d.y() + step * dp.y());
+        Ok(Some((near, s.value(near.x(), near.y())?)))
+    }
+
+    /// `BOPTools_AlgoTools3D::PointNearEdge(E, F, T, Step, Context)`: a point in the face near the edge.
+    pub fn point_near_edge_step(e: &Edge, f: &Face, t: f64, step: f64, ctx: &mut Context) -> Result<NearEdge> {
+        let Some((p2d, p)) = Self::point_beside_edge(e, f, t, step)? else {
+            return Ok(NearEdge::NoCurve);
         };
-        let p_near = s.value(p2d_near.x(), p2d_near.y())?;
-        Ok(Some((p2d_near, p_near)))
+        if ctx.is_point_in_on_face(f, &p2d)? {
+            return Ok(NearEdge::In(p2d, p));
+        }
+        Ok(match Self::point_in_face_from_edge(f, e, t, step, ctx)? {
+            Some((p, p2d)) => NearEdge::In(p2d, p),
+            None => NearEdge::Out(p2d, p),
+        })
+    }
+
+    /// `BOPTools_AlgoTools3D::PointNearEdge(E, F, T, Context)`.
+    pub fn point_near_edge_at(e: &Edge, f: &Face, t: f64, ctx: &mut Context) -> Result<NearEdge> {
+        let mut dt2d = 10.0 * Self::min_step_in_2d();
+        if let Some(s) = bt::surface_transformed(f)? {
+            if matches!(occt_geom::GeomAdaptorSurface::new(&s)?.get_type(), SurfaceType::Cylinder | SurfaceType::Sphere) {
+                dt2d *= 10.0;
+            }
+        }
+        let dtx = 2.0 * (bt::tolerance_edge(e) + bt::tolerance_face(f));
+        if dtx > dt2d {
+            dt2d = dtx;
+        }
+        Self::point_near_edge_step(e, f, t, dt2d, ctx)
+    }
+
+    /// `BOPTools_AlgoTools3D::PointNearEdge(E, F, Context)`: a point in the face near the middle of the edge.
+    pub fn point_near_edge(e: &Edge, f: &Face, ctx: &mut Context) -> Result<NearEdge> {
+        let (t1, t2) = bt::range(e);
+        let t = AlgoTools2D::intermediate_point(t1, t2);
+        let mut ff = f.clone();
+        ff.set_orientation(Orientation::Forward);
+        let e = Self::orient_edge_on_face(e, &ff);
+        Self::point_near_edge_at(&e, &ff, t, ctx)
+    }
+
+    /// `BOPTools_AlgoTools3D::GetApproxNormalToFaceOnEdge(E, F, T, Step, Context)`: a point near the edge and the normal
+    /// there, and whether the point is in the face. The normal is missing where the surface has none.
+    pub fn approx_normal_to_face_on_edge(
+        e: &Edge,
+        f: &Face,
+        t: f64,
+        step: f64,
+        ctx: &mut Context,
+    ) -> Result<(Option<Pnt>, Option<Dir>, bool)> {
+        let (p2d, p, inside) = match Self::point_near_edge_step(e, f, t, step, ctx)? {
+            NearEdge::NoCurve => return Ok((None, None, false)),
+            NearEdge::In(p2d, p) => (p2d, p, true),
+            NearEdge::Out(p2d, p) => (p2d, p, false),
+        };
+        let mut dn = match bt::surface_transformed(f)? {
+            Some(s) => Self::get_normal_to_surface(&s, p2d.x(), p2d.y()),
+            None => None,
+        };
+        if f.orientation() == Orientation::Reversed {
+            if let Some(d) = &mut dn {
+                d.reverse();
+            }
+        }
+        Ok((Some(p), dn, inside))
+    }
+
+    /// `BOPTools_AlgoTools3D::PointInFace(F, Context)`: a point inside the face, on a line across the middle of it.
+    pub fn point_in_face(f: &Face, ctx: &mut Context) -> Result<Option<(Pnt, Pnt2d)>> {
+        let (umin, umax, _, _) = ctx.uv_bounds(f)?;
+        let mut ux = IntTools::intermediate_point(umin, umax);
+        for _ in 0..2 {
+            let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(ux, 0.0), Dir2d::new(0.0, 1.0)?)));
+            let found = Self::point_in_face_on(f, &line, Geom2dAdaptorCurve::new(&line)?, 0.0, ctx)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+            ux = umax - (ux - umin);
+        }
+        Ok(None)
+    }
+
+    /// `BOPTools_AlgoTools3D::PointInFace(F, E, T, DT2D, Context)`: a point inside the face, on the normal to the edge.
+    fn point_in_face_from_edge(
+        f: &Face,
+        e: &Edge,
+        t: f64,
+        dt2d: f64,
+        ctx: &mut Context,
+    ) -> Result<Option<(Pnt, Pnt2d)>> {
+        let (Some(c2d), _, _, _) = bt::curve_on_surface(e, f) else {
+            return Ok(None);
+        };
+        let d1 = c2d.d1(t)?;
+        let along = Dir2d::from_vec(&d1.d1)?;
+        let mut d = Dir2d::new(-along.y(), along.x())?;
+        if e.orientation() == Orientation::Reversed {
+            d.reverse();
+        }
+        if f.orientation() == Orientation::Reversed {
+            d.reverse();
+        }
+        let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(d1.p, d)));
+        let ray = Geom2dAdaptorCurve::with_bounds(&line, 0.0, precision::infinite())?;
+        Self::point_in_face_on(f, &line, ray, dt2d, ctx)
+    }
+
+    /// `BOPTools_AlgoTools3D::PointInFace(F, L2D, Context, DT2D)`: a point of the line in the first piece of it that lies
+    /// in the face, `dt2d` behind its start, or in the middle of it when it is shorter.
+    fn point_in_face_on(
+        f: &Face,
+        line: &HCurve2d,
+        hatching: Geom2dAdaptorCurve,
+        dt2d: f64,
+        ctx: &mut Context,
+    ) -> Result<Option<(Pnt, Pnt2d)>> {
+        let hatcher = ctx.hatcher(f)?;
+        hatcher.clear_hatchings();
+        let ih = hatcher.add_hatching(hatching);
+        hatcher.trim_all()?;
+        let mut ends = None;
+        if hatcher.trim_done(ih) {
+            hatcher.compute_domains(ih)?;
+            if hatcher.is_done(ih) {
+                if let Some(Domain { first_point: Some(a), second_point: Some(b) }) = hatcher.domains(ih).first() {
+                    ends = Some((a.parameter(), b.parameter()));
+                }
+            }
+        }
+        hatcher.remove_hatching(ih);
+        let (Some((v1, v2)), Some(s)) = (ends, bt::surface_transformed(f)?) else {
+            return Ok(None);
+        };
+        let vx =
+            if dt2d > 0.0 && (v2 - v1) > dt2d { v1 + dt2d } else { IntTools::intermediate_point(v1, v2) };
+        let p2d = line.value(vx)?;
+        Ok(Some((s.value(p2d.x(), p2d.y())?, p2d)))
     }
 
     /// `BOPTools_AlgoTools3D::OrientEdgeOnFace`.
@@ -336,26 +525,8 @@ fn add_has_geom(s: &Shape, visited: &mut MapOfShape, has_geom: &mut bool) {
 fn shape_has_geometry(s: &Shape) -> bool {
     match s.shape_type() {
         ShapeEnum::Vertex => true,
-        ShapeEnum::Edge => {
-            if let Some(e) = s.as_edge() {
-                let (c, _, _, _) = bt::curve(&e);
-                c.is_some()
-            } else {
-                false
-            }
-        }
-        ShapeEnum::Face => {
-            if let Some(f) = s.as_face() {
-                let (surf, _) = bt::surface(&f);
-                surf.is_some()
-            } else {
-                false
-            }
-        }
+        ShapeEnum::Edge => s.as_edge().is_some_and(|e| bt::is_geometric_edge(&e) || bt::has_continuity(&e)),
+        ShapeEnum::Face => s.as_face().is_some_and(|f| bt::surface(&f).0.is_some()),
         _ => false,
     }
 }
-
-/// Keep unused import clean.
-#[allow(dead_code)]
-fn _keep_adaptor(_: Geom2dAdaptorCurve) {}

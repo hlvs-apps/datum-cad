@@ -16,7 +16,7 @@ use crate::bopalgo::builder_area::BuilderAreaState;
 use crate::bopalgo::shell_splitter::ShellSplitter;
 use crate::error::{BopAlertKind, BopReport};
 use crate::shape_ext::{
-    map_shapes_and_ancestors, map_shapes_type, IndexedDataMap, IndexedSet, ShapeExt, ShapeKey,
+    map_shapes_and_ancestors, map_shapes_type, IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
 };
 use crate::tools;
 
@@ -90,43 +90,26 @@ impl BuilderSolid {
         }
         self.boxes.clear();
 
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t0 = std::time::Instant::now();
         self.perform_shapes_to_avoid();
-        let t1 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.perform_loops();
-        let t2 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.perform_areas();
-        let t3 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.perform_internal_shapes();
-        let t4 = std::time::Instant::now();
-        if prof && (t4 - t0).as_secs_f64() * 1e3 >= 0.2 {
-            eprintln!(
-                "      [BS n={}] avoid={:.3}ms loops={:.3}ms areas={:.3}ms int={:.3}ms",
-                self.base.shapes.len(),
-                (t1 - t0).as_secs_f64() * 1e3,
-                (t2 - t1).as_secs_f64() * 1e3,
-                (t3 - t2).as_secs_f64() * 1e3,
-                (t4 - t3).as_secs_f64() * 1e3
-            );
-        }
     }
 
     fn perform_shapes_to_avoid(&mut self) {
         self.base.shapes_to_avoid.clear();
         let mut mef: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
 
-        let max_iters = self.base.shapes.len() + 1;
-        for _ in 0..max_iters {
+        loop {
             let mut found = false;
             mef.clear();
             for f in &self.base.shapes {
@@ -215,20 +198,20 @@ impl BuilderSolid {
         }
 
         // Post-treatment: collect unprocessed faces into shapes_to_avoid.
-        let mut mp: HashSet<ShapeKey> = HashSet::new();
+        let mut mp: HashSet<OrientedShapeKey> = HashSet::new();
         for sh in &self.base.loops {
             for f in sh.children(true, true) {
-                mp.insert(ShapeKey(f));
+                mp.insert(OrientedShapeKey(f));
             }
         }
         for fk in self.base.shapes_to_avoid.iter() {
-            mp.insert(fk.clone());
+            mp.insert(OrientedShapeKey(fk.0.clone()));
         }
         for f_s in &self.base.shapes {
             let is_inf = f_s
                 .as_face()
                 .is_some_and(|f| ctx.is_infinite_face(&f).unwrap_or(false));
-            if !is_inf && !mp.contains(&ShapeKey(f_s.clone())) {
+            if !is_inf && !mp.contains(&OrientedShapeKey(f_s.clone())) {
                 self.base.shapes_to_avoid.add(ShapeKey(f_s.clone()));
             }
         }
@@ -372,9 +355,7 @@ impl BuilderSolid {
                 }
                 if let Some(sd) = sol_s.as_solid() {
                     if let Ok(sc) = ctx.solid_classifier(&sd) {
-                        if sc.load(&sol_s).is_ok() {
-                            let _ = sc.perform_infinite_point();
-                        }
+                        let _ = sc.load(&sol_s);
                     }
                 }
             }
@@ -504,9 +485,6 @@ fn make_internal_shells(mf: &IndexedSet<ShapeKey>) -> Vec<Shape> {
 }
 
 fn is_hole_shell(shell: &Shape) -> bool {
-    if let Some(is_hole) = fast_is_hole_shell_extremal_plane(shell) {
-        return is_hole;
-    }
     let Ok(mut clsf) = SolidClassifier::new(shell) else {
         return false;
     };
@@ -514,114 +492,6 @@ fn is_hole_shell(shell: &Shape) -> bool {
         return false;
     }
     clsf.state() == State::In
-}
-
-/// Fast exact orientation check for closed shells bounded by planes and axial cylinders
-/// (e.g. prisms, boxes, drilled plates, cylinders): finds the extremal supporting plane
-/// along its normal axis. On a strictly supporting plane of a compact closed shell, an
-/// outward-pointing normal implies a growth shell (`false`) and an inward-pointing normal
-/// implies a hole shell (`true`). Falls back to `None` (`SolidClassifier`) for any curved
-/// or ambiguous geometry.
-fn fast_is_hole_shell_extremal_plane(shell: &Shape) -> Option<bool> {
-    use occt_geom::Surface;
-    use occt_gp::{Dir, Vec3};
-
-    let faces = shell.children(true, true);
-    if faces.len() < 3 {
-        return None;
-    }
-
-    // Collect planar face infos and verify all non-planar faces are cylinders whose axes
-    // are parallel to the candidate supporting plane normal (so lateral surfaces never
-    // bulge past their vertices along that normal).
-    let mut planes: Vec<(Dir, f64, f64)> = Vec::new(); // (unit_axis, signed_offset, normal_dot_axis)
-    let mut cyl_axes: Vec<Dir> = Vec::new();
-
-    for fs in &faces {
-        let f = fs.as_face()?;
-        let surf = brep_tool::surface_transformed(&f).ok().flatten()?;
-        match surf.as_ref() {
-            Surface::Plane(pl) => {
-                let mut n = *pl.axis().direction();
-                if f.as_shape().orientation() == Orientation::Reversed {
-                    n.reverse();
-                }
-                let p = pl.location();
-                let d = p.x() * n.x() + p.y() * n.y() + p.z() * n.z();
-                planes.push((n, d, 1.0));
-            }
-            Surface::Cylinder(cyl) => {
-                cyl_axes.push(*cyl.axis().direction());
-            }
-            _ => return None,
-        }
-    }
-    if planes.is_empty() {
-        return None;
-    }
-
-    // Pick a candidate axis from the first cylinder (if any) or the first planar face.
-    let axis = if let Some(&ca) = cyl_axes.first() {
-        if !cyl_axes.iter().all(|a| a.is_parallel(&ca, 1.0e-7)) {
-            return None;
-        }
-        ca
-    } else {
-        planes[0].0
-    };
-
-    // Find the maximum projection `t = p · axis` across all faces perpendicular to `axis`,
-    // and check that every other face's vertices lie at or below `t_max`.
-    let mut t_max = f64::NEG_INFINITY;
-    let mut top_sign: Option<bool> = None; // true if oriented normal aligns with +axis
-    let mut ambiguous = false;
-
-    for &(n, d, _) in &planes {
-        let dot = n.dot(&axis);
-        if dot.abs() > 1.0 - 1.0e-7 {
-            // Plane perpendicular to `axis`: `p · axis = d * sign(dot)`.
-            let t = if dot > 0.0 { d } else { -d };
-            let aligns_plus = dot > 0.0;
-            if t > t_max + 1.0e-6 {
-                t_max = t;
-                top_sign = Some(aligns_plus);
-                ambiguous = false;
-            } else if (t - t_max).abs() <= 1.0e-6 {
-                if top_sign != Some(aligns_plus) {
-                    ambiguous = true;
-                }
-            }
-        }
-    }
-    let aligns_plus = top_sign?;
-    if ambiguous {
-        return None;
-    }
-
-    // Verify no vertex of the shell exceeds `t_max` along `axis` (and shell has non-zero extent).
-    let av = Vec3::from_dir(&axis);
-    let mut t_min = f64::INFINITY;
-    let mut exp_v = Explorer::find(shell, ShapeEnum::Vertex);
-    while exp_v.more() {
-        if let Some(v) = exp_v.current().as_vertex() {
-            let p = brep_tool::pnt(&v);
-            let t = p.x() * av.x() + p.y() * av.y() + p.z() * av.z();
-            if t > t_max + 1.0e-5 {
-                return None;
-            }
-            if t < t_min {
-                t_min = t;
-            }
-        }
-        exp_v.next();
-    }
-    if !(t_max > t_min + 1.0e-5) {
-        return None;
-    }
-
-    // On the supporting plane at `t_max`, outward normal points in `+axis` -> growth (`false`).
-    // Inward normal points in `-axis` -> hole (`true`).
-    Some(!aligns_plus)
 }
 
 fn is_inside_solid(s1: &Shape, s2: &Shape, ctx: &mut Context) -> bool {

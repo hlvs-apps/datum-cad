@@ -6,6 +6,7 @@
 use crate::adaptor::topol_tool::{get_cone_apex_param, TopolTool};
 use crate::adaptor::Surface;
 use crate::{Error, Result};
+use occt_approx2::geomlib;
 use occt_extrema::geom_proj_lib;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
@@ -212,7 +213,7 @@ fn get_iso(
     prm: f64,
     u: bool,
 ) -> Result<Option<HCurve>> {
-    let iso = |s: &GeomSurf| -> Result<HCurve> { Ok(Arc::new(if u { s.u_iso(prm)? } else { s.v_iso(prm)? })) };
+    let iso = |s: &GeomSurf| -> Result<HCurve> { Ok(Arc::new(if u { geomlib::u_iso(s, prm)? } else { geomlib::v_iso(s, prm)? })) };
     let whole_or_trimmed = |gc: HCurve| -> Result<HCurve> {
         if is_periodic && (first == 0.0 && last == 2. * PI) {
             Ok(gc)

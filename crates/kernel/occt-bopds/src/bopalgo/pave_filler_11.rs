@@ -3,7 +3,8 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use std::collections::{HashMap, HashSet};
+use occt_topo::nc_map::{IntMap, IntSet};
+use std::collections::HashSet;
 
 use occt_topo::ShapeEnum;
 
@@ -22,7 +23,7 @@ impl PaveFiller {
             let nb_r = ds.nb_ranges();
             for i in 0..nb_r {
                 let r = *ds.range(i);
-                let mut mcsi: HashMap<i32, HashSet<i32>> = HashMap::new();
+                let mut mcsi: IntMap<IntSet> = IntMap::new();
                 let mut cb_fence: HashSet<u64> = HashSet::new();
 
                 for j in r.first()..=r.last() {
@@ -35,7 +36,7 @@ impl PaveFiller {
                             if si.has_flag() {
                                 continue;
                             }
-                            let mut sub_s: HashSet<i32> = HashSet::new();
+                            let mut sub_s: IntSet = IntSet::new();
                             for &nv in si.sub_shapes() {
                                 sub_s.insert(ds.get_same_domain_index(nv));
                             }
@@ -46,7 +47,7 @@ impl PaveFiller {
                                     let (v0, v1) = pb.borrow().indices();
                                     for nv in [v0, v1] {
                                         if !r.contains(nv) && !sub_s.contains(&nv) {
-                                            mcsi.entry(nv).or_default().insert(j);
+                                            mcsi.or_default(nv).insert(j);
                                         }
                                     }
                                 }
@@ -70,14 +71,14 @@ impl PaveFiller {
                             if let Some(fi) = ds.face_info(j) {
                                 for vset in [fi.vertices_in(), fi.vertices_sc()] {
                                     for &nv in vset {
-                                        mcsi.entry(nv).or_default().insert(j);
+                                        mcsi.or_default(nv).insert(j);
                                     }
                                 }
                                 for pbs in [fi.pave_blocks_in(), fi.pave_blocks_sc()] {
                                     for pb in pbs.iter() {
                                         let ne = pb.borrow().edge();
                                         if ne >= 0 {
-                                            mcsi.entry(ne).or_default().insert(j);
+                                            mcsi.or_default(ne).insert(j);
                                         }
                                     }
                                 }

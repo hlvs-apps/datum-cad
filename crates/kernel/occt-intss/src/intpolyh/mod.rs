@@ -8,8 +8,8 @@
 //!
 //! Files: IntPolyh_Point/Edge/Couple/StartPoint/SectionLine/Array*.hxx -> types.rs; IntPolyh_Triangle ->
 //! triangle.rs; IntPolyh_Tools (+ IntCurveSurface_ThePolyhedronOfHInter's deflection) -> tools.rs;
-//! IntPolyh_MaillageAffinage -> maillage.rs; IntPolyh_Intersection -> intersection.rs; GeomGridEval (private
-//! copy of occt-extrema2's) -> grid_eval.rs.
+//! IntPolyh_MaillageAffinage -> maillage.rs; IntPolyh_Intersection -> intersection.rs; GeomGridEval (that
+//! of occt-extrema2) -> grid_eval.rs.
 
 mod grid_eval;
 pub mod intersection;
