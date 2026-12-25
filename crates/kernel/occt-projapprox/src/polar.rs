@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
-use occt_brepbuilder2::gcpnts::QuasiUniformAbscissa;
+use occt_extrema::gcpnts::QuasiUniformAbscissa;
 use occt_bspl::bsplclib;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
@@ -1308,8 +1308,6 @@ impl ComputeApproxOnPolarSurface {
         init_curve2d: &Curve2dAdaptor,
     ) -> Result<Option<BSplineCurve2d>> {
         let tol3d = self.tolerance;
-        let dist_tol3d = if self.max_dist > 0.0 { self.max_dist } else { 100.0 * tol3d };
-        let dist_tol3d2 = dist_tol3d * dist_tol3d;
         let tol_u = surf.u_resolution(tol3d)?;
         let tol_v = surf.v_resolution(tol3d)?;
         let tol2d = cmax((tol_u * tol_u + tol_v * tol_v).sqrt(), precision::p_confusion());
@@ -1373,117 +1371,8 @@ impl ComputeApproxOnPolarSurface {
             }
         }
 
-        // Fast planar bilinear BSpline/Bezier surface shortcut (exact OCCT quirks preserved).
-        if type_s == SurfaceType::BSplineSurface || type_s == SurfaceType::BezierSurface {
-            let quad = if type_s == SurfaceType::BSplineSurface {
-                let bss = surf.bspline()?;
-                if bss.u_degree() <= 1 && bss.v_degree() <= 1 && bss.nb_u_poles() == 2 && bss.nb_v_poles() == 2 {
-                    Some((bss.pole(1, 1)?, bss.pole(1, 2)?, bss.pole(2, 1)?, bss.pole(2, 2)?))
-                } else {
-                    None
-                }
-            } else {
-                let bs = surf.bezier()?;
-                if bs.u_degree() <= 1 && bs.v_degree() <= 1 && bs.nb_u_poles() == 2 && bs.nb_v_poles() == 2 {
-                    Some((bs.pole(1, 1)?, bs.pole(1, 2)?, bs.pole(2, 1)?, bs.pole(2, 2)?))
-                } else {
-                    None
-                }
-            };
-            if let Some((p11, p12, _p21, p22)) = quad {
-                let v1 = Vec3::from_points(&p11, &p12);
-                let v2 = Vec3::from_points(&_p21, &p22);
-                let ang_tol = tol3d / (p11.distance(&p12) * 180.0 / PI);
-                if v1.is_equal(&v2, tol3d, ang_tol)? {
-                    if type_c == CurveType::BSplineCurve {
-                        self.tol_reached = tol3d;
-                        let bsc = curve.bspline()?;
-                        let mut poles2d = Vec::with_capacity(bsc.nb_poles() as usize);
-                        let u0 = (p11.x() + p22.x()) / 2.0;
-                        let v0 = (p11.y() + p22.y()) / 2.0;
-                        for pole in bsc.poles() {
-                            self.proj_is_done = false;
-                            let mut extrloc = GenLocateExtPS::new(surf, tol_u, tol_v);
-                            extrloc.perform(pole, u0, v0, false)?;
-                            if extrloc.is_done() {
-                                // OCCT truncates SquareDistance to int here.
-                                let dist2_min = extrloc.square_distance()? as i32;
-                                if (dist2_min as f64) < dist_tol3d2 {
-                                    let (u, v) = extrloc.point()?.parameter();
-                                    poles2d.push(Pnt2d::new(u, v));
-                                    self.proj_is_done = true;
-                                } else {
-                                    break;
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        if self.proj_is_done {
-                            let knots = bsc.knots().to_vec();
-                            let mults = bsc.multiplicities().to_vec();
-                            return Ok(Some(if bsc.is_rational() {
-                                BSplineCurve2d::new_rational(
-                                    poles2d,
-                                    bsc.weights().to_vec(),
-                                    knots,
-                                    mults,
-                                    bsc.degree(),
-                                    GeomCurve::is_periodic(&bsc),
-                                )?
-                            } else {
-                                BSplineCurve2d::new(poles2d, knots, mults, bsc.degree(), GeomCurve::is_periodic(&bsc))?
-                            }));
-                        }
-                    }
-                    if type_c == CurveType::BezierCurve {
-                        self.tol_reached = tol3d;
-                        let bc = curve.bezier()?;
-                        let mut poles2d = Vec::with_capacity(bc.nb_poles() as usize);
-                        for pole in bc.poles() {
-                            let mut extrloc = GenLocateExtPS::new(surf, tol_u, tol_v);
-                            extrloc.perform(pole, 0.5, 0.5, false)?;
-                            if extrloc.is_done() {
-                                let dist2_min = extrloc.square_distance()? as i32;
-                                if (dist2_min as f64) < dist_tol3d2 {
-                                    let (u, v) = extrloc.point()?.parameter();
-                                    poles2d.push(Pnt2d::new(u, v));
-                                    self.proj_is_done = true;
-                                } else {
-                                    break;
-                                }
-                            } else {
-                                break;
-                            }
-                            // OCCT resets myProjIsDone to false on every iteration here.
-                            if self.proj_is_done {
-                                self.proj_is_done = false;
-                            } else {
-                                break;
-                            }
-                        }
-                        // Unreachable in OCCT because the loop always leaves myProjIsDone == false.
-                        if self.proj_is_done {
-                            let knots = vec![0.0, 1.0];
-                            let mults = vec![bc.nb_poles(), bc.nb_poles()];
-                            return Ok(Some(if bc.is_rational() {
-                                BSplineCurve2d::new_rational(
-                                    poles2d,
-                                    bc.weights().to_vec(),
-                                    knots,
-                                    mults,
-                                    bc.degree(),
-                                    GeomCurve::is_periodic(&bc),
-                                )?
-                            } else {
-                                BSplineCurve2d::new(poles2d, knots, mults, bc.degree(), GeomCurve::is_periodic(&bc))?
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-
+        // OCCT has a shortcut for bilinear surfaces here, but it asks the static MaxDegree (25) whether the degree is 1:
+        // it never runs.
         let f = PolarFunction::new(curve, surf, init_curve2d, tol3d)?;
 
         let deg1 = if self.deg_min > 0 { self.deg_min } else { 2 };

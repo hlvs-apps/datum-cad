@@ -16,7 +16,6 @@ occt-extrema = { path = "../occt-extrema" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
-occt-shapediff = { path = "../occt-shapediff" }
 
 [dev-dependencies]
 occt-bnd = { path = "../occt-bnd" }

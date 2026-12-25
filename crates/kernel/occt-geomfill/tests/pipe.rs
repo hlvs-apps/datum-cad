@@ -4,11 +4,11 @@
 use occt_brepadaptor::CurveAdaptor;
 use occt_geom::{Curve, GeomAdaptorCurve, HCurve, Shape, TrimmedCurve};
 use occt_geomfill::pipe::Pipe;
-use occt_shapediff::{brep_write, compare_texts, Options};
+use occt_shapediff::{compare_texts, Options};
 use occt_testkit::{fs, golden};
 use occt_topo::brep::tool;
 use occt_topo::topods::Iterator;
-use occt_topo::{Builder, Edge};
+use occt_topo::{brep_tools, Builder, Edge};
 use std::sync::Arc;
 
 fn compare(name: &str) {
@@ -53,7 +53,7 @@ fn compare(name: &str) {
         };
         assert_eq!(pipe.is_done() as i64, c["done"].as_i64().unwrap(), "case {k}");
         let Some(surface) = pipe.surface() else { continue };
-        let text = brep_write::write(&Builder.make_face(Some(surface.clone()), 1e-7));
+        let text = brep_tools::write(&Builder.make_face(Some(surface.clone()), 1e-7));
         let occt = c["out"].as_str().unwrap();
         let facts = pipe.exchange_uv() as i64 == c["exch"].as_i64().unwrap() && pipe.error_on_surf() == fs(&c["err"])[0];
         if text == occt && facts {

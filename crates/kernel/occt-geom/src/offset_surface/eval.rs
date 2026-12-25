@@ -5,7 +5,7 @@
 
 use occt_gp::{precision, Pnt, Vec3};
 
-use super::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
+use crate::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
 use super::osculating::{Osculation, OsculatingSurface};
 use std::sync::Arc;
 
