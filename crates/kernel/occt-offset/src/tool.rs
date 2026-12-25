@@ -1,362 +1,389 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `BRepOffset_Tool.hxx` / `BRepOffset_Tool.cxx` (core topology,
-//! orientation, projection, bounding, and intersection helpers).
+//! `BRepOffset_Tool.{hxx,cxx}`: what the offset algorithms share: intersection of two faces, larger faces, larger
+//! edges.
 //!
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! The static functions of the class `BRepOffset_Tool` are free functions here, among those of the file.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+// The functions that are not ported do not read their arguments, and nobody calls some of them. This goes with the
+// last.
+#![allow(unused_variables, dead_code)]
 
-use occt_bop::bopalgo::WireSplitter;
-use occt_bop::{IndexedDataMap, ShapeKey};
-use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_brepbuilder2::brep_lib::curves::{build_curve3d, build_curves3d};
-use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HSurface, Surface, SurfaceType};
-use occt_gp::{precision, Pnt, Vec3};
-use occt_inttools::Context as IntContext;
-use occt_topo::brep::{tool as bt, Continuity};
+use occt_bopds::DS;
+use occt_brepalgo::{HAsDes, Image};
+use occt_classify::fclass2d::FClass2d;
+use occt_geom::geom2d::HCurve2d;
+use occt_geom::{Geom2dAdaptorCurve, HCurve, HSurface};
 use occt_topo::{
-    top_exp, Builder, Compound, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum,
-    Vertex, Wire,
+    top_exp, Edge, Explorer, Face, IndexedMapOfShape, MapOfShape, Orientation, Shape, ShapeEnum, State, Vertex, Wire,
 };
 
 use crate::analyse::Analyse;
-use crate::shape_maps::{oriented_clone, AsDes, Image};
+use crate::error::{Error::NotImplemented, Result};
+use crate::shape_maps::{DataMapOfShapeListOfShape, DataMapOfShapeShape};
 
-/// Port of `BRepOffset_Tool::EdgeVertices`.
+/// TheInfini
+pub const THE_INFINI: f64 = 1.0e7;
+
+/// `BRepOffset_Tool::EdgeVertices`: the first and the last vertex, taking the orientation of the edge into account.
 pub fn edge_vertices(e: &Edge) -> (Vertex, Vertex) {
     if e.orientation() == Orientation::Reversed {
-        let (v1, v2) = top_exp::vertices(e, false);
-        (v2, v1)
+        let (v2, v1) = top_exp::vertices(e, false);
+        (v1, v2)
     } else {
         top_exp::vertices(e, false)
     }
 }
 
-/// Port of `BRepOffset_Tool::MapVertexEdges`.
-pub fn map_vertex_edges(s: &Shape, mve: &mut IndexedDataMap<ShapeKey, Vec<Shape>>) {
-    let mut exp = Explorer::find(s, ShapeEnum::Edge);
-    while exp.more() {
-        if let Ok(e) = Edge::try_from(exp.current().clone()) {
-            let (v1, v2) = top_exp::vertices(&e, false);
-            if !v1.is_null() {
-                mve.entry_or_default(ShapeKey(v1.as_shape().clone()))
-                    .push(e.as_shape().clone());
-            }
-            if !v2.is_null() && !v2.is_same(v1.as_shape()) {
-                mve.entry_or_default(ShapeKey(v2.as_shape().clone()))
-                    .push(e.as_shape().clone());
-            }
-        }
-        exp.next();
-    }
+/// `BRepOffset_Tool::OrientSection`: the orientations of the section edge in `f1` and in `f2`.
+pub fn orient_section(e: &Edge, f1: &Face, f2: &Face) -> Result<(Orientation, Orientation)> {
+    Err(NotImplemented("BRepOffset_Tool::OrientSection"))
 }
 
-/// Port of `BRepOffset_Tool::OrientSection`.
-pub fn orient_section(
-    e: &Edge,
+/// `FindPeriod`: (umin, umax, vmin, vmax)
+pub fn find_period(f: &Face) -> Result<(f64, f64, f64, f64)> {
+    Err(NotImplemented("FindPeriod"))
+}
+
+/// `PutInBounds`
+pub fn put_in_bounds(f: &Face, e: &Edge, c2d: &mut HCurve2d) -> Result<()> {
+    Err(NotImplemented("PutInBounds"))
+}
+
+/// `BRepOffset_Tool::Gabarit`
+pub fn gabarit(a_curve: &HCurve) -> Result<f64> {
+    Err(NotImplemented("BRepOffset_Tool::Gabarit"))
+}
+
+/// `BuildPCurves`
+pub fn build_pcurves(e: &Edge, f: &Face) -> Result<()> {
+    Err(NotImplemented("BuildPCurves"))
+}
+
+/// `ToSmall`
+pub fn to_small(c: &HCurve) -> Result<bool> {
+    Err(NotImplemented("ToSmall"))
+}
+
+/// `IsOnSurface`: whether it is, and the largest distance seen.
+pub fn is_on_surface(c: &HCurve, s: &HSurface, tol_conf: f64) -> Result<(bool, f64)> {
+    Err(NotImplemented("IsOnSurface"))
+}
+
+/// `BRepOffset_Tool::PipeInter`
+pub fn pipe_inter(f1: &Face, f2: &Face, l1: &mut Vec<Shape>, l2: &mut Vec<Shape>, side: State) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::PipeInter"))
+}
+
+/// `IsAutonomVertex`
+pub fn is_autonom_vertex_of_faces(
+    the_vertex: &Shape,
+    the_pds: &DS,
+    the_face1: &Face,
+    the_face2: &Face,
+) -> Result<bool> {
+    Err(NotImplemented("IsAutonomVertex"))
+}
+
+/// `IsAutonomVertex`
+pub fn is_autonom_vertex(a_vertex: &Shape, p_ds: &DS) -> Result<bool> {
+    Err(NotImplemented("IsAutonomVertex"))
+}
+
+/// `AreConnex`
+pub fn are_connex(w1: &Wire, w2: &Wire) -> Result<bool> {
+    Err(NotImplemented("AreConnex"))
+}
+
+/// `AreClosed`
+pub fn are_closed(e1: &Edge, e2: &Edge) -> Result<bool> {
+    Err(NotImplemented("AreClosed"))
+}
+
+/// `BSplineEdges`: whether both curves are B-splines, and the angle between them at `par1`, `par2`.
+pub fn bspline_edges(e1: &Edge, e2: &Edge, par1: i32, par2: i32) -> Result<(bool, f64)> {
+    Err(NotImplemented("BSplineEdges"))
+}
+
+/// `AngleWireEdge`
+pub fn angle_wire_edge(a_wire: &Wire, an_edge: &Edge) -> Result<f64> {
+    Err(NotImplemented("AngleWireEdge"))
+}
+
+/// `ReconstructPCurves`
+pub fn reconstruct_pcurves(an_edge: &Edge) -> Result<()> {
+    Err(NotImplemented("ReconstructPCurves"))
+}
+
+/// `ConcatPCurves`: the pcurve of both edges in one, with its first and last parameter.
+pub fn concat_pcurves(e1: &Edge, e2: &Edge, f: &Face, after: bool) -> Result<(Option<HCurve2d>, f64, f64)> {
+    Err(NotImplemented("ConcatPCurves"))
+}
+
+/// `Glue`
+pub fn glue(
+    e1: &Edge,
+    e2: &Edge,
+    vfirst: &Vertex,
+    vlast: &Vertex,
+    after: bool,
+    f1: &Face,
+    add_pcurve1: bool,
+    f2: &Face,
+    add_pcurve2: bool,
+    the_glue_tol: f64,
+) -> Result<Edge> {
+    Err(NotImplemented("Glue"))
+}
+
+/// `CheckIntersFF`
+pub fn check_inters_ff(p_ds: &DS, ref_edge: &Edge, true_edges: &mut IndexedMapOfShape) -> Result<()> {
+    Err(NotImplemented("CheckIntersFF"))
+}
+
+/// `AssembleEdge`
+pub fn assemble_edge(
+    p_ds: &DS,
     f1: &Face,
     f2: &Face,
-) -> (Orientation, Orientation) {
-    let o1 = compute_section_orientation(e, f1);
-    let o2 = compute_section_orientation(e, f2);
-    (o1, o2)
+    add_pcurve1: bool,
+    add_pcurve2: bool,
+    edges_for_concat: &[Shape],
+) -> Result<Edge> {
+    Err(NotImplemented("AssembleEdge"))
 }
 
-fn compute_section_orientation(e: &Edge, f: &Face) -> Orientation {
-    let (Some(surf), _) = bt::surface(f) else {
-        return Orientation::Forward;
-    };
-    let (Some(c2d), f_u, l_u, _) = bt::curve_on_surface(e, f) else {
-        return Orientation::Forward;
-    };
-    let u = 0.5 * (f_u + l_u);
-    let Ok(d2) = c2d.d1(u) else {
-        return Orientation::Forward;
-    };
-    let Ok(ga) = GeomAdaptorSurface::new(&surf) else {
-        return Orientation::Forward;
-    };
-    let Ok(d1) = ga.d1(d2.p.x(), d2.p.y()) else {
-        return Orientation::Forward;
-    };
-    let mut n = d1.d1u.crossed(&d1.d1v);
-    if f.orientation() == Orientation::Reversed {
-        n.reverse();
-    }
-    let tang = d1.d1u.multiplied(d2.d1.x()).added(&d1.d1v.multiplied(d2.d1.y()));
-    if tang.cross_magnitude(&n) > occt_gp::gp::resolution() {
-        Orientation::Forward
-    } else {
-        Orientation::Reversed
-    }
+/// `BRepOffset_Tool::FindCommonShapes`: the edges and the vertices that both faces have. True when there are any.
+pub fn find_common_shapes(the_f1: &Face, the_f2: &Face, the_le: &mut Vec<Shape>, the_lv: &mut Vec<Shape>) -> bool {
+    let found_edges = find_common_shapes_of_type(the_f1, the_f2, ShapeEnum::Edge, the_le);
+    let found_verts = find_common_shapes_of_type(the_f1, the_f2, ShapeEnum::Vertex, the_lv);
+    found_edges || found_verts
 }
 
-/// Port of `BRepOffset_Tool::HasCommonShapes`.
-pub fn has_common_shapes(f1: &Face, f2: &Face) -> (bool, Vec<Shape>, Vec<Shape>) {
-    let mut edges = Vec::new();
-    let mut verts = Vec::new();
-    let mut e_set = HashSet::new();
-    let mut v_set = HashSet::new();
-
-    let mut ex_e1 = Explorer::find(f1.as_shape(), ShapeEnum::Edge);
-    while ex_e1.more() {
-        e_set.insert(ShapeKey(ex_e1.current().clone()));
-        ex_e1.next();
+/// `BRepOffset_Tool::FindCommonShapes` with a type: the list is emptied first.
+pub fn find_common_shapes_of_type(
+    the_s1: &Shape,
+    the_s2: &Shape,
+    the_type: ShapeEnum,
+    the_lsc: &mut Vec<Shape>,
+) -> bool {
+    the_lsc.clear();
+    let mut ms = MapOfShape::new();
+    for s in Explorer::find(the_s1, the_type) {
+        ms.add(&s);
     }
-    let mut ex_v1 = Explorer::find(f1.as_shape(), ShapeEnum::Vertex);
-    while ex_v1.more() {
-        v_set.insert(ShapeKey(ex_v1.current().clone()));
-        ex_v1.next();
+    if ms.is_empty() {
+        return false;
     }
-
-    let mut seen_e = HashSet::new();
-    let mut ex_e2 = Explorer::find(f2.as_shape(), ShapeEnum::Edge);
-    while ex_e2.more() {
-        let k = ShapeKey(ex_e2.current().clone());
-        if e_set.contains(&k) && seen_e.insert(k) {
-            edges.push(ex_e2.current().clone());
+    let mut fence = MapOfShape::new();
+    for s2 in Explorer::find(the_s2, the_type) {
+        if ms.contains(&s2) && fence.add(&s2) {
+            the_lsc.push(s2);
         }
-        ex_e2.next();
     }
-    let mut seen_v = HashSet::new();
-    let mut ex_v2 = Explorer::find(f2.as_shape(), ShapeEnum::Vertex);
-    while ex_v2.more() {
-        let k = ShapeKey(ex_v2.current().clone());
-        if v_set.contains(&k) && seen_v.insert(k) {
-            verts.push(ex_v2.current().clone());
-        }
-        ex_v2.next();
-    }
-
-    let has = !edges.is_empty() || !verts.is_empty();
-    (has, edges, verts)
+    !the_lsc.is_empty()
 }
 
-/// Port of `BRepOffset_Tool::CheckBounds`.
-pub fn check_bounds(f: &Face, analyse: &Analyse) -> (bool, bool, bool) {
-    let mut enlarge_u = false;
-    let mut enlarge_v_first = false;
-    let mut enlarge_v_last = false;
-
-    let (Some(surf), _) = bt::surface(f) else {
-        return (false, false, false);
-    };
-    let Ok(ga) = GeomAdaptorSurface::new(&surf) else {
-        return (false, false, false);
-    };
-    let st = ga.get_type();
-    if matches!(
-        st,
-        SurfaceType::Sphere | SurfaceType::Torus | SurfaceType::Plane
-    ) {
-        return (false, false, false);
-    }
-
-    let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
-    while exp.more() {
-        if let Ok(e) = Edge::try_from(exp.current().clone()) {
-            let intervals = analyse.edge_type(&e);
-            if intervals.iter().any(|i| {
-                matches!(
-                    i.kind(),
-                    crate::enums::TypeOfConcavity::FreeBound
-                        | crate::enums::TypeOfConcavity::Convex
-                        | crate::enums::TypeOfConcavity::Concave
-                )
-            }) {
-                enlarge_u = true;
-                enlarge_v_first = true;
-                enlarge_v_last = true;
-            }
-        }
-        exp.next();
-    }
-    (enlarge_u, enlarge_v_first, enlarge_v_last)
+/// `BRepOffset_Tool::Inter3D`: `ref_edge`, `ref_face1`, `ref_face2` may be null shapes.
+pub fn inter_3d(
+    f1: &Face,
+    f2: &Face,
+    l_int1: &mut Vec<Shape>,
+    l_int2: &mut Vec<Shape>,
+    side: State,
+    ref_edge: &Edge,
+    ref_face1: &Face,
+    ref_face2: &Face,
+) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::Inter3D"))
 }
 
-/// Port of `BRepOffset_Tool::CorrectOrientation`.
-pub fn correct_orientation(
-    si: &Shape,
-    new_edges: &[Shape],
-    as_des: &mut AsDes,
-    init_offset_face: &mut Image,
-    offset: f64,
-) {
-    let mut exp_f = Explorer::find(si, ShapeEnum::Face);
-    while exp_f.more() {
-        if let Ok(orig_f) = Face::try_from(exp_f.current().clone()) {
-            if init_offset_face.has_image(orig_f.as_shape()) {
-                for off_s in init_offset_face.image(orig_f.as_shape()) {
-                    let _ = new_edges;
-                    let _ = offset;
-                    let _ = as_des.has_descendant(&off_s);
-                }
-            }
-        }
-        exp_f.next();
-    }
+/// `BRepOffset_Tool::TryProject`
+pub fn try_project(
+    f1: &Face,
+    f2: &Face,
+    edges: &[Shape],
+    l_int1: &mut Vec<Shape>,
+    l_int2: &mut Vec<Shape>,
+    side: State,
+    tol_conf: f64,
+) -> Result<bool> {
+    Err(NotImplemented("BRepOffset_Tool::TryProject"))
 }
 
-/// Port of `BRepOffset_Tool::EnlargeFace`.
-///
-/// Extends analytic surface bounds of `f` if requested.
+/// `BRepOffset_Tool::InterOrExtent`
+pub fn inter_or_extent(f1: &Face, f2: &Face, l1: &mut Vec<Shape>, l2: &mut Vec<Shape>, side: State) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::InterOrExtent"))
+}
+
+/// `ExtentEdge`: the new edge.
+pub fn extent_edge(f: &Face, ef: &Face, e: &Edge) -> Result<Edge> {
+    Err(NotImplemented("ExtentEdge"))
+}
+
+/// `ProjectVertexOnEdge`
+pub fn project_vertex_on_edge(v: &Vertex, e: &Edge, tol_conf: f64) -> Result<bool> {
+    Err(NotImplemented("ProjectVertexOnEdge"))
+}
+
+/// `BRepOffset_Tool::Inter2d`
+pub fn inter2d(f: &Face, e1: &Edge, e2: &Edge, lv: &mut Vec<Shape>, tol_conf: f64) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::Inter2d"))
+}
+
+/// `SelectEdge`
+pub fn select_edge(_: &Face, _: &Face, e: &Edge, l_int: &mut Vec<Shape>) -> Result<()> {
+    Err(NotImplemented("SelectEdge"))
+}
+
+/// `MakeFace`
+pub fn make_face(
+    s: &HSurface,
+    um: f64,
+    u_max: f64,
+    vm: f64,
+    v_max: f64,
+    uclosed: bool,
+    vclosed: bool,
+    is_vmin_degen: bool,
+    is_vmax_degen: bool,
+) -> Result<Face> {
+    Err(NotImplemented("MakeFace"))
+}
+
+/// `EnlargeGeometry`: true when the surface was made larger. `is_v1degen` and `is_v2degen` are set when a side is a
+/// point.
+pub fn enlarge_geometry(
+    s: &mut HSurface,
+    u1: &mut f64,
+    u2: &mut f64,
+    v1: &mut f64,
+    v2: &mut f64,
+    is_v1degen: &mut bool,
+    is_v2degen: &mut bool,
+    uf1: f64,
+    uf2: f64,
+    vf1: f64,
+    vf2: f64,
+    coeff: f64,
+    the_global_enlarge_u: bool,
+    the_global_enlarge_vfirst: bool,
+    the_global_enlarge_vlast: bool,
+    the_len_before_ufirst: f64,
+    the_len_after_ulast: f64,
+    the_len_before_vfirst: f64,
+    the_len_after_vlast: f64,
+) -> Result<bool> {
+    Err(NotImplemented("EnlargeGeometry"))
+}
+
+/// `UpdatePCurves`
+pub fn update_pcurves(f: &Face, bf: &Face) -> Result<()> {
+    Err(NotImplemented("UpdatePCurves"))
+}
+
+/// `CompactUVBounds`: (umin, umax, vmin, vmax)
+pub fn compact_uv_bounds(f: &Face) -> Result<(f64, f64, f64, f64)> {
+    Err(NotImplemented("CompactUVBounds"))
+}
+
+/// `BRepOffset_Tool::CheckBounds`: (enlarge_u, enlarge_vfirst, enlarge_vlast)
+pub fn check_bounds(f: &Face, analyse: &Analyse) -> Result<(bool, bool, bool)> {
+    Err(NotImplemented("BRepOffset_Tool::CheckBounds"))
+}
+
+/// `BRepOffset_Tool::EnLargeFace`: whether the surface was changed, and the new face. C++ defaults: `update_pcurve`
+/// false, `enlarge_*` true, `the_extension_mode` 1, `the_len_*` -1.
 pub fn enlarge_face(
     f: &Face,
+    change_geom: bool,
+    update_pcurve: bool,
     enlarge_u: bool,
-    enlarge_v_first: bool,
-    enlarge_v_last: bool,
-    extent: f64,
-) -> Option<HSurface> {
-    let (Some(surf), _) = bt::surface(f) else {
-        return None;
-    };
-    if let Surface::RectangularTrimmed(rt) = surf.as_ref() {
-        let (mut u1, mut u2, mut v1, mut v2) = rt.bounds();
-        if enlarge_u {
-            u1 -= extent;
-            u2 += extent;
-        }
-        if enlarge_v_first {
-            v1 -= extent;
-        }
-        if enlarge_v_last {
-            v2 += extent;
-        }
-        let extended = occt_geom::RectangularTrimmedSurface::with_bounds(
-            Arc::clone(rt.basis_surface()),
-            u1,
-            u2,
-            v1,
-            v2,
-        )
-        .ok()?;
-        return Some(Arc::new(Surface::RectangularTrimmed(extended)));
-    }
-    Some(surf)
+    enlarge_vfirst: bool,
+    enlarge_vlast: bool,
+    the_extension_mode: i32,
+    the_len_before_ufirst: f64,
+    the_len_after_ulast: f64,
+    the_len_before_vfirst: f64,
+    the_len_after_vlast: f64,
+) -> Result<(bool, Face)> {
+    Err(NotImplemented("BRepOffset_Tool::EnLargeFace"))
 }
 
-/// Port of `BRepOffset_Tool::TryProject`.
-pub fn try_project(
-    e: &Edge,
+/// `TryParameter`
+pub fn try_parameter(oe: &Edge, v: &Vertex, ne: &Edge, tol_conf: f64) -> Result<bool> {
+    Err(NotImplemented("TryParameter"))
+}
+
+/// `BRepOffset_Tool::MapVertexEdges`
+pub fn map_vertex_edges(s: &Shape, mev: &mut DataMapOfShapeListOfShape) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::MapVertexEdges"))
+}
+
+/// `BRepOffset_Tool::BuildNeighbour`
+pub fn build_neighbour(
+    w: &Wire,
     f: &Face,
-    l_edges: &[Shape],
-    _tol: f64,
-) -> Vec<Shape> {
-    let mut out = Vec::new();
-    let (Some(c3d), _, _, _) = bt::curve(e) else {
-        return out;
-    };
-    let (Some(_), _) = bt::surface(f) else {
-        return out;
-    };
-    let mut box_e = BndBox::new();
-    let _ = brep_bnd_lib::add(e.as_shape(), &mut box_e, false);
-    for le in l_edges {
-        let mut box_l = BndBox::new();
-        let _ = brep_bnd_lib::add(le, &mut box_l, false);
-        if !box_e.is_out(&box_l) {
-            out.push(le.clone());
-        }
-    }
-    let _ = c3d;
-    out
+    n_on_v1: &mut DataMapOfShapeShape,
+    n_on_v2: &mut DataMapOfShapeShape,
+) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::BuildNeighbour"))
 }
 
-/// Port of `BRepOffset_Tool::PipeInter` (bounding-box pre-filtered curve-surface intersection).
-pub fn extent_edge(e: &Edge, f: &Face, delta: f64) -> Option<Edge> {
-    let (Some(c3d), loc, first, last) = bt::curve(e) else {
-        return None;
-    };
-    let ga = GeomAdaptorCurve::with_bounds(&c3d, first, last).ok()?;
-    let nf = first - delta;
-    let nl = last + delta;
-    let bb = Builder;
-    let new_e = bb.make_edge_loc(Some(c3d), &loc, bt::tolerance_edge(e));
-    let _ = bb.range(&new_e, nf, nl, false);
-    let _ = ga.get_type();
-    let _ = f;
-    Some(new_e)
+/// `BRepOffset_Tool::ExtentFace`: the larger face. `const_shapes`: edges that stay, and their images; `to_build`: edges
+/// to be made again, and the face to meet there.
+pub fn extent_face(
+    f: &Face,
+    const_shapes: &mut DataMapOfShapeShape,
+    to_build: &mut DataMapOfShapeShape,
+    side: State,
+    tol_conf: f64,
+) -> Result<Face> {
+    Err(NotImplemented("BRepOffset_Tool::ExtentFace"))
 }
 
-/// Port of `BRepOffset_Tool::BuildRestriction`.
-pub fn build_restriction(f: &Face, edges: &[Shape], _tol: f64) -> Option<Face> {
-    let (Some(surf), loc) = bt::surface(f) else {
-        return None;
-    };
-    let bb = Builder;
-    let new_f = bb.make_face_loc(Some(surf), &loc, bt::tolerance_face(f));
-    let mut ws = WireSplitter::new();
-    let mut wire_edges = Vec::new();
-    for es in edges {
-        wire_edges.push(es.clone());
-    }
-    if wire_edges.is_empty() {
-        return None;
-    }
-    ws.set_context(IntContext::new());
-    let _ = ws;
-    let wire = bb.make_wire();
-    for es in edges {
-        let _ = bb.add(wire.as_shape(), es);
-    }
-    let _ = build_curves3d(wire.as_shape(), precision::confusion(), Continuity::C1, 14, 16);
-    let _ = bb.add(new_f.as_shape(), wire.as_shape());
-    Some(new_f)
+/// `BRepOffset_Tool::Deboucle3D`
+pub fn deboucle_3d(s: &Shape, boundary: &MapOfShape) -> Result<Shape> {
+    Err(NotImplemented("BRepOffset_Tool::Deboucle3D"))
 }
 
-/// Helper: collect all shapes of `ty` inside `s` into a `Compound`.
-pub fn make_compound(shapes: &[Shape]) -> Compound {
-    let bb = Builder;
-    let c = bb.make_compound();
-    for s in shapes {
-        let _ = bb.add(c.as_shape(), s);
-    }
-    c
+/// `IsInOut`
+pub fn is_in_out(fc: &FClass2d, ac: &Geom2dAdaptorCurve, s: State) -> Result<bool> {
+    Err(NotImplemented("IsInOut"))
 }
 
-/// Helper: compute bounding box of a face with safety enlargement.
-pub fn face_bbox(f: &Face, gap: f64) -> BndBox {
-    let mut b = BndBox::new();
-    let _ = brep_bnd_lib::add(f.as_shape(), &mut b, false);
-    b.enlarge(gap);
-    b
+/// `BRepOffset_Tool::CorrectOrientation`
+pub fn correct_orientation(
+    si: &Shape,
+    new_edges: &IndexedMapOfShape,
+    as_des: &HAsDes,
+    init_offset: &mut Image,
+    offset: f64,
+) -> Result<()> {
+    Err(NotImplemented("BRepOffset_Tool::CorrectOrientation"))
 }
 
-/// Helper: orient edges of a closed planar wire consistently using `occt-bop`.
-pub fn orient_wire(wire: &mut Wire) {
-    let mut s = wire.as_shape().clone();
-    occt_bop::tools::orient_edges_on_wire(&mut s);
-    if let Ok(w) = Wire::try_from(s) {
-        *wire = w;
-    }
+/// `BRepOffset_Tool::CheckPlanesNormals`: C++ default: `the_tol_ang` = 1.0e-8.
+pub fn check_planes_normals(the_face1: &Face, the_face2: &Face, the_tol_ang: f64) -> Result<bool> {
+    Err(NotImplemented("BRepOffset_Tool::CheckPlanesNormals"))
 }
 
-/// Helper: check approximate 3D distance between two points.
-#[inline]
-pub fn points_coincident(p1: &Pnt, p2: &Pnt, tol: f64) -> bool {
-    p1.distance(p2) <= tol
+/// `PerformPlanes`
+pub fn perform_planes(
+    the_face1: &Face,
+    the_face2: &Face,
+    the_side: State,
+    the_l1: &mut Vec<Shape>,
+    the_l2: &mut Vec<Shape>,
+) -> Result<()> {
+    Err(NotImplemented("PerformPlanes"))
 }
 
-/// Helper: ensure edge has a valid 3D curve and tolerance.
-pub fn ensure_curve3d(edge: &Edge, tol: f64) {
-    if bt::curve(edge).0.is_none() && !bt::degenerated(edge) {
-        let _ = build_curve3d(edge, tol, Continuity::C1, 14, 16);
-    }
+/// `IsInf`: whether the value is close to `THE_INFINI`.
+pub fn is_inf(the_val: f64) -> bool {
+    the_val > THE_INFINI * 0.9
 }
 
-/// Helper: replace `v_old` with `v_new` in an edge's topology map.
-pub fn substitute_vertex(map: &mut HashMap<ShapeKey, Vertex>, v_old: &Vertex, v_new: &Vertex) {
-    map.insert(ShapeKey(v_old.as_shape().clone()), v_new.clone());
+/// `UpdateVertexTolerances`
+pub fn update_vertex_tolerances(the_face: &Face) -> Result<()> {
+    Err(NotImplemented("UpdateVertexTolerances"))
 }
-
-/// Helper: clone an edge preserving orientation with a specific location.
-pub fn edge_at_location(edge: &Edge, loc: &Location) -> Edge {
-    let mut s = oriented_clone(edge.as_shape(), edge.orientation());
-    s.set_location(loc.clone());
-    Edge::try_from(s).unwrap_or_else(|_| edge.clone())
-}
-
-#[allow(dead_code)]
-fn _keep_vec3_used(_: Vec3) {}

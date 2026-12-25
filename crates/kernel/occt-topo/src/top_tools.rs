@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopTools maps keyed by shape identity: TopTools_ShapeMapHasher with NCollection_IndexedMap
 //! (TopTools_IndexedMapOfShape), NCollection_IndexedDataMap (TopTools_IndexedDataMapOfShapeListOfShape),
-//! NCollection_Map (TopTools_MapOfShape).
+//! NCollection_Map (TopTools_MapOfShape), NCollection_DataMap.
 //!
 //! Keys are compared with `Shape::is_same` (same TShape and location; the orientation is ignored), as
 //! TopTools_ShapeMapHasher does. Indices are 1-based like OCCT's and follow insertion order, which is what
@@ -11,6 +11,7 @@
 //! The table is open addressing with linear probing over 32-bit indices into a dense vector of keys, so lookups touch
 //! one small array and the keys stay contiguous.
 
+use crate::error::{Error, Result};
 use crate::topods::Shape;
 
 #[derive(Clone, Default)]
@@ -317,6 +318,109 @@ impl MapOfShape {
         self.inner.clear()
     }
     pub fn iter(&self) -> std::slice::Iter<'_, Shape> {
+        self.inner.iter()
+    }
+}
+
+/// NCollection_DataMap<TopoDS_Shape, V, TopTools_ShapeMapHasher>. Iteration is in insertion order, except that the last
+/// key takes the place of a removed one (see the module note).
+#[derive(Clone)]
+pub struct DataMapOfShape<V> {
+    inner: IndexedDataMapOfShape<V>,
+}
+
+impl<V> Default for DataMapOfShape<V> {
+    fn default() -> Self {
+        Self { inner: IndexedDataMapOfShape::default() }
+    }
+}
+
+impl<V> DataMapOfShape<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// NCollection_DataMap::Bind: true when the key was not there. The value of a key already there is replaced, the
+    /// key itself stays.
+    pub fn bind(&mut self, k: &Shape, v: V) -> bool {
+        if let Some(old) = self.inner.change_seek(k) {
+            *old = v;
+            return false;
+        }
+        self.inner.add(k, v);
+        true
+    }
+    /// NCollection_DataMap::Bound: binds as `bind` does and returns the bound value.
+    pub fn bound(&mut self, k: &Shape, v: V) -> &mut V {
+        let i = self.inner.find_index(k);
+        if i != 0 {
+            let old = self.inner.change_from_index(i);
+            *old = v;
+            return old;
+        }
+        let i = self.inner.add(k, v);
+        self.inner.change_from_index(i)
+    }
+    /// The value of the key; when the key is not there it is bound to the default value first.
+    pub fn bound_or_default(&mut self, k: &Shape) -> &mut V
+    where
+        V: Default,
+    {
+        let i = match self.inner.find_index(k) {
+            0 => self.inner.add(k, V::default()),
+            i => i,
+        };
+        self.inner.change_from_index(i)
+    }
+    /// NCollection_DataMap::IsBound
+    #[inline]
+    pub fn is_bound(&self, k: &Shape) -> bool {
+        self.inner.contains(k)
+    }
+    /// NCollection_DataMap::UnBind: true when the key was there.
+    pub fn unbind(&mut self, k: &Shape) -> bool {
+        let i = self.inner.find_index(k);
+        if i == 0 {
+            return false;
+        }
+        self.inner.remove_from_index(i);
+        true
+    }
+    /// NCollection_DataMap::Seek
+    #[inline]
+    pub fn seek(&self, k: &Shape) -> Option<&V> {
+        self.inner.seek(k)
+    }
+    /// NCollection_DataMap::ChangeSeek
+    #[inline]
+    pub fn change_seek(&mut self, k: &Shape) -> Option<&mut V> {
+        self.inner.change_seek(k)
+    }
+    /// NCollection_DataMap::Find and operator(): the key has to be there (OCCT: Standard_NoSuchObject).
+    #[inline]
+    pub fn find(&self, k: &Shape) -> Result<&V> {
+        self.inner.seek(k).ok_or(Error::NoSuchObject("NCollection_DataMap::Find"))
+    }
+    /// NCollection_DataMap::ChangeFind and the changing operator(): the key has to be there.
+    #[inline]
+    pub fn change_find(&mut self, k: &Shape) -> Result<&mut V> {
+        self.inner.change_seek(k).ok_or(Error::NoSuchObject("NCollection_DataMap::ChangeFind"))
+    }
+    /// NCollection_DataMap::Extent
+    #[inline]
+    pub fn extent(&self) -> usize {
+        self.inner.extent()
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.inner.clear()
+    }
+    pub fn keys(&self) -> &[Shape] {
+        self.inner.keys()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&Shape, &V)> {
         self.inner.iter()
     }
 }

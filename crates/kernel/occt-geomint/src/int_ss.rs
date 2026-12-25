@@ -60,6 +60,7 @@ fn curve2d_adaptor_to_geom(c: &Curve2dAdaptor) -> Result<HCurve2d> {
         Curve2dAdaptor::Geom(g) => g.curve().cloned().ok_or(Error::Construction("TreatRLine: no 2d curve")),
         Curve2dAdaptor::BRep(b) => b.curve().cloned().ok_or(Error::Construction("TreatRLine: no 2d curve")),
         Curve2dAdaptor::Line(l) => Ok(Arc::new(Curve2d::Line(Line2d::from_lin2d(&l.line())))),
+        Curve2dAdaptor::Other(_) => Err(Error::Construction("TreatRLine: no 2d curve")),
     }
 }
 

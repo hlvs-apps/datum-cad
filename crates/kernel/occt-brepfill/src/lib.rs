@@ -22,7 +22,6 @@
 pub mod api;
 pub mod brep_fill;
 pub mod compatible_wires;
-pub(crate) mod corner;
 pub mod deferred;
 pub mod enums;
 pub mod error;
@@ -35,6 +34,7 @@ pub mod section;
 pub mod section_law;
 pub mod section_placement;
 pub mod sweep;
+pub mod trim_shell_corner;
 
 pub use enums::{BRepPipeError, PipeError, ThruSectionErrorStatus, TransitionMode, TransitionStyle, TrihedronKind, TypeOfContact};
 pub use error::{Error, Result};

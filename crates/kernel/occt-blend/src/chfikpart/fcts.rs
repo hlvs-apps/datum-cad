@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, Line2d};
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, Surface, SurfaceType};
-use occt_gp::{precision, Pnt2d, Vec2d};
+use occt_gp::{Pnt2d, Vec2d};
 use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topopebrep::ds::{self, DataStructure};
 
@@ -18,12 +18,12 @@ use crate::error::{Error, Result};
 
 /// `ChFiKPart_IndexSurfaceInDS`: puts a surface into the data structure and gives its index.
 pub fn index_surface_in_ds(s: Surface, dstr: &DataStructure) -> i32 {
-    dstr.add_surface(&ds::Surface::new(Some(Arc::new(s)), precision::confusion()))
+    dstr.add_surface(&ds::Surface::new(Some(Arc::new(s)), 0.0))
 }
 
 /// `ChFiKPart_IndexCurveInDS`: the same for a curve, which may be null.
 pub fn index_curve_in_ds(c: Option<Curve>, dstr: &DataStructure) -> i32 {
-    dstr.add_curve(&mut ds::Curve::new(c.map(Arc::new), precision::confusion(), false))
+    dstr.add_curve(&mut ds::Curve::new(c.map(Arc::new), 0.0, false))
 }
 
 /// `ChFiKPart_InPeriod`.
