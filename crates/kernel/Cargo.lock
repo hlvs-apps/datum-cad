@@ -686,6 +686,7 @@ dependencies = [
  "occt-math",
  "occt-parallel",
  "occt-testkit",
+ "serde_json",
 ]
 
 [[package]]
