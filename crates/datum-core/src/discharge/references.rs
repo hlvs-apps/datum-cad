@@ -92,6 +92,8 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
         return;
     }
     let connected = MemberTransforms::new(design, None, false);
+    // (A copy that nobody uses is not the assembly.)
+    made.scope_root = crate::history::assembly_root(design);
     // Each copy, and as a member of a `union` or `fuse`, where a connector may put the group somewhere else.
     let mut copies: BTreeMap<ShapeId, [ShapeId; 2]> = BTreeMap::new();
     let copied = |shape: &mut Shape, copies: &BTreeMap<ShapeId, [ShapeId; 2]>| {
@@ -153,4 +155,42 @@ pub(crate) fn references_in(
         names,
         graph.parts.iter().all(|part| is_reference(part.shape)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=the design without its reference geometry has the assembly of the design, so connectors put
+    // everything in the same place; fails_when=a copy of a group that a connector moves is the last shape that nothing
+    // uses, and counts as the assembly; why_new=the command line tests see it only where a `fuse` has a member of the
+    // assembly in it; seam=copy_operands; no_claim=-
+    #[test]
+    fn the_design_as_made_has_the_same_assembly() {
+        let source = "struct Seat { d: Length }
+            fn main() {
+                process fdm;
+                let base = box(10mm, 10mm, 10mm);
+                let field = reference(move(box(10mm, 10mm, 10mm), 0mm, 20mm, 0mm));
+                let part = move(union(box(10mm, 10mm, 10mm), field), 0mm, 0mm, 40mm);
+                let jig = cut(box(20mm, 40mm, 60mm), part);
+                glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                    provide(part.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 40mm)));
+                emit assembly(base, part, jig);
+            }";
+        let result = crate::pipeline::compile(source);
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+        let design = result.design.unwrap();
+        let root = crate::history::assembly_root(&design);
+        let (made, names) = groups_as_made(&design, &[root.unwrap()]).unwrap();
+        assert_eq!(crate::history::assembly_root(&made), root);
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["field"]);
+        // The hole is cut with all of the group, as it was built.
+        let jig = made
+            .shapes
+            .iter()
+            .find(|s| matches!(s.kind, ShapeKind::Cut));
+        let tool = &made.shapes[jig.unwrap().inputs[1].0];
+        assert_eq!(made.shapes[tool.inputs[0].0].inputs.len(), 2);
+    }
 }
