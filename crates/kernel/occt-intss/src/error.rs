@@ -23,6 +23,7 @@ pub enum Error {
     Math(occt_math::Error),
     Intana(occt_intana::Error),
     Adaptor(occt_brepadaptor::Error),
+    Extrema2(occt_extrema2::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -46,5 +47,6 @@ from!(occt_geom::Error, Geom);
 from!(occt_math::Error, Math);
 from!(occt_intana::Error, Intana);
 from!(occt_brepadaptor::Error, Adaptor);
+from!(occt_extrema2::Error, Extrema2);
 
 pub type Result<T> = std::result::Result<T, Error>;

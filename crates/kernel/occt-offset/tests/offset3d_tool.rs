@@ -184,7 +184,7 @@ fn run(name: &str) {
     for (q, [same, all]) in &count {
         println!("{q}: {same} of {all} agree");
     }
-    for f in fails.iter().take(60) {
+    for f in fails.iter().take(600) {
         println!("  {}", f.chars().take(900).collect::<String>());
     }
     assert!(fails.is_empty(), "{} differ", fails.len());
