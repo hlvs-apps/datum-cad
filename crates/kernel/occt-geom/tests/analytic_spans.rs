@@ -35,14 +35,14 @@ fn a_spline_has_a_bound_at_every_knot() {
         let every: Vec<f64> = knots(degree).0;
         let curve = GeomAdaptorCurve::new(&wave(degree)).unwrap();
         assert_eq!(curve.spans(Shape::CN).unwrap(), every, "degree {degree}");
-        assert_eq!(curve.nb_intervals(Shape::CN).unwrap(), if degree > 3 { 1 } else { SPANS as i32 });
+        assert_eq!(curve.nb_intervals(Shape::CN).unwrap(), if degree > 4 { 1 } else { SPANS as i32 });
 
         let (knots, mults) = knots(degree);
         let poles = (0..SPANS as i32 + degree).map(|k| Pnt2d::new(f64::from(k), f64::from(k % 3)));
         let flat = BSplineCurve2d::new(poles.collect(), knots, mults, degree, false).unwrap();
         let flat = Geom2dAdaptorCurve::new(&Arc::new(Curve2d::from(flat))).unwrap();
         assert_eq!(flat.spans(Shape::CN).unwrap(), every, "degree {degree}, in the plane");
-        assert_eq!(flat.nb_intervals(Shape::CN).unwrap(), if degree > 3 { 1 } else { SPANS as i32 });
+        assert_eq!(flat.nb_intervals(Shape::CN).unwrap(), if degree > 4 { 1 } else { SPANS as i32 });
         // What is smooth enough is one piece for whoever asks for no more.
         if degree > 3 {
             assert_eq!(curve.nb_intervals(Shape::C3).unwrap(), 1);
@@ -58,7 +58,7 @@ fn a_swept_surface_has_the_spans_of_its_curve() {
     for degree in [3, 5] {
         let every: Vec<f64> = knots(degree).0;
         let beside = OffsetCurve::new(wave(degree), 0.01, along, false).unwrap();
-        for (curve, pieces) in [(wave(degree), if degree > 3 { 1 } else { SPANS }), (Arc::new(Curve::from(beside)), 1)] {
+        for (curve, pieces) in [(wave(degree), if degree > 4 { 1 } else { SPANS }), (Arc::new(Curve::from(beside)), 1)] {
             let wall: Surface = SurfaceOfLinearExtrusion::new(curve.clone(), along).into();
             let wall = GeomAdaptorSurface::with_bounds(&Arc::new(wall), 0., SPANS as f64, 0., 1., 0., 0.).unwrap();
             assert_eq!(wall.u_spans(Shape::CN).unwrap(), every, "degree {degree}");
