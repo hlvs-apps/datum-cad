@@ -1,13 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepMAT2d_BisectingLocus against goldens/mat2d_locus.json (oracle/mat2d_locus.cpp): the ring of elements, the arcs
-//! with their bisectors and nodes, and the shapes the elements come from.
+//! with their bisectors and nodes, and the shapes the elements come from. And what the repairs do to them.
 
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
 use occt_mat2d::bisector::BisectorCurve;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer, LinkTopoBilo};
 use occt_mat2d::mat::Side;
 use occt_mat2d::mat2d::Geometry;
-use occt_mat2d::{JoinType, Result};
+use occt_mat2d::{JoinType, Result, Rules};
 use occt_testkit::{fs, golden, ulps};
 use occt_topo::top_exp::map_shapes_all;
 use occt_topo::top_tools::IndexedMapOfShape;
@@ -35,9 +35,9 @@ fn kind(c: &Curve2d) -> f64 {
     }
 }
 
-fn locus(f: &Face, open: bool, side: Side, join: JoinType) -> Result<Option<Locus>> {
+fn locus(f: &Face, open: bool, side: Side, join: JoinType, rules: Rules) -> Result<Option<Locus>> {
     let ex = Explorer::new(f)?;
-    let bl = BisectingLocus::new(&ex, 1, side, join, open)?;
+    let bl = BisectingLocus::new(&ex, 1, side, join, open, rules)?;
     if !bl.is_done() {
         return Ok(None);
     }
@@ -171,22 +171,15 @@ fn astray(arcs: &[Vec<f64>]) -> usize {
     arcs.iter().filter(is_astray).count()
 }
 
-/// Whether the port may differ from OCCT (DEPARTURES.md): with round corners where more of OCCT's bisectors go astray or
-/// to infinity, and with sharp corners where a contour has holes. The outside of a face with holes falls apart into
-/// several regions, which one map cannot have.
-fn may_differ(holes: bool, side: Side, join: JoinType, want: &Value, got: &Result<Option<Locus>>) -> bool {
-    if holes && (join == JoinType::Intersection || side == Side::Right) {
-        return true;
-    }
-    let (Some(w), Ok(Some(g))) = (want["arcs"].as_array(), got) else { return false };
-    let w: Vec<Vec<f64>> = w.iter().map(fs).collect();
-    let infinite = want["nb"].as_array().map_or(0., |nb| fs(&Value::Array(nb.clone()))[3]);
-    astray(&g.arcs) == 0 && (astray(&w) > 0 || infinite > g.nb[3])
+/// With sharp corners two contours of a face may have no common perpendicular. OCCT then joins them from their item 0, a
+/// read out of range whose outcome cannot be ported.
+fn may_differ(holes: bool, join: JoinType) -> bool {
+    holes && join == JoinType::Intersection
 }
 
 fn run(golden_name: &str) {
     let only = std::env::var("CASE").ok();
-    let (mut n, mut exact, mut repaired, mut bad) = (0, 0, 0, Vec::new());
+    let (mut n, mut exact, mut out_of_range, mut mended, mut bad) = (0, 0, 0, 0, Vec::new());
     let mut inexact = Vec::new();
     for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
@@ -204,19 +197,31 @@ fn run(golden_name: &str) {
                     let Some(want) = r.next() else { break };
                     n += 1;
                     let label = format!("{name} open={open} {side:?} {join:?}");
-                    let got = locus(&f, open, side, join);
+                    let got = locus(&f, open, side, join, Rules::Occt);
                     match compare(&label, want, &got) {
                         Ok((0, _)) => exact += 1,
                         Ok((u, d)) => inexact.push(format!("{label}: {u} ulps, {d:e}")),
-                        Err(_) if may_differ(holes, side, join, want, &got) => repaired += 1,
+                        Err(_) if may_differ(holes, join) => out_of_range += 1,
                         Err(e) => bad.push(e),
+                    }
+                    if join == JoinType::Arc && side == Side::Left && !open {
+                        // With the repairs no more bisectors go astray, and none is missing.
+                        let stray = |l: &Result<Option<Locus>>| match l {
+                            Ok(Some(l)) => astray(&l.arcs) + l.nb[3] as usize,
+                            _ => usize::MAX,
+                        };
+                        let (before, after) = (stray(&got), stray(&locus(&f, open, side, join, Rules::Repaired)));
+                        if after > before {
+                            bad.push(format!("{label}: {after} bisectors go astray or to infinity, in OCCT {before}"));
+                        }
+                        mended += usize::from(after < before);
                     }
                 }
             }
         }
     }
     println!(
-        "{n} maps, {exact} equal to the last bit, {} within 1e-9, {} different, OCCT is wrong in {repaired}",
+        "{n} maps, {exact} equal to the last bit, {} within 1e-9, {} different, {out_of_range} read out of range by OCCT; {mended} are better with the repairs",
         inexact.len(),
         bad.len()
     );

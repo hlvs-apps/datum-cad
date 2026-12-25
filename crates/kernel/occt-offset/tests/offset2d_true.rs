@@ -5,11 +5,15 @@ use occt_brepbuilder::make_face::plane;
 use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeVertex};
 use occt_gp::{Ax2, Circ, Dir, Pln, Pnt};
+use occt_offset::api::MakeWireOffset;
+use occt_offset::JoinType;
 use occt_testkit::golden;
-use occt_topo::{brep_tools, topods, Edge, Face, Vertex, Wire};
+use occt_topo::top_exp::map_shapes_and_ancestors;
+use occt_topo::top_tools::IndexedDataMapOfShape;
+use occt_topo::{brep_tools, topods, Edge, Explorer, Face, ShapeEnum, Vertex, Wire};
 
 mod common;
-use common::{distance, fault, fault_open, sample};
+use common::{distance, fault, fault_open, fault_shape, sample};
 
 /// A circle as one edge, against the clock or with it.
 fn circle(r: f64, x: f64, y: f64, direct: bool) -> Wire {
@@ -89,6 +93,71 @@ fn faces_with_round_holes() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A closed polygon through the points.
+fn polygon(p: &[(f64, f64)]) -> Wire {
+    let v: Vec<Vertex> = p.iter().map(|p| MakeVertex::new(&Pnt::new(p.0, p.1, 0.0))).collect();
+    let n = v.len();
+    let e: Vec<Edge> = (0..n).map(|i| MakeEdge::from_vertices(&v[i], &v[(i + 1) % n]).unwrap().edge().unwrap().clone()).collect();
+    MakeWire::from_edges(&e).unwrap().wire().unwrap().clone()
+}
+
+/// How many edges end in each vertex of the parallel, and how many wires it has.
+fn wires_and_ends(f: &Face, d: f64) -> (usize, Vec<usize>) {
+    let mut m = MakeWireOffset::from_face(f, JoinType::Arc, false);
+    m.perform(d, 0.0).unwrap();
+    assert!(m.is_done(), "{:?}", m.error());
+    let mut ends = Vec::new();
+    for w in Explorer::find(m.shape(), ShapeEnum::Wire) {
+        let mut map = IndexedDataMapOfShape::new();
+        map_shapes_and_ancestors(&w, ShapeEnum::Vertex, ShapeEnum::Edge, &mut map);
+        ends.extend(map.values().iter().map(Vec::len));
+    }
+    (Explorer::find(m.shape(), ShapeEnum::Wire).count(), ends)
+}
+
+/// Distances at which parallels touch: no wire goes through a point twice, and nothing is left of a wall that is twice
+/// as thick as the distance.
+#[test]
+fn parallels_that_touch() {
+    let rect = |x: f64, y: f64, w: f64, h: f64| polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]);
+    let border = rect(0.0, 0.0, 40.0, 13.0);
+    let bores = [hole(circle(4.0, 10.0, 6.5, true)), hole(circle(4.0, 22.0, 6.5, true))];
+    let l_shape = polygon(&[(0.0, 0.0), (40.0, 0.0), (40.0, 6.0), (10.0, 6.0), (6.0, 10.0), (6.0, 30.0), (0.0, 30.0)]);
+    let cases = [
+        // The parallels of the bores touch each other, those of the sides cut them: a gusset between the bores becomes
+        // two.
+        ("two bores", face(&border, &bores), -2.0, 4),
+        // The circle touches both sides: the border and the circle stay whole.
+        ("a bore at two sides", face(&border, &[hole(circle(2.5, 20.0, 6.5, true))]), -2.0, 2),
+        // Only the corner with the bevel is wider.
+        ("an angle", face(&l_shape, &[]), -3.0, 1),
+        // A gusset is left at each corner, where the parallel of the opening is round.
+        ("a frame", face(&border, &[hole(rect(4.0, 4.0, 32.0, 5.0))]), -2.0, 4),
+        ("a ring", face(&circle(10.0, 0.0, 0.0, true), &[hole(circle(6.0, 0.0, 0.0, true))]), -2.0, 0),
+    ];
+    for (name, f, d, wires) in cases {
+        // Of a wall that is twice as thick all points have the distance, but nothing is left between them.
+        if name.contains("bore") {
+            assert_eq!(fault(&f, d, 1e-4), None, "{name}");
+        }
+        let (n, ends) = wires_and_ends(&f, d);
+        assert!(n == wires && ends.iter().all(|e| *e <= 2), "{name}: {n} wires, edges at the vertices {ends:?}");
+    }
+}
+
+/// A reversed face is the same region.
+#[test]
+fn a_reversed_face_with_a_hole() {
+    let f = face(&circle(20.0, 0.0, 0.0, true), &[hole(ngon(4, 5.0, 12.0, 3.0, 0.2))]);
+    let turned = topods::face(&f.reversed()).unwrap();
+    for d in [1.0, -1.0, -3.0] {
+        assert_eq!(fault(&f, d, 1e-4), None);
+        let mut m = MakeWireOffset::from_face(&turned, JoinType::Arc, false);
+        m.perform(d, 0.0).unwrap();
+        assert_eq!(fault_shape(m.shape(), f.as_shape(), &[d], 1e-4), None, "reversed, {d}");
+    }
 }
 
 /// A generator of its own keeps the cases the same everywhere.
