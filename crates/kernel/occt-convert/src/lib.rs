@@ -15,7 +15,6 @@ pub mod conic;
 pub mod elementary;
 pub mod comp_bezier;
 pub mod comp_polynomial;
-pub mod grid_polynomial;
 pub mod geom_convert;
 pub mod geom2d_concat;
 pub mod geom2d_convert;
@@ -25,4 +24,4 @@ mod trig;
 
 pub use conic::{ConicToBSplineCurve, ParameterisationType};
 pub use elementary::ElementarySurfaceToBSplineSurface;
-pub use occt_geom::{Error, Result};
+pub use occt_geom::{grid_polynomial, Error, Result};
