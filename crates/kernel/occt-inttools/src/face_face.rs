@@ -357,9 +357,6 @@ impl FaceFace {
     /// Not in OCCT: a curve on a surface that leaves the line is made anew. Says of each curve whether it is still astray.
     fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<Vec<bool>> {
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(vec![false; self.my_seq_of_curve.len()]) };
-        let widths = [hs1, hs2].map(|h| {
-            [h.last_u_parameter() - h.first_u_parameter(), h.last_v_parameter() - h.first_v_parameter()]
-        });
         let mut astray = Vec::with_capacity(self.my_seq_of_curve.len());
         for c in &mut self.my_seq_of_curve {
             let Some(off) = crossings::off(c, [s1, s2])? else {
@@ -367,6 +364,9 @@ impl FaceFace {
                 continue;
             };
             let limit = ASTRAY.max(c.tolerance());
+            if std::env::var_os("SAY").is_some() {
+                eprintln!("  off {off:?} limit {limit:.1e}");
+            }
             let mut good = true;
             for k in 0..2 {
                 if off[k] <= limit {
@@ -376,7 +376,7 @@ impl FaceFace {
                 let (Some(c3), Some(old)) = (c.curve().cloned(), old) else { continue };
                 let range = [c3.first_parameter(), c3.last_parameter()];
                 let start = old.d0(range[0])?;
-                let new = crossings::curve_on([s1, s2][k], &c3, range, [start.x(), start.y()], widths[k], self.my_tol)?;
+                let new = crossings::curve_on([hs1, hs2][k], &c3, range, [start.x(), start.y()], self.my_tol)?;
                 match new {
                     Some(new) if k == 0 => c.set_first_curve2d(Some(new)),
                     Some(new) => c.set_second_curve2d(Some(new)),

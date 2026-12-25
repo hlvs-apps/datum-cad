@@ -110,6 +110,11 @@ impl<'a> Two<'a> {
             if over(&next.x) {
                 return self.end_at_border(out, &now, &next);
             }
+            // It may go over a border and come back within the step.
+            if h > 2.0 * short && self.peeks_out(&now, &rate, &next, h) {
+                wish = 0.5 * h;
+                continue;
+            }
             if next.sign != now.sign {
                 return self.end_at_touch(out, &now, 2.0 * h);
             }
@@ -118,6 +123,20 @@ impl<'a> Two<'a> {
             now = next;
         }
         (out, End::Lost)
+    }
+
+    /// Whether a parameter that turns back between two points is beyond its range there by more than the tolerance.
+    fn peeks_out(&self, now: &Stand, rate: &Uv, next: &Stand, h: f64) -> bool {
+        let (Some(g), Some(d)) = (self.ders(&next.x).and_then(|g| Self::rates(&g, next.t)), self.ders(&now.x)) else { return false };
+        (0..4).any(|i| {
+            if rate[i] * g[i] >= 0.0 {
+                return false;
+            }
+            // The parabola with these two slopes.
+            let most = now.x[i] + 0.5 * rate[i] * h * rate[i] / (rate[i] - g[i]);
+            let beyond = (most - self.hi[i]).max(self.lo[i] - most);
+            beyond * norm(d.d[i]) > self.tol
+        })
     }
 
     fn step_on(&self, now: &Stand, rate: &Uv, h: f64) -> Option<Stand> {

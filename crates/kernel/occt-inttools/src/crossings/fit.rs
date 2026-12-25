@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use occt_classify::pieces::vec3::{cross, dot, length, sub, times, V};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
-use occt_geom::{BSplineCurve, Curve, GeomCurve, GeomSurface, HCurve, HSurface};
+use occt_geom::{BSplineCurve, Curve, GeomCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface};
 use occt_gp::{Pnt, Pnt2d};
 use occt_intss::intpatch::intersection::seams::{Fix, Two, Uv};
 
@@ -126,13 +126,17 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
 }
 
 /// The curve on `s` that `c` is from `from` to `to`, if all of it lies within `tol` of the surface. `start` are the parameters
-/// of its first point, `width` the ranges of the parameters.
-pub(crate) fn curve_on(s: &HSurface, c: &HCurve, [from, to]: [f64; 2], start: [f64; 2], width: [f64; 2], tol: f64) -> Result<Option<HCurve2d>> {
+/// of its first point, about.
+pub(crate) fn curve_on(h: &GeomAdaptorSurface, c: &HCurve, [from, to]: [f64; 2], start: [f64; 2], tol: f64) -> Result<Option<HCurve2d>> {
+    let Some(s) = h.surface() else { return Ok(None) };
+    let (u0, u1, v0, v1) = h.bounds();
+    let (width, middle) = ([u1 - u0, v1 - v0], [0.5 * (u0 + u1), 0.5 * (v0 + v1)]);
+    let closed = [h.is_u_closed(), h.is_v_closed()];
     let xyz = |p: &occt_gp::Pnt| -> V { [p.x(), p.y(), p.z()] };
     let vec = |v: &occt_gp::Vec3| -> V { [v.x(), v.y(), v.z()] };
     let point = |t: f64| c.d1(t).ok().map(|r| (xyz(&r.p), vec(&r.d1)));
     // The nearest point of the surface to that of the curve, from `x` on, and how fast it moves.
-    let foot = |t: f64, mut x: [f64; 2]| -> Option<Knot<2>> {
+    let foot = |t: f64, mut x: [f64; 2], far: bool| -> Option<Knot<2>> {
         let (p, dp) = point(t)?;
         let mut last = None;
         for _ in 0..30 {
@@ -145,10 +149,13 @@ pub(crate) fn curve_on(s: &HSurface, c: &HCurve, [from, to]: [f64; 2], start: [f
             }
             let by = |v: V| [(dot(v, a) * bb - dot(v, b) * ab) / det, (dot(v, b) * aa - dot(v, a) * ab) / det];
             let miss = sub(p, xyz(&r.p));
-            let step = by(miss);
+            let mut step = by(miss);
             last = Some((Knot { t, x, dx: by(dp) }, length(miss)));
             if (0..2).any(|i| step[i].abs() > 0.1 * width[i]) {
-                return None;
+                if !far {
+                    return None;
+                }
+                step = [0, 1].map(|i| step[i].clamp(-0.1 * width[i], 0.1 * width[i]));
             }
             if step.iter().zip(width).all(|(s, w)| s.abs() < 1e-14 * w) {
                 break;
@@ -157,7 +164,12 @@ pub(crate) fn curve_on(s: &HSurface, c: &HCurve, [from, to]: [f64; 2], start: [f
         }
         last.filter(|(_, off)| *off <= tol).map(|(k, _)| k)
     };
-    let Some(mut now) = foot(from, start) else { return Ok(None) };
+    // Beside a pole the old curve may be wrong by any angle: then the same height with other angles.
+    let starts = (0..32).map(|i| {
+        let turned = |k: usize| start[k] + if i % 2 == k { (i / 2) as f64 / 16.0 * width[k] } else { 0.0 };
+        [turned(0), turned(1)]
+    });
+    let Some(mut now) = starts.into_iter().find_map(|x| foot(from, x, true)) else { return Ok(None) };
     let mut done = vec![now];
     let mut h = (to - from) / 50.0;
     while now.t < to {
@@ -169,7 +181,7 @@ pub(crate) fn curve_on(s: &HSurface, c: &HCurve, [from, to]: [f64; 2], start: [f
                 return Ok(None);
             }
             let end = if step >= (to - now.t) * 0.999 { to } else { now.t + step };
-            let step_on = foot(end, [now.x[0] + now.dx[0] * (end - now.t), now.x[1] + now.dx[1] * (end - now.t)]);
+            let step_on = foot(end, [now.x[0] + now.dx[0] * (end - now.t), now.x[1] + now.dx[1] * (end - now.t)], false);
             if let Some(k) = step_on {
                 let steady = (0..2).all(|i| (k.x[i] - now.x[i] - now.dx[i] * (end - now.t)).abs() < 0.01 * width[i]);
                 if steady {
@@ -188,6 +200,15 @@ pub(crate) fn curve_on(s: &HSurface, c: &HCurve, [from, to]: [f64; 2], start: [f
         h = 2.0 * (next.t - now.t);
         done.push(next);
         now = next;
+    }
+    // Into the range of the surface, which may turn full circle. A curve that goes over its border would have to be cut.
+    for i in 0..2 {
+        let (low, high) = done.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), k| (l.min(k.x[i]), h.max(k.x[i])));
+        let turns = if closed[i] { ((0.5 * (low + high) - middle[i]) / width[i]).round() * width[i] } else { 0.0 };
+        done.iter_mut().for_each(|k| k.x[i] -= turns);
+        if closed[i] && (low - turns < middle[i] - 0.500001 * width[i] || high - turns > middle[i] + 0.500001 * width[i]) {
+            return Ok(None);
+        }
     }
     Ok(Some(curve_2d(&done, 0)?))
 }
