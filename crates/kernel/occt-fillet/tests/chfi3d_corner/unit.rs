@@ -8,7 +8,7 @@
 //! `oracle/chfi3d_corner.cpp`: fillets along one, two and three edges of every body, and what their corners leave in the
 //! stripes and in the data structure.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails; `DUMP=<file>` writes what the
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>` writes what the
 //! port makes of the last one.
 
 #[path = "../chfi3d_core/common.rs"]
@@ -323,6 +323,9 @@ fn run(name: &str) {
             if r[3] == "crash" {
                 crashes += 1;
                 continue;
+            }
+            if std::env::var_os("SHOW_ERRORS").is_some() {
+                eprintln!("{what}");
             }
             // Each run gets a body of its own: a fillet moves vertices and changes their tolerances.
             let s = read(&c["brep"]);
