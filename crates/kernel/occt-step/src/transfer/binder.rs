@@ -81,15 +81,8 @@ impl Binder {
         }
     }
 
-    /// All entities among the results.
+    /// The entities among the results that stand for themselves (`Transfer_SimpleBinderOfTransient`), not those of a list.
     pub fn transients(&self) -> impl Iterator<Item = Ref<Any>> + '_ {
-        self.results
-            .iter()
-            .flat_map(|r| match r {
-                BinderResult::Transient(r) => std::slice::from_ref(r),
-                BinderResult::TransientList(l) => l,
-                BinderResult::Shape(_) => &[],
-            })
-            .copied()
+        self.results.iter().filter_map(|r| if let BinderResult::Transient(r) = r { Some(*r) } else { None })
     }
 }

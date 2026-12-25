@@ -1,25 +1,52 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `STEPConstruct_UnitContext`: the units and the precision of a representation.
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
 
 use crate::destep::LengthUnit;
 use crate::entities::step_basic::*;
-use crate::entities::step_geom::GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx;
-use crate::entities::step_repr::{GlobalUncertaintyAssignedContext, GlobalUnitAssignedContext, RepresentationContext};
-use crate::entities::{text, Handle, Ref, ToAny};
-use crate::error::{Result, StepError};
+use crate::entities::step_geom::{
+    GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx, GeometricRepresentationContextAndGlobalUnitAssignedContext,
+};
+use crate::entities::step_repr::{ReprItemAndMeasureWithUnit, RepresentationContext};
+use crate::entities::{text, EntityClass, Handle, Ref, ToAny};
+use crate::error::{OrNull, Result};
 use crate::step_data::{MemberClass, SelectMember, StepFactors, StepModel};
 
-/// What was found in a context. A value that is `None` was not there: `LengthDone() == false`, and `LengthFactor()` is 0;
-/// `HasUncertainty() == false`, and `Uncertainty()` is the largest number.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What was found in a context, in the unit of the program. A factor whose unit was not found (`length_done` and the like)
+/// is what OCCT takes instead: the unit of the program, degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitContext {
-    pub length_factor: Option<f64>,
-    pub plane_angle_factor: Option<f64>,
-    pub solid_angle_factor: Option<f64>,
-    pub area_factor: Option<f64>,
-    pub volume_factor: Option<f64>,
-    pub uncertainty: Option<f64>,
+    pub length_factor: f64,
+    pub plane_angle_factor: f64,
+    pub solid_angle_factor: f64,
+    pub area_factor: f64,
+    pub volume_factor: f64,
+    /// The largest number if there is none (`has_uncertainty`).
+    pub uncertainty: f64,
+    pub length_done: bool,
+    pub plane_angle_done: bool,
+    pub solid_angle_done: bool,
+    pub area_done: bool,
+    pub volume_done: bool,
+    pub has_uncertainty: bool,
+}
+
+impl Default for UnitContext {
+    fn default() -> Self {
+        Self {
+            length_factor: 0.,
+            plane_angle_factor: 0.,
+            solid_angle_factor: 0.,
+            area_factor: 0.,
+            volume_factor: 0.,
+            uncertainty: f64::MAX,
+            length_done: false,
+            plane_angle_done: false,
+            solid_angle_done: false,
+            area_done: false,
+            volume_done: false,
+            has_uncertainty: false,
+        }
+    }
 }
 
 impl UnitContext {
@@ -77,28 +104,120 @@ impl UnitContext {
         })
     }
 
-    /// `ComputeFactors`: reads all units of a context. The status says what is wrong, see [`UnitContext::status_message`].
+    /// The units of a context (`GlobalUnitAssignedContext()` with `Units()`). `None`: it is of a class that has none.
+    pub fn units(model: &StepModel, context: Handle<RepresentationContext>) -> Option<&[Handle<NamedUnit>]> {
+        if let Some(c) = model.get::<GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx>(context) {
+            return Some(&c.units);
+        }
+        Some(&model.get::<GeometricRepresentationContextAndGlobalUnitAssignedContext>(context)?.units)
+    }
+
+    /// The precisions of a context (`GlobalUncertaintyAssignedContext()` with `Uncertainty()`).
+    pub fn uncertainties(
+        model: &StepModel,
+        context: Handle<RepresentationContext>,
+    ) -> Option<&[Handle<UncertaintyMeasureWithUnit>]> {
+        Some(&model.get::<GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx>(context)?.uncertainty)
+    }
+
+    /// `ComputeFactors`: reads all units of a context, see [`UnitContext::units`]. The status of the last one says what is
+    /// wrong, see [`UnitContext::status_message`].
     pub fn compute_factors(
         &mut self,
         model: &StepModel,
-        context: Handle<GlobalUnitAssignedContext>,
+        units: Option<&[Handle<NamedUnit>]>,
         factors: &StepFactors,
     ) -> Result<i32> {
-        Err(StepError::NotImplemented("STEPConstruct_UnitContext::ComputeFactors(StepRepr_GlobalUnitAssignedContext)"))
+        self.length_factor = 1.;
+        self.solid_angle_factor = 1.;
+        self.plane_angle_factor = std::f64::consts::PI / 180.;
+        self.length_done = false;
+        self.plane_angle_done = false;
+        self.solid_angle_done = false;
+        let Some(units) = units else { return Ok(1) };
+        let mut status = 0;
+        for &unit in units {
+            status = self.compute_factors_of_unit(model, unit, factors)?;
+        }
+        Ok(status)
     }
 
     /// `ComputeFactors` for one unit.
     pub fn compute_factors_of_unit(&mut self, model: &StepModel, unit: Handle<NamedUnit>, factors: &StepFactors) -> Result<i32> {
-        Err(StepError::NotImplemented("STEPConstruct_UnitContext::ComputeFactors(StepBasic_NamedUnit)"))
+        let Some(unit) = unit else { return Ok(-1) };
+        let mut status = 0;
+        let parameter = if let Some(cbu) = model.get::<ConversionBasedUnit>(unit) {
+            let factor = cbu.conversion_factor.or_null("the conversion factor of a unit")?;
+            let (value, target) = if let Some(m) = model.get::<MeasureWithUnit>(factor) {
+                (m.value_component, m.unit_component)
+            } else if let Some(m) = model.get::<ReprItemAndMeasureWithUnit>(factor) {
+                (m.value_component, m.unit_component)
+            } else {
+                return Ok(-1);
+            };
+            let Some(target) = model.get::<SiUnit>(target) else { return Ok(3) };
+            if Self::si_unit_name_factor(target).is_none() {
+                status = 11;
+            }
+            target.prefix.map_or(1., Self::convert_si_prefix) * value.map_or(0., |v| model[v].real())
+        } else if let Some(si) = model.get::<SiUnit>(unit) {
+            let name_factor = Self::si_unit_name_factor(si);
+            if name_factor.is_none() {
+                status = 11;
+            }
+            si.prefix.map_or(1., Self::convert_si_prefix) * name_factor.unwrap_or(1.)
+        } else {
+            return Ok(0);
+        };
+
+        let is = |converted, si| model.is_kind(unit, converted) || model.is_kind(unit, si);
+        let length = parameter * 1000. / factors.cascade_unit;
+        if is(ConversionBasedUnitAndLengthUnit::CLASS, SiUnitAndLengthUnit::CLASS) {
+            self.length_factor = length;
+            if self.length_done {
+                status = 14;
+            }
+            self.length_done = true;
+        } else if is(ConversionBasedUnitAndPlaneAngleUnit::CLASS, SiUnitAndPlaneAngleUnit::CLASS) {
+            self.plane_angle_factor = parameter;
+            self.plane_angle_done = true;
+        } else if is(ConversionBasedUnitAndSolidAngleUnit::CLASS, SiUnitAndSolidAngleUnit::CLASS) {
+            self.solid_angle_factor = parameter;
+            self.solid_angle_done = true;
+        } else if is(ConversionBasedUnitAndAreaUnit::CLASS, SiUnitAndAreaUnit::CLASS) {
+            self.area_done = true;
+            self.area_factor = length.powf(2.);
+        } else if is(ConversionBasedUnitAndVolumeUnit::CLASS, SiUnitAndVolumeUnit::CLASS) {
+            self.volume_done = true;
+            self.volume_factor = length.powf(3.);
+        }
+        Ok(status)
     }
 
-    /// `ComputeTolerance`.
-    pub fn compute_tolerance(&mut self, model: &StepModel, context: Handle<GlobalUncertaintyAssignedContext>) -> Result<i32> {
-        Err(StepError::NotImplemented("STEPConstruct_UnitContext::ComputeTolerance"))
+    /// `ComputeTolerance`: the smallest precision of a context, see [`UnitContext::uncertainties`].
+    pub fn compute_tolerance(
+        &mut self,
+        model: &StepModel,
+        uncertainties: Option<&[Handle<UncertaintyMeasureWithUnit>]>,
+    ) -> i32 {
+        self.has_uncertainty = false;
+        let Some(uncertainties) = uncertainties else { return 40 };
+        for measure in uncertainties.iter().flatten().map(|&u| &model[u].base) {
+            let unit = measure.unit_component;
+            if model.is_kind(unit, SiUnitAndLengthUnit::CLASS) || model.is_kind(unit, ConversionBasedUnitAndLengthUnit::CLASS) {
+                let value = measure.value_component.map_or(0., |v| model[v].real());
+                if self.uncertainty > value {
+                    self.uncertainty = value;
+                }
+                self.has_uncertainty = true;
+            }
+        }
+        0
     }
 
-    fn si_unit_name_factor(model: &StepModel, unit: Ref<SiUnit>) -> Result<Option<f64>> {
-        Err(StepError::NotImplemented("STEPConstruct_UnitContext::SiUnitNameFactor"))
+    /// `SiUnitNameFactor`. `None`: a unit that OCCT does not know, for which it takes 1.
+    fn si_unit_name_factor(unit: &SiUnit) -> Option<f64> {
+        matches!(unit.name, SiUnitName::Metre | SiUnitName::Radian | SiUnitName::Steradian).then_some(1.)
     }
 
     pub fn status_message(status: i32) -> &'static str {
