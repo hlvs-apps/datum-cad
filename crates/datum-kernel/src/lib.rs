@@ -41,6 +41,7 @@ mod error;
 mod history;
 mod import;
 mod meshes;
+mod operands;
 mod pairs;
 mod primitives;
 mod profiles;

@@ -18,6 +18,7 @@ use occt_topo::Shape;
 
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
+use crate::operands::Operands;
 
 const SLOT_BITS: u32 = 32;
 const SLOT_MASK: usize = 0xFFFF_FFFF;
@@ -89,6 +90,8 @@ pub struct OcctCtx {
     // (Read by `mesh_keys` and the viewer's `face_keys`, once they are written.)
     #[allow(dead_code)]
     pub(crate) digests: Digests,
+    /// What is known of the shapes whose distances and overlaps were asked for.
+    pub(crate) operands: Operands,
 }
 
 /// Shapes moved out of the arena of one context, on their way into another one, with their histories,
@@ -110,6 +113,7 @@ pub fn new_ctx(digests: Digests) -> UniquePtr<OcctCtx> {
         epoch: 0,
         kept: Vec::new(),
         digests,
+        operands: Operands::default(),
     })
 }
 
