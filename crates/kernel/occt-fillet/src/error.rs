@@ -114,3 +114,44 @@ impl From<occt_sewing::Error> for Error {
         Error::Message(e.to_string())
     }
 }
+
+/// Error kinds that have a variant for what is not ported.
+macro_rules! keep_not_implemented {
+    ($($t:path),* $(,)?) => {
+        $(impl From<$t> for Error {
+            fn from(e: $t) -> Self {
+                use $t as E;
+                match e {
+                    E::NotImplemented(s) => Error::NotImplemented(s),
+                    e => Error::Message(format!("{e:?}")),
+                }
+            }
+        })*
+    };
+}
+
+keep_not_implemented!(
+    occt_extrema::Error,
+    occt_extrema2::Error,
+    occt_brepbuilder2::Error,
+    occt_int2d::Error,
+    occt_approx::Error,
+    occt_intss::Error,
+);
+
+/// Error kinds that say themselves whether something below them is not ported.
+macro_rules! ask_not_implemented {
+    ($($t:path),* $(,)?) => {
+        $(impl From<$t> for Error {
+            fn from(e: $t) -> Self {
+                if e.is_not_implemented() {
+                    Error::NotImplemented(stringify!($t))
+                } else {
+                    Error::Message(format!("{e:?}"))
+                }
+            }
+        })*
+    };
+}
+
+ask_not_implemented!(occt_approx2::Error, occt_projapprox::Error, occt_geomint::Error);
