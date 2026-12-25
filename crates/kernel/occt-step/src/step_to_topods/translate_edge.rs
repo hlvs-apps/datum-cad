@@ -16,7 +16,7 @@ use crate::transfer::TransientProcess;
 use occt_brepbuilder::{EdgeError, MakeEdge};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{Curve, GeomCurve, HCurve, Line, Surface};
-use occt_gp::{precision, Dir, Lin, Pnt, Vec3};
+use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_shapeanalysis::prelude::{as_e, as_v, point_of};
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisCurve;
 use occt_shapeanalysis::shape_construct::curve::adjust_curve;
@@ -69,11 +69,9 @@ pub fn translate_edge(
     };
     let (v1, v2) = (vertex(start)?, vertex(end)?);
     let v2 = if start == end { v1.clone() } else { v2 };
-    let (Some(v1), Some(v2)) = (v1, v2) else {
-        return Err(StepError::raised("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
-    };
-    let mut v1 = as_v(&v1.oriented(Orientation::Forward));
-    let mut v2 = as_v(&v2.oriented(Orientation::Reversed));
+    // Null vertices are an exception where they are used, after the curve.
+    let mut v1 = v1.map_or_else(Vertex::default, |v| as_v(&v.oriented(Orientation::Forward)));
+    let mut v2 = v2.map_or_else(Vertex::default, |v| as_v(&v.oriented(Orientation::Reversed)));
 
     let made = if model.is_kind(geometry, sg::Pcurve::CLASS) {
         let made = Builder.make_edge_empty();
@@ -196,12 +194,17 @@ pub fn make_from_curve3d(
         }
         tp.add_fail(edge_curve, "This edge has null arc length");
         let (p1, p2) = (point_of(v1)?, point_of(v2)?);
-        let lin = Lin::from_pnt_dir(p1, Dir::from_vec(Vec3::from_points(&p1, &p2))?);
-        let c = Arc::new(Curve::Line(Line::from_lin(&lin)));
+        let c = Arc::new(Curve::Line(Line::from_pnt_dir(p1, direction(&p1, &p2))));
         return Ok(Some(make_edge(&c, v1, v2, 0., p1.distance(&p2))?));
     }
     decode_make_edge_error(&made, curve, &mut c, v1, v2, tp)?;
     Ok(Some(make_edge(&c, v1, v2, u1, u2)?))
+}
+
+/// The direction from one point to another. OCCT gets one that is no number where both are at the same place. An edge without
+/// length keeps its place in the wire with any, and the healing takes it away.
+pub(super) fn direction(from: &Pnt, to: &Pnt) -> Dir {
+    Dir::from_vec(Vec3::from_points(from, to)).unwrap_or(Dir::DX)
 }
 
 /// The C++ changes a curve where it lies, so that later edges get the changed one.

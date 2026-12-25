@@ -35,8 +35,7 @@
 //!   [`StepError::NotImplemented`]. A shape that cannot be translated is no `Err`: it is `None`, with a message in the
 //!   process, and the rest of the file is still read.
 //! - **`Transfer_TransientProcess` and `Transfer_FinderProcess`** ([`transfer`]) are `&mut` parameters. `TP->Graph()` is
-//!   `tp.graph`, `TP->Model()` the parameter `model`. Triangulations lie in `tp.meshes` and `fp.meshes`, since the faces of
-//!   this kernel have no place for them.
+//!   `tp.graph`, `TP->Model()` the parameter `model`.
 //! - **The session** (`XSControl_WorkSession` with its controller, reader and writer) is [`step_control::WorkSession`]: the
 //!   model and the two processes. Classes with a `STEPConstruct_Tool` as base take it as a parameter.
 //! - **`Interface_Static`** is [`destep::Parameters`] in the model. Nothing is global.

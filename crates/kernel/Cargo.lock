@@ -1019,7 +1019,6 @@ dependencies = [
  "occt-geomfill",
  "occt-gp",
  "occt-gprop",
- "occt-mesh",
  "occt-shapeanalysis",
  "occt-shapediff",
  "occt-shapefix",

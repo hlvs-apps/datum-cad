@@ -852,6 +852,9 @@ impl ActorRead {
         } else if let Some(b) = model.cast(item) {
             with_geom(builder::brep_with_voids(model, b, tp, preci, max_tol, factors)?)
         } else if let Some(b) = model.cast(item) {
+            // OCCT asks for this one after the manifold solid that it is, too, and never sees its voids.
+            with_geom(builder::faceted_brep_and_brep_with_voids(model, b, tp, preci, factors)?)
+        } else if let Some(b) = model.cast(item) {
             with_geom(builder::manifold_solid_brep(model, b, tp, preci, max_tol, factors)?)
         } else if let Some(s) = model.cast(item) {
             with_geom(builder::shell_based_surface_model(model, s, tp, &mut self.nm_tool, preci, max_tol, factors)?)

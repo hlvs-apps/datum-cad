@@ -12,8 +12,7 @@ use crate::error::{Result, StepError};
 use crate::interface::Graph;
 use crate::step_data::StepModel;
 use occt_geom::HCurve;
-use occt_mesh::Triangulation;
-use occt_topo::{IndexedDataMapOfShape, Orientation, Shape};
+use occt_topo::{Orientation, Shape};
 
 /// What a [`Process`] keeps results of.
 pub trait ProcessKey: Clone {
@@ -208,10 +207,6 @@ pub struct TransientProcess {
     pub graph: Arc<Graph>,
     /// `RootsForTransfer`.
     pub roots: Vec<Ref<Any>>,
-    /// The triangulation of each face that has one, where OCCT puts it on the face.
-    pub meshes: IndexedDataMapOfShape<Triangulation>,
-    /// The tolerance of the last representation that was read (`Interface_Static "lastpreci"`).
-    pub last_preci: f64,
 }
 
 impl TransientProcess {

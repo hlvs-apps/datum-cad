@@ -30,14 +30,12 @@ use occt_shapefix::ShapeFixShapeTolerance;
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Explorer, Face, Shape, ShapeEnum, Solid};
 
-/// The solid of an outer shell and voids. `None`: there is no outer shell; `what` names the entity in the message. `turned`:
-/// whether voids are turned as the file says.
+/// The solid of an outer shell and voids. `None`: there is no outer shell; `what` names the entity in the message.
 fn solid_of_shells(
     model: &StepModel,
     solid: Ref<ss::ManifoldSolidBrep>,
     voids: &[Handle<ss::OrientedClosedShell>],
     what: &str,
-    turned: bool,
     tool: &mut Tool,
     tp: &mut TransientProcess,
     preci: f64,
@@ -65,7 +63,7 @@ fn solid_of_shells(
         match translate_shell(model, void.into(), tool, &mut nm_tool, tp, preci, factors)? {
             Some(mut shell) => {
                 shell.set_closed(true);
-                if turned && !model[void].orientation {
+                if !model[void].orientation {
                     shell.reverse();
                 }
                 b.add(&made, &shell)?;
@@ -86,7 +84,7 @@ pub fn manifold_solid_brep(
     factors: &StepFactors,
 ) -> Result<Option<Shape>> {
     let mut tool = Tool::default();
-    let made = solid_of_shells(model, solid, &[], "ManifoldSolidBrep", false, &mut tool, tp, preci, factors)?;
+    let made = solid_of_shells(model, solid, &[], "ManifoldSolidBrep", &mut tool, tp, preci, factors)?;
     if let Some(made) = &made {
         reset_preci(model, made, max_tol);
     }
@@ -103,7 +101,7 @@ pub fn brep_with_voids(
     factors: &StepFactors,
 ) -> Result<Option<Shape>> {
     let (mut tool, voids) = (Tool::default(), &model[solid].voids);
-    let made = solid_of_shells(model, solid.into(), voids, "BrepWithVoids", true, &mut tool, tp, preci, factors)?;
+    let made = solid_of_shells(model, solid.into(), voids, "BrepWithVoids", &mut tool, tp, preci, factors)?;
     if let Some(made) = &made {
         reset_preci(model, made, max_tol);
     }
@@ -119,11 +117,11 @@ pub fn faceted_brep(
     factors: &StepFactors,
 ) -> Result<Option<Shape>> {
     let mut tool = Tool::default();
-    let made = solid_of_shells(model, solid.into(), &[], "FacetedBrep", false, &mut tool, tp, preci, factors)?;
+    let made = solid_of_shells(model, solid.into(), &[], "FacetedBrep", &mut tool, tp, preci, factors)?;
     Ok(made.map(Solid::into_shape))
 }
 
-/// `StepToTopoDS_Builder::Init(StepShape_FacetedBrepAndBrepWithVoids)`. The orientation of the voids is not looked at.
+/// `StepToTopoDS_Builder::Init(StepShape_FacetedBrepAndBrepWithVoids)`. OCCT does not look at the orientation of the voids.
 pub fn faceted_brep_and_brep_with_voids(
     model: &StepModel,
     solid: Ref<ss::FacetedBrepAndBrepWithVoids>,
@@ -133,7 +131,7 @@ pub fn faceted_brep_and_brep_with_voids(
 ) -> Result<Option<Shape>> {
     let (mut tool, voids) = (Tool::default(), &model[solid].voids);
     let what = "FacetedBrepAndBrepWithVoids";
-    let made = solid_of_shells(model, solid.into(), voids, what, false, &mut tool, tp, preci, factors)?;
+    let made = solid_of_shells(model, solid.into(), voids, what, &mut tool, tp, preci, factors)?;
     Ok(made.map(Solid::into_shape))
 }
 

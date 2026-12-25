@@ -11,7 +11,6 @@ build = "build.rs"
 occt-gp = { path = "../occt-gp" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
-occt-mesh = { path = "../occt-mesh" }
 occt-topo = { path = "../occt-topo" }
 occt-convert = { path = "../occt-convert" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }

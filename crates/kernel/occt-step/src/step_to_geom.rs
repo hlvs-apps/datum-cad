@@ -471,7 +471,8 @@ pub fn make_curve(model: &StepModel, c: Ref<sg::Curve>, factors: &StepFactors) -
     let Some(made) = make_curve(model, basis, factors)? else { return Ok(None) };
     if let Some(o) = model.get::<sg::OffsetCurve3d>(c) {
         let Some(d) = make_direction(model, o.ref_direction.or_null("the direction of an offset")?)? else { return Ok(None) };
-        return Ok(Some(Curve::Offset(OffsetCurve::new(Arc::new(made), -o.distance, d, false)?)));
+        // OCCT forgets the unit of length here.
+        return Ok(Some(Curve::Offset(OffsetCurve::new(Arc::new(made), -(o.distance * factors.length_factor), d, false)?)));
     }
     Ok(Some(made))
 }
