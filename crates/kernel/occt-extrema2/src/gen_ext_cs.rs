@@ -12,7 +12,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::curve::Curve3;
 use crate::grid_eval::{surface_grid, Grid};
-use crate::pso::{pso_given, Pool};
+use occt_math::pso::{pso_given, Pool};
 use crate::{Error, Result};
 
 const MAX_PARAM_VAL: f64 = 1.0e+10;

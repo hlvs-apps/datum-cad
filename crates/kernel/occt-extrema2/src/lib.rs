@@ -21,7 +21,6 @@ pub mod ext_cs;
 pub mod ext_elc;
 pub mod ext_elc2d;
 pub mod ext_elcs;
-pub(crate) mod pso;
 pub mod ext_pc2d;
 pub mod extrema2d;
 pub mod locate_ext_pc;

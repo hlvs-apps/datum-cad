@@ -7,7 +7,7 @@ use occt_geom::{CurveType, Shape};
 use occt_gp::{gp, precision, Dir, Lin, Pnt, Vec3, XYZ};
 use occt_math::{BrentMinimum, Function, MultipleVarFunction, Vector};
 
-use super::pso::pso_perform;
+use occt_math::pso::pso_grid;
 use crate::curve_tool::CurveTool;
 use crate::{Error, Result};
 
@@ -581,7 +581,7 @@ impl TangentialDeflection {
         self.pso_runs += 1;
         let step = cmax(0.1 * du, 100. * self.u_tol);
         let nb_particles = 8.max(real_to_int(32. * (u2 - u1) / du));
-        let (value, t) = pso_perform(&mut f, &[u1], &[u2], &[step], nb_particles as usize, 100);
+        let (value, t) = pso_grid(&mut f, &[u1], &[u2], &[step], nb_particles as usize, 100);
         if let Some(e) = f.err.take() {
             return Err(e);
         }
