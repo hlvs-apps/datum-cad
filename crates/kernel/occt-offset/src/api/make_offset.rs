@@ -36,6 +36,12 @@ fn needs_conversion(wire: &Shape) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether a wire comes back to its start, also when it is not marked as closed.
+fn is_closed(wire: &Shape) -> Result<bool> {
+    let (vf, vl) = wire_vertices(&topods::wire(wire)?);
+    Ok(wire.closed() || vf.is_same(&vl))
+}
+
 /// Where the vertices of a wire lie on the surface of a face, one after the other.
 fn places<'a>(wire: &Shape, face: &Face, class: &'a FClass2d) -> Result<impl Iterator<Item = Result<State>> + 'a> {
     let s = BRepAdaptorSurface::new(face, false)?.to_surface();
@@ -62,11 +68,11 @@ fn places<'a>(wire: &Shape, face: &Face, class: &'a FClass2d) -> Result<impl Ite
 /// takes the first always, and with a hole in front all the parallels are on the wrong side.
 fn leading_wire(wires: &[Shape]) -> Result<Shape> {
     let mut lead = wires.first().cloned().ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset: no wire"))?;
-    if !lead.closed() {
+    if !is_closed(&lead)? {
         return Ok(lead);
     }
     for w in &wires[1..] {
-        if !w.closed() {
+        if !is_closed(w)? {
             continue;
         }
         if let (_, Some(f)) = make_face_wire(&topods::wire(w)?, true)? {
@@ -232,8 +238,7 @@ impl MakeWireOffset {
         let mut closed = Vec::new();
         let mut open = Vec::new();
         for w in &wires {
-            let (vf, vl) = wire_vertices(&topods::wire(w)?);
-            if w.closed() || vf.is_same(&vl) {
+            if is_closed(w)? {
                 closed.push(w.clone());
             } else {
                 open.push(w.clone());

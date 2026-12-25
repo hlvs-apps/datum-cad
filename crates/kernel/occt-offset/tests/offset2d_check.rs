@@ -337,7 +337,7 @@ fn check(c: &Value) -> Tally {
         if ok(mine.0) && g > 1e-4 * unit && g > 2. * h {
             t.coarse.push(format!("a vertex with the tolerance {g:.1e}, OCCT {h:.1e}: {line}"));
         }
-        match (ok(mine.0), ok(yours.0)) {
+        match (ok(mine.0), ok(yours.0) && yours.2 == 1.) {
             // A positive distance goes outwards, whatever the sense of the wires and of the face is.
             (true, _) if mine.2 != 1. => t.bad.push(format!("on the other side: {line}")),
             (true, true) if is_equal => {}
