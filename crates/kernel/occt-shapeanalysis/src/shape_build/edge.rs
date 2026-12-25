@@ -461,7 +461,7 @@ impl ShapeBuildEdge {
 
     pub fn build_curve3d(&self, edge: &Edge) -> bool {
         let tol = 1e-5_f64.max(bt::tolerance_edge(edge));
-        match bl_curves::build_curve3d(edge, tol, occt_geom::Shape::C1, 14, 16) {
+        match bl_curves::build_curve3d(edge, tol, occt_geom::Shape::C1, 14, 0) {
             Ok(true) => {
                 if bt::same_range(edge) {
                     let (first, last) = bt::range(edge);
