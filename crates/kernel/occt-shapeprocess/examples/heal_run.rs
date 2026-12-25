@@ -68,6 +68,7 @@ fn verdict(want: &str, says: &str, said: &str, got: Result<occt_topo::Shape, Str
         (Ok(s), true) if s.is_null() => format!("same: null{says_differ}"),
         (Err(e), false) => format!("ERR {e}"),
         (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
+        (Ok(s), false) if without_checked(&occt_shapediff::brep_write::write(&s)) == without_checked(want) => format!("same{says_differ}"),
         (Ok(s), false) => match read_text(want) {
             Err(e) => format!("INPUT {e}"),
             Ok(w) => {
@@ -82,6 +83,12 @@ fn verdict(want: &str, says: &str, said: &str, got: Result<occt_topo::Shape, Str
             }
         },
     }
+}
+
+/// A B-rep text without the flag Checked, which stands third in the seven flags of a shape.
+fn without_checked(t: &str) -> Vec<String> {
+    let is_flags = |l: &str| l.len() == 7 && l.bytes().all(|c| c == b'0' || c == b'1');
+    t.lines().map(|l| if is_flags(l.trim()) { format!("{}{}", &l.trim()[..2], &l.trim()[3..]) } else { l.trim_end().to_string() }).collect()
 }
 
 /// The first words that differ, with what stands before them.
