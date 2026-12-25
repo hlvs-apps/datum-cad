@@ -276,14 +276,14 @@ fn rebuild_faces(shell: &Shell, sewtoler: f64, fixtoler: f64) -> Result<Shell> {
             sfw.load_wire_data(sewd);
             sfw.fix_reorder_with(&order);
             sfw.fix_reorder(false)?;
-            sfw.set_face(&face);
+            sfw.set_face(&face)?;
             sfw.set_precision(fixtoler);
             sfw.root.set_max_tolerance(sewtoler);
             sfw.fix_edge_curves()?;
             sfw.fix_self_intersection()?;
             b.add(&face, &sfw.wire())?;
         }
-        sff.init(&face);
+        sff.init(&face)?;
         if sff.fix_orientation()? {
             face = sff.face().clone();
         }

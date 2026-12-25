@@ -72,13 +72,13 @@ impl<'a> Projector<'a> {
     fn corner(&self, p: &Pnt, tol_sq: f64) -> Option<Pnt2d> {
         self.corners.iter().find(|c| c.0.square_distance(p) < tol_sq).map(|c| c.1)
     }
-    fn value_of_uv(&mut self, p: &Pnt, tol: f64, tol_sq: f64) -> Pnt2d {
+    fn value_of_uv(&mut self, p: &Pnt, tol: f64, tol_sq: f64) -> Result<Pnt2d> {
         match self.corner(p, tol_sq) {
             Some(c) => self.surf.next_value_of_uv(c, *p, tol, tol),
             None => self.surf.value_of_uv(*p, tol),
         }
     }
-    fn next_value_of_uv(&mut self, hint: Pnt2d, p: &Pnt, tol: f64, tol_sq: f64, step: f64) -> Pnt2d {
+    fn next_value_of_uv(&mut self, hint: Pnt2d, p: &Pnt, tol: f64, tol_sq: f64, step: f64) -> Result<Pnt2d> {
         match self.corner(p, tol_sq) {
             Some(c) => self.surf.next_value_of_uv(c, *p, tol, tol),
             None => self.surf.next_value_of_uv(hint, *p, tol, step),
@@ -298,8 +298,9 @@ impl ProjectCurveOnSurface {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn init(&mut self, surf: &HSurface, preci: f64) {
-        self.init_analysis(&HSurfaceAnalysis::from_surface(surf), preci);
+    pub fn init(&mut self, surf: &HSurface, preci: f64) -> Result<()> {
+        self.init_analysis(&HSurfaceAnalysis::from_surface(surf)?, preci);
+        Ok(())
     }
     pub fn init_analysis(&mut self, surf: &HSurfaceAnalysis, preci: f64) {
         self.set_surface(surf);
@@ -429,9 +430,9 @@ impl ProjectCurveOnSurface {
                         if i == 0 {
                             is_from_cache = true;
                         }
-                        projector.next_value_of_uv(c.1, &p[i], tol, tol2, tol)
+                        projector.next_value_of_uv(c.1, &p[i], tol, tol2, tol)?
                     }
-                    None => projector.value_of_uv(&p[i], tol, tol2),
+                    None => projector.value_of_uv(&p[i], tol, tol2)?,
                 };
                 let dist = projector.surf.gap();
                 if tol2 < dist * dist {
@@ -536,13 +537,13 @@ impl ProjectCurveOnSurface {
                 iso_value = iso.value_p1.x();
                 iso_par1 = iso.value_p1.y();
                 iso_par2 = iso.value_p2.y();
-                iso_closed = surf.is_v_closed(preci);
+                iso_closed = surf.is_v_closed(preci)?;
                 (parf, parl) = (vf, vl);
             } else {
                 iso_value = iso.value_p1.y();
                 iso_par1 = iso.value_p1.x();
                 iso_par2 = iso.value_p2.x();
-                iso_closed = surf.is_u_closed(preci);
+                iso_closed = surf.is_u_closed(preci)?;
                 (parf, parl) = (uf, ul);
             }
             if !iso.par2d3d && !is_analytic {
@@ -597,7 +598,7 @@ impl ProjectCurveOnSurface {
                     } else if ix == nb {
                         p2d = iso.value_p2;
                     } else {
-                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap);
+                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap)?;
                         gap = surf.gap();
                     }
                 } else if iso.type_u {
@@ -623,31 +624,31 @@ impl ProjectCurveOnSurface {
                         }
                         match self.cache.iter().find(|c| c.0.square_distance(&p3d) < preci * preci) {
                             Some(c) => {
-                                p2d = surf.next_value_of_uv(c.1, p3d, preci, CONFUSION + gap);
+                                p2d = surf.next_value_of_uv(c.1, p3d, preci, CONFUSION + gap)?;
                                 if ix == 1 {
                                     is_from_cache = true;
                                     saved_point = c.1;
                                 }
                             }
-                            None => p2d = surf.value_of_uv(p3d, preci),
+                            None => p2d = surf.value_of_uv(p3d, preci)?,
                         }
                     } else {
-                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap);
+                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap)?;
                     }
                     gap = surf.gap();
                 }
             }
             pts.p2d[ix - 1] = p2d;
             if nb > 23 && ii > 2 && ii < nb {
-                let mut jump = |d: f64, period: f64, closed: &dyn Fn(&mut ShapeAnalysisSurface) -> bool| {
-                    d.abs() > 0.95 * period
+                let mut jump = |d: f64, period: f64, closed: &dyn Fn(&mut ShapeAnalysisSurface) -> Result<bool>| -> Result<bool> {
+                    Ok(d.abs() > 0.95 * period
                         && prev_p3d.distance(&p3d) < preci
-                        && !closed(surf)
-                        && surf.nb_singularities(preci) > 0
-                        && matches!(*gs, Surface::BSpline(_))
+                        && !closed(surf)?
+                        && surf.nb_singularities(preci)? > 0
+                        && matches!(*gs, Surface::BSpline(_)))
                 };
-                need_resolve_u |= jump(p2d.x() - prev_p2d.x(), up, &|s| s.is_u_closed(preci));
-                need_resolve_v |= jump(p2d.y() - prev_p2d.y(), vp, &|s| s.is_v_closed(preci));
+                need_resolve_u |= jump(p2d.x() - prev_p2d.x(), up, &|s| s.is_u_closed(preci))?;
+                need_resolve_v |= jump(p2d.y() - prev_p2d.y(), vp, &|s| s.is_v_closed(preci))?;
             }
             prev_p3d = p3d;
             prev_p2d = p2d;
@@ -659,14 +660,14 @@ impl ProjectCurveOnSurface {
         }
 
         if !iso.par2d3d {
-            surf.project_degenerated_seq(&pts.p3d, &mut pts.p2d, preci, true);
-            surf.project_degenerated_seq(&pts.p3d, &mut pts.p2d, preci, false);
+            surf.project_degenerated_seq(&pts.p3d, &mut pts.p2d, preci, true)?;
+            surf.project_degenerated_seq(&pts.p3d, &mut pts.p2d, preci, false)?;
         }
         let (point_first, point_last) = (pts.p3d[0], pts.p3d[nb - 1]);
         let tol_first = if tol_first < 0. { CONFUSION } else { tol_first };
         let tol_last = if tol_last < 0. { CONFUSION } else { tol_last };
         let mut i = 1;
-        while let Some((s_preci, p3d, first_p2d, _, _, _, is_uiso)) = surf.singularity(i) {
+        while let Some((s_preci, p3d, first_p2d, _, _, _, is_uiso)) = surf.singularity(i)? {
             if s_preci <= CONFUSION && point_first.distance(&p3d) <= tol_first {
                 self.correct_extremity(surf, c3d, pts, true, &first_p2d, is_uiso)?;
             }
@@ -678,13 +679,13 @@ impl ProjectCurveOnSurface {
 
         let is_sphere = matches!(*gs, Surface::Sphere(_));
         let saved = is_from_cache.then_some(saved_point);
-        if surf.is_u_closed(preci) || need_resolve_u {
+        if surf.is_u_closed(preci)? || need_resolve_u {
             self.straighten(surf, c3d, pts, 1, (uf, ul), gs.is_u_periodic(), saved)?;
         }
-        if surf.is_v_closed(preci) || need_resolve_v || is_sphere {
+        if surf.is_v_closed(preci)? || need_resolve_v || is_sphere {
             self.straighten(surf, c3d, pts, 2, (vf, vl), gs.is_v_periodic(), saved)?;
         }
-        if surf.is_v_closed(preci) || is_sphere {
+        if surf.is_v_closed(preci)? || is_sphere {
             // A jump over the bound that is left: the point nearest to a bound is put on it.
             for k in 1..pts.p2d.len() {
                 if (pts.p2d[k].y() - pts.p2d[k - 1].y()).abs() <= vp / 2. {
@@ -702,10 +703,10 @@ impl ProjectCurveOnSurface {
             }
         }
         if self.adjust_over_degen != -1 {
-            if surf.is_u_closed(preci) {
-                self.adjust_over_pole(surf, pts, 1, (uf, ul));
-            } else if surf.is_v_closed(preci) {
-                self.adjust_over_pole(surf, pts, 2, (vf, vl));
+            if surf.is_u_closed(preci)? {
+                self.adjust_over_pole(surf, pts, 1, (uf, ul))?;
+            } else if surf.is_v_closed(preci)? {
+                self.adjust_over_pole(surf, pts, 2, (vf, vl))?;
             }
         }
         self.keep_ends(pts, change_cycle);
@@ -777,11 +778,11 @@ impl ProjectCurveOnSurface {
 
     /// A curve that runs over a pole changes its other parameter by half a period there: the part on a bound is put on
     /// the bound that is asked for.
-    fn adjust_over_pole(&mut self, surf: &mut ShapeAnalysisSurface, pts: &mut Points, index: i32, (min, max): (f64, f64)) {
+    fn adjust_over_pole(&mut self, surf: &mut ShapeAnalysisSurface, pts: &mut Points, index: i32, (min, max): (f64, f64)) -> Result<()> {
         let period = max - min;
-        surf.is_degenerated_pnt(Pnt::new(0., 0., 0.), self.preci);
-        if surf.nb_singularities(self.preci) <= 0 {
-            return;
+        surf.is_degenerated_pnt(Pnt::new(0., 0., 0.), self.preci)?;
+        if surf.nb_singularities(self.preci)? <= 0 {
+            return Ok(());
         }
         let n = pts.p2d.len();
         let mut prev = 0.;
@@ -790,7 +791,7 @@ impl ProjectCurveOnSurface {
         let mut ind = 1;
         while ind <= n {
             let cur = coord(&pts.p2d[ind - 1], index);
-            if !surf.is_degenerated_pnt(pts.p3d[ind - 1], CONFUSION) {
+            if !surf.is_degenerated_pnt(pts.p3d[ind - 1], CONFUSION)? {
                 on_bound = ((cur - 0.5 * (max + min)).abs() - period / 2.).abs() <= P_CONFUSION;
                 if !start && ((cur - prev).abs() - period / 2.).abs() <= 0.01 * period {
                     break;
@@ -802,7 +803,7 @@ impl ProjectCurveOnSurface {
             ind += 1;
         }
         if ind > n {
-            return;
+            return Ok(());
         }
         prev = if self.adjust_over_degen != 0 { min } else { max };
         let half = period / 2. + P_CONFUSION;
@@ -825,6 +826,7 @@ impl ProjectCurveOnSurface {
             set_coord(&mut pts.p2d[ind - 1], index, prev);
         }
         self.status |= encode_status(Status::Done4);
+        Ok(())
     }
 
     /// correctExtremity: an end in a singular point is moved along the isoline to where the curve comes from.
@@ -877,7 +879,7 @@ impl ProjectCurveOnSurface {
                 break;
             }
             let p3d = c3d.d0(second_param)?;
-            second_point = surf.next_value_of_uv(first_point, p3d, self.preci, CONFUSION);
+            second_point = surf.next_value_of_uv(first_point, p3d, self.preci, CONFUSION)?;
             if is_periodic {
                 adjust_second_to_first_point(&first_point, &mut second_point, &gs)?;
             }
@@ -900,7 +902,7 @@ impl ProjectCurveOnSurface {
             let prev_par = pts.params[*index - 2];
             let mut mid_par = (prev_par + cur_par) / 2.;
             let mut mid_p3d = c3d.d0(mid_par)?;
-            let mut mid_p2d = surf.value_of_uv(mid_p3d, self.preci);
+            let mut mid_p2d = surf.value_of_uv(mid_p3d, self.preci)?;
             let mut mid_coord = elclib::in_period(coord(&mid_p2d, ind_coord), prev_coord - period / 2., prev_coord + period / 2.);
             let (mut first_coord, mut last_coord) = (prev_coord, corrected);
             if last_coord < first_coord {
@@ -924,7 +926,7 @@ impl ProjectCurveOnSurface {
                     }
                     mid_par = (first_t + last_t) / 2.;
                     mid_p3d = c3d.d0(mid_par)?;
-                    mid_p2d = surf.value_of_uv(mid_p3d, self.preci);
+                    mid_p2d = surf.value_of_uv(mid_p3d, self.preci)?;
                     mid_coord = coord(&mid_p2d, ind_coord);
                 }
                 if success {
@@ -1030,7 +1032,7 @@ impl ProjectCurveOnSurface {
                     continue;
                 }
                 let (cf, cl) = finite_range(&c);
-                let (dist, _, t) = sac.project_range(&c, &ends[i], prec, cf, cl, true);
+                let (dist, _, t) = sac.project_range(&c, &ends[i], prec, cf, cl, true)?;
                 currd2[i] = dist * dist;
                 if dist <= prec && t >= cf && t <= cl {
                     (mp[i], tp[i]) = (3, t);
@@ -1087,7 +1089,7 @@ impl ProjectCurveOnSurface {
         let mut prev_param = tpar[0];
         let (cf, cl) = finite_range(&c);
         for i in 1..nb - 1 {
-            let (dist, _, t) = sac.next_project_range(prev_param, &c, &pts.p3d[i], prec, cf, cl, false);
+            let (dist, _, t) = sac.next_project_range(prev_param, &c, &pts.p3d[i], prec, cf, cl, false)?;
             prev_param = t;
             iso.params[i] = t;
             if dist > prec || t < cf || t > cl {

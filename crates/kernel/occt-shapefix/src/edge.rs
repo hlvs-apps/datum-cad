@@ -138,7 +138,7 @@ impl ShapeFixEdge {
             let _ = s.transform(loc.transformation());
             Arc::new(s)
         };
-        Ok(self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &HSurfaceAnalysis::from_surface(&trans_surf), prec)?)
+        Ok(self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &HSurfaceAnalysis::from_surface(&trans_surf)?, prec)?)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, face, isSeam, surfana, prec)`.
@@ -236,8 +236,8 @@ impl ShapeFixEdge {
             let mut c2d2 = Arc::new((*c2d).clone());
             let (uf, ul, vf, vl) = surf.bounds();
             let mut sas = sas.borrow_mut();
-            let u_closed = sas.is_u_closed(prec);
-            let v_closed = sas.is_v_closed(prec);
+            let u_closed = sas.is_u_closed(prec)?;
+            let v_closed = sas.is_v_closed(prec)?;
             if u_closed && !v_closed {
                 let mut inner = (*c2d2).clone();
                 let _ = inner.translate(&Vec2d::new(ul - uf, 0.0));
@@ -246,7 +246,7 @@ impl ShapeFixEdge {
                 let mut inner = (*c2d2).clone();
                 let _ = inner.translate(&Vec2d::new(0.0, vl - vf));
                 c2d2 = Arc::new(inner);
-            } else if sas.is_u_closed(-1.0) && sas.is_v_closed(-1.0) {
+            } else if sas.is_u_closed(-1.0)? && sas.is_v_closed(-1.0)? {
                 match translate_pcurve(sas.surface(), &c2d2, prec) {
                     Ok(c) => c2d2 = c,
                     // A spline that ends where it begins has no direction.

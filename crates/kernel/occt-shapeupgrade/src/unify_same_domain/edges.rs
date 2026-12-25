@@ -352,7 +352,7 @@ impl UnifySameDomain {
                 let surf = surface_of(face).ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: a face without surface"))?;
                 let c3d = c3d.as_ref().ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no curve"))?;
                 let mut proj = ProjectCurveOnSurface::new();
-                proj.init(&surf, CONFUSION);
+                proj.init(&surf, CONFUSION)?;
                 let c = match proj.perform(c3d, first3d, last3d, -1., -1.)? {
                     Some(c) => c,
                     None => over_range(&r.0, r.1, r.2, first3d, last3d)?,

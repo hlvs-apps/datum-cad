@@ -186,16 +186,16 @@ fn curves(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
             }
             let full = |(d, w, t): (f64, Pnt, f64)| format!("{}{}{}", arr(&[d]), arr(&[t]), p3(&w));
             let short = |(d, _, t): (f64, Pnt, f64)| format!("{}{}", arr(&[d]), arr(&[t]));
-            ask(said, "p", |o| { say!(o, "{}", full(q.project(&c, &p, pre, true))); Ok(()) });
-            ask(said, "pn", |o| { say!(o, "{}", full(q.project(&c, &p, pre, false))); Ok(()) });
-            ask(said, "pr", |o| { say!(o, "{}", full(q.project_range(&c, &p, pre, a, z, true))); Ok(()) });
-            ask(said, "prn", |o| { say!(o, "{}", full(q.project_range(&c, &p, pre, a + (z - a) * 0.3, z, false))); Ok(()) });
-            ask(said, "nx", |o| { let w = q.next_project_range(prev, &c, &p, pre, a, z, true); say!(o, "{}", full(w)); prev = w.2; Ok(()) });
-            ask(said, "nxn", |o| { say!(o, "{}", full(q.next_project_range(prev, &c, &p, pre, a, z, false))); Ok(()) });
+            ask(said, "p", |o| { say!(o, "{}", full(q.project(&c, &p, pre, true)?)); Ok(()) });
+            ask(said, "pn", |o| { say!(o, "{}", full(q.project(&c, &p, pre, false)?)); Ok(()) });
+            ask(said, "pr", |o| { say!(o, "{}", full(q.project_range(&c, &p, pre, a, z, true)?)); Ok(()) });
+            ask(said, "prn", |o| { say!(o, "{}", full(q.project_range(&c, &p, pre, a + (z - a) * 0.3, z, false)?)); Ok(()) });
+            ask(said, "nx", |o| { let w = q.next_project_range(prev, &c, &p, pre, a, z, true)?; say!(o, "{}", full(w)); prev = w.2; Ok(()) });
+            ask(said, "nxn", |o| { say!(o, "{}", full(q.next_project_range(prev, &c, &p, pre, a, z, false)?)); Ok(()) });
             let g = occt_geom::GeomAdaptorCurve::with_bounds(&c, a, z)?;
-            ask(said, "ad", |o| { say!(o, "{}", short(q.project_adaptor(&g, &p, pre, true))); Ok(()) });
-            ask(said, "act", |o| { say!(o, "{}", short(q.project_act(&g, &p, pre))); Ok(()) });
-            ask(said, "nxa", |o| { say!(o, "{}", short(q.next_project_adaptor(prev, &g, &p, pre))); Ok(()) });
+            ask(said, "ad", |o| { say!(o, "{}", short(q.project_adaptor(&g, &p, pre, true)?)); Ok(()) });
+            ask(said, "act", |o| { say!(o, "{}", short(q.project_act(&g, &p, pre)?)); Ok(()) });
+            ask(said, "nxa", |o| { say!(o, "{}", short(q.next_project_adaptor(prev, &g, &p, pre)?)); Ok(()) });
         }
         for i in 0..6 {
             let mut f = r.uniform(a - (z - a), z + (z - a));
@@ -283,7 +283,7 @@ fn surfaces(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
         if wild(a) || wild(z) || wild(c) || wild(d) || !(z > a) || !(d > c) {
             continue;
         }
-        let mut q = ShapeAnalysisSurface::new(g.clone());
+        let mut q = ShapeAnalysisSurface::new(g.clone())?;
         write!(said, "\nf{}", n + 1)?;
         let size = g.value(a, c)?.distance(&g.value((a + z) / 2., (c + d) / 2.)?) + 1e-3;
         let mut prev = P2::new(a, c);
@@ -292,30 +292,30 @@ fn surfaces(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
             let v = if i == 7 { d } else { r.uniform(c, d) };
             let p = near(&g.value(u, v)?, r, size * if !(3..=5).contains(&i) { 1e-7 } else if i < 5 { 0.05 } else { 1. });
             let pre = if i % 2 == 1 { 1e-7 } else { 1e-3 };
-            ask(said, "uv", |o| { let w = q.value_of_uv(p, pre); say!(o, "{}{}", p2(&w), arr(&[q.gap()])); Ok(()) });
-            ask(said, "nx", |o| { prev = q.next_value_of_uv(prev, p, pre, -1.); say!(o, "{}{}", p2(&prev), arr(&[q.gap()])); Ok(()) });
-            ask(said, "nxm", |o| { let w = q.next_value_of_uv(prev, p, pre, 1e-2); say!(o, "{}{}", p2(&w), arr(&[q.gap()])); Ok(()) });
-            ask(said, "iso", |o| { let (mut e, mut h) = (r.uniform(a, z), 0.); h += r.uniform(c, d); let w = q.uv_from_iso(p, pre, &mut e, &mut h); say!(o, "{}", arr(&[w, e, h])); Ok(()) });
+            ask(said, "uv", |o| { let w = q.value_of_uv(p, pre)?; say!(o, "{}{}", p2(&w), arr(&[q.gap()])); Ok(()) });
+            ask(said, "nx", |o| { prev = q.next_value_of_uv(prev, p, pre, -1.)?; say!(o, "{}{}", p2(&prev), arr(&[q.gap()])); Ok(()) });
+            ask(said, "nxm", |o| { let w = q.next_value_of_uv(prev, p, pre, 1e-2)?; say!(o, "{}{}", p2(&w), arr(&[q.gap()])); Ok(()) });
+            ask(said, "iso", |o| { let (mut e, mut h) = (r.uniform(a, z), 0.); h += r.uniform(c, d); let w = q.uv_from_iso(p, pre, &mut e, &mut h)?; say!(o, "{}", arr(&[w, e, h])); Ok(()) });
             ask(said, "deg", |o| {
-                say!(o, "{}", b(q.is_degenerated_pnt(p, size * 0.3)));
+                say!(o, "{}", b(q.is_degenerated_pnt(p, size * 0.3)?));
                 let mut k = P2::new(u, v);
                 let y = r.uniform(c, d);
                 let near = P2::new(r.uniform(a, z), y);
-                say!(o, "{}{}", b(q.project_degenerated(p, size * 0.3, near, &mut k)), p2(&k));
+                say!(o, "{}{}", b(q.project_degenerated(p, size * 0.3, near, &mut k)?), p2(&k));
                 Ok(())
             });
             ask(said, "dv", |o| {
-                let w = q.degenerated_values(p, size * 0.3);
+                let w = q.degenerated_values(p, size * 0.3)?;
                 say!(o, "{}", b(w.is_some()));
                 if let Some((k, l, y, z)) = w {
                     say!(o, "{}{}{}", p2(&k), p2(&l), arr(&[y, z]));
                 }
                 Ok(())
             });
-            ask(said, "seg", |o| { let (k, l) = (P2::new(u, v), P2::new(r.uniform(a, z), v)); say!(o, "{}{}", b(q.is_degenerated_segment(k, l, 1e-3, 10.)), b(q.is_degenerated_segment(k, l, size, 0.1))); Ok(()) });
+            ask(said, "seg", |o| { let (k, l) = (P2::new(u, v), P2::new(r.uniform(a, z), v)); say!(o, "{}{}", b(q.is_degenerated_segment(k, l, 1e-3, 10.)?), b(q.is_degenerated_segment(k, l, size, 0.1)?)); Ok(()) });
         }
-        ask(said, "closed", |o| { for e in [-1., 1e-9, 1e-2, 1.] { say!(o, "{}{}", b(q.is_u_closed(e)), b(q.is_v_closed(e))); } Ok(()) });
-        ask(said, "sing", |o| { for e in [1e-9, 1e-2, 5.] { say!(o, "{}{}", b(q.has_singularities(e)), q.nb_singularities(e)); } Ok(()) });
+        ask(said, "closed", |o| { for e in [-1., 1e-9, 1e-2, 1.] { say!(o, "{}{}", b(q.is_u_closed(e)?), b(q.is_v_closed(e)?)); } Ok(()) });
+        ask(said, "sing", |o| { for e in [1e-9, 1e-2, 5.] { say!(o, "{}{}", b(q.has_singularities(e)?), q.nb_singularities(e)?); } Ok(()) });
         ask(said, "box", |o| {
             let l = [q.box_uf().clone(), q.box_ul().clone(), q.box_vf().clone(), q.box_vl().clone()];
             for w in &l {
@@ -327,7 +327,7 @@ fn surfaces(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
             let mut us: Vec<P2> = (0..9).map(|i| P2::new(a + (z - a) * f64::from(i) / 8., c + (d - c) * if i < 3 { 0. } else if i < 6 { 0.5 } else { 1. })).collect();
             let ps = us.iter().map(|w| g.value(w.x(), w.y())).collect::<Result<Vec<_>, _>>()?;
             for k in [true, false] {
-                say!(o, "{}", b(q.project_degenerated_seq(&ps, &mut us, 1e-2, k)));
+                say!(o, "{}", b(q.project_degenerated_seq(&ps, &mut us, 1e-2, k)?));
                 for u in &us {
                     say!(o, "{}", p2(u));
                 }
@@ -361,31 +361,31 @@ fn transfer(s: &Shape, r: &mut Rng, said: &mut String) -> Result<Shape, E> {
                     let m = ShapeBuildEdge.copy(&e, false);
                     let (from, to) = (a + (z - a) * 0.25, a + (z - a) * 0.6);
                     macro_rules! go {
-                        ($q:expr) => {{
+                        ($q:expr, $r:path) => {{
                             let q = $q;
                             say!(o, "{}", b(q.is_same_range()));
                             for &t in &ts {
-                                say!(o, "{}", arr(&[q.perform(t, true), q.perform(t, false)]));
+                                say!(o, "{}", arr(&[$r(q.perform(t, true))?, $r(q.perform(t, false))?]));
                             }
                             for to in [true, false] {
-                                for v in q.perform_seq(&knots, to) {
+                                for v in $r(q.perform_seq(&knots, to))? {
                                     say!(o, "{} ", num(v));
                                 }
                             }
                             if bt::degenerated(&e) {
                                 return Ok(());
                             }
-                            q.transfer_range(&m, from, to, k == 1 && n % 2 == 1);
+                            $r(q.transfer_range(&m, from, to, k == 1 && n % 2 == 1))?;
                         }};
                     }
                     if k == 1 {
-                        let mut q = TransferParametersProj::from_edge_face(&e, &f);
+                        let mut q = TransferParametersProj::from_edge_face(&e, &f)?;
                         q.set_max_tolerance(1e-3);
-                        go!(q);
+                        go!(q, std::convert::identity);
                     } else {
                         let mut q = TransferParameters::from_edge_face(&e, &f);
                         q.set_max_tolerance(1e-3);
-                        go!(q);
+                        go!(q, Ok::<_, E>);
                     }
                     Builder.add(&made, &m)?;
                     Ok(())
@@ -723,7 +723,7 @@ fn switches(s: &Shape, r: &mut Rng, said: &mut String) -> Result<Shape, E> {
             let with = r.uniform(0., 1.) < 0.6;
             if k % 2 == 1 {
                 ask(said, "face", |o| {
-                    let mut q = ShapeFixFace::from_face(&f);
+                    let mut q = ShapeFixFace::from_face(&f)?;
                     if with {
                         q.set_context(Some(HReShape::new()));
                     }
@@ -753,7 +753,7 @@ fn switches(s: &Shape, r: &mut Rng, said: &mut String) -> Result<Shape, E> {
             } else {
                 for y in all(&f, ShapeEnum::Wire) {
                     ask(said, "wire", |o| {
-                        let mut q = ShapeFixWire::from_wire_face(&as_w(&y), &f, small);
+                        let mut q = ShapeFixWire::from_wire_face(&as_w(&y), &f, small)?;
                         if with {
                             q.set_context(Some(HReShape::new()));
                         }

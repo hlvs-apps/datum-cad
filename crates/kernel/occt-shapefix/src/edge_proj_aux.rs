@@ -121,8 +121,8 @@ impl ShapeFixEdgeProjAux {
         };
 
         if v1.as_shape().is_same(v2.as_shape()) {
-            let mut stsu = ShapeAnalysisSurface::new(surface.clone());
-            if let Some((apt1, apt2, firstpar, lastpar)) = stsu.degenerated_values(pt1, preci) {
+            let mut stsu = ShapeAnalysisSurface::new(surface.clone())?;
+            if let Some((apt1, apt2, firstpar, lastpar)) = stsu.degenerated_values(pt1, preci)? {
                 if matches!(curve2d.as_ref(), Curve2d::Line(_)) {
                     if let (Ok(cp1), Ok(cp2)) = (curve2d.value(firstpar), curve2d.value(lastpar)) {
                         if apt1.is_equal(&cp1, preci) && apt2.is_equal(&cp2, preci) {
@@ -282,14 +282,14 @@ impl ShapeFixEdgeProjAux {
         let usup = cons.last_parameter();
 
         let sac = ShapeAnalysisCurve::new();
-        let (dist1, mut w1, _) = project_cos(&sac, &cons, &pt1, preci);
+        let (dist1, mut w1, _) = project_cos(&sac, &cons, &pt1, preci)?;
         if precision::is_infinite(dist1) {
             return Ok(());
         }
         self.first_done = true;
         self.first_param = w1;
 
-        let (dist2, mut w2, _) = project_cos(&sac, &cons, &pt2, preci);
+        let (dist2, mut w2, _) = project_cos(&sac, &cons, &pt2, preci)?;
         if precision::is_infinite(dist2) {
             return Ok(());
         }
@@ -344,7 +344,7 @@ impl ShapeFixEdgeProjAux {
                 self.update_param_2d(&mut curve2d);
                 return Ok(());
             };
-            let (_, mut wmid, _) = project_cos(&sac, &cons, &mid, preci);
+            let (_, mut wmid, _) = project_cos(&sac, &cons, &mid, preci)?;
             wmid += adjust_to_period(wmid, 0.0, period);
             if w1 >= w2 {
                 if w2 > wmid {
@@ -416,10 +416,10 @@ fn project_cos(
     cons: &CurveOnSurface,
     pt: &Pnt,
     preci: f64,
-) -> (f64, f64, Pnt) {
+) -> Result<(f64, f64, Pnt)> {
     let tool = occt_shapeanalysis::shape_analysis::curve::AdaptorCurveTool::new(
         occt_brepadaptor::CurveAdaptor::OnSurface(Box::new(cons.clone())),
     );
-    let (dist, pnt, param) = sac.project_adaptor(&tool, pt, preci, false);
-    (dist, param, pnt)
+    let (dist, pnt, param) = sac.project_adaptor(&tool, pt, preci, false)?;
+    Ok((dist, param, pnt))
 }

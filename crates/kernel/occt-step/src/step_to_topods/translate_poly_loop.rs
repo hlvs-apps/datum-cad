@@ -36,7 +36,7 @@ pub fn translate_poly_loop(
     if !matches!(**surface, Surface::Plane(_)) {
         tp.add_fail(poly_loop, "Surface not planar in a FacetedBRep !");
     }
-    let mut on_surface = ShapeAnalysisSurface::new(surface.clone());
+    let mut on_surface = ShapeAnalysisSurface::new(surface.clone())?;
     let polygon = &model[poly_loop].polygon;
     let mut p1 = polygon.first().copied().flatten().or_null("the first point of a loop")?;
     let mut gp1 = make_cartesian_point(model, p1, factors)?.or_null("a point of a loop")?;
@@ -67,8 +67,8 @@ pub fn translate_poly_loop(
             Some(edge) if face.orientation() == Orientation::Forward => edge.reversed(),
             Some(edge) => edge,
         };
-        let uv1 = on_surface.value_of_uv(gp1, preci);
-        let uv2 = on_surface.value_of_uv(gp2, preci);
+        let uv1 = on_surface.value_of_uv(gp1, preci)?;
+        let uv2 = on_surface.value_of_uv(gp2, preci)?;
         let (from, to) = if edge.orientation() == Orientation::Forward { (uv1, uv2) } else { (uv2, uv1) };
         // An edge that stands upright on the plane has no line there.
         let along = Dir2d::from_vec(&Vec2d::from_points(&from, &to));

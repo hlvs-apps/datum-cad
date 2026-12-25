@@ -178,7 +178,7 @@ impl ShapeFixIntersectionTool {
         } else {
             let (Some(surf), l) = bt::surface(face) else { return Ok(None) };
             let Some(c2d) = c2d else { return Ok(None) };
-            p1 = ShapeAnalysisSurface::new(surf).value_pnt2d(c2d.value(param)?);
+            p1 = ShapeAnalysisSurface::new(surf)?.value_pnt2d(c2d.value(param)?)?;
             if !l.is_identity() {
                 p1.transform(l.transformation());
             }
@@ -190,18 +190,18 @@ impl ShapeFixIntersectionTool {
         }
         let mut transfer = TransferParametersProj::new();
         transfer.set_max_tolerance(preci);
-        transfer.init(edge, face);
+        transfer.init(edge, face)?;
         let (first, last) = if a < b { (a, b) } else { (b, a) };
         let sbe = ShapeBuildEdge;
         let we = edge.oriented(Orientation::Forward);
         let new_e1 = sbe.copy_replace_vertices(&we, &sae.first_vertex(&we), &vert.oriented(Orientation::Reversed));
         sbe.copy_pcurves(&new_e1, &we);
-        transfer.transfer_range(&new_e1, first, param, true);
+        transfer.transfer_range(&new_e1, first, param, true)?;
         b_.same_range(&new_e1, false)?;
         b_.same_parameter(&new_e1, false)?;
         let new_e2 = sbe.copy_replace_vertices(&we, &vert.oriented(Orientation::Forward), &sae.last_vertex(&we));
         sbe.copy_pcurves(&new_e2, &we);
-        transfer.transfer_range(&new_e2, param, last, true);
+        transfer.transfer_range(&new_e2, param, last, true)?;
         b_.same_range(&new_e2, false)?;
         b_.same_parameter(&new_e2, false)?;
         let orient = edge.orientation();
@@ -384,7 +384,7 @@ impl ShapeFixIntersectionTool {
         let mut boxes = Boxes::new();
         create_boxes_2d(sewd, face, &mut boxes);
         let Some(surf) = surface_of(face) else { return Ok(false) };
-        let sas = ShapeAnalysisSurface::new(surf);
+        let sas = ShapeAnalysisSurface::new(surf)?;
         *nb_split = 0;
         *nb_cut = 0;
         let mut nb_replaced = 0;
@@ -717,7 +717,7 @@ impl ShapeFixIntersectionTool {
             max_tol_vert = max(max_tol_vert, tol_of(&as_v(&v))?);
         }
         let Some(surf) = surface_of(face) else { return Ok(false) };
-        let sas = ShapeAnalysisSurface::new(surf);
+        let sas = ShapeAnalysisSurface::new(surf)?;
         let mut edge_boxes: Vec<Boxes> = Vec::new();
         let mut wire_boxes: Vec<BndBox2d> = Vec::new();
         for w in &wires {

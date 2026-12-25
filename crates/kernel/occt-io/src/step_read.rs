@@ -1925,8 +1925,8 @@ fn project_point_on_surface(surf: &HSurface, p: &Pnt) -> Pnt2d {
             Pnt2d::new(u, v)
         }
         _ => {
-            let mut sas = ShapeAnalysisSurface::new(surf.clone());
-            sas.value_of_uv(*p, precision::confusion())
+            let uv = ShapeAnalysisSurface::new(surf.clone()).and_then(|mut s| s.value_of_uv(*p, precision::confusion()));
+            uv.unwrap_or_default()
         }
     }
 }
@@ -2013,12 +2013,15 @@ fn project_point_on_surface_tracked(
         | Surface::Sphere(_)
         | Surface::Torus(_) => project_point_on_surface(surf, p),
         _ => {
-            let s = sas.get_or_insert_with(|| ShapeAnalysisSurface::new(surf.clone()));
-            if let Some(prev) = prev_uv {
-                s.next_value_of_uv(prev, *p, precision::confusion(), 1e-4)
-            } else {
-                s.value_of_uv(*p, precision::confusion())
+            if sas.is_none() {
+                *sas = ShapeAnalysisSurface::new(surf.clone()).ok();
             }
+            let Some(s) = sas else { return Pnt2d::default() };
+            let uv = match prev_uv {
+                Some(prev) => s.next_value_of_uv(prev, *p, precision::confusion(), 1e-4),
+                None => s.value_of_uv(*p, precision::confusion()),
+            };
+            uv.unwrap_or_default()
         }
     }
 }
@@ -2687,7 +2690,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
             let Some(c3d) = c3d_opt else { continue };
             let base_pc = try_analytic_iso_pcurve(surf, &c3d, first, last, u_closed, v_closed)
                 .or_else(|| {
-                    sfe.projector_mut().init(surf, precision::confusion());
+                    sfe.projector_mut().init(surf, precision::confusion()).ok()?;
                     sfe.projector_mut().perform(&c3d, first, last, -1.0, -1.0).ok().flatten()
                 });
             let Some(mut pc_low) = base_pc else { continue };

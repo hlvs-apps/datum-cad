@@ -104,7 +104,7 @@ fn loop_on_curve(e: &Edge, face: &Face, c2d: &HCurve2d, crv: &HCurve, t1: f64, t
     let acs = CurveOnSurface::new(Curve2dAdaptor::Geom(Geom2dAdaptorCurve::new(c2d)?), SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s)?))?;
     let (p1, p2) = (acs.d0(t1)?, acs.d0(t2)?);
     let mid = Pnt::new((p1.x() + p2.x()) / 2., (p1.y() + p2.y()) / 2., (p1.z() + p2.z()) / 2.);
-    let seq = TransferParametersProj::from_edge_face(e, face).perform_seq(&[t1, t2, (t1 + t2) / 2.], false);
+    let seq = TransferParametersProj::from_edge_face(e, face)?.perform_seq(&[t1, t2, (t1 + t2) / 2.], false)?;
     let [s1, s2, s3] = seq[..] else { return Ok(None) };
     let d = |t: f64| -> Result<f64> { Ok(mid.distance(&crv.value(t)?)) };
     Ok(Some(([s1, s2, s3], [d(s1)?, d(s2)?, d(s3)?])))
@@ -363,7 +363,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
         }
         ends.push((c.value(a)?.x(), c.value(b)?.x()));
         let mut pole = 0.;
-        if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?)).is_some() {
+        if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?))?.is_some() {
             let before = &edges[before(i)];
             pole = border_at_pole(before, e, face)?;
             // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
@@ -433,8 +433,8 @@ impl ShapeFixWire {
         let gs = surf.surface().clone();
         let prec = self.root.precision();
         let max_tol = self.root.max_tolerance();
-        let uclosed = surf.is_u_closed(prec);
-        let mut vclosed = surf.is_v_closed(prec) || matches!(*gs, Surface::Sphere(_));
+        let uclosed = surf.is_u_closed(prec)?;
+        let mut vclosed = surf.is_v_closed(prec)? || matches!(*gs, Surface::Sphere(_));
         let mut v_crv_period = None;
         let is_revolution = matches!(*gs, Surface::Revolution(_));
         if let Surface::Revolution(r) = &*gs {
@@ -504,7 +504,7 @@ impl ShapeFixWire {
             let p = point_of(&v)?;
             // 1: singular along u, 2: along v.
             let mut is_deg = 0;
-            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, tol_of(&v)?)) {
+            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, tol_of(&v)?))? {
                 is_deg = if (d1.x() - d2.x()).abs() > (d1.y() - d2.y()).abs() { 1 } else { 2 };
             }
             let c1 = sae.pcurve_face(e1, &face, true);
@@ -521,7 +521,7 @@ impl ShapeFixWire {
                     };
                     let (pa, pb) = (c.value(*a1)?, c.value(*b1)?);
                     let (p1, p2) = if deg == 1 { (Pnt2d::new(suf, pb.y()), Pnt2d::new(sul, pb.y())) } else { (Pnt2d::new(pb.x(), svf), Pnt2d::new(pb.x(), svl)) };
-                    if surf.is_degenerated_segment(p1, p2, max_tol, 10.) && !surf.is_degenerated_segment(pa, pb, max_tol, 10.) {
+                    if surf.is_degenerated_segment(p1, p2, max_tol, 10.)? && !surf.is_degenerated_segment(pa, pb, max_tol, 10.)? {
                         is_deg = deg;
                     }
                 }
@@ -1158,13 +1158,13 @@ impl ShapeFixWire {
                 p3d1 = c1.value(b1)?;
                 p3d2 = c2.value(a2)?;
                 let s = surf.borrow();
-                tol1 = max(tole1, p3d1.distance(&s.value_pnt2d(p2d1)));
-                tol2 = max(tole2, p3d2.distance(&s.value_pnt2d(p2d2)));
+                tol1 = max(tole1, p3d1.distance(&s.value_pnt2d(p2d1)?));
+                tol2 = max(tole2, p3d2.distance(&s.value_pnt2d(p2d2)?));
                 let tol0 = tol1 + tol2;
                 let dist3d2 = p3d1.square_distance(&p3d2);
                 do_add_long = !self.analyzer.last_check_status(Status::Done2) && dist3d2 > 1.25 * tol0 * tol0 && (force || dist3d2 > prec * prec || inctol > max_tol);
             }
-            if !do_add_long && inctol < max_tol && !surf.borrow().is_degenerated_segment(p2d1, p2d2, 2. * tol, 10.) {
+            if !do_add_long && inctol < max_tol && !surf.borrow().is_degenerated_segment(p2d1, p2d2, 2. * tol, 10.)? {
                 if can_bend && bend1.tol < inctol && bend2.tol < inctol {
                     do_bend = true;
                 } else {
@@ -1173,7 +1173,7 @@ impl ShapeFixWire {
             } else if !do_add_long {
                 let (a, b) = (point_of(&v1)?, point_of(&v2)?);
                 let pv = Pnt::from_xyz(a.xyz().added(b.xyz()).multiplied(0.5));
-                let pm = surf.borrow().value(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()));
+                let pm = surf.borrow().value(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()))?;
                 let dist = pv.distance(&pm);
                 if dist <= tol {
                     do_add_degen = true;
@@ -1287,7 +1287,7 @@ impl ShapeFixWire {
         let mut last = OK;
         let mut i = 1;
         while i <= self.nb_edges() && self.nb_edges() > 2 {
-            let Some((to_remove, param)) = self.analyzer.check_notched_edges(i, self.root.min_tolerance()) else {
+            let Some((to_remove, param)) = self.analyzer.check_notched_edges(i, self.root.min_tolerance())? else {
                 i += 1;
                 continue;
             };
@@ -1315,14 +1315,14 @@ impl ShapeFixWire {
                 let b_ = Builder;
                 let mut transfer = TransferParametersProj::new();
                 transfer.set_max_tolerance(self.root.max_tolerance());
-                transfer.init(&split_e, &face);
+                transfer.init(&split_e, &face)?;
                 let (first, last_par) = if a < b { (a, b) } else { (b, a) };
-                let vnew = b_.make_vertex(&surf.borrow().value_pnt2d(c2d.value(param)?), CONFUSION);
+                let vnew = b_.make_vertex(&surf.borrow().value_pnt2d(c2d.value(param)?)?, CONFUSION);
                 let we = split_e.oriented(Orientation::Forward);
                 let sbe = ShapeBuildEdge;
                 let part = |n: Edge, from: f64, to: f64| -> Result<Edge> {
                     sbe.copy_pcurves(&n, &we);
-                    transfer.transfer_range(&n, from, to, true);
+                    transfer.transfer_range(&n, from, to, true)?;
                     b_.same_range(&n, false)?;
                     b_.same_parameter(&n, false)?;
                     Ok(n)

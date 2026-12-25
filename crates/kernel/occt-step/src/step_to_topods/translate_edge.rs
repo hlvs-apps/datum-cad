@@ -142,8 +142,8 @@ pub fn make_from_curve3d(
         get_cartesian_points(model, edge_curve, factors, &mut pnt1, &mut pnt2)?;
     }
     let sac = ShapeAnalysisCurve::new();
-    let (_, _, mut u1) = sac.project(&c, &pnt1, preci, false);
-    let (_, _, mut u2) = sac.project(&c, &pnt2, preci, false);
+    let (_, _, mut u1) = sac.project(&c, &pnt1, preci, false)?;
+    let (_, _, mut u2) = sac.project(&c, &pnt2, preci, false)?;
     let before = c.clone();
     if !update_param3d(&mut c, &mut u1, &mut u2, preci)? {
         tp.add_warning(curve, "Update of 3D-Parameters has failed");

@@ -2,20 +2,20 @@
 //! Port of `ShapeAnalysis_TransferParameters.{hxx,cxx}` and
 //! `ShapeAnalysis_TransferParametersProj.{hxx,cxx}`.
 
-use crate::Result;
+use crate::{Error, Result};
 use std::sync::Arc;
 
-use occt_brepadaptor::{CurveAdaptor, CurveOnSurface};
+use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve};
-use occt_gp::{Pnt, precision};
+use occt_gp::precision;
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::PointRepresentation;
 use occt_topo::topods::{Edge, Face, Vertex};
 use occt_topo::{Builder, Location, Orientation};
 
-use crate::prelude::{point_of, tol_of};
+use crate::prelude::{as_v, point_of, tol_of};
 use crate::shape_analysis::curve::{AdaptorCurveTool, ShapeAnalysisCurve};
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
 use crate::shape_analysis::surface::ShapeAnalysisSurface;
@@ -185,32 +185,29 @@ impl TransferParametersProj {
         }
     }
 
-    pub fn from_edge_face(edge: &Edge, face: &Face) -> Self {
+    pub fn from_edge_face(edge: &Edge, face: &Face) -> Result<Self> {
         let mut tp = Self::new();
-        tp.init(edge, face);
-        tp
+        tp.init(edge, face)?;
+        Ok(tp)
     }
 
-    pub fn init(&mut self, edge: &Edge, face: &Face) {
+    pub fn init(&mut self, edge: &Edge, face: &Face) -> Result<()> {
         self.init_ok = false;
         self.base.init(edge, face);
         self.base.edge = edge.clone();
         self.precision = bt::tolerance_edge(edge);
 
-        let (c3d, f, l) = match bt::curve_transformed(edge) {
-            Ok((c, f, l)) => (c, f, l),
-            Err(_) => (None, 0.0, 0.0),
-        };
+        let (c3d, f, l) = bt::curve_transformed(edge)?;
         self.curve = c3d;
         self.base.first = f;
         self.base.last = l;
         if self.curve.is_none() {
             self.base.first = 0.0;
             self.base.last = 1.0;
-            return;
+            return Ok(());
         }
         if face.as_shape().is_null() {
-            return;
+            return Ok(());
         }
         let sae = ShapeAnalysisEdge::new();
         let (c2d_opt, f2d, l2d) = sae.pcurve_face(edge, face, false);
@@ -219,20 +216,14 @@ impl TransferParametersProj {
             let (surf_opt, loc) = bt::surface(face);
             self.location = loc;
             if let Some(surf) = surf_opt {
-                if let (Ok(ac2d), Ok(ads)) = (
-                    Geom2dAdaptorCurve::with_bounds(&c2d, f2d, l2d),
-                    GeomAdaptorSurface::new(&surf),
-                ) {
-                    if let Ok(cos) = CurveOnSurface::new(
-                        occt_brepadaptor::Curve2dAdaptor::Geom(ac2d),
-                        occt_brepadaptor::SurfaceAdaptor::Geom(ads),
-                    ) {
-                        self.ac3d = Some(cos);
-                        self.init_ok = true;
-                    }
-                }
+                self.ac3d = Some(CurveOnSurface::new(
+                    Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&c2d, f2d, l2d)?),
+                    SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&surf)?),
+                )?);
+                self.init_ok = true;
             }
         }
+        Ok(())
     }
 
     pub fn set_max_tolerance(&mut self, maxtol: f64) {
@@ -262,9 +253,9 @@ impl TransferParametersProj {
         }
     }
 
-    pub fn perform_seq(&self, knots: &[f64], to_2d: bool) -> Vec<f64> {
+    pub fn perform_seq(&self, knots: &[f64], to_2d: bool) -> Result<Vec<f64>> {
         if self.use_linear() {
-            return self.base.perform_seq(knots, to_2d);
+            return Ok(self.base.perform_seq(knots, to_2d));
         }
         let ac3d = self.ac3d.as_ref().unwrap();
         let curve = self.curve.as_ref().unwrap();
@@ -277,7 +268,7 @@ impl TransferParametersProj {
         let mut res = Vec::with_capacity(knots.len());
 
         for &k in knots {
-            let par = self.perform_segment(k, to_2d, prev_par, last_par);
+            let par = self.perform_segment(k, to_2d, prev_par, last_par)?;
             prev_par = par;
             if prev_par > last_par {
                 prev_par -= preci;
@@ -308,12 +299,12 @@ impl TransferParametersProj {
                 *r = last;
             }
         }
-        res
+        Ok(res)
     }
 
-    pub fn perform(&self, knot: f64, to_2d: bool) -> f64 {
+    pub fn perform(&self, knot: f64, to_2d: bool) -> Result<f64> {
         if self.use_linear() {
-            return self.base.perform(knot, to_2d);
+            return Ok(self.base.perform(knot, to_2d));
         }
         let ac3d = self.ac3d.as_ref().unwrap();
         let (first, last) = if to_2d {
@@ -321,64 +312,44 @@ impl TransferParametersProj {
         } else {
             (self.base.first, self.base.last)
         };
-        let mut res = self.perform_segment(knot, to_2d, first, last);
+        let mut res = self.perform_segment(knot, to_2d, first, last)?;
         if res < first {
             res = first;
         }
         if res > last {
             res = last;
         }
-        res
+        Ok(res)
     }
 
-    fn perform_segment(&self, param: f64, to_2d: bool, first: f64, last: f64) -> f64 {
+    fn perform_segment(&self, param: f64, to_2d: bool, first: f64, last: f64) -> Result<f64> {
         let lin_par = self.base.perform(param, to_2d);
+        let (Some(ac3d), Some(curve), Some(c2d)) = (&self.ac3d, &self.curve, &self.curve2d) else { return Ok(lin_par) };
         if self.use_linear() {
-            return lin_par;
+            return Ok(lin_par);
         }
         let sac = ShapeAnalysisCurve::new();
-        let ac3d = self.ac3d.as_ref().unwrap();
-        let curve = self.curve.as_ref().unwrap();
-        let (proj_dev, lin_dev, mut ppar) = if to_2d {
-            let p1 = curve
-                .value(param)
-                .unwrap_or(Pnt::new(0.0, 0.0, 0.0))
-                .transformed(self.location.inverted().transformation());
-            let c2d = self.curve2d.as_ref().unwrap().clone();
-            let ac2d = Geom2dAdaptorCurve::with_bounds(&c2d, first, last).unwrap();
-            let ads = match ac3d.get_surface() {
-                Some(occt_brepadaptor::SurfaceAdaptor::Geom(g)) => g.clone(),
-                _ => return lin_par,
-            };
-            let Ok(ad1) = CurveOnSurface::new(
-                occt_brepadaptor::Curve2dAdaptor::Geom(ac2d),
-                occt_brepadaptor::SurfaceAdaptor::Geom(ads),
-            ) else {
-                return lin_par;
-            };
-            let tool = AdaptorCurveTool::new(CurveAdaptor::OnSurface(Box::new(ad1.clone())));
-            let (pd, _, pp) = sac.project_adaptor(&tool, &p1, self.precision, true);
-            let ld = p1.distance(&ad1.d0(lin_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0)));
-            (pd, ld, pp)
+        let (proj_dev, lin_dev, ppar) = if to_2d {
+            let p1 = curve.value(param)?.transformed(self.location.inverted().transformation());
+            let surface = ac3d.get_surface().ok_or(Error::NullObject("Adaptor3d_CurveOnSurface::GetSurface"))?;
+            let ad1 = CurveOnSurface::new(Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(c2d, first, last)?), surface.clone())?;
+            let on_line = ad1.d0(lin_par)?;
+            let tool = AdaptorCurveTool::new(CurveAdaptor::OnSurface(Box::new(ad1)));
+            let (dist, _, par) = sac.project_adaptor(&tool, &p1, self.precision, true)?;
+            (dist, p1.distance(&on_line), par)
         } else {
-            let p1 = ac3d
-                .d0(param)
-                .unwrap_or(Pnt::new(0.0, 0.0, 0.0))
-                .transformed(self.location.transformation());
-            let (pd, _, pp) = sac.project_range(curve, &p1, self.precision, first, last, false);
-            let ld = p1.distance(&curve.value(lin_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0)));
-            (pd, ld, pp)
+            let p1 = ac3d.d0(param)?.transformed(self.location.transformation());
+            let (dist, _, par) = sac.project_range(curve, &p1, self.precision, first, last, false)?;
+            (dist, p1.distance(&curve.value(lin_par)?), par)
         };
-        if lin_dev <= proj_dev || (lin_dev < self.precision && lin_dev <= 2.0 * proj_dev) {
-            ppar = lin_par;
-        }
-        ppar
+        let is_as_near = lin_dev <= proj_dev || (lin_dev < self.precision && lin_dev <= 2.0 * proj_dev);
+        Ok(if is_as_near { lin_par } else { ppar })
     }
 
-    pub fn transfer_range(&self, new_edge: &Edge, prev_par: f64, curr_par: f64, is_2d: bool) {
+    pub fn transfer_range(&self, new_edge: &Edge, prev_par: f64, curr_par: f64, is_2d: bool) -> Result<()> {
         if self.use_linear() {
             self.base.transfer_range(new_edge, prev_par, curr_par, is_2d);
-            return;
+            return Ok(());
         }
         let b = Builder;
         let mut samerange = true;
@@ -395,15 +366,15 @@ impl TransferParametersProj {
         let mut beta = 1.0;
 
         let (p1, p2) = if is_2d {
-            let p1 = ac3d.d0(first_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0)).transformed(self.location.transformation());
+            let p1 = ac3d.d0(first_par)?.transformed(self.location.transformation());
             if precision::is_infinite(p1.x()) || precision::is_infinite(p1.y()) || precision::is_infinite(p1.z()) {
-                let _ = b.same_range(new_edge, false);
-                return;
+                b.same_range(new_edge, false)?;
+                return Ok(());
             }
-            let p2 = ac3d.d0(last_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0)).transformed(self.location.transformation());
+            let p2 = ac3d.d0(last_par)?.transformed(self.location.transformation());
             if precision::is_infinite(p2.x()) || precision::is_infinite(p2.y()) || precision::is_infinite(p2.z()) {
-                let _ = b.same_range(new_edge, false);
-                return;
+                b.same_range(new_edge, false)?;
+                return Ok(());
             }
             let fact = ac3d.last_parameter() - ac3d.first_parameter();
             if fact > occt_bspl::epsilon(ac3d.last_parameter()) {
@@ -412,15 +383,15 @@ impl TransferParametersProj {
             }
             (p1, p2)
         } else {
-            let p1 = curve.value(first_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0));
+            let p1 = curve.value(first_par)?;
             if precision::is_infinite(p1.x()) || precision::is_infinite(p1.y()) || precision::is_infinite(p1.z()) {
-                let _ = b.same_range(new_edge, false);
-                return;
+                b.same_range(new_edge, false)?;
+                return Ok(());
             }
-            let p2 = curve.value(last_par).unwrap_or(Pnt::new(0.0, 0.0, 0.0));
+            let p2 = curve.value(last_par)?;
             if precision::is_infinite(p2.x()) || precision::is_infinite(p2.y()) || precision::is_infinite(p2.z()) {
-                let _ = b.same_range(new_edge, false);
-                return;
+                b.same_range(new_edge, false)?;
+                return Ok(());
             }
             let fact = self.base.last - self.base.first;
             if fact > occt_bspl::epsilon(self.base.last) {
@@ -435,8 +406,8 @@ impl TransferParametersProj {
         let edge_loc = self.base.edge.as_shape().location().clone();
         let sac = ShapeAnalysisCurve::new();
 
-        let Some(ts) = new_edge.tshape() else { return };
-        let Some(mut te) = ts.edge_data_mut() else { return };
+        let Some(ts) = new_edge.tshape() else { return Ok(()) };
+        let Some(mut te) = ts.edge_data_mut() else { return Ok(()) };
         for cr in te.curves.iter_mut() {
             if !cr.is_gcurve() {
                 continue;
@@ -451,14 +422,14 @@ impl TransferParametersProj {
                     let len = last - first;
                     let ploc1 = p1.transformed(loc.transformation());
                     let ploc2 = p2.transformed(loc.transformation());
-                    let Ok(gac) = GeomAdaptorCurve::with_bounds(c3d, first, last) else { continue };
+                    let gac = GeomAdaptorCurve::with_bounds(c3d, first, last)?;
                     let lin_first = first + alpha * len;
                     let lin_last = first + beta * len;
-                    let (dist1, _, mut pp1) = sac.next_project_adaptor(lin_first, &gac, &ploc1, self.precision);
-                    let (dist2, _, mut pp2) = sac.next_project_adaptor(lin_last, &gac, &ploc2, self.precision);
+                    let (dist1, _, mut pp1) = sac.next_project_adaptor(lin_first, &gac, &ploc1, self.precision)?;
+                    let (dist2, _, mut pp2) = sac.next_project_adaptor(lin_last, &gac, &ploc2, self.precision)?;
                     let use_linear = (pp1 - pp2).abs() < preci;
-                    let d01 = c3d.value(lin_first).map(|p| p.distance(&ploc1)).unwrap_or(precision::infinite());
-                    let d02 = c3d.value(lin_last).map(|p| p.distance(&ploc2)).unwrap_or(precision::infinite());
+                    let d01 = c3d.value(lin_first)?.distance(&ploc1);
+                    let d02 = c3d.value(lin_last)?.distance(&ploc2);
                     if use_linear_first || use_linear || d01 <= dist1 || (d01 < self.precision && d01 <= 2.0 * dist1) {
                         pp1 = lin_first;
                     }
@@ -492,25 +463,17 @@ impl TransferParametersProj {
                 let Some(surf) = cr.surface().cloned() else { continue };
                 let (first, last) = cr.range();
                 let len = last - first;
-                let (Ok(ac2d), Ok(ads)) = (
-                    Geom2dAdaptorCurve::with_bounds(&c2d, first, last),
-                    GeomAdaptorSurface::new(&surf),
-                ) else {
-                    continue;
-                };
-                let Ok(ad1) = CurveOnSurface::new(
-                    occt_brepadaptor::Curve2dAdaptor::Geom(ac2d),
-                    occt_brepadaptor::SurfaceAdaptor::Geom(ads),
-                ) else {
-                    continue;
-                };
+                let ad1 = CurveOnSurface::new(
+                    Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&c2d, first, last)?),
+                    SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&surf)?),
+                )?;
                 let tool = AdaptorCurveTool::new(CurveAdaptor::OnSurface(Box::new(ad1.clone())));
                 let ploc1 = p1.transformed(loc.transformation());
                 let ploc2 = p2.transformed(loc.transformation());
                 let lin_first = first + alpha * len;
                 let lin_last = first + beta * len;
-                let (dist1, _, mut ppar1) = sac.next_project_adaptor(lin_first, &tool, &ploc1, self.precision);
-                let (dist2, _, mut ppar2) = sac.next_project_adaptor(lin_last, &tool, &ploc2, self.precision);
+                let (dist1, _, mut ppar1) = sac.next_project_adaptor(lin_first, &tool, &ploc1, self.precision)?;
+                let (dist2, _, mut ppar2) = sac.next_project_adaptor(lin_last, &tool, &ploc2, self.precision)?;
                 let is_first_on_end = (ppar1 - first) / len < precision::p_confusion();
                 let is_last_on_end = (last - ppar2) / len < precision::p_confusion();
                 let use_linear = (ppar1 - ppar2).abs() < precision::p_confusion();
@@ -520,8 +483,8 @@ impl TransferParametersProj {
                 if is_last_on_end && !local_linear_last {
                     local_linear_last = true;
                 }
-                let d01 = ad1.d0(lin_first).map(|p| p.distance(&ploc1)).unwrap_or(precision::infinite());
-                let d02 = ad1.d0(lin_last).map(|p| p.distance(&ploc2)).unwrap_or(precision::infinite());
+                let d01 = ad1.d0(lin_first)?.distance(&ploc1);
+                let d02 = ad1.d0(lin_last)?.distance(&ploc2);
                 if local_linear_first || use_linear || d01 <= dist1 || (d01 < self.precision && d01 <= 2.0 * dist1) {
                     ppar1 = lin_first;
                 }
@@ -550,7 +513,8 @@ impl TransferParametersProj {
             }
         }
         drop(te);
-        let _ = b.same_range(new_edge, samerange);
+        b.same_range(new_edge, samerange)?;
+        Ok(())
     }
 
     pub fn copy_nm_vertex_edge(the_v: &Vertex, toedge: &Edge, fromedge: &Edge) -> Result<Vertex> {
@@ -560,9 +524,9 @@ impl TransferParametersProj {
         }
         let (c1, from_loc_raw, f1, l1) = bt::curve(fromedge);
         let from_loc = from_loc_raw.predivided(the_v.as_shape().location());
-        let (c2, _, f2, l2) = bt::curve(toedge);
+        let (c2, f2, l2) = bt::curve_transformed(toedge)?;
 
-        let anew_v = the_v.as_shape().empty_copied().clone().try_into().ok().unwrap();
+        let anew_v = as_v(&the_v.empty_copied());
         let apv = point_of(&anew_v)?;
         let old_pts = the_v
             .tshape()
@@ -619,7 +583,7 @@ impl TransferParametersProj {
         let mut atol = tol_of(the_v)?;
         if !has_repr || (f1 - f2).abs() > precision::p_confusion() || (l1 - l2).abs() > precision::p_confusion() {
             if let Some(c2_ref) = &c2 {
-                let (adist, _, pp) = ShapeAnalysisCurve::new().project(c2_ref, &apv, precision::confusion(), true);
+                let (adist, _, pp) = ShapeAnalysisCurve::new().project(c2_ref, &apv, precision::confusion(), true)?;
                 apar = pp;
                 if atol < adist {
                     atol = adist;
@@ -627,7 +591,7 @@ impl TransferParametersProj {
             }
         }
         let b = Builder;
-        let _ = b.update_vertex_on_edge(&anew_v, apar, toedge, atol);
+        b.update_vertex_on_edge(&anew_v, apar, toedge, atol)?;
 
         let mut need_update = false;
         let apv_new = point_of(&anew_v)?;
@@ -639,21 +603,18 @@ impl TransferParametersProj {
                 }
                 let al = to_loc.multiplied(tcr.location()).predivided(the_v.as_shape().location());
                 if let (Some(surf), Some(pc)) = (tcr.surface(), tcr.pcurve()) {
-                    if let Ok(p2d) = pc.value(apar) {
-                        if let Ok(mut p3d) = surf.value(p2d.x(), p2d.y()) {
-                            p3d.transform(al.transformation());
-                            let adist = apv_new.distance(&p3d);
-                            if adist > atol {
-                                atol = adist;
-                                need_update = true;
-                            }
-                        }
+                    let p2d = pc.value(apar)?;
+                    let p3d = surf.value(p2d.x(), p2d.y())?.transformed(al.transformation());
+                    let adist = apv_new.distance(&p3d);
+                    if adist > atol {
+                        atol = adist;
+                        need_update = true;
                     }
                 }
             }
         }
         if need_update {
-            let _ = b.update_vertex_tol(&anew_v, atol);
+            b.update_vertex_tol(&anew_v, atol)?;
         }
         Ok(anew_v)
     }
@@ -667,7 +628,7 @@ impl TransferParametersProj {
         let (to_surf, to_loc) = bt::surface(to_face);
         let from_loc = from_loc_raw.predivided(the_v.as_shape().location());
 
-        let anew_v = the_v.as_shape().empty_copied().clone().try_into().ok().unwrap();
+        let anew_v = as_v(&the_v.empty_copied());
         let apv = point_of(&anew_v)?;
         let old_pts = the_v
             .tshape()
@@ -705,9 +666,9 @@ impl TransferParametersProj {
         };
         let mut atol = tol_of(&anew_v)?;
         if !has_repr || !same_surf || from_loc != to_loc {
-            if let Ok(Some(s)) = bt::surface_transformed(to_face) {
-                let mut sas = ShapeAnalysisSurface::new(s);
-                let p2d = sas.value_of_uv(apv, precision::confusion());
+            if let Some(s) = bt::surface_transformed(to_face)? {
+                let mut sas = ShapeAnalysisSurface::new(s)?;
+                let p2d = sas.value_of_uv(apv, precision::confusion())?;
                 apar1 = p2d.x();
                 apar2 = p2d.y();
                 if atol < sas.gap() {
@@ -715,7 +676,7 @@ impl TransferParametersProj {
                 }
             }
         }
-        let _ = Builder.update_vertex_on_face(&anew_v, apar1, apar2, to_face, atol);
+        Builder.update_vertex_on_face(&anew_v, apar1, apar2, to_face, atol)?;
         Ok(anew_v)
     }
 }

@@ -41,7 +41,7 @@ fn is_right_contour(pts: &[Pnt], prec: f64) -> Result<bool> {
     let face = b.make_face(Some(Arc::new(Surface::Plane(Plane::from_pln(&plane)))), CONFUSION);
     let wire = polygon.wire()?.clone();
     b.add(&face, &wire)?;
-    let mut saw = ShapeAnalysisWire::from_wire_face(&wire, &face, prec);
+    let mut saw = ShapeAnalysisWire::from_wire_face(&wire, &face, prec)?;
     Ok(!saw.check_self_intersection()?)
 }
 

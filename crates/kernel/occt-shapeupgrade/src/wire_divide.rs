@@ -177,14 +177,14 @@ impl WireDivide {
     /// The values of both curves put together, and the curves cut at them.
     fn cut(&mut self, e: &Edge) -> Result<Pieces> {
         self.transfer.set_max_tolerance(self.tool.max_tolerance());
-        self.transfer.init(e, &self.face);
+        self.transfer.init(e, &self.face)?;
         let same_range = self.transfer.is_same_range();
         let d = &self.edge_divide;
         let (mut knots3d, mut knots2d) = (d.knots3d.clone(), d.knots2d.clone());
         let (mut values2d, mut values3d) = (vec![], vec![]);
         if d.has_curve2d && d.has_curve3d {
-            values2d = self.transfer.perform_seq(&knots3d, true);
-            values3d = self.transfer.perform_seq(&knots2d, false);
+            values2d = self.transfer.perform_seq(&knots3d, true)?;
+            values3d = self.transfer.perform_seq(&knots2d, false)?;
             correct_split_values(&knots3d, &knots2d, &mut values2d, &mut values3d);
         }
         let inner = |v: &[f64]| if v.len() > 2 { v[1..v.len() - 1].to_vec() } else { vec![] };
@@ -241,8 +241,8 @@ impl WireDivide {
             let v = as_v(&x);
             let (p, sac) = (point_of(&v)?, ShapeAnalysisCurve::new());
             let par = match (&c3, &on_surface) {
-                (Some(c), _) => sac.project_range(c, &p, self.tool.precision(), af, al, false).2,
-                (None, Some(c)) => sac.project_adaptor(c, &p, self.tool.precision(), true).2,
+                (Some(c), _) => sac.project_range(c, &p, self.tool.precision(), af, al, false)?.2,
+                (None, Some(c)) => sac.project_adaptor(c, &p, self.tool.precision(), true)?.2,
                 _ => return Err(Error::InvalidInput("ShapeUpgrade_WireDivide: an edge without curves")),
             };
             found.push((v, par));
@@ -345,7 +345,7 @@ impl WireDivide {
             let (f3, l3) = curve3.as_ref().map_or((0., 0.), |c| range(is_bounded(c), c.first_parameter(), c.last_parameter(), &p.knots3d));
             let (f2, l2) = curve2.as_ref().map_or((0., 0.), |c| range(is_bounded_2d(c), c.first_parameter(), c.last_parameter(), &p.knots2d));
             let knots = if curve3.is_some() { &p.knots3d } else { &p.knots2d };
-            self.transfer.transfer_range(&new_edge, knots[from], knots[i + 1], curve3.is_none());
+            self.transfer.transfer_range(&new_edge, knots[from], knots[i + 1], curve3.is_none())?;
             if !self.face.is_null() {
                 if let (Some(_), f, l) = sae.pcurve_face(&new_edge, &self.face, false) {
                     same_range &= f == f2 && l == l2;

@@ -190,7 +190,7 @@ impl ShapeFixShape {
                 let sff = self.fix_face_tool();
                 let sav_topo = sff.fix_wire_tool().modes.modify_topology;
                 sff.fix_wire_tool().modes.modify_topology = true;
-                sff.init(&as_f(&s));
+                sff.init(&as_f(&s))?;
                 sff.set_context(Some(ctx.clone()));
                 status = sff.perform()?;
                 sff.fix_wire_tool().modes.modify_topology = sav_topo;
@@ -204,7 +204,7 @@ impl ShapeFixShape {
                 if !s.closed() {
                     sfw.modes.closed_wire = false;
                 }
-                sfw.set_face(&Face::default());
+                sfw.set_face(&Face::default())?;
                 sfw.load(&as_w(&s));
                 sfw.set_context(Some(ctx.clone()));
                 if sfw.perform()? {

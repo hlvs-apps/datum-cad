@@ -82,7 +82,7 @@ impl<'a> ShapeVisitor<'a> {
         let (wire_data, _) = ExtendWireData::from_wire(wire, true, false);
         let mut wire_tool = ShapeAnalysisWire::new();
         wire_tool.load(wire_data.clone());
-        wire_tool.set_face(&self.model.faces[face_idx].face);
+        wire_tool.set_face(&self.model.faces[face_idx].face).map_err(|e| crate::Error::Geom(e.to_string()))?;
         wire_tool.set_precision(precision::confusion());
         let mut order_tool = WireOrder::new();
         // An edge without vertices has no place in the order.

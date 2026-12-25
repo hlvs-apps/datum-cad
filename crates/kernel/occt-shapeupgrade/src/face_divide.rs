@@ -257,17 +257,17 @@ impl FaceDivide {
         }
         if values.is_none() {
             let prec = self.tool.precision();
-            let mut sas = ShapeAnalysisSurface::new(s.clone());
-            let (u_closed, v_closed) = (sas.is_u_closed(prec), sas.is_v_closed(prec));
+            let mut sas = ShapeAnalysisSurface::new(s.clone())?;
+            let (u_closed, v_closed) = (sas.is_u_closed(prec)?, sas.is_v_closed(prec)?);
             let (u1, u2, v1, v2) = s.bounds();
             let half = |a: f64, b: f64, in_u: bool| -> Result<ShapeAnalysisSurface> {
                 let r = RectangularTrimmedSurface::new_one_direction(s.clone(), a, (b + a) / 2., in_u, true)?;
-                Ok(ShapeAnalysisSurface::new(Arc::new(Surface::RectangularTrimmed(r))))
+                Ok(ShapeAnalysisSurface::new(Arc::new(Surface::RectangularTrimmed(r)))?)
             };
-            if u_closed && (u2 - u1) - (ul - uf) < GeomAdaptorSurface::new(&s)?.u_resolution(prec) && !half(u1, u2, true)?.is_u_closed(prec) {
+            if u_closed && (u2 - u1) - (ul - uf) < GeomAdaptorSurface::new(&s)?.u_resolution(prec) && !half(u1, u2, true)?.is_u_closed(prec)? {
                 values = Some((true, steps(uf, ul - uf)));
             }
-            if v_closed && values.is_none() && (v2 - v1) - (vl - vf) < GeomAdaptorSurface::new(&s)?.v_resolution(prec) && !half(v1, v2, false)?.is_v_closed(prec) {
+            if v_closed && values.is_none() && (v2 - v1) - (vl - vf) < GeomAdaptorSurface::new(&s)?.v_resolution(prec) && !half(v1, v2, false)?.is_v_closed(prec)? {
                 values = Some((false, steps(vf, vl - vf)));
             }
         }
