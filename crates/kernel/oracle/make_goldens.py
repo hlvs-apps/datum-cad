@@ -27,6 +27,9 @@ PARTS = {
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
     "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
+    "check_sweeps_solids": {f"check_sweeps_solids_{k.replace('-', '_')}": [k, *which] for k, *which in [
+        ("pipeshell", "2", "31", "9"), ("pipe", "2", "40"), ("loft", "1", "50"), ("ruled", "2", "300"), ("draft", "1", "100"), ("support", "1", "150"), ("corner", "1", "100"),
+        ("turned-pipeshell", "1", "200"), ("turned-pipe", "1", "200"), ("turned-loft", "1", "200")]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 

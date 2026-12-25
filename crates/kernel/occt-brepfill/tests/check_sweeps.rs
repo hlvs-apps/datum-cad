@@ -14,6 +14,8 @@ mod evolved;
 mod pipe;
 #[path = "pipeshell.rs"]
 mod pipeshell;
+#[path = "ruled.rs"]
+mod ruled;
 #[path = "thrusections.rs"]
 mod thrusections;
 
@@ -52,6 +54,7 @@ fn judge(kind: &str, c: &Value) -> Outcome {
         "loft" => judged!(thrusections, c,),
         "pipe" => judged!(pipe, c,),
         "draft" => judged!(draft, c,),
+        "ruled" => judged!(ruled, c,),
         _ => judged!(evolved, c, kind == "volume"),
     };
     let refused = c.get("error").and_then(Value::as_str).or((c["done"].as_bool() == Some(false)).then_some("not done"));
@@ -160,6 +163,55 @@ fn random_corners() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn closed_paths_with_an_open_guide() {
     assert_eq!(compare(&occt_testkit::golden("check_sweeps_closed_guide"), "pipeshell"), 0);
+}
+
+/// Wires as modelled parts have them, from `oracle/check_sweeps_solids.cpp`; `but` are the cases that cannot be compared.
+fn of_parts(name: &str, kind: &str, but: &[&str]) {
+    let mut cases = occt_testkit::golden(&format!("check_sweeps_solids_{name}"));
+    let all = cases.len();
+    cases.retain(|c| !but.contains(&c["name"].as_str().unwrap()));
+    assert_eq!(cases.len() + but.len(), all, "a name that is not there");
+    assert_eq!(compare(&cases, kind), 0);
+}
+
+/// Cut out of solids, offset, rational, in many pieces or not in order; paths along rims and crossings.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn outlines_and_paths_of_parts() {
+    of_parts("pipeshell", "pipeshell", &[]);
+    of_parts("pipe", "pipe", &[]);
+    of_parts("loft", "loft", &[]);
+    of_parts("ruled", "ruled", &[]);
+    of_parts("draft", "draft", &["draft-1-17-shape", "draft-1-42-shape", "draft-1-51-shape"]); // the faults of check_solids.rs
+}
+
+/// Along the edges of bodies, the section kept to a face.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn paths_on_the_edges_of_bodies() {
+    // OCCT makes numbers that are none.
+    of_parts("support", "support", &["support-1-83-0-2", "support-1-107-0-2", "support-1-116-0-1"]);
+}
+
+/// Bends of every angle, also back along the path, and frames that do not follow it.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sharp_corners() {
+    // OCCT's answer changes from run to run.
+    of_parts("corner", "corner", &["corner-1-64-3", "corner-1-89-4"]);
+}
+
+/// Round paths and sections of lines and arcs: cylinders, cones, balls and rings.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn walls_that_have_a_name() {
+    // A line begins on the axis: DEPARTURES.md, `build_kpart`.
+    of_parts("turned_pipeshell", "pipeshell", &["pipeshell-1-12-part", "pipeshell-1-19-part", "pipeshell-1-95-whole", "pipeshell-1-156-part"]);
+    // The same; and lines that lie on the axis, of whose faces OCCT gives an edge; 62 changes from run to run.
+    let on_axis = ["pipe-1-30-part", "pipe-1-33-part", "pipe-1-38-part", "pipe-1-45-part", "pipe-1-52-whole", "pipe-1-62-part", "pipe-1-75-whole", "pipe-1-78-part", "pipe-1-94-part", "pipe-1-100-part", "pipe-1-136-part", "pipe-1-158-whole", "pipe-1-174-whole", "pipe-1-186-part"];
+    of_parts("turned_pipe", "pipe", &on_axis);
+    // Two sections at one place, a fault of check_solids.rs.
+    of_parts("turned_loft", "loft", &["loft-1-54-1-3", "loft-1-163-3-2"]);
 }
 
 // ---- what was wrong once, one test for each kind ---------------------------------------------------------------------
