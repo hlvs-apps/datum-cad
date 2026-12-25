@@ -3,6 +3,7 @@
 //   step_caf FIRST LAST [odd]      documents made by chance from the seeds FIRST..LAST; odd: some components are scaled or
 //                                  mirrored
 //   step_caf FIRST LAST some       only some labels are written, and only the last root of the file is read
+//   step_caf FIRST LAST modes      without colours, names, layers or styles of components, by the bits of the seed
 //   step_caf read FILE ...         only reads these files
 //
 // A document is a list of steps that the Rust test repeats: {"shapes":BREP,"steps":[...],"params":{...}}. "text" is what was
@@ -232,6 +233,7 @@ static std::string tree(const occ::handle<TDocStd_Document>& doc) {
 }
 
 static bool some = false;
+static int without = 0;
 
 static std::string read(const std::string& name, const std::string& text, double unit) {
   std::istringstream in(text);
@@ -241,7 +243,10 @@ static std::string read(const std::string& name, const std::string& text, double
   reader.SetPropsMode(false);
   reader.SetViewMode(false);
   reader.SetMetaMode(false);
-  reader.SetSHUOMode(true);
+  reader.SetSHUOMode((without & 8) == 0);
+  reader.SetColorMode((without & 1) == 0);
+  reader.SetNameMode((without & 2) == 0);
+  reader.SetLayerMode((without & 4) == 0);
   const auto doc = new_document();
   std::string out = "null";
   try {
@@ -500,6 +505,10 @@ static std::string make(uint64_t seed) {
   writer.SetMaterialMode(false);
   writer.SetPropsMode(false);
   writer.SetMetadataMode(false);
+  writer.SetColorMode((without & 1) == 0);
+  writer.SetNameMode((without & 2) == 0);
+  writer.SetLayerMode((without & 4) == 0);
+  writer.SetSHUOMode((without & 8) == 0);
   std::string text = "null", files, error = "null", only;
   Labels chosen;
   for (int n = some ? 1 + c.below(2) : 0; n > 0; --n) {
@@ -544,6 +553,7 @@ static std::string make(uint64_t seed) {
                      "],\"schema\":" + std::to_string(params.WriteSchema) + ",\"unit\":" + std::to_string(params.WriteUnit) +
                      ",\"names\":" + (params.WriteSubshapeNames ? "true" : "false") +
                      ",\"pcurves\":" + (params.WriteSurfaceCurMode ? "true" : "false") + ",\"multi\":" + (multi ? "true" : "false") + (some ? ",\"only\":[" + only + "]" : std::string()) +
+                     (without ? ",\"without\":" + std::to_string(without) : std::string()) +
                      ",\"document\":" + tree(doc) + ",\"error\":" + error + ",\"text\":" + json(text) + ",\"files\":{" + files + "}";
   XCAFApp_Application::GetApplication()->Close(doc);
   Interface_Static::SetIVal("read.stepcaf.subshapes.name", params.WriteSubshapeNames ? 1 : 0);
@@ -590,9 +600,11 @@ int main(int argc, char** argv) {
   } else {
     const int first = argc > 1 ? std::atoi(argv[1]) : 1, last = argc > 2 ? std::atoi(argv[2]) : 60;
     odd = argc > 3 && std::strcmp(argv[3], "odd") == 0;
-    some = argc > 3 && !odd;
+    const bool modes = argc > 3 && std::strcmp(argv[3], "modes") == 0;
+    some = argc > 3 && !odd && !modes;
     for (int seed = first; seed <= last; ++seed) {
       const std::string name = "seed " + std::to_string(seed);
+      without = modes ? 1 + seed % 15 : 0;
       if (apart(out, name, [&] { return make(seed); })) continue;
       only_steps = true;
       apart(out, name, [&] { return make(seed); });
