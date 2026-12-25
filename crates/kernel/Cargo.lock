@@ -572,7 +572,6 @@ dependencies = [
  "occt-math",
  "occt-parallel",
  "occt-prim",
- "occt-sewing",
  "occt-shapeanalysis",
  "occt-testkit",
  "occt-topo",

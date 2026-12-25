@@ -1,236 +1,176 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 2016 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_ShapeTool.{hxx,cxx}
-//  and BRepMesh_Deflection.{hxx,cxx}.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! BRepMesh_ShapeTool and BRepMesh_Deflection (ModelingAlgorithms/TKMesh/BRepMesh).
 
-//! Port of `BRepMesh_ShapeTool` and `BRepMesh_Deflection`.
-
+use crate::data::{EdgeData, FaceData, Parameters, WireData};
+use crate::error::Result;
 use occt_bnd::{brep_bnd_lib, BndBox};
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_geom::{GeomCurve, HCurve};
-use occt_gp::{precision, Pnt, Pnt2d};
+use occt_gp::{precision, Pnt};
 use occt_topo::brep::tool as bt;
-use occt_topo::top_abs::{Orientation, ShapeEnum};
+use occt_topo::poly::Triangulation;
+use occt_topo::top_abs::ShapeEnum;
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Edge, Face, Shape, Vertex};
+use occt_topo::Location;
 
-use crate::data::{EdgeData, FaceData, Parameters, WireData};
-
-/// `BRepMesh_ShapeTool::MaxFaceTolerance`.
+/// BRepMesh_ShapeTool::MaxFaceTolerance
 pub fn max_face_tolerance(face: &Face) -> f64 {
-    let mut max_tol = bt::tolerance_face(face);
-    for ex in Explorer::new(face.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape) {
-        let e = Edge::from_shape_unchecked(ex.clone());
-        let t = bt::tolerance_edge(&e);
-        if t > max_tol {
-            max_tol = t;
-        }
-    }
-    for ex in Explorer::new(face.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape) {
-        let v = Vertex::from_shape_unchecked(ex.clone());
-        let t = bt::tolerance_vertex(&v);
-        if t > max_tol {
-            max_tol = t;
-        }
-    }
-    max_tol
+    let edges = Explorer::new(face, ShapeEnum::Edge, ShapeEnum::Shape).map(|e| bt::tolerance_edge(&Edge::from_shape_unchecked(e)));
+    let vertices =
+        Explorer::new(face, ShapeEnum::Vertex, ShapeEnum::Shape).map(|v| bt::tolerance_vertex(&Vertex::from_shape_unchecked(v)));
+    edges.chain(vertices).fold(bt::tolerance_face(face), f64::max)
 }
 
-/// `BRepMesh_ShapeTool::BoxMaxDimension`.
+/// BRepMesh_ShapeTool::BoxMaxDimension: None for an empty box.
 pub fn box_max_dimension(b: &BndBox) -> Option<f64> {
-    if b.is_void() {
-        return None;
-    }
-    let (min_x, min_y, min_z, max_x, max_y, max_z) = b.get().ok()?;
-    Some((max_x - min_x).max((max_y - min_y).max(max_z - min_z)))
+    let (x1, y1, z1, x2, y2, z2) = b.get().ok()?;
+    Some((x2 - x1).max((y2 - y1).max(z2 - z1)))
 }
 
-/// `BRepMesh_ShapeTool::Range` for 3D curve of an edge (matching `ShapeAnalysis_Edge::Curve3d`).
-pub fn edge_range_3d(edge: &Edge, consider_orientation: bool) -> Option<(HCurve, f64, f64)> {
-    let (hc, _loc, mut f, mut l) = bt::curve(edge);
-    let hc = hc?;
-    if consider_orientation && edge.orientation() == Orientation::Reversed {
-        std::mem::swap(&mut f, &mut l);
-    }
-    Some((hc, f, l))
+/// BRepMesh_ShapeTool::Range(Edge, Curve, First, Last): ShapeAnalysis_Edge::Curve3d, without the orientation.
+pub fn edge_range_3d(edge: &Edge) -> Result<Option<(HCurve, f64, f64)>> {
+    let (curve, first, last) = bt::curve_transformed(edge)?;
+    Ok(curve.map(|c| (c, first, last)))
 }
 
-/// `BRepMesh_ShapeTool::CheckAndUpdateFlags`.
-pub fn check_and_update_flags(edge_data: &mut EdgeData, face: &Face) {
+/// BRepMesh_ShapeTool::UseLocation
+#[inline]
+pub fn use_location(p: &Pnt, loc: &Location) -> Pnt {
+    if loc.is_identity() {
+        *p
+    } else {
+        p.transformed(loc.transformation())
+    }
+}
+
+/// BRepMesh_ShapeTool::CheckAndUpdateFlags: whether the edge has the same range on the face as in space, and whether it
+/// is no longer than its vertex.
+pub fn check_and_update_flags(edge_data: &mut EdgeData, face: &Face) -> Result<()> {
     if !edge_data.same_param && !edge_data.same_range && edge_data.degenerated {
-        return;
+        return Ok(());
     }
-
-    let edge = edge_data.edge.clone();
-    let Some((curve, first_param, last_param)) = edge_range_3d(&edge, false) else {
+    let Some((curve, first_param, last_param)) = edge_range_3d(&edge_data.edge)? else {
         edge_data.degenerated = true;
-        return;
+        return Ok(());
     };
-
-    if edge_data.same_param || edge_data.same_range {
-        if let Ok(cos) = BRepAdaptorCurve::on_face(&edge, face) {
-            if edge_data.same_range {
-                let diff_f = cos.first_parameter() - first_param;
-                let diff_l = cos.last_parameter() - last_param;
-                edge_data.same_range = diff_f.abs() < precision::p_confusion()
-                    && diff_l.abs() < precision::p_confusion();
-                if !edge_data.same_range {
-                    edge_data.same_param = false;
-                }
-            }
+    let curve_on_surf = BRepAdaptorCurve::on_face(&edge_data.edge, face)?;
+    if edge_data.same_range {
+        edge_data.same_range = (curve_on_surf.first_parameter() - first_param).abs() < precision::p_confusion()
+            && (curve_on_surf.last_parameter() - last_param).abs() < precision::p_confusion();
+        if !edge_data.same_range {
+            edge_data.same_param = false;
         }
     }
-
-    if !edge_data.degenerated {
-        let (start_v, end_v) = top_exp::vertices(&edge, false);
-        if start_v.as_shape().is_null() || end_v.as_shape().is_null() {
-            edge_data.degenerated = true;
-            return;
-        }
-        if start_v.is_same(end_v.as_shape()) {
-            let nb_pts = 20;
-            let v_tol = bt::tolerance_vertex(&start_v);
-            let du = (last_param - first_param) / nb_pts as f64;
-            let (_, loc, _, _) = bt::curve(&edge);
-            let trsf = if !loc.is_identity() {
-                Some(*loc.transformation())
-            } else {
-                None
-            };
-            let eval = |u: f64| -> Pnt {
-                let mut p = curve.d0(u).unwrap_or_else(|_| Pnt::new(0.0, 0.0, 0.0));
-                if let Some(ref t) = trsf {
-                    p.transform(t);
-                }
-                p
-            };
-            let mut prev = eval(first_param);
-            let mut length = 0.0;
-            for i in 1..=nb_pts {
-                let p = eval(first_param + i as f64 * du);
-                length += prev.distance(&p);
-                if length > v_tol {
-                    break;
-                }
-                prev = p;
-            }
-            edge_data.degenerated = length < v_tol;
-        }
+    if edge_data.degenerated {
+        return Ok(());
     }
+    let (start, end) = top_exp::vertices(&edge_data.edge, false);
+    if start.is_null() || end.is_null() {
+        edge_data.degenerated = true;
+        return Ok(());
+    }
+    if start.is_same(&end) {
+        const POINTS_NB: i32 = 20;
+        let tolerance = bt::tolerance_vertex(&start);
+        let du = (last_param - first_param) / POINTS_NB as f64;
+        let mut prev = curve.d0(first_param)?;
+        let mut length = 0.0;
+        for i in 1..=POINTS_NB {
+            let p = curve.d0(first_param + i as f64 * du)?;
+            length += prev.distance(&p);
+            if length > tolerance {
+                break;
+            }
+            prev = p;
+        }
+        edge_data.degenerated = length < tolerance;
+    }
+    Ok(())
 }
 
-/// `BRepMesh_Deflection::ComputeAbsoluteDeflection`.
-pub fn compute_absolute_deflection(shape: &Shape, rel_defl: f64, max_shape_size: f64) -> f64 {
+/// BRepMesh_ShapeTool::AddInFace: puts a triangulation, whose nodes are where the face is, on the face.
+pub fn add_in_face(face: &Face, mut t: Triangulation) -> Result<()> {
+    let loc = face.location();
+    if !loc.is_identity() {
+        let mut trsf = *loc.transformation();
+        trsf.invert()?;
+        for p in &mut t.nodes {
+            p.transform(&trsf);
+        }
+    }
+    Ok(occt_topo::Builder.update_face_triangulation(face, Some(occt_topo::poly::HTriangulation::new(t)), true)?)
+}
+
+/// BRepMesh_Deflection::ComputeAbsoluteDeflection: a part of the size of the shape.
+pub fn compute_absolute_deflection(shape: &Shape, relative_deflection: f64, max_shape_size: f64) -> Result<f64> {
     if shape.is_null() {
-        return rel_defl;
+        return Ok(relative_deflection);
     }
     let mut b = BndBox::new();
-    let _ = brep_bnd_lib::add(shape, &mut b, false);
-    let shape_size = box_max_dimension(&b).unwrap_or(rel_defl);
-    if shape_size <= 0.0 {
-        return rel_defl;
-    }
-    let Ok((x1, y1, z1, x2, y2, z2)) = b.get() else {
-        return rel_defl;
-    };
-    let max_sz = if max_shape_size > 0.0 {
-        max_shape_size
+    brep_bnd_lib::add(shape, &mut b, false)?;
+    let (x1, y1, z1, x2, y2, z2) = b.get()?;
+    let size = (x2 - x1).max((y2 - y1).max(z2 - z1));
+    let max_size = if max_shape_size > 0.0 { max_shape_size } else { size };
+    let coefficient = max_size / (2.0 * size);
+    let coefficient = if coefficient < 0.5 {
+        0.5
+    } else if coefficient > 2.0 {
+        2.0
     } else {
-        (x2 - x1).max((y2 - y1).max(z2 - z1))
+        coefficient
     };
-    let mut adj = max_sz / (2.0 * shape_size);
-    adj = adj.clamp(0.5, 2.0);
-    adj * shape_size * rel_defl
+    Ok(coefficient * size * relative_deflection)
 }
 
-/// `BRepMesh_Deflection::ComputeDeflection` for edge.
-pub fn compute_edge_deflection(edge_data: &mut EdgeData, max_shape_size: f64, params: &Parameters) {
-    let ang_defl = params.angle;
-    let mut lin_defl = if !params.relative {
+/// BRepMesh_Deflection::ComputeDeflection for an edge: not less than its curve is away from its vertices.
+pub fn compute_edge_deflection(edge_data: &mut EdgeData, max_shape_size: f64, params: &Parameters) -> Result<()> {
+    let mut deflection = if params.relative {
+        compute_absolute_deflection(&edge_data.edge, params.deflection, max_shape_size)?
+    } else {
+        params.deflection
+    };
+    let (first, last) = top_exp::vertices(&edge_data.edge, false);
+    if let Some((curve, f, l)) = edge_range_3d(&edge_data.edge)? {
+        let distance = |v: &Vertex, t: f64| -> Result<f64> {
+            Ok(if v.is_null() { -1.0 } else { bt::pnt(v).distance(&curve.d0(t)?) })
+        };
+        deflection = distance(&first, f)?.max(distance(&last, l)?).max(deflection);
+    }
+    edge_data.deflection = deflection;
+    edge_data.ang_deflection = params.angle;
+    Ok(())
+}
+
+/// BRepMesh_Deflection::ComputeDeflection for a wire: the mean of its edges.
+pub fn compute_wire_deflection(wire: &mut WireData, edges: &[EdgeData], params: &Parameters) {
+    wire.deflection = if wire.edges.is_empty() {
         params.deflection
     } else {
-        compute_absolute_deflection(edge_data.edge.as_shape(), params.deflection, max_shape_size)
+        wire.edges.iter().fold(0.0, |sum, &(e, _)| sum + edges[e].deflection) / wire.edges.len() as f64
     };
-
-    let edge = edge_data.edge.clone();
-    let (v1, v2) = top_exp::vertices(&edge, false);
-    if let Some((curve, f, l)) = edge_range_3d(&edge, false) {
-        let (_, loc, _, _) = bt::curve(&edge);
-        let eval = |u: f64| -> Pnt {
-            let mut p = curve.d0(u).unwrap_or_else(|_| Pnt::new(0.0, 0.0, 0.0));
-            if !loc.is_identity() {
-                p.transform(loc.transformation());
-            }
-            p
-        };
-        let dist_f = if v1.as_shape().is_null() {
-            -1.0
-        } else {
-            bt::pnt(&v1).distance(&eval(f))
-        };
-        let dist_l = if v2.as_shape().is_null() {
-            -1.0
-        } else {
-            bt::pnt(&v2).distance(&eval(l))
-        };
-        let adj = dist_f.max(dist_l);
-        lin_defl = lin_defl.max(adj);
-    }
-
-    edge_data.deflection = lin_defl;
-    edge_data.ang_deflection = ang_defl;
 }
 
-/// `BRepMesh_Deflection::ComputeDeflection` for wire.
-pub fn compute_wire_deflection(wire: &mut WireData, edges: &[EdgeData], params: &Parameters) {
-    let mut wire_defl = 0.0;
-    if !wire.edges.is_empty() {
-        for &(ei, _) in &wire.edges {
-            wire_defl += edges[ei].deflection;
-        }
-        wire_defl /= wire.edges.len() as f64;
-    } else {
-        wire_defl = params.deflection;
-    }
-    wire.deflection = wire_defl;
-}
-
-/// `BRepMesh_Deflection::ComputeDeflection` for face.
-pub fn compute_face_deflection(face: &mut FaceData, params: &Parameters) {
-    let mut defl = params.deflection_interior;
+/// BRepMesh_Deflection::ComputeDeflection for a face: not less than the mean of its wires, nor than twice its largest
+/// tolerance, unless it is forced.
+pub fn compute_face_deflection(face: &mut FaceData, params: &Parameters) -> Result<()> {
+    let mut deflection = params.deflection_interior;
     if params.relative {
-        defl = compute_absolute_deflection(face.face.as_shape(), defl, -1.0);
+        deflection = compute_absolute_deflection(&face.face, deflection, -1.0)?;
     }
-    let mut face_defl = 0.0;
+    let mut face_deflection = 0.0;
     if !params.force_face_deflection {
         if !face.wires.is_empty() {
-            for w in &face.wires {
-                face_defl += w.deflection;
-            }
-            face_defl /= face.wires.len() as f64;
+            face_deflection = face.wires.iter().fold(0.0, |sum, w| sum + w.deflection) / face.wires.len() as f64;
         }
-        face_defl = (2.0 * max_face_tolerance(&face.face)).max(face_defl);
+        face_deflection = (2.0 * max_face_tolerance(&face.face)).max(face_deflection);
     }
-    face_defl = defl.max(face_defl);
-    face.deflection = face_defl;
+    face.deflection = deflection.max(face_deflection);
+    Ok(())
 }
 
-/// `BRepMesh_Deflection::IsConsistent`.
-#[inline]
-pub fn is_consistent(current: f64, required: f64, allow_decrease: bool, ratio: f64) -> bool {
-    current < (1.0 + ratio) * required && (!allow_decrease || current > (1.0 - ratio) * required)
-}
-
-/// Helper to read pcurve endpoints for `BRepMesh_ShapeTool::UVPoints`.
-pub fn uv_points(edge: &Edge, face: &Face) -> Option<(Pnt2d, Pnt2d)> {
-    let (c2, f, l, _) = bt::curve_on_surface(edge, face);
-    let c2 = c2?;
-    use occt_geom::geom2d::GeomCurve2d;
-    let p1 = c2.d0(f).ok()?;
-    let p2 = c2.d0(l).ok()?;
-    Some((p1, p2))
+/// BRepMesh_Deflection::IsConsistent: whether a mesh made for one deflection does for another. OCCT's ratio is 0.1.
+pub fn is_consistent(current: f64, required: f64, allow_decrease: bool) -> bool {
+    const RATIO: f64 = 0.1;
+    current < (1.0 + RATIO) * required && (!allow_decrease || current > (1.0 - RATIO) * required)
 }

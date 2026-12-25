@@ -1,15 +1,9 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 2016 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_Classifier.{hxx,cxx}.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
-
-//! Port of `BRepMesh_Classifier`, reusing `occt_classify::fclass2d::CSLibClass2d`.
+//! BRepMesh_Classifier (ModelingAlgorithms/TKMesh/BRepMesh): whether a point lies inside of the wires of a face.
 
 use std::f64::consts::PI;
 
+use crate::error::Result;
 use occt_classify::fclass2d::{CSLibClass2d, Class2dResult};
 use occt_gp::{precision, Pnt2d, Vec2d};
 use occt_topo::top_abs::State;
@@ -49,10 +43,10 @@ impl Classifier {
         tol_uv: (f64, f64),
         range_u: (f64, f64),
         range_v: (f64, f64),
-    ) {
+    ) -> Result<()> {
         let nb_pnts = wire.len();
         if nb_pnts < 2 {
-            return;
+            return Ok(());
         }
 
         let mut pclass = vec![Pnt2d::new(0.0, 0.0); nb_pnts];
@@ -78,12 +72,12 @@ impl Classifier {
             let a = Vec2d::from_points(&p1, &p2);
             let b = Vec2d::from_points(&p2, &p3);
             if a.square_magnitude() > sq_confusion && b.square_magnitude() > sq_confusion {
-                if let Ok(cur_angle) = a.angle(&b) {
-                    let cur_angle_abs = cur_angle.abs();
-                    if cur_angle_abs > ang_tol && (PI - cur_angle_abs) > ang_tol {
-                        angle += cur_angle;
-                        p1 = p2;
-                    }
+                let cur_angle = a.angle(&b)?;
+                let cur_angle_abs = cur_angle.abs();
+                // Not where the two run back on each other.
+                if cur_angle_abs > ang_tol && (PI - cur_angle_abs) > ang_tol {
+                    angle += cur_angle;
+                    p1 = p2;
                 }
             }
             p2 = p3;
@@ -97,5 +91,6 @@ impl Classifier {
             &pclass, tol_uv.0, tol_uv.1, range_u.0, range_v.0, range_u.1, range_v.1,
         ));
         self.tab_orient.push(angle >= 0.0);
+        Ok(())
     }
 }

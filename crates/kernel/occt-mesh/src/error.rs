@@ -65,6 +65,12 @@ impl From<occt_bnd::Error> for Error {
     }
 }
 
+impl From<occt_bnd::bnd_box::VoidBox> for Error {
+    fn from(_: occt_bnd::bnd_box::VoidBox) -> Self {
+        Error::Failure("Bnd_Box is void")
+    }
+}
+
 impl From<occt_brepadaptor::Error> for Error {
     fn from(e: occt_brepadaptor::Error) -> Self {
         Error::Adaptor(e.to_string())

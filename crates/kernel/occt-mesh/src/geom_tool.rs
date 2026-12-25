@@ -1,12 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 1993-2014 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_GeomTool.{hxx,cxx}.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
-
-//! Port of `BRepMesh_GeomTool`.
+//! BRepMesh_GeomTool (ModelingAlgorithms/TKMesh/BRepMesh): crossings of segments, normals, and the size of the cells.
 
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::{CurveType, SurfaceType};
@@ -14,6 +7,7 @@ use occt_gp::{gp, precision, Dir, Lin, Pnt, Pnt2d, Vec3, XY};
 use occt_topo::top_abs::Orientation;
 
 use crate::cslib::{normal_d1, normal_d2, DerivativeStatus};
+use crate::error::Result;
 
 /// `BRepMesh_GeomTool::IntFlag`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,108 +186,84 @@ pub fn int_seg_seg(
     (IntFlag::Cross, Pnt2d::from_xy(int_xy))
 }
 
-fn compute_err_factors(deflection: f64, face: &BRepAdaptorSurface) -> (f64, f64) {
-    let mut err_u = deflection * 10.0;
-    let mut err_v = deflection * 10.0;
-    let gs = face.surface();
-
+/// ComputeErrFactors
+fn compute_err_factors(deflection: f64, face: &BRepAdaptorSurface) -> Result<(f64, f64)> {
+    let (mut u, mut v) = (deflection * 10.0, deflection * 10.0);
+    let s = face.surface();
     match face.get_type() {
         SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus => {}
         SurfaceType::SurfaceOfExtrusion | SurfaceType::SurfaceOfRevolution => {
-            if let Ok(curve) = gs.basis_curve() {
-                if curve.get_type() == CurveType::BSplineCurve {
-                    let deg = curve.degree().unwrap_or(0);
-                    let nknots = curve.nb_knots().unwrap_or(1);
-                    if deg > 2 {
-                        err_v /= (deg * nknots) as f64;
-                    }
-                }
+            let curve = s.basis_curve()?;
+            if curve.get_type() == CurveType::BSplineCurve && curve.degree()? > 2 {
+                v /= (curve.degree()? * curve.nb_knots()?) as f64;
             }
         }
         SurfaceType::BezierSurface => {
-            let ud = gs.u_degree().unwrap_or(0);
-            let vd = gs.v_degree().unwrap_or(0);
-            if ud > 2 {
-                err_u /= ud as f64;
+            if s.u_degree()? > 2 {
+                u /= s.u_degree()? as f64;
             }
-            if vd > 2 {
-                err_v /= vd as f64;
+            if s.v_degree()? > 2 {
+                v /= s.v_degree()? as f64;
             }
         }
         SurfaceType::BSplineSurface => {
-            let ud = gs.u_degree().unwrap_or(0);
-            let vd = gs.v_degree().unwrap_or(0);
-            let nuk = gs.nb_u_knots().unwrap_or(1);
-            let nvk = gs.nb_v_knots().unwrap_or(1);
-            if ud > 2 {
-                err_u /= (ud * nuk) as f64;
+            if s.u_degree()? > 2 {
+                u /= (s.u_degree()? * s.nb_u_knots()?) as f64;
             }
-            if vd > 2 {
-                err_v /= (vd * nvk) as f64;
+            if s.v_degree()? > 2 {
+                v /= (s.v_degree()? * s.nb_v_knots()?) as f64;
             }
         }
-        _ => {
-            err_u = 1.0;
-            err_v = 1.0;
-        }
+        _ => (u, v) = (1.0, 1.0),
     }
-
-    (err_u, err_v)
+    Ok((u, v))
 }
 
-fn adjust_cells_counts(
-    face: &BRepAdaptorSurface,
-    nb_vertices: usize,
-    cells_u: &mut i32,
-    cells_v: &mut i32,
-) {
-    let stype = face.get_type();
-    if stype == SurfaceType::OtherSurface {
-        *cells_u = -1;
-        *cells_v = -1;
-        return;
+/// ceil(pow(2, log10(n))) as an int, which is the least one for what an int cannot hold.
+fn cells_of(n: f64) -> i32 {
+    let v = 2.0_f64.powf(n.log10()).ceil();
+    if v < i32::MAX as f64 {
+        v as i32
+    } else {
+        i32::MIN
     }
+}
 
-    let sq_nb_vert = nb_vertices as f64;
-    let c = |n: f64| 2.0_f64.powf(n.log10()).ceil() as i32;
-    let gs = face.surface();
-
-    if stype == SurfaceType::Plane {
-        let v = c(sq_nb_vert);
-        *cells_u = v;
-        *cells_v = v;
-    } else if stype == SurfaceType::Cylinder || stype == SurfaceType::Cone {
-        *cells_v = c(sq_nb_vert);
-    } else if stype == SurfaceType::SurfaceOfExtrusion || stype == SurfaceType::SurfaceOfRevolution {
-        if let Ok(curve) = gs.basis_curve() {
-            let ct = curve.get_type();
-            if ct == CurveType::Line
-                || (ct == CurveType::BSplineCurve && curve.degree().unwrap_or(2) < 2)
-            {
-                if stype == SurfaceType::SurfaceOfExtrusion {
-                    *cells_u = c(sq_nb_vert);
-                } else {
-                    *cells_v = c(sq_nb_vert);
+/// AdjustCellsCounts: along a direction in which the surface is straight the cells follow the number of vertices.
+fn adjust_cells_counts(face: &BRepAdaptorSurface, nb_vertices: usize, (mut u, mut v): (i32, i32)) -> Result<(i32, i32)> {
+    let by_vertices = cells_of(nb_vertices as f64);
+    let s = face.surface();
+    match face.get_type() {
+        SurfaceType::OtherSurface => return Ok((-1, -1)),
+        SurfaceType::Plane => (u, v) = (by_vertices, by_vertices),
+        SurfaceType::Cylinder | SurfaceType::Cone => v = by_vertices,
+        kind @ (SurfaceType::SurfaceOfExtrusion | SurfaceType::SurfaceOfRevolution) => {
+            let curve = s.basis_curve()?;
+            let is_straight = curve.get_type() == CurveType::Line
+                || (curve.get_type() == CurveType::BSplineCurve && curve.degree()? < 2);
+            if kind == SurfaceType::SurfaceOfExtrusion {
+                if is_straight {
+                    u = by_vertices;
                 }
+                v = by_vertices;
+            } else if is_straight {
+                v = by_vertices;
             }
         }
-        if stype == SurfaceType::SurfaceOfExtrusion {
-            *cells_v = c(sq_nb_vert);
+        SurfaceType::BezierSurface | SurfaceType::BSplineSurface => {
+            if s.u_degree()? < 2 {
+                u = by_vertices;
+            }
+            if s.v_degree()? < 2 {
+                v = by_vertices;
+            }
         }
-    } else if stype == SurfaceType::BezierSurface || stype == SurfaceType::BSplineSurface {
-        if gs.u_degree().unwrap_or(2) < 2 {
-            *cells_u = c(sq_nb_vert);
-        }
-        if gs.v_degree().unwrap_or(2) < 2 {
-            *cells_v = c(sq_nb_vert);
-        }
+        _ => {}
     }
-
-    *cells_u = (*cells_u).max(2);
-    *cells_v = (*cells_v).max(2);
+    Ok((u.max(2), v.max(2)))
 }
 
-/// `BRepMesh_GeomTool::CellsCount`.
+/// `BRepMesh_GeomTool::CellsCount`: into how many cells the circles of the triangles are to be sorted.
 pub fn cells_count(
     surface: &BRepAdaptorSurface,
     vertices_nb: usize,
@@ -301,33 +271,13 @@ pub fn cells_count(
     range_u: (f64, f64),
     range_v: (f64, f64),
     delta: (f64, f64),
-) -> (i32, i32) {
-    let stype = surface.get_type();
-    let (err_u, err_v) = compute_err_factors(deflection, surface);
-
-    let (mut cu, mut cv) = if stype == SurfaceType::Torus {
-        (
-            2.0_f64.powf(((range_u.1 - range_u.0) / delta.0).log10()).ceil() as i32,
-            2.0_f64.powf(((range_v.1 - range_v.0) / delta.1).log10()).ceil() as i32,
-        )
-    } else if stype == SurfaceType::Cylinder {
-        (
-            2.0_f64
-                .powf(((range_u.1 - range_u.0) / delta.0 / (range_v.1 - range_v.0)).log10())
-                .ceil() as i32,
-            2.0_f64.powf(((range_v.1 - range_v.0) / err_v).log10()).ceil() as i32,
-        )
-    } else {
-        (
-            2.0_f64
-                .powf(((range_u.1 - range_u.0) / delta.0 / err_u).log10())
-                .ceil() as i32,
-            2.0_f64
-                .powf(((range_v.1 - range_v.0) / delta.1 / err_v).log10())
-                .ceil() as i32,
-        )
+) -> Result<(i32, i32)> {
+    let (err_u, err_v) = compute_err_factors(deflection, surface)?;
+    let (size_u, size_v) = (range_u.1 - range_u.0, range_v.1 - range_v.0);
+    let cells = match surface.get_type() {
+        SurfaceType::Torus => (cells_of(size_u / delta.0), cells_of(size_v / delta.1)),
+        SurfaceType::Cylinder => (cells_of(size_u / delta.0 / size_v), cells_of(size_v / err_v)),
+        _ => (cells_of(size_u / delta.0 / err_u), cells_of(size_v / delta.1 / err_v)),
     };
-
-    adjust_cells_counts(surface, vertices_nb, &mut cu, &mut cv);
-    (cu, cv)
+    adjust_cells_counts(surface, vertices_nb, cells)
 }
