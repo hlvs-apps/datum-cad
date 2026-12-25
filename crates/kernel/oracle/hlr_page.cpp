@@ -16,7 +16,7 @@
 #include <HLRBRep_HLRToShape.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
-#include <chrono>
+#include <ctime>
 using namespace oracle;
 
 static TopoDS_Shape cyl(gp_Pnt p, gp_Dir d, double r, double h) { return BRepPrimAPI_MakeCylinder(gp_Ax2(p, d), r, h); }
@@ -163,7 +163,7 @@ static void read_off(const TopoDS_Shape& c, std::vector<double>& out) {
     }
   }
 }
-// With an argument: only the time each group of bodies takes, Update, Hide and the compounds, in ms for a drawing.
+// With an argument: only the processor time each group of bodies takes, Update, Hide and the compounds, in ms for a drawing.
 int main(int argc, char**) {
   const bool timed = argc > 1;
   Out o;
@@ -187,7 +187,7 @@ int main(int argc, char**) {
       const gp_Dir x = w.up.Crossed(w.d);
       std::string s = "{\"on\":[" + names + "],\"n\":" + arr({w.d.X(), w.d.Y(), w.d.Z()}) + ",\"x\":" + arr({x.X(), x.Y(), x.Z()});
       try {
-        const auto t0 = std::chrono::steady_clock::now();
+        const clock_t t0 = clock();
         occ::handle<HLRBRep_Algo> a = new HLRBRep_Algo();
         for (int i : g) a->Add(bodies[i].shape);
         a->Projector(HLRAlgo_Projector(gp_Ax2(gp_Pnt(0, 0, 0), w.d, x)));
@@ -196,7 +196,7 @@ int main(int argc, char**) {
         HLRBRep_HLRToShape t(a);
         if (timed) {
           for (int k = 0; k < 4; k++) t.CompoundOfEdges(k % 2 ? HLRBRep_Sharp : HLRBRep_OutLine, k > 1, false);
-          ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+          ms += 1e3 * double(clock() - t0) / CLOCKS_PER_SEC;
           continue;
         }
         std::string by = "";

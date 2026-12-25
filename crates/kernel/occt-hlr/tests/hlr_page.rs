@@ -101,7 +101,13 @@ fn pages() {
     report("pages", cases.len(), &wrong);
 }
 
-/// The time each group of bodies takes, Update, Hide and the compounds, in ms for a drawing; `hlr_page time` prints the
+/// Processor time of this thread in ms.
+fn cpu_ms() -> f64 {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    s.split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1e6
+}
+
+/// The processor time each group of bodies takes, Update, Hide and the compounds, in ms for a drawing; `hlr_page time` prints the
 /// same for OCCT.
 #[test]
 #[ignore = "a measurement"]
@@ -110,12 +116,12 @@ fn time() {
     let mut groups: Vec<(Vec<&str>, f64, usize)> = Vec::new();
     for c in &cases {
         let on: Vec<&str> = c["on"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
-        let t = std::time::Instant::now();
+        let t = cpu_ms();
         let mut a = drawing(c, &on, &bodies).unwrap();
         for (typ, visible) in &LINES[..4] {
             compound_of_edges(&mut a, None, *typ, *visible, false).unwrap();
         }
-        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let ms = cpu_ms() - t;
         match groups.last_mut().filter(|g| g.0 == on) {
             Some(g) => (g.1, g.2) = (g.1 + ms, g.2 + 1),
             None => groups.push((on, ms, 1)),
