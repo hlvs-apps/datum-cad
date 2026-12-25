@@ -43,7 +43,7 @@ fn num(v: f64) -> String {
     } else if v.is_infinite() {
         if v > 0. { "\"inf\"".into() } else { "\"-inf\"".into() }
     } else {
-        occt_shapediff::fmt::g(v, 17)
+        occt_topo::brep_tools::fmt::g(v, 17)
     }
 }
 fn arr(v: &[f64]) -> String {

@@ -391,52 +391,16 @@ impl ShapeFixEdge {
         if !ea.status(Status::Done) {
             return Ok(false);
         }
-        let (Some(mut c2d), f, l) = ea.pcurve(edge, surface, loc, false) else {
+        let (Some(c2d), f, l) = ea.pcurve(edge, surface, loc, false) else {
             return Ok(false);
         };
         let newf = c2d.reversed_parameter(l);
         let newl = c2d.reversed_parameter(f);
         let mut rev = (*c2d).clone();
         rev.reverse();
-        c2d = Arc::new(rev);
+        replace_shared_pcurve(edge, &c2d, &Arc::new(rev));
         let b = Builder;
-        if let Some(ts) = edge.as_shape().tshape() {
-            if let Some(mut te) = ts.edge_data_mut() {
-                for cr in &mut te.curves {
-                    if cr.is_curve_on_surface()
-                        && cr.surface().is_some_and(|s| Arc::ptr_eq(s, surface))
-                        && cr.location() == loc
-                    {
-                        if let CurveRepresentation::CurveOnSurface { g, pcurve, .. } = cr {
-                            *pcurve = c2d.clone();
-                            g.first = newf;
-                            g.last = newl;
-                            break;
-                        }
-                    } else if cr.is_curve_on_closed_surface()
-                        && cr.surface().is_some_and(|s| Arc::ptr_eq(s, surface))
-                        && cr.location() == loc
-                    {
-                        if let CurveRepresentation::CurveOnClosedSurface {
-                            g,
-                            pcurve,
-                            pcurve2,
-                            ..
-                        } = cr
-                        {
-                            if edge.as_shape().orientation() == Orientation::Reversed {
-                                *pcurve2 = c2d.clone();
-                            } else {
-                                *pcurve = c2d.clone();
-                            }
-                            g.first = newf;
-                            g.last = newl;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        b.range_on_surface(edge, Some(surface), loc, newf, newl)?;
         let (first, last) = bt::range(edge);
         if first != newf || last != newl {
             let _ = b.same_range(edge, false);
