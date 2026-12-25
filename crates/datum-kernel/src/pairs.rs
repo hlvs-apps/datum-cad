@@ -44,7 +44,7 @@ fn gap_of(a: &Placed, b: &Placed) -> Answer<f64> {
 }
 
 /// Whether the surfaces of `a` and `b` are farther apart than `reach` (mm).
-fn apart(a: &Placed, b: &Placed, reach: f64) -> Answer<bool> {
+pub(crate) fn apart(a: &Placed, b: &Placed, reach: f64) -> Answer<bool> {
     Ok(within(&a.known.body, &b.known.body, &a.towards(b), reach)?.is_none())
 }
 

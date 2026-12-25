@@ -172,7 +172,10 @@ mod tests {
             Ok(())
         };
         let what = |e: Exception| e.what().to_string();
-        assert!(called("cut", in_a_loop).map_err(what).unwrap_err().contains("in a loop"));
+        assert!(called("cut", in_a_loop)
+            .map_err(what)
+            .unwrap_err()
+            .contains("in a loop"));
         assert!(called::<()>("cut", || panic!("inside, alone")).is_err());
         // A call within a call does not end the silence of the outer one.
         let nested = called::<()>("cut", || {

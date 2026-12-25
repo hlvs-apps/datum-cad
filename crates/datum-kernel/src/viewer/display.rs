@@ -608,7 +608,7 @@ fn facts_of(face: &Face, points: &[XYZ], normals: &[XYZ]) -> Answer<FaceRaw> {
 // ---- the edges ---------------------------------------------------------------------------------------------
 
 /// The unit normal of `face`, out of the material, at a part of the way along `edge`.
-fn normal_on_edge(edge: &Edge, face: &Face, part: f64) -> Answer<Option<XYZ>> {
+pub(crate) fn normal_on_edge(edge: &Edge, face: &Face, part: f64) -> Answer<Option<XYZ>> {
     let (Some(curve), first, last, _) = tool::curve_on_surface(edge, face) else {
         return Ok(None);
     };
@@ -624,7 +624,8 @@ fn normal_on_edge(edge: &Edge, face: &Face, part: f64) -> Answer<Option<XYZ>> {
     Ok((size > 1e-12).then(|| normal * (way / size)))
 }
 
-fn meet_smoothly(edge: &Edge, one: &Face, other: &Face) -> Answer<bool> {
+/// Whether the normals of the two faces differ by less than `angle` (rad) all along `edge`.
+pub(crate) fn meet_smoothly(edge: &Edge, one: &Face, other: &Face, angle: f64) -> Answer<bool> {
     for part in [0.25, 0.5, 0.75] {
         let (Some(a), Some(b)) = (
             normal_on_edge(edge, one, part)?,
@@ -632,7 +633,7 @@ fn meet_smoothly(edge: &Edge, one: &Face, other: &Face) -> Answer<bool> {
         ) else {
             return Ok(false);
         };
-        if a.crossed(b).modulus().atan2(a.dot(b)) >= SMOOTH_ANGLE {
+        if a.crossed(b).modulus().atan2(a.dot(b)) >= angle {
             return Ok(false);
         }
     }
@@ -673,7 +674,9 @@ impl DisplayModel {
             fail!("edge {k} could not be measured");
         }
         out.smooth = match on {
-            [one, other] => meet_smoothly(&edge, &self.face(*one), &self.face(*other))?,
+            [one, other] => {
+                meet_smoothly(&edge, &self.face(*one), &self.face(*other), SMOOTH_ANGLE)?
+            }
             _ => false,
         };
         Ok(out)

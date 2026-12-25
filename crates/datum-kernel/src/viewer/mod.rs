@@ -3,7 +3,7 @@
 //!
 //! A shape's OWN FRAME is that of its geometry, without its location.
 
-mod display;
+pub(crate) mod display;
 mod points;
 
 pub use crate::context::OcctCtx;
