@@ -244,8 +244,10 @@ fn same_parameter(e: &Edge, pcurve: &mut HCurve2d, surf: &HSurface, tol3d: f64) 
             *pcurve = c.clone();
         }
     }
+    // Curves that already run together leave no curve on the surface: no distance can be told, which counts as a failure.
+    let Some(on_surface) = sp.curve_on_surface() else { return Ok(None) };
     let mut check = CheckCurveOnSurface::new(sp.curve3d(), p_confusion());
-    check.perform(sp.curve_on_surface().ok_or(Error::NullObject("BRepFill_Sweep: SameParameter"))?);
+    check.perform(on_surface);
     let mut res_tol = check.max_distance();
     if res_tol > tol3d {
         if res_tol > tol_reached {
