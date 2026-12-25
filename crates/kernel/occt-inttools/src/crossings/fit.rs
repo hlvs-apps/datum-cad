@@ -15,6 +15,7 @@ use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 
 use crate::curve::Curve3d;
 use crate::error::Result;
+use super::nodes::NODE;
 
 /// So far a line may be off its curve where the surfaces are together but for rounding.
 const NOWHERE: f64 = 1e-4;
@@ -190,6 +191,12 @@ fn curve_2d<const N: usize>(k: &[Knot<N>], first: usize) -> Result<HCurve2d> {
     Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(poles, knots, mults, 3, false)?)))
 }
 
+/// The sine of the angle of the two surfaces, by their four derivatives.
+pub(super) fn sine(d: &[V; 4]) -> f64 {
+    let (m, n) = (cross(d[0], d[1]), cross(d[2], d[3]));
+    length(cross(m, n)) / (length(m) * length(n))
+}
+
 /// The curve through the points of a traced line: 3 numbers for the place, 4 for the parameters.
 pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option<Curve3d>> {
     let knot = |x: &Uv, like: V| -> Option<Knot<7>> {
@@ -206,7 +213,18 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     let place = |k: &Knot<7>| -> V { [k.x[0], k.x[1], k.x[2]] };
     let way = |k: &Knot<7>| -> V { [k.dx[0], k.dx[1], k.dx[2]] };
     let points: Option<Vec<V>> = at.iter().map(|x| two.ders(x).map(|g| g.p)).collect();
-    let Some(points) = points else { return Ok(None) };
+    let Some(mut points) = points else { return Ok(None) };
+    // Beside a node the points lie to and fro.
+    let mut at = at.to_vec();
+    let is_node = |x: &Uv| two.ders(x).is_some_and(|g| sine(&g.d) < 1e-7);
+    let ends = [is_node(&at[0]), is_node(&at[at.len() - 1])].map(|is| if is { NODE } else { 0.0 });
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let says = |i: usize, p: V| i == 0 || i + 1 == points.len() || length(sub(p, first)) >= ends[0] && length(sub(p, last)) >= ends[1];
+    let kept: Vec<bool> = points.iter().enumerate().map(|(i, p)| says(i, *p)).collect();
+    let mut i = kept.iter();
+    at.retain(|_| i.next() == Some(&true));
+    let mut i = kept.iter();
+    points.retain(|_| i.next() == Some(&true));
     let mut knots: Vec<Knot<7>> = Vec::with_capacity(at.len());
     for (i, x) in at.iter().enumerate() {
         let like = sub(points[(i + 1).min(points.len() - 1)], points[i.saturating_sub(1)]);
@@ -242,10 +260,7 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         Some(if off < 0.1 * tol && aside < NOWHERE { off } else { off.max(aside) })
     };
     // (Where the surfaces hardly cross the points lie beside the line by chance, and a spline through them swings.)
-    let clear = |x: &Uv| two.ders(x).is_some_and(|g| {
-        let (m, n) = (cross(g.d[0], g.d[1]), cross(g.d[2], g.d[3]));
-        length(cross(m, n)) > CLEAR * length(m) * length(n)
-    });
+    let clear = |x: &Uv| two.ders(x).is_some_and(|g| sine(&g.d) > CLEAR);
     let fit = if at.iter().all(clear) { few(&points, tol, real, miss) } else { None };
     if let Some((spline, worst)) = fit {
         let (first, second) = (on_surface(&spline, 3)?, on_surface(&spline, 5)?);

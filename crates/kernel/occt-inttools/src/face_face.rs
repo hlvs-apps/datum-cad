@@ -473,6 +473,9 @@ impl FaceFace {
             }
         };
         let parts = parts.as_ref().map(|[a, b]| [&**a, &**b]);
+        if known != Known::Bad {
+            crossings::to_nodes(&two, &mut self.my_seq_of_curve)?;
+        }
         let mut long = Vec::new();
         let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
         if known != Known::Bad {
