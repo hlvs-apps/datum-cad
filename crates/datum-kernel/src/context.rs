@@ -11,7 +11,7 @@
 
 use std::ops::Deref;
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use occt_brepbuilder2::modifier::Copy;
 use occt_topo::Shape;
@@ -19,6 +19,7 @@ use occt_topo::Shape;
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
 use crate::integral::Integral;
+use crate::meshed::Triangles;
 use crate::operands::Operands;
 
 const SLOT_BITS: u32 = 32;
@@ -72,6 +73,9 @@ impl<T> Deref for UniquePtr<T> {
     }
 }
 
+/// The triangles of a shape, and the deflection (mm) they keep.
+pub(crate) type Kept = (f64, Arc<Triangles>);
+
 /// A shape of the arena.
 pub(crate) struct Slot {
     shape: Shape,
@@ -80,6 +84,8 @@ pub(crate) struct Slot {
     hist: FaceHist,
     /// Its volume, once measured. Whoever has a boolean checked asks for it again.
     volume: OnceLock<Integral>,
+    /// Its triangles, once they were made for a file, and the deflection they keep.
+    triangles: Mutex<Option<Kept>>,
 }
 
 /// The arena, and what is kept outside of it.
@@ -118,6 +124,15 @@ pub fn new_ctx(digests: Digests) -> UniquePtr<OcctCtx> {
     })
 }
 
+/// A context for the tests inside of this crate, without caches.
+#[cfg(test)]
+pub(crate) fn empty_ctx() -> UniquePtr<OcctCtx> {
+    new_ctx(Digests {
+        mesh_key: |_, _| false,
+        face_key: |_| [0; 32],
+    })
+}
+
 /// A copy of `s` that shares nothing with it, without its triangles.
 ///
 /// Fillets, shells, prisms and the mesher write into the shape they are given: tolerances, curves on
@@ -144,6 +159,7 @@ impl OcctCtx {
             generation: self.epoch,
             hist,
             volume: OnceLock::new(),
+            triangles: Mutex::new(None),
         });
         Ok(self.handle(self.slots.len() - 1, self.epoch))
     }
@@ -181,6 +197,9 @@ impl OcctCtx {
     }
     pub(crate) fn volume_of_slot(&self, h: usize) -> Answer<&OnceLock<Integral>> {
         Ok(&self.slot(h)?.volume)
+    }
+    pub(crate) fn triangles_of_slot(&self, h: usize) -> Answer<&Mutex<Option<Kept>>> {
+        Ok(&self.slot(h)?.triangles)
     }
 
     // ---- marks -------------------------------------------------------------------------------------
