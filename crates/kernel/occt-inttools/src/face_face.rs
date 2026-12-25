@@ -817,6 +817,8 @@ impl FaceFace {
                             (self.my_l_construct.nb_parts()?, 0.0)
                         };
 
+                        // One for all parts: a part without tangency leaves the next ones without it, too.
+                        let mut app = WLApprox::new();
                         for i in 0..nb_iter {
                             let (ifprm, ilprm) = if is_decomposed {
                                 if let PatchLine::W(ref dwl) = seq_of_l[i] {
@@ -843,7 +845,6 @@ impl FaceFace {
 
                             let par_type: ParametrizationType =
                                 define_par_type(&wl, ifprm, ilprm, an_approx, an_approx1, an_approx2);
-                            let mut app = WLApprox::new();
                             if same_hs {
                                 app.set_parameters(
                                     self.my_tol_approx, tol2d, 4, 8, 0, 30, false, par_type,

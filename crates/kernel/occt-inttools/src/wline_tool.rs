@@ -33,8 +33,8 @@ fn make_p2s(pt: occt_gp::Pnt, u1: f64, v1: f64, u2: f64, v2: f64) -> PntOn2S {
 pub struct WLineTool;
 
 impl WLineTool {
-    /// Returns `true` if either endpoint of `wl[ifprm..=ilprm]` lies in a degenerated
-    /// zone on `f1` or `f2` (`IntTools_WLineTool::NotUseSurfacesForApprox`).
+    /// `IntTools_WLineTool::NotUseSurfacesForApprox`: whether an end of `wl[ifprm..=ilprm]` lies at a bound of a surface
+    /// or in a zone where it is degenerated.
     /// `ifprm` and `ilprm` are 1-based indices matching OCCT's `IntSurf_LineOn2S`.
     pub fn not_use_surfaces_for_approx(
         f1: &Face,
@@ -619,46 +619,28 @@ fn is_degenerated_zone(p2d: &Pnt2d, s: &HSurface, i_dir: i32) -> Result<bool> {
     }
 }
 
+/// `IsPointInDegeneratedZone`: also true, as in OCCT, when the point is near a bound and the surface is regular there.
 fn is_point_in_degenerated_zone(p2s: &PntOn2S, f1: &Face, f2: &Face) -> Result<bool> {
-    let s1 = bt::surface_transformed(f1)?
-        .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S1"))?;
-    let (us11, us12, vs11, vs12) = s1.bounds();
-    let gas1 = GeomAdaptorSurface::new(&s1)?;
-
-    let s2 = bt::surface_transformed(f2)?
-        .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S2"))?;
-    // Faithful OCCT quirk (IntTools_WLineTool.cxx:143): queries aS1->Bounds() for S2.
-    let (us21, us22, vs21, vs22) = s1.bounds();
-    let gas2 = GeomAdaptorSurface::new(&s2)?;
-
+    let s1 = bt::surface_transformed(f1)?.ok_or(crate::error::Error::NoSuchObject("WLineTool: null S1"))?;
+    let s2 = bt::surface_transformed(f2)?.ok_or(crate::error::Error::NoSuchObject("WLineTool: null S2"))?;
+    // OCCT asks the first surface for the bounds of the second one too.
+    let (us1, us2, vs1, vs2) = s1.bounds();
     let (u1, v1, u2, v2) = p2s.parameters();
     const DELTA: f64 = 1.0e-7;
-
-    let d = gas1.u_resolution(DELTA);
-    let p1 = Pnt2d::new(u1, v1);
-    if ((u1 - us11).abs() < d || (u1 - us12).abs() < d) && is_degenerated_zone(&p1, &s1, 1)? {
-        return Ok(true);
+    let u_delta = GeomAdaptorSurface::new(&s1)?.u_resolution(DELTA);
+    let mut is_near_bound = false;
+    for (s, u, v, u_delta) in [(&s1, u1, v1, u_delta), (&s2, u2, v2, DELTA)] {
+        let p = Pnt2d::new(u, v);
+        for (x, first, last, delta, direction) in [(u, us1, us2, u_delta, 1), (v, vs1, vs2, DELTA, 2)] {
+            if (x - first).abs() < delta || (x - last).abs() < delta {
+                if is_degenerated_zone(&p, s, direction)? {
+                    return Ok(true);
+                }
+                is_near_bound = true;
+            }
+        }
     }
-    let _ = gas1.v_resolution(DELTA);
-    if ((v1 - vs11).abs() < DELTA || (v1 - vs12).abs() < DELTA) && is_degenerated_zone(&p1, &s1, 2)?
-    {
-        return Ok(true);
-    }
-
-    let _ = gas2.u_resolution(DELTA);
-    let p2 = Pnt2d::new(u2, v2);
-    if ((u2 - us21).abs() < DELTA || (u2 - us22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 1)?
-    {
-        return Ok(true);
-    }
-    let _ = gas2.v_resolution(DELTA);
-    if ((v2 - vs21).abs() < DELTA || (v2 - vs22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 2)?
-    {
-        return Ok(true);
-    }
-    // Faithful OCCT quirk (IntTools_WLineTool.cxx:222): returns `!bFlag` (= true) when no
-    // degenerated zone triggered an early return.
-    Ok(true)
+    Ok(is_near_bound)
 }
 
 fn is_point_on_boundary(par: f64, lo: f64, hi: f64, res: f64) -> Option<bool> {
