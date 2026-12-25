@@ -63,26 +63,31 @@ fn square(b: &mut BuildPlateSurface, size: f64) {
 
 /// Disc2dContour needs the points that Perform puts on the curves. Without them it has to refuse.
 #[test]
-#[ignore = "fault: panics; OCCT reads a null handle"]
 fn contour_without_points() {
     let flat = Arc::new(occt_geom::Surface::Plane(occt_geom::Plane::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::new(0., 0., 1.).unwrap())));
     let mut b = BuildPlateSurface::with_surface(flat, Settings::default()).unwrap();
     square(&mut b, 1.);
     b.set_nb_bounds(9);
     assert!(b.perform().is_err());
-    assert!(b.disc_2d_contour().is_err());
+    assert!(b.disc_2d_contour().is_err() && b.disc_3d_contour(0).is_err() && b.errors_of(1).is_err());
 }
 
-/// Sense(), Order() and Curves2d() follow the curves that are there: after Init() none.
+/// Sense(), Order() and Curves2d() follow the curves that are there: after Init() none. A curve that was added after
+/// Perform() has no place yet.
 #[test]
-#[ignore = "fault: panics, OCCT gives empty arrays"]
 fn answers_after_init() {
     let mut b = BuildPlateSurface::new(Settings::default()).unwrap();
     square(&mut b, 1.);
     b.perform().unwrap();
     assert_eq!(b.curves2d().unwrap().len(), 4);
     b.init();
-    assert!(b.curves2d().unwrap().is_empty() && b.sense().is_empty() && b.order().is_empty());
+    assert!(b.curves2d().unwrap().is_empty() && b.sense().unwrap().is_empty() && b.order().unwrap().is_empty());
+    assert!(b.errors_of(1).is_err());
+    for _ in 0..2 {
+        square(&mut b, 1.);
+        let _ = (b.sense(), b.order(), b.curves2d(), b.errors_of(3), b.disc_2d_contour(), b.disc_3d_contour(0));
+    }
+    assert!(b.sense().is_err() && b.order().is_err() && b.curves2d().is_err());
 }
 
 /// A flat contour gives a flat surface through it, whatever its size.
