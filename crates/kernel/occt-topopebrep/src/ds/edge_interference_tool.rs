@@ -46,7 +46,7 @@ impl EdgeInterferenceTool {
         Self::default()
     }
 
-    /// `TopOpeBRepDS_EdgeInterferenceTool::Init`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 57.
+    /// `TopOpeBRepDS_EdgeInterferenceTool::Init`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 54.
     pub fn init(&mut self, e: &Shape, i: &HInterference) -> Result<()> {
         self.edge_orientation = e.orientation();
         self.edge_oriented = i.get().support();
@@ -66,7 +66,7 @@ impl EdgeInterferenceTool {
         Ok(())
     }
 
-    /// `TopOpeBRepDS_EdgeInterferenceTool::Add(E, V, I)`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 86: at a vertex.
+    /// `TopOpeBRepDS_EdgeInterferenceTool::Add(E, V, I)`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 79: at a vertex.
     pub fn add_at_vertex(&mut self, e: &Shape, v: &Shape, i: &HInterference) -> Result<()> {
         if is_int_ext(e.orientation()) {
             return Ok(());
@@ -94,7 +94,7 @@ impl EdgeInterferenceTool {
         self.compare(e, par, i, oritan)
     }
 
-    /// `TopOpeBRepDS_EdgeInterferenceTool::Add(E, P, I)`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 142: at a point,
+    /// `TopOpeBRepDS_EdgeInterferenceTool::Add(E, P, I)`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 128: at a point,
     /// which the C++ does not use.
     pub fn add_at_point(&mut self, e: &Shape, _p: &Point, i: &HInterference) -> Result<()> {
         if is_int_ext(e.orientation()) {
@@ -119,7 +119,7 @@ impl EdgeInterferenceTool {
         Ok(())
     }
 
-    /// `TopOpeBRepDS_EdgeInterferenceTool::Transition`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 176.
+    /// `TopOpeBRepDS_EdgeInterferenceTool::Transition`, TopOpeBRepDS_EdgeInterferenceTool.cxx line 158.
     pub fn transition(&self, i: &HInterference) {
         i.change(|i| {
             let (before, after) = match self.edge_orientation {

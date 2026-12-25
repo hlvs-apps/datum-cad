@@ -50,7 +50,7 @@ impl Default for Edge3dInterferenceTool {
     }
 }
 
-/// `FUN_hasparam`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 63: the parameter of the geometry on the edge that holds
+/// `FUN_hasparam`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 58: the parameter of the geometry on the edge that holds
 /// the interference.
 fn fun_hasparam(i: &HInterference, paron_e: &mut f64) -> bool {
     let i = i.get();
@@ -68,7 +68,7 @@ fn fun_hasparam(i: &HInterference, paron_e: &mut f64) -> bool {
     }
 }
 
-/// `FUN_paronOOE`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 95.
+/// `FUN_paronOOE`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 88.
 fn fun_paron_ooe(oo_e: &Edge, is_vertex: i32, v_on_oo: &Shape, p3d: &Pnt, paron_oo_e: &mut f64) -> Result<bool> {
     if is_vertex > 1 {
         return fun_tool_par_von_e(&topods::vertex(v_on_oo)?, oo_e, paron_oo_e);
@@ -82,7 +82,7 @@ fn fun_paron_ooe(oo_e: &Edge, is_vertex: i32, v_on_oo: &Shape, p3d: &Pnt, paron_
     Ok(ok && dist <= tol)
 }
 
-/// `FUN_keepIonF`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 127: is an interference
+/// `FUN_keepIonF`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 119: is an interference
 /// `I=(TonF,G=point/vertex,S=<E>)` to add to the tool that resolves 3d complex transitions on the edge E?
 fn fun_keep_ion_f(tgref: &Vec3, par_e: f64, e: &Edge, f: &Face, tola: f64) -> Result<bool> {
     let mut tmp = Vec3::default();
@@ -115,7 +115,7 @@ impl Edge3dInterferenceTool {
         Self::default()
     }
 
-    /// `TopOpeBRepDS_Edge3dInterferenceTool::InitPointVertex`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 182.
+    /// `TopOpeBRepDS_Edge3dInterferenceTool::InitPointVertex`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 171.
     pub fn init_point_vertex(&mut self, is_vertex: i32, v_on_oo: &Shape) {
         self.is_vertex = is_vertex;
         if is_vertex > 1 {
@@ -123,7 +123,7 @@ impl Edge3dInterferenceTool {
         }
     }
 
-    /// `TopOpeBRepDS_Edge3dInterferenceTool::Init`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 200: the reference data
+    /// `TopOpeBRepDS_Edge3dInterferenceTool::Init`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 189: the reference data
     /// for `I = (T on <F>, G=POINT/VERTEX, S=<E>)`, an interference on `eref`. `e` is an edge of `f`.
     pub fn init(&mut self, eref: &Shape, e: &Shape, f: &Shape, i: &HInterference) -> Result<()> {
         let eref = topods::edge(eref)?;
@@ -179,7 +179,7 @@ impl Edge3dInterferenceTool {
         self.tool.reset_flat(&tg_oo, &norm)
     }
 
-    /// `TopOpeBRepDS_Edge3dInterferenceTool::Add`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 297, for
+    /// `TopOpeBRepDS_Edge3dInterferenceTool::Add`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 276, for
     /// `I = (T on <F>, G=POINT/VERTEX, S=<E>)`, an interference on `eref`.
     pub fn add(&mut self, eref: &Shape, e: &Shape, f: &Shape, i: &HInterference) -> Result<()> {
         if !self.ref_def {
@@ -212,7 +212,7 @@ impl Edge3dInterferenceTool {
         self.tool.compare_flat(self.tole, &norm, oriloc, oritan)
     }
 
-    /// `TopOpeBRepDS_Edge3dInterferenceTool::Transition`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 360.
+    /// `TopOpeBRepDS_Edge3dInterferenceTool::Transition`, TopOpeBRepDS_Edge3dInterferenceTool.cxx line 332.
     pub fn transition(&self, i: &HInterference) -> Result<()> {
         let stb = self.tool.state_before()?;
         let sta = self.tool.state_after()?;

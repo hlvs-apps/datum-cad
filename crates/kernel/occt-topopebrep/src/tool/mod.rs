@@ -30,7 +30,7 @@ pub mod topology;
 
 pub use c2df::C2DF;
 pub use corriso::Corriso;
-pub use curve_tool::{make_pcurve, CurveTool};
+pub use curve_tool::{make_bspline1_from_pnt, make_bspline1_from_pnt2d, make_pcurve, CurveTool};
 pub use curves_2d::{
     fc2d_add_new_curve_on_surface, fc2d_curve_on_surface, fc2d_curve_on_surface_beside, fc2d_editable_curve_on_surface,
     fc2d_has_c3d, fc2d_has_curve_on_surface, fc2d_has_new_curve_on_surface, fc2d_has_new_curve_on_surface_of,

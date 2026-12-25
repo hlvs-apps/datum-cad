@@ -191,7 +191,7 @@ fn internal_vertices(e: &Shape) -> Result<Vec<Vertex>> {
     Ok(r)
 }
 
-/// `Project`, TopOpeBRepDS_BuildTool.cxx line 1027: the parameter of a vertex on a curve; `None` when it is not on it.
+/// `Project`, TopOpeBRepDS_BuildTool.cxx line 1031: the parameter of a vertex on a curve; `None` when it is not on it.
 fn project(c: &HCurve, v: &Vertex) -> Result<Option<f64>> {
     let p = brep_tool::pnt(v);
     let tol = brep_tool::tolerance_vertex(v);
@@ -383,16 +383,16 @@ impl BuildTool {
     }
 
     /// `TopOpeBRepDS_BuildTool::ApproxCurves`, TopOpeBRepDS_BuildTool.cxx line 471: a new curve in the data structure,
-    /// approximated from `c`, a B-spline of degree 1.
-    pub fn approx_curves(&self, c: &Curve, e: &mut Edge, inew_c: &mut i32, hds: &Rc<HDataStructure>) -> Result<()> {
+    /// approximated from `c`, a B-spline of degree 1. `make_curves` may put shorter curves into `c`.
+    pub fn approx_curves(&self, c: &mut Curve, e: &mut Edge, inew_c: &mut i32, hds: &Rc<HDataStructure>) -> Result<()> {
         *inew_c = hds.make_curve(c, &mut Curve::default());
         let mut new_c = hds.curve(*inew_c);
 
         let f1 = topods::face(new_c.shape1())?;
         let f2 = topods::face(new_c.shape2())?;
 
-        let c3d = c.curve().ok_or(Error::NullObject("TopOpeBRepDS_BuildTool::ApproxCurves"))?;
-        let (pc1, pc2) = (c.curve1(), c.curve2());
+        let mut c3d = c.curve().cloned().ok_or(Error::NullObject("TopOpeBRepDS_BuildTool::ApproxCurves"))?;
+        let (mut pc1, mut pc2) = (c.curve1(), c.curve2());
 
         // Vmin,Vmax = bounding vertices of edge <E>
         // and their parameters parmin,parmax .
@@ -405,9 +405,9 @@ impl BuildTool {
         let approx_made = self.curve_tool.make_curves(
             parmin,
             parmax,
-            c3d,
-            pc1.as_ref(),
-            pc2.as_ref(),
+            &mut c3d,
+            &mut pc1,
+            &mut pc2,
             &f1,
             &f2,
             &mut c3dnew,
@@ -416,6 +416,11 @@ impl BuildTool {
             &mut tolreached3d,
             &mut tolreached2d,
         )?;
+        if !c.curve().is_some_and(|old| Arc::ptr_eq(old, &c3d)) {
+            *c.change_curve() = Some(Arc::clone(&c3d));
+            c.set_curve1(pc1.clone());
+            c.set_curve2(pc2.clone());
+        }
 
         let (mut newtol, mut newparmin, mut newparmax) = (0.0, 0.0, 0.0);
         if !approx_made {
@@ -423,7 +428,7 @@ impl BuildTool {
             newtol = brep_tool::tolerance_edge(e);
             newparmin = parmin;
             newparmax = parmax;
-            c3dnew = Some(Arc::clone(c3d));
+            c3dnew = Some(c3d);
             pc1new = pc1;
             pc2new = pc2;
         } else if let Some(c3dnew) = &c3dnew {
@@ -561,7 +566,7 @@ impl BuildTool {
     /// `TopOpeBRepDS_BuildTool::RecomputeCurves`, TopOpeBRepDS_BuildTool.cxx line 816. The C++ does not use the old edge.
     pub fn recompute_curves(
         &self,
-        c: &Curve,
+        c: &mut Curve,
         old_e: &Edge,
         e: &mut Edge,
         inew_c: &mut i32,

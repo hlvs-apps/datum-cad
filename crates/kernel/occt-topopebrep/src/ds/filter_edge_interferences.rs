@@ -14,7 +14,7 @@ use crate::ds::{
 };
 use crate::error::Result;
 
-/// `FUN_FilterEdge`, TopOpeBRepDS_FilterEdgeInterferences.cxx line 48.
+/// `FUN_FilterEdge`, TopOpeBRepDS_FilterEdgeInterferences.cxx line 47.
 fn fun_filter_edge(li: &mut Vec<HInterference>, hds: &Rc<HDataStructure>, six: i32) -> Result<()> {
     fun_order_ff_same_domain(li, hds, six);
     fun_order_state_trans(li, hds, six)?;
@@ -23,7 +23,7 @@ fn fun_filter_edge(li: &mut Vec<HInterference>, hds: &Rc<HDataStructure>, six: i
 }
 
 impl Filter<'_> {
-    /// `TopOpeBRepDS_Filter::ProcessEdgeInterferences`, TopOpeBRepDS_FilterEdgeInterferences.cxx line 65.
+    /// `TopOpeBRepDS_Filter::ProcessEdgeInterferences`, TopOpeBRepDS_FilterEdgeInterferences.cxx line 63.
     pub fn process_edge_interferences_of(&mut self, six: i32) -> Result<()> {
         let bds = self.hds.ds();
         let mut lall = bds.change_shape_interferences(six, |l| l.clone())?;
