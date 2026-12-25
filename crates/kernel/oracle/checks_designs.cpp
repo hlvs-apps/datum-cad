@@ -442,8 +442,10 @@ static int some(int argc, char **argv) {
   return 0;
 }
 
+#ifndef CHECKS_DESIGNS_WITHOUT_MAIN
 int main(int argc, char **argv) {
   out.begin("checks_designs");
   for (int from = 0, i = 1; i <= argc; ++i) if (i == argc || !strcmp(argv[i], ",")) { if (some(i - from, argv + from)) return 1; from = i; }
   out.end();
 }
+#endif

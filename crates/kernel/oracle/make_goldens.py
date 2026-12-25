@@ -18,6 +18,16 @@ def designs(first, part, faults, *what):
     return [x for family, count in DESIGNS for x in (family, str(first), str(max(1, count // part)), faults, *what, ",")][:-1]
 
 
+AGAIN = ["grown", "drafted", "chamfered", "splined", "sewn", "tangent", "cells", "section", "unified", "hollow", "filled", "seams", "near",
+         "words", "ribbed"]
+NUMBERS = [f for f in AGAIN if f not in ("splined", "sewn", "filled")] + ["wavy", "band", "filled"]
+
+
+def again(families, *what):
+    """Arguments of checks_again: the same for each of the families."""
+    return [x for family in families for x in (family, *what, ",")][:-1]
+
+
 PARTS = {
     "blend_free": {},  # These five take the number of a body; the stored files are cases picked from many bodies.
     "blend_laws": {},
@@ -52,6 +62,18 @@ PARTS = {
                       "gaps_simplify_many": [f"{family}-{seed}" for seed in range(1, 11) for family in (*range(20), 24) if family not in (5, 7)]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "check_mutants": {"check_mutants": ["60"], "check_mutants_exact": ["30", "exact"]},
+    "checks_again": {
+        "checks_again_whole": [*again(AGAIN, "0", "40", "0", "boxes", "self", "modes"), ",",
+                               *again(["wavy", "band"], "0", "60", "0", "boxes", "self", "modes")],
+        "checks_again_broken": again(AGAIN, "100", "16", "5", "boxes", "self", "modes"),
+        "checks_again_numbers": again(NUMBERS, "700", "8", "10", "boxes", "self", "text"),
+        "checks_again_letters": ["letters", "0", "40", "0", "self"],
+        "checks_again_facets": ["facets", "0", "60", "0", "boxes", "self", "modes"],
+        "checks_again_few": ["seams", "3", "2", "2", "boxes", "self", "modes", ",", "tangent", "5", "2", "2", "boxes", "self", "modes", ",",
+                             "wavy", "3", "1", "0", "boxes", ",", "band", "2", "1", "0", "boxes"],
+        "checks_of_two": ["two", "0", "300"],
+        "checks_of_two_few": ["two", "218", "8"],
+    },
     "checks_designs": {
         "checks_designs_whole": designs(500, 1, "0", "boxes", "self", "modes"),
         "checks_designs_broken": designs(10, 2, "4", "boxes"),
