@@ -244,7 +244,7 @@ impl FaceDivide {
         let Some(surf) = surf_opt else {
             return false;
         };
-        let (mut uf, mut ul, mut vf, mut vl) = shape_analysis::get_face_uv_bounds(&face);
+        let (mut uf, mut ul, mut vf, mut vl) = shape_analysis::get_face_uv_bounds(&face).unwrap_or((0.0, 0.0, 0.0, 0.0));
         if precision::is_infinite(uf)
             || precision::is_infinite(ul)
             || precision::is_infinite(vf)
@@ -332,7 +332,7 @@ impl FaceDivide {
             self.status |= encode_status(Status::Fail3);
             return false;
         };
-        let (uf, ul, vf, vl) = shape_analysis::get_face_uv_bounds(&self.face);
+        let (uf, ul, vf, vl) = shape_analysis::get_face_uv_bounds(&self.face).unwrap_or((0.0, 0.0, 0.0, 0.0));
         if precision::is_infinite(uf)
             || precision::is_infinite(ul)
             || precision::is_infinite(vf)
@@ -708,7 +708,7 @@ fn split_face_by_grid(
         return None;
     }
     // Clamp extended bounds back to the face's actual UV bounds (matching ComposeShell clipping).
-    let (fuf, ful, fvf, fvl) = shape_analysis::get_face_uv_bounds(face);
+    let (fuf, ful, fvf, fvl) = shape_analysis::get_face_uv_bounds(face).unwrap_or((0.0, 0.0, 0.0, 0.0));
     if !precision::is_infinite(fuf) && !precision::is_infinite(ful) {
         if u_joints[0] < fuf {
             u_joints[0] = fuf;

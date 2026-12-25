@@ -21,9 +21,11 @@ occt-int2d = { path = "../occt-int2d" }
 occt-bnd = { path = "../occt-bnd" }
 occt-gprop = { path = "../occt-gprop" }
 occt-convert = { path = "../occt-convert" }
-occt-shapediff = { path = "../occt-shapediff" }
+occt-classify = { path = "../occt-classify" }
+occt-sewing = { path = "../occt-sewing" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

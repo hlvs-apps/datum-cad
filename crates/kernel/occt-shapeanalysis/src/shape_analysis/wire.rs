@@ -17,7 +17,7 @@ use occt_int2d::ginter::GInter;
 use occt_int2d::intres2d::{Domain, IntersectionPoint, Position};
 use occt_topo::brep::tool as bt;
 use occt_topo::topods::{Edge, Face, Shape, Wire};
-use occt_topo::{Builder, Location, Orientation, ShapeEnum};
+use occt_topo::{top_exp, Builder, IndexedDataMapOfShape, IndexedMapOfShape, Location, MapOfShape, Orientation, ShapeEnum, Vertex};
 
 use crate::shape_analysis::curve::{AdaptorCurveTool, ShapeAnalysisCurve};
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
@@ -25,6 +25,7 @@ use crate::shape_analysis::surface::ShapeAnalysisSurface;
 use crate::shape_analysis::transfer_parameters::TransferParametersProj;
 use crate::shape_analysis::wire_order::WireOrder;
 use crate::shape_analysis::{find_bounds, is_outer_bound};
+use crate::prelude::bound_list;
 use crate::shape_build::ShapeBuildEdge;
 use crate::shape_extend::{decode_status, encode_status, Status, WireData};
 
@@ -279,13 +280,13 @@ impl ShapeAnalysisWire {
     pub fn perform(&mut self) -> bool {
         let mut result = false;
         result |= self.check_order(true, true);
-        result |= self.check_small(self.precision);
-        result |= self.check_connected(self.precision);
+        result |= self.check_small(0.0);
+        result |= self.check_connected(0.0);
         result |= self.check_edge_curves();
         result |= self.check_degenerated();
         result |= self.check_self_intersection();
         result |= self.check_lacking();
-        result |= self.check_closed(self.precision);
+        result |= self.check_closed(0.0);
         result
     }
 
@@ -669,7 +670,7 @@ impl ShapeAnalysisWire {
                 p2d1 = fp2d;
                 p2d2 = lp2d;
                 dgnr = true;
-                let (c3d, _, a, b) = bt::curve(&e2);
+                let (c3d, a, b) = crate::prelude::curve3d(&e2);
                 if let Some(c3d) = c3d {
                     if let Ok(pm) = c3d.value(0.5 * (a + b)) {
                         if pm.square_distance(&p1) > prec_vtx * prec_vtx {
@@ -1657,6 +1658,62 @@ impl ShapeAnalysisWire {
         (self.last_check_status(Status::Done), tailhead, tailtail, headtail, headhead)
     }
 
+    /// CheckLoop: vertices where more than two edges meet, with the edges of every vertex, the edges without length
+    /// and the seams.
+    pub fn check_loop(
+        &mut self,
+        loop_vertices: &mut IndexedMapOfShape,
+        vertex_edges: &mut IndexedDataMapOfShape<Vec<Shape>>,
+        small_edges: &mut MapOfShape,
+        seam_edges: &mut MapOfShape,
+    ) -> bool {
+        self.status = encode_status(Status::Ok);
+        if self.nb_edges() < 2 {
+            return false;
+        }
+        let sav_preci = self.precision;
+        self.precision = precision::infinite();
+        for i in 1..=self.nb_edges() {
+            let Some(wd) = self.wire.as_mut() else { return false };
+            let edge = wd.edge(i);
+            let (v1, v2) = top_exp::vertices(&edge, false);
+            if v1.is_null() || v2.is_null() {
+                self.status = encode_status(Status::Fail2);
+                return false;
+            }
+            let is_same = v1.is_same(&v2);
+            if wd.is_seam(i) {
+                seam_edges.add(&edge);
+            } else if bt::degenerated(&edge) || (is_same && self.check_small_edge(i, bt::tolerance_vertex(&v1))) {
+                small_edges.add(&edge);
+            }
+            for v in [&v1, &v2] {
+                bound_list(vertex_edges, v);
+            }
+            let mut add = |v: &Vertex, n: usize| {
+                let l = bound_list(vertex_edges, v);
+                l.extend(std::iter::repeat_n(edge.as_shape().clone(), n));
+                let nb_not_account = l.iter().filter(|e| small_edges.contains(e) || seam_edges.contains(e)).count();
+                if l.len() > 2 && l.len() - nb_not_account > 2 {
+                    loop_vertices.add(v);
+                }
+            };
+            if is_same {
+                add(&v1, 2);
+            } else {
+                add(&v1, 1);
+                add(&v2, 1);
+            }
+        }
+        self.precision = sav_preci;
+        if !loop_vertices.is_empty() {
+            self.status = encode_status(Status::Done1);
+            self.status_loop |= self.status;
+            return true;
+        }
+        false
+    }
+
     pub fn check_tail(
         &mut self,
         edge1: &Edge,
@@ -1739,7 +1796,8 @@ impl ShapeAnalysisWire {
                 continue;
             }
             is_wholes[ei] = false;
-            loop {
+            // OCCT halves without a limit; the parameters meet long before.
+            for _ in 0..1100 {
                 let param = (param1 + params1[ei]) * 0.5;
                 ps[ei] = cs[ei].value(param).ok()?;
                 let (d, p2, _) = project_clamped(&cs[1 - ei], ls[1 - ei][0], ls[1 - ei][1], &ps[ei], 0.25 * precision::confusion());

@@ -1,30 +1,19 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `ShapeAnalysis_FreeBounds.{hxx,lxx,cxx}` and `ShapeAnalysis_BoxBndTree.{hxx,cxx}`.
-//!
-//! Note: the non-shared `ShapeAnalysis_FreeBounds(shape, toler, ...)` constructor requires
-//! `BRepBuilderAPI_Sewing` (`occt-sewing`), which is not a dependency of this crate; it returns
-//! `Error::NotImplemented`. The shared-mode constructor and all static utilities
-//! (`connect_edges_to_wires`, `connect_wires_to_wires`, `split_wires`, `dispatch_wires`) are
-//! fully ported.
-
-use std::collections::HashSet;
+//! ShapeAnalysis_FreeBounds and ShapeAnalysis_BoxBndTree: the free edges of a body, chained to wires.
 
 use occt_bnd::BndBox;
-use occt_gp::precision;
-use occt_topo::brep::tool as bt;
-use occt_topo::top_exp::Explorer;
-use occt_topo::topods::{Compound, Shape, Vertex, Wire};
-use occt_topo::{Builder, IndexedDataMapOfShape, Orientation, ShapeEnum};
+use occt_classify::ubtree::{Selector, UBTree, UBTreeFiller};
+use occt_sewing::sewing::Sewing;
 
+use crate::prelude::*;
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
 use crate::shape_analysis::find_bounds;
 use crate::shape_analysis::shell::ShapeAnalysisShell;
 use crate::shape_analysis::wire::ShapeAnalysisWire;
-use crate::shape_build::{ShapeBuildEdge, ShapeBuildVertex};
-use crate::shape_extend::{decode_status, encode_status, Status, WireData};
-use crate::{Error, Result};
+use crate::shape_extend::explorer::{compound_from_seq, seq_from_compound};
+use crate::Result;
 
-/// `ShapeAnalysis_FreeBounds`.
+/// ShapeAnalysis_FreeBounds.
 #[derive(Clone, Debug, Default)]
 pub struct FreeBounds {
     wires: Compound,
@@ -35,23 +24,143 @@ pub struct FreeBounds {
     split_open: bool,
 }
 
-fn seq_from_compound(comp: &Compound) -> Vec<Shape> {
-    let mut seq = Vec::new();
-    let mut it = occt_topo::topods::Iterator::new(comp.as_shape(), true, true);
-    while it.more() {
-        seq.push(it.value().clone());
-        it.next();
-    }
-    seq
+/// ShapeAnalysis_BoxBndTreeSelector: the wire that continues the current one best.
+struct BoxBndTreeSelector {
+    f_box: BndBox,
+    l_box: BndBox,
+    /// Bounds of each wire, from 1.
+    bounds: Vec<(Vertex, Vertex)>,
+    shared: bool,
+    nb: i32,
+    f_vertex: Vertex,
+    l_vertex: Vertex,
+    f_pnt: Pnt,
+    l_pnt: Pnt,
+    /// The wires that are used up.
+    list: Vec<bool>,
+    tol: f64,
+    min3d: f64,
+    /// 0: the first (at the start of the wire), 1: the last (at its end).
+    indices: [i32; 2],
+    status: i32,
+    stop: bool,
 }
 
-fn compound_from_seq(seq: &[Shape]) -> Compound {
-    let b = Builder;
-    let c = b.make_compound();
-    for s in seq {
-        let _ = b.add(c.as_shape(), s);
+impl BoxBndTreeSelector {
+    fn new(wires: &[Shape], shared: bool) -> Self {
+        BoxBndTreeSelector {
+            f_box: BndBox::new(),
+            l_box: BndBox::new(),
+            bounds: wires.iter().map(find_bounds).collect(),
+            shared,
+            nb: 0,
+            f_vertex: Vertex::default(),
+            l_vertex: Vertex::default(),
+            f_pnt: Pnt::new(0., 0., 0.),
+            l_pnt: Pnt::new(0., 0., 0.),
+            list: vec![false; wires.len() + 1],
+            tol: 1e-7,
+            min3d: 1e-7,
+            indices: [0; 2],
+            status: 0,
+            stop: false,
+        }
     }
-    c
+    fn last_check_status(&self, s: Status) -> bool {
+        decode_status(self.status, s)
+    }
+    fn load_list(&mut self, i: usize) {
+        self.list[i] = true;
+    }
+}
+
+impl Selector for BoxBndTreeSelector {
+    fn reject(&self, b: &BndBox) -> bool {
+        let fch = self.f_box.is_out(b);
+        let lch = self.l_box.is_out(b);
+        fch && lch
+    }
+
+    fn accept(&mut self, obj: i32) -> occt_classify::Result<bool> {
+        if self.list[obj as usize] {
+            return Ok(false);
+        }
+        const FIRST: usize = 0;
+        const LAST: usize = 1;
+        let (v1, v2) = self.bounds[obj as usize - 1].clone();
+        if self.shared {
+            let found = if self.l_vertex.is_same(&v1) {
+                Some((Status::Done1, LAST))
+            } else if self.l_vertex.is_same(&v2) {
+                Some((Status::Done2, LAST))
+            } else if self.f_vertex.is_same(&v2) {
+                Some((Status::Done3, FIRST))
+            } else if self.f_vertex.is_same(&v1) {
+                Some((Status::Done4, FIRST))
+            } else {
+                None
+            };
+            let Some((status, at)) = found else {
+                self.status = encode_status(Status::Fail2);
+                self.stop = false;
+                return Ok(false);
+            };
+            self.status = encode_status(status);
+            self.indices[at] = obj;
+            self.nb = obj;
+            if self.indices[LAST] != 0 {
+                self.stop = true;
+            }
+            return Ok(true);
+        }
+        let p1 = bt::pnt(&v1);
+        let p2 = bt::pnt(&v2);
+        let tailhead = p1.distance(&self.l_pnt);
+        let tailtail = p2.distance(&self.l_pnt);
+        let headhead = p1.distance(&self.f_pnt);
+        let headtail = p2.distance(&self.f_pnt);
+        let (mut dm1, mut dm2) = (tailhead, headtail);
+        let (mut res1, mut res2) = (0, 0);
+        if tailhead > tailtail {
+            res1 = 1;
+            dm1 = tailtail;
+        }
+        if headtail > headhead {
+            res2 = 1;
+            dm2 = headhead;
+        }
+        let mut result = res1;
+        let min3d = if dm2 < dm1 { dm2 } else { dm1 };
+        if min3d > self.min3d {
+            return Ok(false);
+        }
+        let (min_ind, max_ind) = if dm1 > dm2 { (FIRST, LAST) } else { (LAST, FIRST) };
+        self.indices[min_ind] = obj;
+        if (min3d - self.min3d) > precision::REAL_SMALL {
+            self.indices[max_ind] = 0;
+        }
+        self.min3d = min3d;
+        if min3d > self.tol {
+            self.status = encode_status(Status::Fail2);
+            return Ok(false);
+        }
+        let an_obj = if self.indices[LAST] != 0 { self.indices[LAST] } else { self.indices[FIRST] };
+        self.nb = an_obj;
+        if min3d == 0. && min_ind == LAST {
+            self.stop = true;
+        }
+        if dm1 > dm2 {
+            result = res2 + 2;
+        }
+        if an_obj == obj {
+            self.status = encode_status([Status::Done1, Status::Done2, Status::Done3, Status::Done4][result]);
+        }
+        Ok(true)
+    }
+
+    fn stop(&self) -> bool {
+        self.stop
+    }
 }
 
 impl FreeBounds {
@@ -59,51 +168,40 @@ impl FreeBounds {
         Self::default()
     }
 
-    /// Non-shared tolerance-based free bounds constructor (requires `occt-sewing`).
-    pub fn from_shape_toler(
-        _shape: &Shape,
-        _toler: f64,
-        _split_closed: bool,
-        _split_open: bool,
-    ) -> Result<Self> {
-        Err(Error::NotImplemented(
-            "ShapeAnalysis_FreeBounds(shape, toler) requires occt-sewing (BRepBuilderAPI_Sewing)",
-        ))
+    /// ShapeAnalysis_FreeBounds(shape, toler, splitclosed, splitopen): edges closer than `toler` count as one.
+    pub fn from_shape_toler(shape: &Shape, toler: f64, split_closed: bool, split_open: bool) -> Result<Self> {
+        let mut fb = FreeBounds { tolerance: toler, split_closed, split_open, ..Default::default() };
+        let mut sew = Sewing::new(toler, false, false, true, false);
+        for s in TIter::of(shape) {
+            sew.add(&s)?;
+        }
+        sew.perform()?;
+        let mut edges = Vec::new();
+        for i in 1..=sew.nb_free_edges() {
+            let e = sew.free_edge(i)?;
+            if !bt::degenerated(&e) {
+                edges.push(e.into_shape());
+            }
+        }
+        let wires = Self::connect_edges_to_wires(&mut edges, toler, false);
+        Self::dispatch_wires(&wires, &mut fb.wires, &mut fb.edges);
+        fb.split_own_wires();
+        Ok(fb)
     }
 
-    /// Shared-mode `ShapeAnalysis_FreeBounds(shape, splitclosed, splitopen, checkinternaledges)`.
-    pub fn from_shape_shared(
-        shape: &Shape,
-        split_closed: bool,
-        split_open: bool,
-        check_internal_edges: bool,
-    ) -> Self {
-        let b = Builder;
-        let tmp_shell = b.make_shell();
-        let mut exp_face = Explorer::find(shape, ShapeEnum::Face);
-        while exp_face.more() {
-            let _ = b.add(tmp_shell.as_shape(), exp_face.current());
-            exp_face.next();
+    /// ShapeAnalysis_FreeBounds(shape, splitclosed, splitopen, checkinternaledges): edges used once are free.
+    pub fn from_shape_shared(shape: &Shape, split_closed: bool, split_open: bool, check_internal_edges: bool) -> Self {
+        let mut fb = FreeBounds { shared: true, split_closed, split_open, ..Default::default() };
+        let tmp_shell = Builder.make_shell();
+        for f in Explorer::find(shape, ShapeEnum::Face) {
+            let _ = Builder.add(&tmp_shell, &f);
         }
         let mut sas = ShapeAnalysisShell::new();
         sas.check_oriented_shells(tmp_shell.as_shape(), true, check_internal_edges);
-
-        let mut fb = Self {
-            wires: Compound::default(),
-            edges: Compound::default(),
-            tolerance: 0.0,
-            shared: true,
-            split_closed,
-            split_open,
-        };
         if sas.has_free_edges() {
-            let mut edges = sas.free_edges_list();
-            let wires = Self::connect_edges_to_wires(&mut edges, precision::confusion(), true);
-            let mut closed = Compound::default();
-            let mut open = Compound::default();
-            Self::dispatch_wires(&wires, &mut closed, &mut open);
-            fb.wires = closed;
-            fb.edges = open;
+            let mut edges = seq_from_compound(sas.free_edges().as_shape(), false);
+            let wires = Self::connect_edges_to_wires(&mut edges, CONFUSION, true);
+            Self::dispatch_wires(&wires, &mut fb.wires, &mut fb.edges);
             fb.split_own_wires();
         }
         fb
@@ -117,280 +215,188 @@ impl FreeBounds {
         &self.edges
     }
 
+    /// ConnectEdgesToWires: edges that had to be turned are turned in `edges` too.
     pub fn connect_edges_to_wires(edges: &mut [Shape], toler: f64, shared: bool) -> Vec<Shape> {
-        let b = Builder;
         let mut iwires = Vec::new();
         let mut edge_indices = Vec::new();
-        for (idx, e) in edges.iter().enumerate() {
-            let ori = e.orientation();
-            if ori == Orientation::Internal || ori == Orientation::External {
+        for (i, e) in edges.iter().enumerate() {
+            if matches!(e.orientation(), Orientation::Internal | Orientation::External) {
                 continue;
             }
-            let w = b.make_wire();
-            let _ = b.add(w.as_shape(), e);
-            iwires.push(w.as_shape().clone());
-            edge_indices.push(idx);
+            let w = Builder.make_wire();
+            let _ = Builder.add(&w, e);
+            iwires.push(w.into_shape());
+            edge_indices.push(i);
         }
-        let mut map = IndexedDataMapOfShape::new();
-        let owires = Self::connect_wires_to_wires_map(&mut iwires, toler, shared, &mut map);
-        for (i, w) in iwires.iter().enumerate() {
+        let wires = Self::connect_wires_to_wires(&mut iwires, toler, shared);
+        for (w, &i) in iwires.iter().zip(&edge_indices) {
             if w.orientation() == Orientation::Reversed {
-                edges[edge_indices[i]].reverse();
+                edges[i].reverse();
             }
         }
-        owires
+        wires
     }
 
     pub fn connect_wires_to_wires(iwires: &mut [Shape], toler: f64, shared: bool) -> Vec<Shape> {
-        let mut map = IndexedDataMapOfShape::new();
-        Self::connect_wires_to_wires_map(iwires, toler, shared, &mut map)
+        Self::connect_wires_to_wires_map(iwires, toler, shared, &mut IndexedDataMapOfShape::new())
     }
 
-    pub fn connect_wires_to_wires_map(
-        iwires: &mut [Shape],
-        toler: f64,
-        shared: bool,
-        vertices: &mut IndexedDataMapOfShape<Shape>,
-    ) -> Vec<Shape> {
+    /// ConnectWiresToWires; `vertices` says which vertex took the place of which.
+    pub fn connect_wires_to_wires_map(iwires: &mut [Shape], toler: f64, shared: bool, vertices: &mut IndexedDataMapOfShape<Shape>) -> Vec<Shape> {
         let mut owires = Vec::new();
         if iwires.is_empty() {
             return owires;
         }
-        let tolerance = toler.max(precision::confusion());
-        let mut used: HashSet<usize> = HashSet::new();
-        let mut arrwires: Vec<Shape> = iwires.to_vec();
-
-        let mut sewd: Option<WireData> = None;
-        for (i, ws) in arrwires.iter().enumerate() {
-            let w = Wire::try_from(ws.clone()).expect("wire");
-            let (awd, _) = WireData::from_wire(&w, true, true);
-            if awd.nb_edges() > 0 {
+        let tolerance = if toler < CONFUSION { CONFUSION } else { toler };
+        let n = iwires.len();
+        let mut sel = BoxBndTreeSelector::new(iwires, shared);
+        let mut sewd = None;
+        for i in 1..=n {
+            let (wd, _) = WireData::from_wire(&as_w(&iwires[i - 1]), true, true);
+            if wd.nb_edges() > 0 {
                 if sewd.is_none() {
-                    sewd = Some(awd);
-                    used.insert(i);
+                    sewd = Some(wd);
+                    sel.load_list(i);
                 }
             } else {
-                if awd.nb_non_manifold_edges() > 0 {
-                    owires.push(awd.wire().as_shape().clone());
+                if wd.nb_non_manifold_edges() > 0 {
+                    owires.push(wd.wire().into_shape());
                 }
-                used.insert(i);
+                sel.load_list(i);
             }
         }
-        let Some(mut sewd) = sewd else { return owires };
+        let Some(sewd) = sewd else { return owires };
+        let mut saw = ShapeAnalysisWire::new();
+        saw.load(sewd);
+        saw.set_precision(tolerance);
 
-        // Precompute endpoint boxes for remaining wires.
-        let mut wire_boxes: Vec<(usize, BndBox, Vertex, Vertex)> = Vec::new();
-        for (i, ws) in arrwires.iter().enumerate() {
-            if used.contains(&i) {
+        let mut tree = UBTree::default();
+        let mut filler = UBTreeFiller::default();
+        for i in 1..=n {
+            if sel.list[i] {
                 continue;
             }
-            let (v1, v2) = find_bounds(ws);
-            let mut a_box = BndBox::new();
-            a_box.set(&bt::pnt(&v1));
-            a_box.add_pnt(&bt::pnt(&v2));
-            a_box.set_gap(tolerance);
-            wire_boxes.push((i, a_box, v1, v2));
+            let (v1, v2) = &sel.bounds[i - 1];
+            let mut b = BndBox::new();
+            b.set(&bt::pnt(v1));
+            b.add_pnt(&bt::pnt(v2));
+            b.set_gap(tolerance);
+            filler.add(i as i32, b);
         }
+        filler.fill(&mut tree);
 
         let sae = ShapeAnalysisEdge::new();
-        let mut done = false;
-        while !done {
+        loop {
+            sel.stop = false;
+            let Some(sewd) = saw.wire_data_mut() else { break };
             let vf = sae.first_vertex(&sewd.edge(1));
             let vl = sae.last_vertex(&sewd.edge(sewd.nb_edges()));
-            let pf = bt::pnt(&vf);
-            let pl = bt::pnt(&vl);
-            let mut fv_box = BndBox::new();
-            fv_box.set(&pf);
-            fv_box.set_gap(tolerance);
-            let mut lv_box = BndBox::new();
-            lv_box.set(&pl);
-            lv_box.set_gap(tolerance);
-
-            // Selection matching `ShapeAnalysis_BoxBndTreeSelector`.
-            let mut sel_status = 0i32;
-            let mut sel_idx: Option<usize> = None;
-            let mut min_3d = precision::REAL_LAST;
-            let mut arr_last: Option<usize> = None;
-            let mut arr_first: Option<usize> = None;
-
-            for &(obj, ref bnd, ref v1, ref v2) in &wire_boxes {
-                if used.contains(&obj) {
-                    continue;
-                }
-                if fv_box.is_out(bnd) && lv_box.is_out(bnd) {
-                    continue;
-                }
-                if shared {
-                    if vl.as_shape().is_same(v1.as_shape()) {
-                        sel_status = encode_status(Status::Done1);
-                        sel_idx = Some(obj);
-                        break;
-                    } else if vl.as_shape().is_same(v2.as_shape()) {
-                        sel_status = encode_status(Status::Done2);
-                        sel_idx = Some(obj);
-                        break;
-                    } else if vf.as_shape().is_same(v2.as_shape()) {
-                        sel_status = encode_status(Status::Done3);
-                        sel_idx = Some(obj);
-                    } else if vf.as_shape().is_same(v1.as_shape()) {
-                        sel_status = encode_status(Status::Done4);
-                        sel_idx = Some(obj);
-                    } else {
-                        sel_status = encode_status(Status::Fail2);
-                    }
-                } else {
-                    let p1 = bt::pnt(v1);
-                    let p2 = bt::pnt(v2);
-                    let tailhead = p1.distance(&pl);
-                    let tailtail = p2.distance(&pl);
-                    let headhead = p1.distance(&pf);
-                    let headtail = p2.distance(&pf);
-                    let (mut dm1, res1) = if tailhead > tailtail { (tailtail, 1) } else { (tailhead, 0) };
-                    let (dm2, res2) = if headtail > headhead { (headhead, 1) } else { (headtail, 0) };
-                    let m3d = dm1.min(dm2);
-                    if m3d > min_3d {
-                        continue;
-                    }
-                    let is_last = dm1 <= dm2;
-                    if is_last {
-                        arr_last = Some(obj);
-                        if m3d - min_3d > precision::REAL_SMALL {
-                            arr_first = None;
-                        }
-                    } else {
-                        arr_first = Some(obj);
-                        if m3d - min_3d > precision::REAL_SMALL {
-                            arr_last = None;
-                        }
-                    }
-                    min_3d = m3d;
-                    if m3d > tolerance {
-                        sel_status = encode_status(Status::Fail2);
-                        continue;
-                    }
-                    let an_obj = arr_last.or(arr_first).unwrap();
-                    sel_idx = Some(an_obj);
-                    let mut result = res1;
-                    if dm1 > dm2 {
-                        dm1 = dm2;
-                        result = res2 + 2;
-                    }
-                    let _ = dm1;
-                    if an_obj == obj {
-                        sel_status = encode_status(match result {
-                            0 => Status::Done1,
-                            1 => Status::Done2,
-                            2 => Status::Done3,
-                            _ => Status::Done4,
-                        });
-                    }
-                    if m3d == 0.0 && is_last {
-                        break;
-                    }
-                }
-            }
-
-            if let (Some(lwire), true) = (sel_idx, !decode_status(sel_status, Status::Fail)) {
-                let tail = decode_status(sel_status, Status::Done1) || decode_status(sel_status, Status::Done2);
-                let direct = decode_status(sel_status, Status::Done1) || decode_status(sel_status, Status::Done3);
-                used.insert(lwire);
-                if !direct {
-                    arrwires[lwire].reverse();
-                }
-                let (curwd, _) = WireData::from_wire(&arrwires[lwire].clone().try_into().ok().unwrap(), true, true);
-                if curwd.nb_edges() > 0 {
-                    sewd.add_wire_data(&curwd, if tail { 0 } else { 1 });
-                }
+            let (pf, pl) = (bt::pnt(&vf), bt::pnt(&vl));
+            let point_box = |p: &Pnt| {
+                let mut b = BndBox::new();
+                b.set(p);
+                b.set_gap(tolerance);
+                b
+            };
+            sel.f_box = point_box(&pf);
+            sel.l_box = point_box(&pl);
+            sel.indices = [0; 2];
+            if shared {
+                (sel.f_vertex, sel.l_vertex) = (vf, vl);
             } else {
-                let mut saw = ShapeAnalysisWire::new();
-                saw.load(sewd.clone());
-                saw.set_precision(tolerance);
+                (sel.f_pnt, sel.l_pnt) = (pf, pl);
+                (sel.tol, sel.min3d) = (tolerance, tolerance);
+                sel.status = encode_status(Status::Ok);
+            }
+            let nsel = tree.select(&mut sel).unwrap_or(0);
+            if nsel != 0 && !sel.last_check_status(Status::Fail) {
+                let lwire = sel.nb as usize;
+                let tail = sel.last_check_status(Status::Done1) || sel.last_check_status(Status::Done2);
+                let direct = sel.last_check_status(Status::Done1) || sel.last_check_status(Status::Done3);
+                sel.load_list(lwire);
+                if !direct {
+                    iwires[lwire - 1].reverse();
+                }
+                let (wd, _) = WireData::from_wire(&as_w(&iwires[lwire - 1]), true, true);
+                if wd.nb_edges() > 0 {
+                    sewd.add_wire_data(&wd, if tail { 0 } else { 1 });
+                }
+                continue;
+            }
+            // Nothing fits any more: the ends that meet get one vertex, and the wire is done.
+            for i in 1..=saw.nb_edges() {
+                if !saw.check_connected_edge(i, 0.) {
+                    continue;
+                }
+                let same = saw.last_check_status(Status::Done1);
                 let nb = saw.nb_edges();
-                for i in 1..=nb {
-                    if saw.check_connected_edge(i, tolerance) {
-                        let n2 = i;
-                        let n1 = if n2 > 1 { n2 - 1 } else { nb };
-                        let e1 = sewd.edge(n1);
-                        let e2 = sewd.edge(n2);
-                        let vprev = sae.last_vertex(&e1);
-                        let vfol = sae.first_vertex(&e2);
-                        let v = if saw.last_check_status(Status::Done1) {
-                            vprev.clone()
-                        } else {
-                            ShapeBuildVertex.combine_vertex(&vprev, &vfol, 1.0)
-                        };
-                        vertices.add(vprev.as_shape(), v.as_shape().clone());
-                        vertices.add(vfol.as_shape(), v.as_shape().clone());
-                        let null = Shape::default();
-                        if nb < 2 {
-                            sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e2, v.as_shape(), v.as_shape()), n2);
-                        } else {
-                            sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e2, v.as_shape(), &null), n2);
-                            if !saw.last_check_status(Status::Done1) {
-                                sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e1, &null, v.as_shape()), n1);
-                            }
-                        }
+                let Some(sewd) = saw.wire_data_mut() else { break };
+                let n2 = i;
+                let n1 = if n2 > 1 { n2 - 1 } else { nb };
+                let (e1, e2) = (sewd.edge(n1), sewd.edge(n2));
+                let vprev = sae.last_vertex(&e1);
+                let vfol = sae.first_vertex(&e2);
+                let v = if same { vprev.clone() } else { ShapeBuildVertex.combine_vertex(&vprev, &vfol, 1.0001) };
+                bind(vertices, &vprev, v.as_shape().clone());
+                bind(vertices, &vfol, v.as_shape().clone());
+                let null = Shape::default();
+                if nb < 2 {
+                    sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e2, &v, &v), n2);
+                } else {
+                    sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e2, &v, &null), n2);
+                    if !same {
+                        sewd.set(&ShapeBuildEdge.copy_replace_vertices(&e1, &null, &v), n1);
                     }
-                }
-                let wire = sewd.wire();
-                saw.load(sewd.clone());
-                if !saw.check_connected_edge(1, tolerance) && saw.last_check_status(Status::Ok) {
-                    wire.set_closed(true);
-                }
-                owires.push(wire.as_shape().clone());
-                sewd.clear();
-
-                let mut found_next = false;
-                for (i, ws) in arrwires.iter().enumerate() {
-                    if !used.contains(&i) {
-                        sewd.add_wire(&ws.clone().try_into().ok().unwrap(), 0);
-                        used.insert(i);
-                        if sewd.nb_edges() > 0 {
-                            found_next = true;
-                            break;
-                        }
-                        sewd.clear();
-                    }
-                }
-                if !found_next {
-                    done = true;
                 }
             }
-        }
-
-        for (i, w) in arrwires.into_iter().enumerate() {
-            iwires[i] = w;
+            let wire = saw.wire_data().map(|w| w.wire()).unwrap_or_default();
+            if !saw.check_connected_edge(1, 0.) && saw.last_check_status(Status::Ok) {
+                wire.set_closed(true);
+            }
+            owires.push(wire.into_shape());
+            let mut found = false;
+            if let Some(sewd) = saw.wire_data_mut() {
+                sewd.clear();
+                for i in 1..=n {
+                    if sel.list[i] {
+                        continue;
+                    }
+                    sewd.add_wire(&as_w(&iwires[i - 1]), 0);
+                    sel.load_list(i);
+                    if sewd.nb_edges() > 0 {
+                        found = true;
+                        break;
+                    }
+                    sewd.clear();
+                }
+            }
+            if !found {
+                break;
+            }
         }
         owires
     }
 
+    /// SplitWires: the closed parts of each wire, and what is left of it.
     pub fn split_wires(wires: &[Shape], toler: f64, shared: bool) -> (Vec<Shape>, Vec<Shape>) {
-        let mut closed = Vec::new();
-        let mut open = Vec::new();
-        for ws in wires {
-            if let Ok(w) = ws.clone().try_into() {
-                let (c, o) = split_wire(&w, toler, shared);
-                closed.extend(c);
-                open.extend(o);
-            }
+        let (mut closed, mut open) = (Vec::new(), Vec::new());
+        for w in wires {
+            let (c, o) = split_wire(&as_w(w), toler, shared);
+            closed.extend(c);
+            open.extend(o);
         }
         (closed, open)
     }
 
+    /// DispatchWires: closed wires into one compound, open ones into the other.
     pub fn dispatch_wires(wires: &[Shape], closed: &mut Compound, open: &mut Compound) {
-        let b = Builder;
-        if closed.as_shape().is_null() {
-            *closed = b.make_compound();
-        }
-        if open.as_shape().is_null() {
-            *open = b.make_compound();
+        for c in [&mut *closed, &mut *open] {
+            if c.is_null() {
+                *c = Builder.make_compound();
+            }
         }
         for w in wires {
-            if w.closed() {
-                let _ = b.add(closed.as_shape(), w);
-            } else {
-                let _ = b.add(open.as_shape(), w);
-            }
+            let _ = Builder.add(if w.closed() { closed } else { open }, w);
         }
     }
 
@@ -398,109 +404,74 @@ impl FreeBounds {
         if !self.split_closed && !self.split_open {
             return;
         }
-        let closedwires = seq_from_compound(&self.wires);
-        let openwires = seq_from_compound(&self.edges);
-        let (cw1, ow1) = if self.split_closed {
-            Self::split_wires(&closedwires, self.tolerance, self.shared)
-        } else {
-            (closedwires, Vec::new())
-        };
-        let (cw2, ow2) = if self.split_open {
-            Self::split_wires(&openwires, self.tolerance, self.shared)
-        } else {
-            (Vec::new(), openwires)
-        };
-        let mut all_closed = cw1;
-        all_closed.extend(cw2);
-        let mut all_open = ow1;
-        all_open.extend(ow2);
-        self.wires = compound_from_seq(&all_closed);
-        self.edges = compound_from_seq(&all_open);
+        let closedwires = seq_from_compound(&self.wires, false);
+        let openwires = seq_from_compound(&self.edges, false);
+        let split = |w: &[Shape]| Self::split_wires(w, self.tolerance, self.shared);
+        let (mut closed, mut open) = if self.split_closed { split(&closedwires) } else { (closedwires, Vec::new()) };
+        let (c, o) = if self.split_open { split(&openwires) } else { (Vec::new(), openwires) };
+        closed.extend(c);
+        open.extend(o);
+        self.wires = compound_from_seq(&closed);
+        self.edges = compound_from_seq(&open);
     }
 }
 
 fn split_wire(wire: &Wire, toler: f64, shared: bool) -> (Vec<Shape>, Vec<Shape>) {
     let mut closed = Vec::new();
-    let tolerance = toler.max(precision::confusion());
-    let b = Builder;
+    let tolerance = if toler < CONFUSION { CONFUSION } else { toler };
     let sae = ShapeAnalysisEdge::new();
     let (sewd, _) = WireData::from_wire(wire, true, true);
-    let nbedges = sewd.nb_edges() as usize;
-    let mut ces: Vec<usize> = Vec::new();
-    let mut statuses = vec![0i32; nbedges];
-
+    let nbedges = sewd.nb_edges();
+    let first: Vec<Vertex> = (1..=nbedges).map(|i| sae.first_vertex(&sewd.edge(i))).collect();
+    let last: Vec<Vertex> = (1..=nbedges).map(|i| sae.last_vertex(&sewd.edge(i))).collect();
+    // Does edge `j` start where edge `i` ends?
+    let follows = |i: i32, j: i32| {
+        let (l, f) = (&last[i as usize - 1], &first[j as usize - 1]);
+        if shared {
+            l.is_same(f)
+        } else {
+            bt::pnt(l).is_equal(&bt::pnt(f), tolerance)
+        }
+    };
+    // The edges of the chain that is being built.
+    let mut ces: Vec<i32> = Vec::new();
+    // 0: not looked at, 1: in the chain, 2: in a closed wire, 3: left over.
+    let mut statuses = vec![0u8; nbedges as usize + 1];
     for i in 1..=nbedges {
-        if statuses[i - 1] == 0 {
-            ces.push(i);
-            statuses[i - 1] = 1;
-            let mut search_backward = true;
-            loop {
-                if search_backward {
-                    search_backward = false;
-                    let edge = sewd.edge(*ces.last().unwrap() as i32);
-                    let lvertex = sae.last_vertex(&edge);
-                    let lpoint = bt::pnt(&lvertex);
-                    let mut found_idx = None;
-                    for j in (0..ces.len()).rev() {
-                        let fv = sae.first_vertex(&sewd.edge(ces[j] as i32));
-                        let fp = bt::pnt(&fv);
-                        if (shared && lvertex.as_shape().is_same(fv.as_shape()))
-                            || (!shared && lpoint.is_equal(&fp, tolerance))
-                        {
-                            found_idx = Some(j);
-                            break;
-                        }
+        if statuses[i as usize] != 0 {
+            continue;
+        }
+        ces.push(i);
+        statuses[i as usize] = 1;
+        let mut search_backward = true;
+        while let Some(&end) = ces.last() {
+            if search_backward {
+                search_backward = false;
+                if let Some(j) = ces.iter().rposition(|&k| follows(end, k)) {
+                    let w = Builder.make_wire();
+                    for k in ces.drain(j..) {
+                        let _ = Builder.add(&w, &sewd.edge(k));
+                        statuses[k as usize] = 2;
                     }
-                    if let Some(j) = found_idx {
-                        let wire1 = b.make_wire();
-                        for &eidx in &ces[j..] {
-                            let _ = b.add(wire1.as_shape(), sewd.edge(eidx as i32).as_shape());
-                            statuses[eidx - 1] = 2;
-                        }
-                        wire1.set_closed(true);
-                        closed.push(wire1.as_shape().clone());
-                        ces.truncate(j);
-                        if ces.is_empty() {
-                            break;
-                        }
+                    w.set_closed(true);
+                    closed.push(w.into_shape());
+                    if ces.is_empty() {
+                        break;
                     }
-                }
-
-                let edge = sewd.edge(*ces.last().unwrap() as i32);
-                let lvertex = sae.last_vertex(&edge);
-                let lpoint = bt::pnt(&lvertex);
-                let mut found_j = None;
-                for j in 1..=nbedges {
-                    if statuses[j - 1] == 0 {
-                        let fv = sae.first_vertex(&sewd.edge(j as i32));
-                        let fp = bt::pnt(&fv);
-                        if (shared && lvertex.as_shape().is_same(fv.as_shape()))
-                            || (!shared && lpoint.is_equal(&fp, tolerance))
-                        {
-                            found_j = Some(j);
-                            break;
-                        }
-                    }
-                }
-                if let Some(j) = found_j {
-                    ces.push(j);
-                    statuses[j - 1] = 1;
-                    search_backward = true;
-                    continue;
-                }
-                let last = ces.pop().unwrap();
-                statuses[last - 1] = 3;
-                if ces.is_empty() {
-                    break;
                 }
             }
+            let Some(&end) = ces.last() else { break };
+            if let Some(j) = (1..=nbedges).find(|&j| statuses[j as usize] == 0 && follows(end, j)) {
+                ces.push(j);
+                statuses[j as usize] = 1;
+                search_backward = true;
+                continue;
+            }
+            statuses[end as usize] = 3;
+            ces.pop();
         }
     }
-
-    let mut edges: Vec<Shape> = (1..=nbedges)
-        .filter(|&i| statuses[i - 1] != 2)
-        .map(|i| sewd.edge(i as i32).as_shape().clone())
-        .collect();
+    let mut edges: Vec<Shape> = (1..=nbedges).filter(|&i| statuses[i as usize] != 2).map(|i| sewd.edge(i).into_shape()).collect();
     let open = FreeBounds::connect_edges_to_wires(&mut edges, toler, shared);
     (closed, open)
 }

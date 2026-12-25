@@ -12,6 +12,8 @@ use occt_topo::{Orientation, ShapeEnum};
 pub mod curve;
 pub mod edge;
 pub mod free_bounds;
+pub mod free_bounds_properties;
+pub mod geom;
 pub mod shape_contents;
 pub mod shape_tolerance;
 pub mod shell;
@@ -19,10 +21,12 @@ pub mod surface;
 pub mod transfer_parameters;
 pub mod wire;
 pub mod wire_order;
+pub mod wire_vertex;
 
 pub use curve::ShapeAnalysisCurve;
 pub use edge::ShapeAnalysisEdge;
 pub use free_bounds::FreeBounds;
+pub use free_bounds_properties::{FreeBoundData, FreeBoundsProperties};
 pub use shape_contents::ShapeContents;
 pub use shape_tolerance::ShapeTolerance;
 pub use shell::ShapeAnalysisShell;
@@ -30,9 +34,10 @@ pub use surface::ShapeAnalysisSurface;
 pub use transfer_parameters::{TransferParameters, TransferParametersProj};
 pub use wire::ShapeAnalysisWire;
 pub use wire_order::WireOrder;
+pub use wire_vertex::WireVertex;
 
 use crate::shape_extend::WireData;
-use crate::{Error, Result};
+use crate::Result;
 
 /// `ShapeAnalysis::AdjustByPeriod`.
 #[inline]
@@ -125,7 +130,7 @@ pub fn contour_area(wire: &Wire) -> f64 {
         let edge_sh = ite.value().clone();
         ite.next();
         let Some(edge) = edge_sh.clone().try_into().ok() else { continue };
-        let (c3d, _, first, last) = bt::curve(&edge);
+        let (c3d, first, last) = crate::prelude::curve3d(&edge);
         if let Some(c3d) = c3d {
             let mut seq = Vec::new();
             if !ShapeAnalysisCurve::get_sample_points_3d(&c3d, first, last, &mut seq) {
@@ -149,32 +154,19 @@ pub fn contour_area(wire: &Wire) -> f64 {
     total.modulus() * 0.5
 }
 
-/// `ShapeAnalysis::IsOuterBound`.
-///
-/// For single-wire faces, checks `TotCross2D >= 0`. Multi-wire faces require
-/// `BRepTopAdaptor_FClass2d` (`occt-classify`), which is not a dependency of this crate;
-/// returns `Err(Error::NotImplemented)` for `nbw != 1`.
+/// `ShapeAnalysis::IsOuterBound`: true when the material lies inside the wires.
 pub fn is_outer_bound(face: &Face) -> Result<bool> {
-    let mut f = face.clone();
-    f.set_orientation(Orientation::Forward);
-    let mut nbw = 0;
-    let mut last_w = Wire::default();
-    let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Wire);
-    while exp.more() {
-        if let Ok(w) = exp.current().clone().try_into() {
-            last_w = w;
-        }
-        nbw += 1;
-        exp.next();
+    let f = face.oriented(Orientation::Forward);
+    let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
+    if let [w] = &wires[..] {
+        let (sewd, _) = WireData::from_wire(&crate::prelude::as_w(w), true, true);
+        return Ok(tot_cross_2d(&sewd, &f) >= 0.0);
     }
-    if nbw == 1 {
-        let (sewd, _) = WireData::from_wire(&last_w, true, true);
-        Ok(tot_cross_2d(&sewd, &f) >= 0.0)
-    } else {
-        Err(Error::NotImplemented(
-            "ShapeAnalysis::IsOuterBound for nbw != 1 requires occt-classify (BRepTopAdaptor_FClass2d)",
-        ))
-    }
+    let ads = occt_brepadaptor::BRepAdaptorSurface::new(&f, false)?;
+    let tol = bt::tolerance_face(&f);
+    let (u, v) = (ads.u_resolution(tol), ads.v_resolution(tol));
+    let fcl = occt_classify::fclass2d::FClass2d::new(&f, if v < u { v } else { u })?;
+    Ok(fcl.perform_infinite_point()? == occt_topo::State::Out)
 }
 
 /// `ShapeAnalysis::OuterWire`.
@@ -183,7 +175,7 @@ pub fn outer_wire(face: &Face) -> Wire {
     af.set_orientation(Orientation::Forward);
     let mut it = Explorer::find(af.as_shape(), ShapeEnum::Wire);
     while it.more() {
-        let wire = it.current().clone().try_into().expect("Wire explorer yields wires");
+        let wire = Wire::from_shape_unchecked(it.current().clone());
         it.next();
         if !it.more() {
             return wire;
@@ -196,14 +188,14 @@ pub fn outer_wire(face: &Face) -> Wire {
     Wire::default()
 }
 
-/// `ShapeAnalysis::GetFaceUVBounds`.
-pub fn get_face_uv_bounds(face: &Face) -> (f64, f64, f64, f64) {
+/// `ShapeAnalysis::GetFaceUVBounds`: umin, umax, vmin, vmax.
+pub fn get_face_uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
     let mut ff = face.clone();
     ff.set_orientation(Orientation::Forward);
     let mut ex = Explorer::find(ff.as_shape(), ShapeEnum::Edge);
     if !ex.more() {
         let (s, _) = bt::surface(face);
-        return s.map_or((0.0, 0.0, 0.0, 0.0), |s| s.bounds());
+        return s.map(|s| s.bounds()).ok_or(crate::Error::NullObject("ShapeAnalysis::GetFaceUVBounds"));
     }
     let mut b = BndBox2d::new();
     let sae = ShapeAnalysisEdge::new();
@@ -217,6 +209,6 @@ pub fn get_face_uv_bounds(face: &Face) -> (f64, f64, f64, f64) {
         }
         ex.next();
     }
-    let (umin, vmin, umax, vmax) = b.get().unwrap_or((0.0, 0.0, 0.0, 0.0));
-    (umin, umax, vmin, vmax)
+    let (umin, vmin, umax, vmax) = b.get().map_err(|_| crate::Error::Construction("Bnd_Box2d is void"))?;
+    Ok((umin, umax, vmin, vmax))
 }

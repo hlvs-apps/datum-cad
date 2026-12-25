@@ -411,7 +411,7 @@ impl WireData {
             e.reverse();
             return e;
         }
-        self.edges[(num - 1) as usize].clone().try_into().expect("WireData contains edges")
+        self.edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     #[inline]
@@ -423,10 +423,7 @@ impl WireData {
         if num < 0 {
             return Edge::default();
         }
-        self.nonmanifold_edges[(num - 1) as usize]
-            .clone()
-            .try_into()
-            .expect("WireData nonmanifold contains edges")
+        self.nonmanifold_edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     pub fn index(&mut self, edge: &Edge) -> i32 {

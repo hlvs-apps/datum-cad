@@ -714,6 +714,7 @@ dependencies = [
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
+ "occt-classify",
  "occt-convert",
  "occt-extrema",
  "occt-extrema2",
@@ -722,6 +723,7 @@ dependencies = [
  "occt-gprop",
  "occt-int2d",
  "occt-math",
+ "occt-sewing",
  "occt-shapediff",
  "occt-testkit",
  "occt-topo",
@@ -768,6 +770,22 @@ dependencies = [
  "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapediff",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-shapeprocess"
+version = "0.1.0"
+dependencies = [
+ "occt-brepbuilder2",
+ "occt-geom",
+ "occt-gp",
+ "occt-shapeanalysis",
+ "occt-shapediff",
+ "occt-shapefix",
+ "occt-shapeupgrade",
  "occt-testkit",
  "occt-topo",
  "serde_json",

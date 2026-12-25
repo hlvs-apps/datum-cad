@@ -25,6 +25,8 @@ pub enum Error {
     Int2d(occt_int2d::Error),
     Bnd(occt_bnd::Error),
     GProp(occt_gprop::Error),
+    Classify(occt_classify::Error),
+    Sewing(occt_sewing::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -60,3 +62,5 @@ from_err!(occt_extrema2::Error, Extrema2);
 from_err!(occt_int2d::Error, Int2d);
 from_err!(occt_bnd::Error, Bnd);
 from_err!(occt_gprop::Error, GProp);
+from_err!(occt_classify::Error, Classify);
+from_err!(occt_sewing::Error, Sewing);
