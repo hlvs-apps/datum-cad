@@ -1,11 +1,12 @@
-//! Whether the emitted deliverables hold an operand of an obligation, how much of it, and where they put it:
-//! the one rule for what an obligation is measured on, asked for two parts, for one alone and for a volume or
-//! a mass. An obligation speaks about what is emitted, and an operand is measured as it was built. That says
+//! What of an operand is measured, and where: the one answer for an obligation on two parts, on one alone and on a
+//! volume or a mass. An obligation speaks about what is emitted. So this tells, for one deliverable or for all of
+//! them together, which pieces of the operands they hold and where each of them is measured ([`Told`]), or why
+//! that cannot be told ([`NotHeld`]). A measurement has no other way to a shape. It says
 //!
 //! - all of the emitted shape, where the operand is in it with all its material ([`Kept::Whole`]: a member, a
 //!   piece of a `fuse`), or is the tool of a `cut` ([`Kept::Tool`]: a hole is where the tool stood);
 //! - something, where the operand is a body that something is cut from on the way ([`Kept::Part`]). What is
-//!   emitted is a part of it, so only what holds the more the less there is of it is proven ([`Sure`]);
+//!   emitted is a part of it, so only what is so the more the less there is of it is proven ([`Sure`]);
 //! - nothing, where the emitted shape was made from it in another way ([`Kept::Changed`]), and for a copy that
 //!   nobody emits.
 //!
@@ -14,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::bodies;
+use super::{bodies, Status};
 use crate::assembly::leaf_members;
 use crate::geom::MemberTransforms;
 use crate::ir::{Design, Obligation, ObligationPredicate, Shape, ShapeId, ShapeKind};
@@ -25,6 +26,10 @@ const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands
 /// The detail of an obligation on one operand, a `union` whose members the emitted deliverable moves
 /// differently.
 const UNFRAMED_MEMBERS: &str = "the emitted deliverable places the members of the operand differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and it is measured where they were before that: not measured; left indeterminate, never reported where they are not (name the emitted shape instead)";
+
+/// The detail of an obligation whose two operands are members of different emitted deliverables and of no one
+/// deliverable together, where connectors place them.
+const NO_COMMON_POSE: &str = "the two operands are members of different emitted deliverables and of no one deliverable together, so they never stand together: not measured; left indeterminate, never reported between two poses (emit an assembly that holds both)";
 
 /// How much of a shape is in a deliverable that is made from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,9 +61,23 @@ pub(super) struct Frame {
     kept: Kept,
     /// Where it stands: the steps above it (outermost first). `None`: at several places.
     place: Option<Vec<Step>>,
-    /// Whether it is a member of the deliverable, below nothing but unions and moves. The lowering tells where
-    /// connectors put a member, and nothing of a piece of one.
-    pub member: bool,
+    /// Whether it is a member of the deliverable, below nothing but unions and moves.
+    member: bool,
+    /// Whether the lowering tells where it puts it: it is the deliverable, or directly in a `union` or `fuse`.
+    pub placed: bool,
+}
+
+/// The `move`s, `rotate`s and `mirror`s above a shape that stands there.
+fn moves_of(place: &Option<Vec<Step>>) -> Option<Vec<Step>> {
+    let moved = |step: &&Step| matches!(step, Step::Move(_));
+    let place = place.as_ref()?;
+    Some(place.iter().filter(moved).copied().collect())
+}
+
+/// Whether a connector places something above a shape that stands there.
+fn is_connected(place: &Option<Vec<Step>>) -> bool {
+    let connector = |step: &Step| matches!(step, Step::Connector(_));
+    place.as_ref().is_none_or(|at| at.iter().any(connector))
 }
 
 /// How a deliverable holds the shapes that it is made from.
@@ -68,8 +87,7 @@ impl Frame {
     /// Whether no `move` of the deliverable is above it. (Copies that the deliverable moves elsewhere are parts
     /// of their own.)
     fn is_home(&self) -> bool {
-        let moved = |step: &Step| matches!(step, Step::Move(_));
-        self.place.as_ref().is_some_and(|at| !at.iter().any(moved))
+        moves_of(&self.place).is_some_and(|moves| moves.is_empty())
     }
 
     /// Whether it is all there, and not moved.
@@ -85,13 +103,20 @@ impl Frame {
             let mut ways = ways.iter().filter(|way| is(way));
             let mut all = ways.next()?.clone();
             for way in ways {
-                if way.place != all.place {
+                // (Where a connector puts a member the lowering tells.)
+                let members = way.member && all.member;
+                if members && moves_of(&way.place) == moves_of(&all.place) {
+                    if is_connected(&way.place) {
+                        all.place.clone_from(&way.place);
+                    }
+                } else if way.place != all.place {
                     all.place = None;
                 }
                 if way.kept != all.kept {
                     all.kept = Kept::Part;
                 }
                 all.member &= way.member;
+                all.placed &= way.placed;
             }
             Some(all)
         };
@@ -137,7 +162,7 @@ fn made_from(shape: &Shape) -> &[ShapeId] {
 /// An emitted deliverable.
 struct Root {
     shape: ShapeId,
-    /// The members that connectors put somewhere else in it (where that is asked for: [`Held::new`]).
+    /// The members that connectors put somewhere else in it (not known of a mechanism).
     connected: BTreeSet<ShapeId>,
 }
 
@@ -160,13 +185,18 @@ fn add_way(known: &mut Vec<Frame>, way: &mut Frame) -> bool {
 /// How the deliverables `roots` hold the shapes they are made from, without what only the shapes
 /// `but` are made from. Every way to hold a shape is gone down once, and there are no more than [`WAYS`]
 /// and a few of them, so the walk ends; deterministic.
-fn deliverable_frames(design: &Design, roots: &[Root], but: &[ShapeId]) -> Frames {
+fn deliverable_frames<'r>(
+    design: &Design,
+    roots: impl Iterator<Item = &'r Root>,
+    but: &[ShapeId],
+) -> Frames {
     let mut all: BTreeMap<ShapeId, Vec<Frame>> = BTreeMap::new();
     for root in roots {
         let member = Frame {
             kept: Kept::Whole,
             place: Some(Vec::new()),
             member: true,
+            placed: true,
         };
         let mut here: BTreeMap<ShapeId, Vec<Frame>> = BTreeMap::new();
         let mut open: Vec<(ShapeId, Frame)> = vec![(root.shape, member)];
@@ -196,9 +226,11 @@ fn deliverable_frames(design: &Design, roots: &[Root], but: &[ShapeId]) -> Frame
 fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
     let mut way = way.clone();
     let input = shape.inputs.get(i);
+    let is_group = !shape.grouped().is_empty();
     way.kept = match (&shape.kind, way.kept) {
         (_, kept @ (Kept::Changed | Kept::ChangedTool)) => kept,
-        (kind, kept) if matches!(kind, ShapeKind::Fuse) || is_group(kind) => kept,
+        (ShapeKind::Fuse, kept) => kept,
+        (_, kept) if is_group => kept,
         (ShapeKind::Cut | ShapeKind::CutOpt, Kept::Whole | Kept::Part) if i > 0 => Kept::Tool,
         (ShapeKind::Cut | ShapeKind::CutOpt | ShapeKind::Intersect, Kept::Whole | Kept::Part) => {
             Kept::Part
@@ -206,11 +238,9 @@ fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
         (_, Kept::Tool) => Kept::ChangedTool,
         _ => Kept::Changed,
     };
-    way.member &= is_group(&shape.kind);
+    way.member &= is_group;
+    way.placed = matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse);
     match (&shape.kind, &mut way.place, input) {
-        (_, place, _) if matches!(way.kept, Kept::Changed | Kept::ChangedTool) => {
-            *place = Some(Vec::new());
-        }
         (kind, place, _) if copies(kind) => *place = None,
         (kind, Some(at), _) if moves(kind) => at.push(Step::Move(shape.id)),
         (ShapeKind::Union | ShapeKind::Fuse, Some(at), Some(x)) if root.connected.contains(x) => {
@@ -219,11 +249,6 @@ fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
         _ => {}
     }
     way
-}
-
-/// Whether the shape is others as they are: next to each other, moved or copied.
-pub(super) fn is_group(kind: &ShapeKind) -> bool {
-    matches!(kind, ShapeKind::Union) || moves(kind) || copies(kind)
 }
 
 /// Whether `is` says so of the shape `id` or of one that it is made from.
@@ -244,20 +269,94 @@ fn any_below(design: &Design, id: ShapeId, mut is: impl FnMut(ShapeId) -> bool) 
     false
 }
 
-/// What a measurement of the operands as they were built says of what a deliverable holds.
-#[derive(Clone, Copy)]
+/// Whether the shape is a `union`.
+pub(super) fn is_union(design: &Design, id: ShapeId) -> bool {
+    let shape = design.shapes.get(id.0);
+    shape.is_some_and(|shape| matches!(shape.kind, ShapeKind::Union))
+}
+
+/// The operands of an obligation: two, or the one that it is about.
+fn operands(pred: &ObligationPredicate) -> Vec<ShapeId> {
+    match pred.a == pred.b {
+        true => vec![pred.a],
+        false => vec![pred.a, pred.b],
+    }
+}
+
+/// What a measurement of the operands says of what a deliverable holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sure {
     /// All: it is the same.
     Exactly,
-    /// Something is cut from this operand on the way. So it says only what holds the more the less there is of
+    /// Something is cut from this operand on the way. So it says only what is so the more the less there is of
     /// it.
     ForLess(ShapeId),
+}
+
+/// Where a piece of an operand is measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum At {
+    /// Where the lowering of the deliverable puts this member, or the members of this `union`.
+    Placed,
+    /// Where it was built, lowered by itself.
+    Built,
+    /// In this pocket, which is made for it, or the pocket itself; both where the pocket was built.
+    Seated(ShapeId),
+}
+
+/// A piece of an operand that is measured: a leaf member of it, or all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Piece {
+    /// The operand.
+    of: ShapeId,
+    pub shape: ShapeId,
+    pub at: At,
+}
+
+impl Piece {
+    /// The members of a `union` that the deliverable places one by one; else itself.
+    pub fn members(self, design: &Design) -> Vec<Piece> {
+        let members = match self.at {
+            At::Placed => leaf_members(design, self.shape),
+            At::Built | At::Seated(_) => vec![self.shape],
+        };
+        let members = members.into_iter();
+        members.map(|shape| Piece { shape, ..self }).collect()
+    }
+}
+
+/// What an obligation is measured on. Nothing but [`Held`] can make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Told {
+    /// The deliverable that puts the pieces where they are ([`At::Placed`]). `None`: none of them does.
+    pub root: Option<ShapeId>,
+    pub sure: Sure,
+    /// The deliverables have the members of an operand elsewhere to each other than they are measured, so only what
+    /// they hold whatever they share is known (of a volume).
+    pub apart: bool,
+    pieces: Vec<Piece>,
+}
+
+impl Told {
+    /// Whether the two are the same shapes in the same places.
+    pub fn is_measured_like(&self, other: &Told) -> bool {
+        self.root == other.root && self.pieces == other.pieces
+    }
+
+    /// The pieces of this operand, in the order of its leaf members.
+    pub fn of(&self, id: ShapeId) -> Vec<Piece> {
+        let mut pieces = self.pieces.clone();
+        pieces.retain(|piece| piece.of == id);
+        pieces
+    }
 }
 
 /// Why an obligation is not measured on a deliverable.
 pub(super) enum NotHeld {
     /// It moves the operands, or the members of one, differently.
     Apart,
+    /// Each of the two is in another one, and connectors place them there.
+    NoCommonPose,
     /// This operand is not in it as it is.
     NotAsItIs(ShapeId),
     /// This operand is only a piece of a member, and nothing says where connectors put it.
@@ -266,31 +365,28 @@ pub(super) enum NotHeld {
     Nowhere(ShapeId),
 }
 
-/// A piece of an operand as a deliverable holds it.
+/// How a piece of an operand stands in a deliverable.
 struct Stand<'f> {
-    /// The operand.
-    of: ShapeId,
-    piece: ShapeId,
+    piece: Piece,
     kept: Kept,
-    place: Option<&'f [Step]>,
+    place: Cow<'f, Option<Vec<Step>>>,
     member: bool,
+    /// It is measured as it was built although connectors place something in the design: a piece of a member, or a
+    /// member that the lowering does not name.
+    loose: bool,
 }
 
 impl Stand<'_> {
-    /// Whether a connector puts the member that it is a piece of somewhere else.
-    fn is_connected(&self) -> bool {
-        let connector = |step: &Step| matches!(step, Step::Connector(_));
-        self.place.is_none_or(|at| at.iter().any(connector))
-    }
-
     /// Whether the deliverable moves the two alike, wherever connectors put them.
     fn is_moved_like(&self, other: &Stand<'_>) -> bool {
-        let moves = |at: &[Step]| -> Vec<Step> {
-            let moved = |step: &&Step| matches!(step, Step::Move(_));
-            at.iter().filter(moved).copied().collect()
-        };
-        self.place.map(moves) == other.place.map(moves) && self.place.is_some()
+        self.place.is_some() && moves_of(&self.place) == moves_of(&other.place)
     }
+}
+
+/// What a measurement of these pieces is sure of.
+fn sure(stand: &[Stand<'_>]) -> Sure {
+    let cut = stand.iter().find(|s| s.kept == Kept::Part);
+    cut.map_or(Sure::Exactly, |s| Sure::ForLess(s.piece.of))
 }
 
 /// What the emitted deliverables hold.
@@ -307,7 +403,7 @@ pub(super) struct Held {
     pub built: bool,
     /// Printed screws, mechanism joints or printed springs: members may stand at several angles, and on a view
     /// that has them simpler than they are.
-    mechanism: bool,
+    pub mechanism: bool,
 }
 
 impl Held {
@@ -317,41 +413,29 @@ impl Held {
             || !design.connections.is_empty()
             || !design.joints.is_empty()
             || !design.rides.is_empty();
-        let roots = roots.into_iter().map(|shape| Root {
-            shape,
-            connected: BTreeSet::new(),
-        });
-        let mut held = Held {
-            roots: roots.collect(),
-            all: Frames::new(),
+        let mut scoped = Cow::Borrowed(design);
+        let mut root = |shape: ShapeId| {
+            let mut root = Root {
+                shape,
+                connected: BTreeSet::new(),
+            };
+            if connected && !mechanism {
+                if crate::history::assembly_root(&scoped) != Some(shape) {
+                    scoped.to_mut().scope_root = Some(shape);
+                }
+                let at = MemberTransforms::new(&scoped, Some(shape), false);
+                root.connected = at.moved().collect();
+            }
+            root
+        };
+        let roots: Vec<Root> = roots.into_iter().map(&mut root).collect();
+        Held {
+            all: deliverable_frames(design, roots.iter(), &[]),
+            roots,
             free: mechanism || crate::geom::design_is_unplaced(design),
             built: !mechanism && !connected,
             mechanism,
-        };
-        held.all = deliverable_frames(design, &held.roots, &[]);
-        let operands = design
-            .obligations
-            .iter()
-            .filter_map(|o| o.predicate.as_ref());
-        let mut operands = operands.flat_map(|p| [p.a, p.b]);
-        let is_piece = |id| {
-            let pieces = held.pieces(design, &held.all, id);
-            let mut frames = pieces.iter().filter_map(|piece| held.all.get(piece));
-            frames.any(|frame| !frame.member)
-        };
-        // (Only for a piece of a member it matters whether connectors move the member.)
-        if connected && !mechanism && operands.any(is_piece) {
-            let mut scoped = Cow::Borrowed(design);
-            for root in &mut held.roots {
-                if crate::history::assembly_root(&scoped) != Some(root.shape) {
-                    scoped.to_mut().scope_root = Some(root.shape);
-                }
-                let at = MemberTransforms::new(&scoped, Some(root.shape), false);
-                root.connected = at.moved().collect();
-            }
-            held.all = deliverable_frames(design, &held.roots, &[]);
         }
-        held
     }
 
     /// How the deliverable `root` holds the shapes that it is made from.
@@ -359,9 +443,10 @@ impl Held {
         deliverable_frames(design, self.root(root), &[])
     }
 
-    fn root(&self, shape: Option<ShapeId>) -> &[Root] {
-        let at = self.roots.iter().position(|root| Some(root.shape) == shape);
-        at.map_or(&[], |at| &self.roots[at..=at])
+    fn root(&self, shape: Option<ShapeId>) -> impl Iterator<Item = &Root> {
+        self.roots
+            .iter()
+            .filter(move |root| Some(root.shape) == shape)
     }
 
     /// Whether some deliverable has material of the shape.
@@ -372,7 +457,7 @@ impl Held {
 
     /// How the deliverable with these `frames` holds the shape. One that is only cut with it says nothing of a
     /// shape that another one has as material (a jig with an impression of the part).
-    pub fn frame<'f>(&self, frames: &'f Frames, id: ShapeId) -> Option<&'f Frame> {
+    fn frame<'f>(&self, frames: &'f Frames, id: ShapeId) -> Option<&'f Frame> {
         let frame = frames.get(&id)?;
         let tool = matches!(frame.kept, Kept::Tool | Kept::ChangedTool);
         (!tool || !self.is_material(id)).then_some(frame)
@@ -408,10 +493,10 @@ impl Held {
     /// How the deliverables `roots`, with these `frames`, hold the operands beside each other. A shape that
     /// another one of them, or of their members, is made from (`a` of `b = move(a, …)`) is that other one there,
     /// and no second part.
-    fn beside<'f>(
+    fn beside<'f, 'r>(
         &self,
         design: &Design,
-        roots: &[Root],
+        roots: impl Iterator<Item = &'r Root>,
         frames: &'f Frames,
         pred: &ObligationPredicate,
     ) -> Cow<'f, Frames> {
@@ -437,178 +522,314 @@ impl Held {
         !any_below(design, id, |shape| self.all.contains_key(&shape))
     }
 
-    /// Whether the operand is a body of its own, such as a keep-out room or a reference, that is measured
+    /// Whether the shape is a body of its own, such as a keep-out room or a reference, that is measured
     /// where it was built although no deliverable holds it.
-    pub fn is_free(&self, design: &Design, id: ShapeId) -> bool {
-        let mut leaves = leaf_members(design, id).into_iter();
-        self.free && leaves.all(|leaf| self.is_unrelated(design, leaf))
+    fn is_free(&self, design: &Design, id: ShapeId) -> bool {
+        self.free && self.is_unrelated(design, id)
     }
 
-    /// How the `piece` of operand `of` stands in the deliverable with these `frames`.
+    /// How the piece `shape` of operand `of` stands in the deliverable with these `frames`.
     fn stand<'f>(
-        &self,
+        &'f self,
         design: &Design,
         frames: &'f Frames,
-        piece: ShapeId,
+        shape: ShapeId,
         of: ShapeId,
     ) -> Result<Stand<'f>, NotHeld> {
-        match self.frame(frames, piece) {
-            Some(frame) if !matches!(frame.kept, Kept::Changed | Kept::ChangedTool) => Ok(Stand {
-                of,
-                piece,
-                kept: frame.kept,
-                place: frame.place.as_deref(),
-                member: frame.member,
-            }),
-            None if self.is_unrelated(design, piece) => match self.free {
-                true => Ok(Stand {
-                    of,
-                    piece,
-                    kept: Kept::Whole,
-                    place: Some(&[]),
-                    member: true,
-                }),
-                false => Err(NotHeld::Nowhere(of)),
-            },
+        match self.frame(frames, shape) {
+            Some(frame) if !matches!(frame.kept, Kept::Changed | Kept::ChangedTool) => {
+                Ok(self.held(design, frame, shape, of))
+            }
+            None if self.is_free(design, shape) => self.by_itself(design, shape, of),
+            None if self.is_unrelated(design, shape) => Err(NotHeld::Nowhere(of)),
             _ => Err(NotHeld::NotAsItIs(of)),
         }
     }
 
-    /// Whether these pieces stand to each other as they are measured: the members where the lowering puts them,
+    /// [`Self::stand`] of a piece that a deliverable holds like this.
+    fn held<'f>(
+        &self,
+        design: &Design,
+        frame: &'f Frame,
+        shape: ShapeId,
+        of: ShapeId,
+    ) -> Stand<'f> {
+        let told = frame.member && (frame.placed || is_union(design, shape));
+        let at = match told && !self.built {
+            true => At::Placed,
+            false => At::Built,
+        };
+        Stand {
+            piece: Piece { of, shape, at },
+            kept: frame.kept,
+            place: Cow::Borrowed(&frame.place),
+            member: frame.member,
+            loose: at == At::Built && !self.built,
+        }
+    }
+
+    /// [`Self::stand`] of a body of its own: where it was built, or in the one pocket that the deliverables have
+    /// for it, wherever they put that.
+    fn by_itself(
+        &self,
+        design: &Design,
+        shape: ShapeId,
+        of: ShapeId,
+    ) -> Result<Stand<'_>, NotHeld> {
+        let is_pocket = |id: ShapeId| {
+            let kind = design.shapes.get(id.0).map(|s| &s.kind);
+            matches!(kind, Some(ShapeKind::PocketToFit { .. })) && design.is_fit_pair(id, shape)
+        };
+        let mut pockets = self.all.iter().filter(|(&id, _)| is_pocket(id));
+        let (at, place) = match (pockets.next(), pockets.next()) {
+            (None, _) => (At::Built, Cow::Owned(Some(Vec::new()))),
+            (Some((&pocket, frame)), None) => (At::Seated(pocket), Cow::Borrowed(&frame.place)),
+            _ => return Err(NotHeld::Nowhere(of)),
+        };
+        Ok(Stand {
+            piece: Piece { of, shape, at },
+            kept: Kept::Whole,
+            place,
+            member: true,
+            loose: false,
+        })
+    }
+
+    /// What is measured where the pieces of the operands stand like this in the deliverable `root`, or in several
+    /// (`None`). They have to stand to each other as they are measured: the members where the lowering puts them,
     /// all else where it was built. One shape by itself does, wherever it is.
-    fn together(&self, design: &Design, stand: &[Stand<'_>]) -> Result<Sure, NotHeld> {
+    fn together(
+        &self,
+        design: &Design,
+        root: Option<ShapeId>,
+        stand: &[Stand<'_>],
+    ) -> Result<Told, NotHeld> {
         let Some(first) = stand.first() else {
             return Err(NotHeld::Apart);
         };
-        let bits: Vec<&Stand<'_>> = stand.iter().filter(|s| !s.member).collect();
-        if let Some(piece) = bits
-            .iter()
-            .find(|s| self.mechanism || !self.built && has_loose_members(design, s.piece))
-        {
-            return Err(NotHeld::Piece(piece.of));
+        let mut loose = stand.iter().filter(|s| s.loose);
+        let unknown = |s: &&Stand<'_>| self.mechanism || has_loose_members(design, s.piece.shape);
+        if let Some(s) = loose.clone().find(unknown) {
+            return Err(NotHeld::Piece(s.piece.of));
         }
-        if stand.iter().any(|s| s.piece != first.piece) {
-            let one_place = stand.iter().all(|s| s.place == first.place) && first.place.is_some();
-            let alike = stand.iter().all(|s| s.is_moved_like(first));
-            // (Pieces of one member stay together wherever connectors put it.)
-            let together = one_place && (self.built || bits.len() == stand.len());
-            if !together && !alike {
+        if stand.iter().any(|s| s.piece.shape != first.piece.shape) {
+            if !stand.iter().all(|s| s.is_moved_like(first)) {
                 return Err(NotHeld::Apart);
             }
-            if let Some(piece) = bits.iter().find(|s| !together && s.is_connected()) {
-                return Err(NotHeld::Piece(piece.of));
+            // (Pieces of one member stay together wherever connectors put it.)
+            let one_member = stand.iter().all(|s| s.loose && s.place == first.place);
+            if let Some(s) = loose.find(|s| !one_member && is_connected(&s.place)) {
+                return Err(NotHeld::Piece(s.piece.of));
+            }
+            // (Where connectors put a pocket nothing says here.)
+            let seated = |s: &&Stand<'_>| matches!(s.piece.at, At::Seated(_));
+            if let Some(s) = stand.iter().find(|s| !self.built && seated(s)) {
+                return Err(NotHeld::Nowhere(s.piece.of));
             }
         }
-        Ok(sure(stand))
+        Ok(Told {
+            root: root.filter(|_| !self.built),
+            sure: sure(stand),
+            apart: false,
+            pieces: self.joined(stand.iter().map(|s| s.piece).collect()),
+        })
     }
 
-    /// Whether the two operands stand to each other as they are measured, in the deliverable that holds
-    /// them with these `frames` ([`Self::beside`]).
-    fn standing(
-        &self,
-        design: &Design,
-        frames: &Frames,
-        pred: &ObligationPredicate,
-    ) -> Result<Sure, NotHeld> {
-        let mut stand = Vec::new();
-        for id in [pred.a, pred.b] {
-            for piece in self.pieces(design, frames, id) {
-                stand.push(self.stand(design, frames, piece, id)?);
+    /// The pieces with each operand in one, where all of them are where they were built: then so is the operand.
+    fn joined(&self, pieces: Vec<Piece>) -> Vec<Piece> {
+        let mut joined: Vec<Piece> = Vec::new();
+        for piece in &pieces {
+            let mut siblings = pieces.iter().filter(|other| other.of == piece.of);
+            let whole = self.built && siblings.all(|other| other.at == At::Built);
+            let shape = if whole { piece.of } else { piece.shape };
+            let piece = Piece { shape, ..*piece };
+            if !joined.contains(&piece) {
+                joined.push(piece);
             }
         }
-        self.together(design, &stand)
+        joined
     }
 
-    /// [`Self::standing`] in one deliverable, `root` with these `frames`; `None` where it says nothing of the
-    /// obligation: it has nothing of one of the operands, or one solid of the two alone (`emit machine; emit
-    /// lid;`). Of a union it may have some members. They have to stand to each other as they are measured with
-    /// the rest of them, which nothing says where connectors place them.
-    pub fn standing_in(
+    /// What is measured of the operands in the deliverable `root` with these `frames`, or in several (`None`).
+    fn told(
         &self,
         design: &Design,
         root: Option<ShapeId>,
         frames: &Frames,
         pred: &ObligationPredicate,
-    ) -> Option<Result<Sure, NotHeld>> {
+    ) -> Result<Told, NotHeld> {
+        let mut stand = Vec::new();
+        for id in operands(pred) {
+            for shape in self.pieces(design, frames, id) {
+                stand.push(self.stand(design, frames, shape, id)?);
+            }
+        }
+        self.together(design, root, &stand)
+    }
+
+    /// What is measured of an obligation in one deliverable, `root` with these `frames`; `None` where it says
+    /// nothing of it: it has nothing of one of the operands, or one solid of the two alone (`emit machine; emit
+    /// lid;`). Of a union it may have some members. They have to stand to each other as they are measured with
+    /// the rest of them, which nothing says where connectors place them.
+    pub fn told_in(
+        &self,
+        design: &Design,
+        root: Option<ShapeId>,
+        frames: &Frames,
+        pred: &ObligationPredicate,
+    ) -> Option<Result<Told, NotHeld>> {
+        if design.is_fit_pair(pred.a, pred.b) {
+            return Some(Ok(self.fit_in(design, root, frames, pred)?));
+        }
         let frames = &*self.beside(design, self.root(root), frames, pred);
         let mut there: Vec<(ShapeId, Result<Stand<'_>, NotHeld>)> = Vec::new();
-        let mut partly = None;
-        for id in [pred.a, pred.b] {
+        let (mut held, mut partly) = (false, None);
+        let mut all: Vec<Piece> = Vec::new();
+        for id in operands(pred) {
             let before = there.len();
-            for piece in self.pieces(design, frames, id) {
-                let kept = self.frame(frames, piece).map(|frame| frame.kept);
-                let free = self.free && self.is_unrelated(design, piece);
-                match kept {
-                    None if free => {}
+            for shape in self.pieces(design, frames, id) {
+                match self.frame(frames, shape).map(|frame| frame.kept) {
+                    None if self.is_free(design, shape) => {}
                     None | Some(Kept::ChangedTool) => {
                         partly = Some(id);
+                        let at = At::Built;
+                        all.push(Piece { of: id, shape, at });
                         continue;
                     }
-                    Some(_) => {}
+                    Some(_) => held = true,
                 }
-                there.push((piece, self.stand(design, frames, piece, id)));
+                let stand = self.stand(design, frames, shape, id);
+                all.extend(stand.as_ref().map(|stand| stand.piece));
+                there.push((shape, stand));
             }
             if there.len() == before {
                 return None;
             }
         }
-        let Some(partly) = partly else {
-            return Some(self.standing(design, frames, pred));
-        };
-        if there.iter().all(|(piece, _)| *piece == there[0].0) {
+        let one_solid = there.iter().all(|(shape, _)| *shape == there[0].0);
+        if !held || partly.is_some() && one_solid {
             return None;
         }
         let stand: Result<Vec<_>, NotHeld> = there.into_iter().map(|(_, stand)| stand).collect();
-        match stand.and_then(|stand| self.together(design, &stand)) {
+        let told = stand.and_then(|stand| self.together(design, root, &stand));
+        let Some(partly) = partly else {
+            return Some(told);
+        };
+        match told {
             Err(why) => Some(Err(why)),
             Ok(_) if !self.built => Some(Err(NotHeld::NotAsItIs(partly))),
-            Ok(Sure::Exactly) => None,
-            Ok(sure) => Some(Ok(sure)),
+            Ok(told) if told.sure == Sure::Exactly => None,
+            // (The rest of the union stands where it was built, too.)
+            Ok(told) => Some(Ok(Told {
+                pieces: self.joined(all),
+                ..told
+            })),
         }
     }
 
-    /// [`Self::standing`] where no one deliverable holds both operands: in all of them together. With it,
-    /// whether each of the two is in one of them.
-    pub fn standing_anywhere(
+    /// What is measured of a pocket and the part that it is made for, in a deliverable that has the pocket. Where
+    /// that also puts the part somewhere, they are measured there. Else the part is seated in the pocket.
+    fn fit_in(
         &self,
         design: &Design,
+        root: Option<ShapeId>,
+        frames: &Frames,
         pred: &ObligationPredicate,
-    ) -> (bool, Result<Sure, NotHeld>) {
-        let all = &*self.beside(design, &self.roots, &self.all, pred);
-        let held = [pred.a, pred.b].map(|id| self.holds_some_of(design, all, id));
-        (held == [true; 2], self.standing(design, all, pred))
+    ) -> Option<Told> {
+        let pocket = frames.get(&pred.a)?;
+        let part = frames.get(&pred.b).filter(|frame| frame.placed);
+        let there = part.and_then(|part| {
+            // (Whatever was made from the pocket after that: it is measured as the pocket that it was.)
+            let pocket = Stand {
+                kept: Kept::Whole,
+                ..self.held(design, pocket, pred.a, pred.a)
+            };
+            let part = self.held(design, part, pred.b, pred.b);
+            self.together(design, root, &[pocket, part]).ok()
+        });
+        Some(there.unwrap_or_else(|| self.seated(pred)))
     }
 
-    /// Whether the volume of the operand is that of something emitted, `each` being the deliverables one by one
-    /// and their frames. It is the same wherever the operand stands. Of one that is not emitted as such every
-    /// member has to be, and those of one body, which counts once what they share, have to stand to each other
-    /// as they are measured. Where one deliverable has them all, that is what is asked for; else each as any of
-    /// them has it.
-    pub fn volume<'f>(
+    /// The part in the pocket that it is made for.
+    fn seated(&self, pred: &ObligationPredicate) -> Told {
+        let seated = |id| Piece {
+            of: id,
+            shape: id,
+            at: At::Seated(pred.a),
+        };
+        Told {
+            root: None,
+            sure: Sure::Exactly,
+            apart: false,
+            pieces: vec![seated(pred.a), seated(pred.b)],
+        }
+    }
+
+    /// [`Self::told_in`] where no one deliverable holds both operands: in all of them together.
+    pub fn told_of_all(
         &self,
         design: &Design,
-        each: impl Iterator<Item = (Option<ShapeId>, &'f Frames)>,
         pred: &ObligationPredicate,
-    ) -> Result<Sure, NotHeld> {
+    ) -> Result<Told, NotHeld> {
+        if design.is_fit_pair(pred.a, pred.b) {
+            return Ok(self.seated(pred));
+        }
+        let all = &*self.beside(design, self.roots.iter(), &self.all, pred);
+        let told = self.told(design, None, all, pred);
+        let known = !matches!(told, Err(NotHeld::NotAsItIs(_) | NotHeld::Nowhere(_)));
+        let held = |&id: &ShapeId| self.holds_some_of(design, all, id);
+        match !self.built && known && [pred.a, pred.b].iter().all(held) {
+            true => Err(NotHeld::NoCommonPose),
+            false => told,
+        }
+    }
+
+    /// What is measured of the volume of the operand: every leaf member by itself, `each` being the deliverables
+    /// one by one that can be built (`all`: every one can) and their frames. It is the same wherever the operand
+    /// stands. Of one that is not emitted as such every member has to be, and what those of one body share, which
+    /// counts once, is known where they stand to each other as they are measured. Where one deliverable has them
+    /// all, that is what is asked for; else each as any of them has it.
+    pub fn told_of_volume(
+        &self,
+        design: &Design,
+        each: &[(Option<ShapeId>, &Frames)],
+        all: bool,
+        pred: &ObligationPredicate,
+    ) -> Result<Told, NotHeld> {
         let id = pred.a;
-        let all = &*self.beside(design, &self.roots, &self.all, pred);
+        let roots = || each.iter().flat_map(|(root, _)| self.root(*root));
+        let frames = match all {
+            true => Cow::Borrowed(&self.all),
+            false => Cow::Owned(deliverable_frames(design, roots(), &[])),
+        };
+        let all = &*self.beside(design, roots(), &frames, pred);
+        let told = |sure, apart| {
+            let leaves = leaf_members(design, id).into_iter();
+            let at = At::Built;
+            Told {
+                root: None,
+                sure,
+                apart,
+                pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
+            }
+        };
         if self.pieces(design, all, id) == [id] {
-            return Ok(sure(&[self.emitted(design, all, id, id)?]));
+            return Ok(told(sure(&[self.emitted(design, all, id, id)?]), false));
         }
         let bodies = bodies(design, &[id]);
-        let mut told = Vec::new();
-        for body in &bodies {
-            for &piece in body {
-                told.push(self.emitted(design, all, piece, id)?);
-            }
-            self.is_one_body(design, all, body, id)?;
+        let is_apart = |frames: &Frames| {
+            let mut bodies = bodies.iter();
+            bodies.any(|body| !self.is_one_body(design, frames, body, id))
+        };
+        let mut apart = is_apart(all);
+        let mut stand = Vec::new();
+        for &piece in bodies.iter().flatten() {
+            stand.push(self.emitted(design, all, piece, id)?);
         }
         let mut at_once: Option<Sure> = None;
         for (root, frames) in each {
-            let frames = &*self.beside(design, self.root(root), frames, pred);
-            for body in &bodies {
-                self.is_one_body(design, frames, body, id)?;
-            }
+            let frames = &*self.beside(design, self.root(*root), frames, pred);
+            apart |= is_apart(frames);
             let pieces = bodies.iter().flatten();
             let stand = pieces.map(|&piece| self.emitted(design, frames, piece, id));
             let stand: Result<Vec<_>, NotHeld> = stand.collect();
@@ -616,12 +837,12 @@ impl Held {
                 at_once = Some(sure(&stand));
             }
         }
-        Ok(at_once.unwrap_or_else(|| sure(&told)))
+        Ok(told(at_once.unwrap_or_else(|| sure(&stand)), apart))
     }
 
     /// [`Self::stand`] of a piece whose volume is asked for: no body of its own, which nobody emits.
     fn emitted<'f>(
-        &self,
+        &'f self,
         design: &Design,
         frames: &'f Frames,
         piece: ShapeId,
@@ -635,31 +856,19 @@ impl Held {
 
     /// Whether those of the members of a `body` that a deliverable with these `frames` holds stand to each other
     /// as they are measured. (Where connectors put the members of a deliverable the measurement asks itself.)
-    fn is_one_body(
-        &self,
-        design: &Design,
-        frames: &Frames,
-        body: &[ShapeId],
-        of: ShapeId,
-    ) -> Result<(), NotHeld> {
+    fn is_one_body(&self, design: &Design, frames: &Frames, body: &[ShapeId], of: ShapeId) -> bool {
         let there = body.iter();
         let there = there.filter_map(|&piece| self.emitted(design, frames, piece, of).ok());
         let there: Vec<Stand<'_>> = there.collect();
         let Some((first, others)) = there.split_first() else {
-            return Ok(());
+            return true;
         };
         let members = !self.built && there.iter().all(|s| s.member);
-        let alike = |s: &Stand<'_>| match members {
+        let mut others = others.iter();
+        others.all(|s| match members {
             true => s.is_moved_like(first),
-            false => s.place.is_some() && s.place == first.place,
-        };
-        if !others.is_empty() && self.mechanism && !members {
-            return Err(NotHeld::Piece(of));
-        }
-        match others.iter().all(alike) {
-            true => Ok(()),
-            false => Err(NotHeld::Apart),
-        }
+            false => !self.mechanism && s.place.is_some() && s.place == first.place,
+        })
     }
 
     /// Why an obligation is not measured, in words: which operand it is, and what to name instead.
@@ -674,6 +883,7 @@ impl Held {
         match why {
             NotHeld::Apart if pred.a == pred.b => UNFRAMED_MEMBERS.to_string(),
             NotHeld::Apart => UNFRAMED_OPERANDS.to_string(),
+            NotHeld::NoCommonPose => NO_COMMON_POSE.to_string(),
             NotHeld::Nowhere(id) => format!(
                 "{} is in no emitted deliverable: not measured; left indeterminate, never reported of a \
                  shape that nobody emits",
@@ -696,22 +906,26 @@ impl Held {
     }
 
     /// What to say of an obligation that was measured on operand `id` as it was before something is cut from it
-    /// on the way to the deliverable: that this proves it, or that it does not.
+    /// on the way to the deliverable: that this proves the verdict (`proven`), or that it does not.
     pub fn before_the_cut(
         &self,
         design: &Design,
         obligation: &Obligation,
         pred: &ObligationPredicate,
         id: ShapeId,
-        proven: bool,
+        proven: Option<Status>,
     ) -> String {
         let operand = operand(obligation, pred, id);
+        let proven = proven.map(|status| match status {
+            Status::Fail => "is violated by",
+            _ => "holds for",
+        });
         match proven {
-            true => format!(
-                "; measured on {operand} as it was before the cut: what is emitted is a part of it, so it holds \
-                 for that, too"
+            Some(so) => format!(
+                "; measured on {operand} as it was before the cut: what is emitted is a part of it, so it {so} \
+                 that, too"
             ),
-            false => format!(
+            None => format!(
                 "; but that is {operand} as it was before the cut, and what is emitted is only a part of it: not \
                  proven, left indeterminate (name {} instead)",
                 self.emitted_instead(design, id)
@@ -750,12 +964,6 @@ impl Held {
             _ => "the emitted shape".to_string(),
         }
     }
-}
-
-/// What a measurement of these pieces as they were built is sure of.
-fn sure(stand: &[Stand<'_>]) -> Sure {
-    let cut = stand.iter().find(|s| s.kept == Kept::Part);
-    cut.map_or(Sure::Exactly, |s| Sure::ForLess(s.of))
 }
 
 /// Whether connectors may put something in the shape somewhere else when it is lowered by itself: it has
