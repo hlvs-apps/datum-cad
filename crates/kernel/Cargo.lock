@@ -409,6 +409,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-geomplate"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-brepadaptor",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-projapprox",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-gp"
 version = "0.1.0"
 dependencies = [
