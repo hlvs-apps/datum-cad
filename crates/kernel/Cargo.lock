@@ -1069,8 +1069,6 @@ dependencies = [
  "occt-check",
  "occt-classify",
  "occt-convert",
- "occt-extrema",
- "occt-extrema2",
  "occt-geom",
  "occt-geomfill",
  "occt-gp",
