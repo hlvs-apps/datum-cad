@@ -25,13 +25,12 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     ("offset3d_bodies_all", "b579", &[24]),
 ];
 
-/// Runs that differ. Most are tests of their own in `offset3d_check.rs`; `k5_252` has another sign of a zero, `k15_10089`
-/// other last digits, and the tolerances in `k7_137` change from run to run in OCCT.
+/// Runs that differ (with `OFFSET_RUN` they are compared all the same). Some are tests of their own in
+/// `offset3d_check.rs`; in `k2_223` two vertices have the tolerance 0.92 instead of 0.5, `k15_10089` has other last
+/// digits, and the tolerances in `k7_137` change from run to run in OCCT.
 const DIFFERENT: &[(&str, &str, &[usize])] = &[
     ("offset3d_check", "k2_223", &[0]),
-    ("offset3d_check", "k5_252", &[6]),
     ("offset3d_check", "k7_137", &[7]),
-    ("offset3d_check", "k9_243", &[8]),
     ("offset3d_check", "k11_219", &[5]),
     ("offset3d_check_poles", "k15_10089", &[3, 4]),
     ("offset3d_check_poles", "k17_10035", &[7]),

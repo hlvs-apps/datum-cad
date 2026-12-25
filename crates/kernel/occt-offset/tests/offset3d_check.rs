@@ -71,9 +71,9 @@ fn a_line_that_cannot_be_walked_is_an_error() {
     assert_eq!(told.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
 }
 
-/// Tolerances of vertices, the sign of a zero and another error than OCCT's.
+/// A shell of two faces that is not valid in OCCT and missing here, and another error than OCCT's.
 #[test]
-#[ignore = "fault: crossings of two faces that differ from OCCT's, in occt-bopds and occt-intss"]
+#[ignore = "fault: the port and OCCT cross two faces in other ways"]
 fn crossings_as_occt() {
     compare("offset3d_fault_other");
 }
