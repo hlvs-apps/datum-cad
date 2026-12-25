@@ -92,6 +92,10 @@ pub enum Error {
     BRepAdaptor(occt_brepadaptor::Error),
     BRepBuilder(occt_brepbuilder::Error),
     BRepBuilder2(occt_brepbuilder2::Error),
+    GeomFill(occt_geomfill::Error),
+    GeomInt(occt_geomint::Error),
+    ShapeAnalysis(occt_shapeanalysis::Error),
+    GProp(occt_gprop::Error),
     Bop(occt_bop::Error),
     Prim(occt_prim::Error),
     BRepAlgo(occt_brepalgo::Error),
@@ -103,6 +107,10 @@ pub enum Error {
     Check(occt_check::Error),
     BRepFill(occt_brepfill::Error),
     Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
+    Extrema2(occt_extrema2::Error),
 }
 
 impl fmt::Display for Error {
@@ -122,6 +130,10 @@ impl fmt::Display for Error {
             Error::BRepAdaptor(e) => write!(f, "brepadaptor: {e}"),
             Error::BRepBuilder(e) => write!(f, "brepbuilder: {e}"),
             Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
+            Error::GeomFill(e) => write!(f, "geomfill: {e}"),
+            Error::GeomInt(e) => write!(f, "geomint: {e}"),
+            Error::ShapeAnalysis(e) => write!(f, "shapeanalysis: {e}"),
+            Error::GProp(e) => write!(f, "gprop: {e}"),
             Error::Bop(e) => write!(f, "bop: {e}"),
             Error::Prim(e) => write!(f, "prim: {e}"),
             Error::BRepAlgo(e) => write!(f, "brepalgo: {e}"),
@@ -133,6 +145,10 @@ impl fmt::Display for Error {
             Error::Sewing(e) => write!(f, "sewing: {e}"),
             Error::Bnd(e) => write!(f, "bnd: {e}"),
             Error::BRepFill(e) => write!(f, "brepfill: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::Approx2(e) => write!(f, "approx2: {e}"),
+            Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema2: {e}"),
         }
     }
 }
@@ -155,6 +171,10 @@ from!(
     BRepAdaptor(occt_brepadaptor::Error),
     BRepBuilder(occt_brepbuilder::Error),
     BRepBuilder2(occt_brepbuilder2::Error),
+    GeomFill(occt_geomfill::Error),
+    GeomInt(occt_geomint::Error),
+    ShapeAnalysis(occt_shapeanalysis::Error),
+    GProp(occt_gprop::Error),
     Bop(occt_bop::Error),
     Prim(occt_prim::Error),
     BRepAlgo(occt_brepalgo::Error),
@@ -166,6 +186,10 @@ from!(
     Check(occt_check::Error),
     BRepFill(occt_brepfill::Error),
     Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
+    Extrema2(occt_extrema2::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;

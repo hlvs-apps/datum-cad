@@ -617,6 +617,7 @@ dependencies = [
  "occt-bspl",
  "occt-check",
  "occt-classify",
+ "occt-convert",
  "occt-extrema",
  "occt-extrema2",
  "occt-fillet",
