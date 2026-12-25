@@ -826,6 +826,8 @@ dependencies = [
  "occt-brepfill",
  "occt-check",
  "occt-classify",
+ "occt-convert",
+ "occt-extrema",
  "occt-extrema2",
  "occt-fillet",
  "occt-fillet2d",
@@ -844,6 +846,7 @@ dependencies = [
  "occt-shapeupgrade",
  "occt-testkit",
  "occt-topo",
+ "serde_json",
 ]
 
 [[package]]
