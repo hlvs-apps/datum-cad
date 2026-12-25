@@ -133,7 +133,7 @@ fn port(op: &str, all: &[Shape], fuzzy: f64, glue: &str, points: &[(Pnt, bool, b
     })
 }
 
-/// How the port differs from OCCT where OCCT's result is not wrong itself.
+/// How the port differs from OCCT where OCCT's result is not wrong itself. Where OCCT has none, the port only has to end.
 fn differences(name: &str, check: impl Fn(&Said, &Said) -> Option<String>) -> Vec<String> {
     let mut bad = vec![];
     for c in &golden(name) {
@@ -148,7 +148,14 @@ fn differences(name: &str, check: impl Fn(&Said, &Said) -> Option<String>) -> Ve
         let head: Vec<&str> = lines.next().unwrap().split(' ').collect();
         for l in lines {
             let op = l.split(' ').next().unwrap();
-            let (Some(theirs), at) = (occt(l), format!("{} {} {op}", c["name"].as_str().unwrap(), head[1])) else { continue };
+            let at = format!("{} {} {op}", c["name"].as_str().unwrap(), head[1]);
+            let Some(theirs) = occt(l) else {
+                // Where OCCT ran for ever, its loops are not waited for here.
+                if !l.ends_with(" hang") {
+                    port(op, &all, head[5].parse().unwrap(), head[7], &points);
+                }
+                continue;
+            };
             if theirs.wrong > 0 {
                 continue;
             }
@@ -180,10 +187,10 @@ fn walls_a_hair_apart_keep_their_common_part() {
     assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// OCCT follows null pointers with most of them.
 #[test]
-#[ignore = "fault: IntTools_EdgeEdge (occt-inttools edge_edge.rs, curve_deflection and the like) unwraps the curve in space of an edge that has only curves on its faces, where OCCT goes on"]
 fn edges_without_a_curve_in_space_do_not_stop_the_program() {
-    let bad = std::panic::catch_unwind(|| differences("gchk_booleans_bare", same_body)).unwrap_or_else(|_| vec!["panic".into()]);
+    let bad = differences("gchk_booleans_bare", same_body);
     assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
 }
 
