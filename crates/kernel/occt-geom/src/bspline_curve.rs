@@ -731,6 +731,10 @@ impl BSplineCurve {
         if (self.knots[index2 as usize] - u).abs() <= eps || index2 == index1 {
             index2 += 1;
         }
+        // Both ends at one knot: OCCT makes a curve with that knot alone and reads behind its arrays later.
+        if index2 <= index1 {
+            return Err(Error::Domain("BSpline curve: Segment: shorter than the tolerance"));
+        }
         let nbknots = (index2 - index1 + 1) as usize;
         if du > 0.0 {
             du = newu1 - u1;

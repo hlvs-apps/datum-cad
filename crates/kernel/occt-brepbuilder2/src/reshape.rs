@@ -135,6 +135,45 @@ impl Default for ReShape {
     }
 }
 
+/// Status, with the Apply of the class that asks: it is virtual in C++.
+pub fn status_by<E>(
+    ashape: &Shape,
+    last: bool,
+    consider_location: bool,
+    recorded: Option<Shape>,
+    apply: impl FnOnce(&Shape) -> std::result::Result<Shape, E>,
+) -> std::result::Result<(i32, Shape), E> {
+    if ashape.is_null() {
+        return Ok((0, Shape::default()));
+    }
+    let loc_sh = ashape.location().clone();
+    let shape = if consider_location { ashape.located(Location::default()) } else { ashape.clone() };
+    let (mut newsh, mut res) = match recorded {
+        None => (shape.clone(), 0),
+        Some(r) => (r, 1),
+    };
+    if res > 0 {
+        if newsh.is_null() {
+            res = -1;
+        } else if newsh.is_equal(&shape) {
+            res = 0;
+        } else if last && ((consider_location && !newsh.is_partner(&shape)) || (!consider_location && !newsh.is_same(&shape))) {
+            newsh = apply(&shape)?;
+            if newsh.is_null() {
+                res = -1;
+            }
+            if newsh.is_equal(&shape) {
+                res = 0;
+            }
+        }
+    }
+    if consider_location && !newsh.is_null() {
+        let l = if res > 0 && !newsh.location().is_identity() { loc_sh.multiplied(newsh.location()) } else { loc_sh };
+        newsh.set_location(l);
+    }
+    Ok((res, newsh))
+}
+
 impl ReShape {
     pub fn new() -> Self {
         Self::default()
@@ -263,40 +302,16 @@ impl ReShape {
         }
     }
 
+    /// What is recorded for a shape itself, without its orientation and location.
+    pub fn recorded_result(&self, ashape: &Shape) -> Option<Shape> {
+        let key = if self.consider_location { ashape.located(Location::default()) } else { ashape.clone() };
+        self.map.seek(&key).map(Replacement::result)
+    }
+
     /// Status(shape, newsh, last): (status, new shape).
     pub fn status(&mut self, ashape: &Shape, last: bool) -> Result<(i32, Shape)> {
-        if ashape.is_null() {
-            return Ok((0, Shape::default()));
-        }
-        let mut shape = ashape.clone();
-        let loc_sh = shape.location().clone();
-        if self.consider_location {
-            shape.set_location(Location::default());
-        }
-        let (mut newsh, mut res) = match self.map.seek(&shape) {
-            None => (shape.clone(), 0),
-            Some(r) => (r.result(), 1),
-        };
-        if res > 0 {
-            if newsh.is_null() {
-                res = -1;
-            } else if newsh.is_equal(&shape) {
-                res = 0;
-            } else if last && ((self.consider_location && !newsh.is_partner(&shape)) || (!self.consider_location && !newsh.is_same(&shape))) {
-                newsh = self.apply(&shape, ShapeEnum::Shape)?;
-                if newsh.is_null() {
-                    res = -1;
-                }
-                if newsh.is_equal(&shape) {
-                    res = 0;
-                }
-            }
-        }
-        if self.consider_location && !newsh.is_null() {
-            let l = if res > 0 && !newsh.location().is_identity() { loc_sh.multiplied(newsh.location()) } else { loc_sh };
-            newsh.set_location(l);
-        }
-        Ok((res, newsh))
+        let recorded = self.recorded_result(ashape);
+        status_by(ashape, last, self.consider_location, recorded, |s| self.apply(s, ShapeEnum::Shape))
     }
 
     /// Apply(shape, until).
