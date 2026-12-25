@@ -25,7 +25,6 @@ pub mod arcs_segments;
 pub mod brep_fill;
 pub mod compatible_wires;
 pub mod convert_wire;
-pub mod deferred;
 pub mod draft;
 pub mod enums;
 pub mod error;
