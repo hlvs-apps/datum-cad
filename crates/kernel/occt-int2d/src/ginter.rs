@@ -14,7 +14,7 @@ use crate::intres2d::{Domain, Intersection};
 use crate::pconic::IConicTool;
 use crate::poly_poly::IntPolyPoly;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{CurveType, Geom2dAdaptorCurve};
+use occt_geom::{Adaptor2dCurve, CurveType, Geom2dAdaptorCurve};
 use occt_gp::{precision, Circ2d, Elips2d, Hypr2d, Lin2d, Parab2d};
 use std::sync::Arc;
 
@@ -162,7 +162,7 @@ fn line_rejects_poles_xy(
 fn line_rejects_curve(
     lin: &Lin2d,
     d1: &Domain,
-    c2: &Geom2dAdaptorCurve,
+    c2: &dyn Adaptor2dCurve,
     d2: &Domain,
     tol_conf: f64,
     tol: f64,
@@ -339,7 +339,7 @@ impl GInter {
     }
 
     /// ComputeDomain(C, TolDomain)
-    pub fn compute_domain(c: &Geom2dAdaptorCurve, tol_domain: f64) -> Result<Domain> {
+    pub fn compute_domain(c: &dyn Adaptor2dCurve, tol_domain: f64) -> Result<Domain> {
         let mut d1 = Domain::default();
         match c.get_type() {
             CurveType::Ellipse | CurveType::Circle => {
@@ -368,7 +368,7 @@ impl GInter {
     }
 
     /// Perform(C1, C2, TolConf, Tol): both domains from the curves' bounds.
-    pub fn perform(&mut self, c1: &Geom2dAdaptorCurve, c2: &Geom2dAdaptorCurve, tol_conf: f64, tol: f64) -> Result<()> {
+    pub fn perform(&mut self, c1: &dyn Adaptor2dCurve, c2: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
         let tol_domain = if tol_conf > tol { tol_conf } else { tol };
         let d1 = Self::compute_domain(c1, tol_domain)?;
         let d2 = Self::compute_domain(c2, tol_domain)?;
@@ -381,7 +381,7 @@ impl GInter {
         &mut self,
         lin: &Lin2d,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -439,9 +439,9 @@ impl GInter {
     /// Perform(C1, D1, C2, D2, TolConf, Tol)
     pub fn perform_domains(
         &mut self,
-        c1: &Geom2dAdaptorCurve,
+        c1: &dyn Adaptor2dCurve,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,

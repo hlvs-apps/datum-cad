@@ -355,6 +355,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-gcc"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-geom"
 version = "0.1.0"
 dependencies = [

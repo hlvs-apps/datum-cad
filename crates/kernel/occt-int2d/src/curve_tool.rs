@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::pconic::ParCurve;
-use occt_geom::{CurveType, Geom2dAdaptorCurve, Shape};
+use occt_geom::{Adaptor2dCurve, CurveType, Shape};
 use occt_gp::{precision, Pnt2d, Vec2d};
 use occt_math::{Function, FunctionRoot, FunctionWithDerivative};
 
@@ -21,9 +21,9 @@ fn real_to_int(x: f64) -> i32 {
     }
 }
 
-/// A Geom2dAdaptor_Curve seen through Geom2dInt_Geom2dCurveTool.
+/// A curve seen through Geom2dInt_Geom2dCurveTool.
 #[derive(Clone, Copy)]
-pub struct CurveTool<'a>(pub &'a Geom2dAdaptorCurve);
+pub struct CurveTool<'a>(pub &'a dyn Adaptor2dCurve);
 
 impl CurveTool<'_> {
     #[inline]
@@ -98,7 +98,7 @@ impl CurveTool<'_> {
 
 /// Extrema_GCurveLocator::Locate(P, C, NbU, Umin, Usup): the best of NbU - 1 samples (the last one is never
 /// evaluated, as in OCCT).
-fn locate(p: &Pnt2d, c: &Geom2dAdaptorCurve, nb_u: i32, umin: f64, usup: f64) -> Result<(f64, Pnt2d)> {
+fn locate(p: &Pnt2d, c: &dyn Adaptor2dCurve, nb_u: i32, umin: f64, usup: f64) -> Result<(f64, Pnt2d)> {
     if nb_u < 2 {
         return Err(Error::OutOfRange("Extrema_GCurveLocator::Locate"));
     }
@@ -140,7 +140,7 @@ const MAX_ORDER: i32 = 3;
 /// Extrema_GFuncExtPC on a 2D curve (Geom2dInt_PCLocFOfTheLocateExtPCOfTheProjPCurOfGInter).
 struct FuncExtPC2d<'a> {
     p: Pnt2d,
-    c: &'a Geom2dAdaptorCurve,
+    c: &'a dyn Adaptor2dCurve,
     u: f64,
     pc: Pnt2d,
     d1f: f64,
@@ -156,7 +156,7 @@ struct FuncExtPC2d<'a> {
 
 impl<'a> FuncExtPC2d<'a> {
     /// The default object followed by Initialize(C).
-    fn initialized(c: &'a Geom2dAdaptorCurve) -> Result<Self> {
+    fn initialized(c: &'a dyn Adaptor2dCurve) -> Result<Self> {
         let mut f = FuncExtPC2d {
             p: Pnt2d::default(),
             c,
@@ -373,7 +373,7 @@ impl FunctionWithDerivative for FuncExtPC2d<'_> {
 }
 
 /// Geom2dInt_TheProjPCurOfGInter::FindParameter(C, P, LowParameter, HighParameter, Tol)
-pub fn proj_find_parameter(c: &Geom2dAdaptorCurve, p: &Pnt2d, low: f64, high: f64) -> Result<f64> {
+pub fn proj_find_parameter(c: &dyn Adaptor2dCurve, p: &Pnt2d, low: f64, high: f64) -> Result<f64> {
     let tool = CurveTool(c);
     let nb_pts = tool.nb_samples_all()?;
     let eps_x = 1.0e-10;
