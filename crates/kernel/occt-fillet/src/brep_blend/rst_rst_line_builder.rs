@@ -82,6 +82,38 @@ impl RstRstLineBuilder {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_RstRstLineBuilder::Line"));
+        }
+        Ok(&self.line)
+    }
+
+    /// The contact on the first restriction is lost at the start of the line.
+    pub fn decroch1_start(&self) -> bool {
+        matches!(self.decrochdeb, BlendDecrochStatus::DecrochRst1 | BlendDecrochStatus::DecrochBoth)
+    }
+
+    /// The contact on the first restriction is lost at the end of the line.
+    pub fn decroch1_end(&self) -> bool {
+        matches!(self.decrochfin, BlendDecrochStatus::DecrochRst1 | BlendDecrochStatus::DecrochBoth)
+    }
+
+    /// The contact on the second restriction is lost at the start of the line.
+    pub fn decroch2_start(&self) -> bool {
+        matches!(self.decrochdeb, BlendDecrochStatus::DecrochRst2 | BlendDecrochStatus::DecrochBoth)
+    }
+
+    /// The contact on the second restriction is lost at the end of the line.
+    pub fn decroch2_end(&self) -> bool {
+        matches!(self.decrochfin, BlendDecrochStatus::DecrochRst2 | BlendDecrochStatus::DecrochBoth)
+    }
+
     pub fn perform(
         &mut self,
         func: &mut dyn BlendRstRstFunction,

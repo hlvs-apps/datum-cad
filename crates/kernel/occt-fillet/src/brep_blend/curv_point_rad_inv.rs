@@ -36,6 +36,11 @@ impl CurvPointRadInv {
         self.choix = choix;
     }
 
+    /// `Blend_CurvPointFuncInv::NbVariables`.
+    pub fn nb_variables(&self) -> i32 {
+        2
+    }
+
     pub fn nb_equations(&self) -> i32 {
         2
     }

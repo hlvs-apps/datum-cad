@@ -107,6 +107,28 @@ impl Walking {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_Walking::Line"));
+        }
+        Ok(&self.line)
+    }
+
+    /// The surface turns over on the first contact line.
+    pub fn twist_on_s1(&self) -> bool {
+        self.twistflag1
+    }
+
+    /// The surface turns over on the second contact line.
+    pub fn twist_on_s2(&self) -> bool {
+        self.twistflag2
+    }
+
     pub fn set_domains_to_recadre(&mut self, domain1: &HDomain, domain2: &HDomain) -> Result<()> {
         self.recdomain1 = domain1.clone();
         self.recdomain2 = domain2.clone();

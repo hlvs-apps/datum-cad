@@ -74,6 +74,28 @@ impl SurfRstLineBuilder {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_SurfRstLineBuilder::Line"));
+        }
+        Ok(&self.line)
+    }
+
+    /// The contact on the restriction is lost at the start of the line.
+    pub fn decroch_start(&self) -> bool {
+        self.decrochdeb
+    }
+
+    /// The contact on the restriction is lost at the end of the line.
+    pub fn decroch_end(&self) -> bool {
+        self.decrochfin
+    }
+
     pub fn arc_to_recadre(
         &mut self,
         the_sol: &Vector,

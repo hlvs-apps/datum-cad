@@ -26,33 +26,47 @@ macro_rules! blend_function_set {
                 }
             }
         }
-        impl occt_math::FunctionSet for $t {
-            fn nb_variables(&self) -> i32 {
-                <$t>::nb_variables(self)
+        const _: () = {
+            use occt_math::{Matrix, Vector};
+            use $crate::Result;
+            fn nb_variables(this: &$t) -> i32 {
+                <$t>::nb_variables(this)
             }
-            fn nb_equations(&self) -> i32 {
-                <$t>::nb_equations(self)
+            fn nb_equations(this: &$t) -> i32 {
+                <$t>::nb_equations(this)
             }
-            fn value(&mut self, x: &occt_math::Vector, f: &mut occt_math::Vector) -> bool {
-                let r = <$t>::value(self, x, f);
-                self.kept(r)
+            fn value(this: &mut $t, x: &Vector, f: &mut Vector) -> Result<bool> {
+                <$t>::value(this, x, f)
             }
-        }
-        impl occt_math::FunctionSetWithDerivatives for $t {
-            fn derivatives(&mut self, x: &occt_math::Vector, d: &mut occt_math::Matrix) -> bool {
-                let r = <$t>::derivatives(self, x, d);
-                self.kept(r)
+            fn derivatives(this: &mut $t, x: &Vector, d: &mut Matrix) -> Result<bool> {
+                <$t>::derivatives(this, x, d)
             }
-            fn values(
-                &mut self,
-                x: &occt_math::Vector,
-                f: &mut occt_math::Vector,
-                d: &mut occt_math::Matrix,
-            ) -> bool {
-                let r = <$t>::values(self, x, f, d);
-                self.kept(r)
+            fn values(this: &mut $t, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
+                <$t>::values(this, x, f, d)
             }
-        }
+            impl occt_math::FunctionSet for $t {
+                fn nb_variables(&self) -> i32 {
+                    nb_variables(self)
+                }
+                fn nb_equations(&self) -> i32 {
+                    nb_equations(self)
+                }
+                fn value(&mut self, x: &Vector, f: &mut Vector) -> bool {
+                    let r = value(self, x, f);
+                    self.kept(r)
+                }
+            }
+            impl occt_math::FunctionSetWithDerivatives for $t {
+                fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> bool {
+                    let r = derivatives(self, x, d);
+                    self.kept(r)
+                }
+                fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> bool {
+                    let r = values(self, x, f, d);
+                    self.kept(r)
+                }
+            }
+        };
     };
 }
 
@@ -60,14 +74,24 @@ macro_rules! blend_function_set {
 #[macro_export]
 macro_rules! blend_delegate {
     ($t:ty, $($trait_name:ident)::+ { $(fn $name:ident(&$($m:ident)? ; $($a:ident: $ty:ty),*) -> $r:ty;)* }) => {
-        impl $($trait_name)::+ for $t {
+        // The functions outside of the `impl` see the methods of the type only. Inside it the name of a method that the
+        // type does not have would mean the trait method itself, which would then call itself for ever.
+        const _: () = {
             $(
                 #[allow(clippy::too_many_arguments)]
-                fn $name(&$($m)? self $(, $a: $ty)*) -> $r {
-                    <$t>::$name(self $(, $a)*)
+                fn $name(this: &$($m)? $t $(, $a: $ty)*) -> $r {
+                    <$t>::$name(this $(, $a)*)
                 }
             )*
-        }
+            impl $($trait_name)::+ for $t {
+                $(
+                    #[allow(clippy::too_many_arguments)]
+                    fn $name(&$($m)? self $(, $a: $ty)*) -> $r {
+                        $name(self $(, $a)*)
+                    }
+                )*
+            }
+        };
     };
 }
 

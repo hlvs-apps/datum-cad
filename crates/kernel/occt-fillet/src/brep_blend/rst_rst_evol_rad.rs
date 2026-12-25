@@ -122,6 +122,16 @@ impl RstRstEvolRad {
         2
     }
 
+    /// `Blend_RstRstFunction::Pnt1`.
+    pub fn pnt1(&self) -> Pnt {
+        self.point_on_rst1()
+    }
+
+    /// `Blend_RstRstFunction::Pnt2`.
+    pub fn pnt2(&self) -> Pnt {
+        self.point_on_rst2()
+    }
+
     pub fn nb_equations(&self) -> i32 {
         2
     }

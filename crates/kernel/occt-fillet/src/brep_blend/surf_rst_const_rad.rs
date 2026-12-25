@@ -101,6 +101,16 @@ impl SurfRstConstRad {
         3
     }
 
+    /// `Blend_SurfRstFunction::Pnt1`.
+    pub fn pnt1(&self) -> Pnt {
+        self.point_on_s()
+    }
+
+    /// `Blend_SurfRstFunction::Pnt2`.
+    pub fn pnt2(&self) -> Pnt {
+        self.point_on_rst()
+    }
+
     pub fn nb_equations(&self) -> i32 {
         3
     }

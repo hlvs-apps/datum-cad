@@ -61,6 +61,18 @@ impl CSWalking {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// `Line`: the sections found so far.
+    pub fn line(&self) -> Result<&Line> {
+        if !self.done {
+            return Err(Error::NotDone("BRepBlend_CSWalking::Line"));
+        }
+        Ok(&self.line)
+    }
+
     pub fn perform(
         &mut self,
         func: &mut dyn BlendCSFunction,

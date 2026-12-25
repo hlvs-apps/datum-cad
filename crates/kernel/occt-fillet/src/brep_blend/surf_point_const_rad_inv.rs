@@ -49,6 +49,11 @@ impl SurfPointConstRadInv {
         }
     }
 
+    /// `Blend_SurfPointFuncInv::NbVariables`.
+    pub fn nb_variables(&self) -> i32 {
+        3
+    }
+
     pub fn nb_equations(&self) -> i32 {
         3
     }

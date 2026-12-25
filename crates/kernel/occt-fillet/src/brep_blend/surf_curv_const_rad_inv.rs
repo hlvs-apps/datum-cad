@@ -51,6 +51,11 @@ impl SurfCurvConstRadInv {
         }
     }
 
+    /// `Blend_SurfCurvFuncInv::NbVariables`.
+    pub fn nb_variables(&self) -> i32 {
+        3
+    }
+
     pub fn nb_equations(&self) -> i32 {
         3
     }
