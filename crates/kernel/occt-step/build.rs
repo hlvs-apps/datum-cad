@@ -389,9 +389,9 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A number, a truth value or a word: undefined is `None`, not a null handle.
+    /// A number, a truth value, a word or a list: undefined is `None`, not a null handle.
     fn is_plain(&self, ty: &str) -> bool {
-        matches!(ty, "int" | "real" | "bool" | "logical") || self.is_enum(ty)
+        matches!(ty, "int" | "real" | "bool" | "logical") || ty.starts_with('[') || self.is_enum(ty)
     }
 
     fn is_shared(&self, ty: &str) -> bool {
@@ -529,6 +529,7 @@ impl<'a> Writer<'a> {
     fn params(&self, k: usize) -> Vec<Param> {
         self.t.classes[k].params.clone().unwrap_or_else(|| {
             let fields = chain(self.t, k).into_iter().flat_map(|c| &c.fields);
+            let fields = fields.filter(|f| !f.2.flags.iter().any(|x| x == "noparam"));
             fields.map(|(n, _, a)| Param::Field(n.clone(), a.clone())).collect()
         })
     }
@@ -621,6 +622,11 @@ impl<'a> Writer<'a> {
                 }
                 Param::WriteOnly(_) => continue,
             };
+            if let Some(h) = a.flags.iter().find_map(|f| f.strip_prefix("fill=")) {
+                let msg = a.msg.as_deref().unwrap_or(name);
+                line!(self, "        special::fill_{h}(self, cx, num, {i}, \"{msg}\");");
+                continue;
+            }
             let ty = field(self.t, k, name).unwrap_or_else(|| panic!("{name}")).1.clone();
             let msg = a.msg.clone().unwrap_or_else(|| name.trim_end_matches('_').to_string());
             let inner = ty.trim_matches(|c| "[].".contains(c));
@@ -696,6 +702,8 @@ impl<'a> Writer<'a> {
             "str" => format!("w.send_text(&{x});"),
             "int" => format!("w.send_integer({x});"),
             "real" => format!("w.send_real({x});"),
+            // `Send` of a truth value is that of a number.
+            "bool" if flag("asint") => format!("w.send_integer({x}.into());"),
             "bool" => format!("w.send_boolean({x});"),
             "logical" => format!("w.send_logical({x});"),
             "coords" => format!("w.send_coords(&{x});"),
@@ -721,11 +729,11 @@ impl<'a> Writer<'a> {
             }
             let is_option = self.is_plain(ty) && decl.read_optional;
             if is_option {
-                let s = self.send(ty, "x", &a);
-                line!(self, "        match self.{name} {{\n            Some(x) => {{ {s} }}\n            None => w.send_undef(),\n        }}");
+                let s = self.send(ty, "(*x)", &a);
+                line!(self, "        match &self.{name} {{\n            Some(x) => {{ {s} }}\n            None => w.send_undef(),\n        }}");
             } else if a.write_optional {
                 let s = self.send(ty, &format!("self.{name}"), &a);
-                let some = if ty.starts_with('[') { format!("!self.{name}.is_empty()") } else if ty == "str" { format!("self.{name}.is_some()") } else { format!("self.{name}.to_any().is_some()") };
+                let some = if ty == "str" { format!("self.{name}.is_some()") } else { format!("self.{name}.to_any().is_some()") };
                 line!(self, "        if {some} {{ {s} }} else {{ w.send_undef(); }}");
             } else {
                 let s = self.send(ty, &format!("self.{name}"), &a);

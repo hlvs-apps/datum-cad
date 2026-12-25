@@ -50,8 +50,14 @@ impl LineBuffer {
         (self.get, self.keep, self.frozen) = (0, 0, 0);
     }
 
+    /// The length with the indent.
     pub fn len(&self) -> usize {
-        self.line.len()
+        self.line.len() + self.init
+    }
+
+    /// How many characters still fit.
+    pub fn room(&self) -> usize {
+        self.max.saturating_sub(self.len())
     }
 
     /// `Moved`: adds the line and a line break to `out` and begins the next one.
@@ -87,7 +93,7 @@ impl LineBuffer {
 
     /// Adds as much of `text` as there is room for.
     pub fn add(&mut self, text: &[u8]) {
-        let room = self.max.saturating_sub(self.line.len() + self.init);
+        let room = self.room();
         self.line.extend_from_slice(&text[..text.len().min(room)]);
     }
 }

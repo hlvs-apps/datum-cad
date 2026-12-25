@@ -50,10 +50,10 @@ fn run(text: &[u8], from: usize, is: impl Fn(u8) -> bool) -> usize {
 
 impl<'a> Scanner<'a> {
     pub fn new(text: &'a [u8]) -> Self {
-        Self { text, at: 0, line: 0, ended: false }
+        Self { text, at: 0, line: 1, ended: false }
     }
 
-    /// The number of line breaks so far (`lineno`).
+    /// The number of the line. The messages of the parser say one more, as in OCCT.
     pub fn lineno(&self) -> usize {
         self.line
     }

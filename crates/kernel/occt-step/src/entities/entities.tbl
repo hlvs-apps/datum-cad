@@ -21,7 +21,15 @@
 #     unwritten, notcomplex, write nothing    gaps of OCCT, kept
 #   HOW, and what follows a name in PARAMS: `?` may be undefined (`?r`: only when read, `?w`: only when written), then
 #   ="NAME"/"ITEM" the names in messages, then |FLAGS. `name!`: none of what the field says. `*name` is derived. `-name` is
-#   written but not read.
+#   written but not read. The flags:
+#     read=F write=F fill=F   the function F of special.rs, with this word before its name (fill: sets several fields)
+#     as=CLASS                a select type that only takes this class when it is read
+#     noparam                 no parameter of the file
+#     strict                  nothing more is read after a wrong value
+#     no=N                    the number of the parameter in messages, if it is another one
+#     enum2, sublist, points  other words in the messages about a wrong enumeration or list; at least one item
+#     nl, flat                a grid whose rows begin on new lines but whose lines are not torn; one without either
+#     skipnull, asint         null items are left out; a truth value is written as a number
 #
 # "Fail" and "NUL REF" messages end up in a written file, as comments, so the names in them count.
 
@@ -743,7 +751,7 @@ class StepBasic_SiUnitAndAreaUnit : StepBasic_SiUnit
   complex AREA_UNIT NAMED_UNIT SI_UNIT
   read named
   part AREA_UNIT/ARUNT
-  part NAMED_UNIT/NMDUNT dimensions
+  part NAMED_UNIT/NMDUNT dimensions|write=null_reference
   part SI_UNIT/SUNT prefix?|no=2|strict, name|no=3|strict
   share nothing
 
@@ -802,7 +810,7 @@ class StepBasic_SiUnitAndTimeUnit : StepBasic_SiUnit
 class StepBasic_SiUnitAndVolumeUnit : StepBasic_SiUnit
   complex NAMED_UNIT SI_UNIT VOLUME_UNIT
   read named
-  part NAMED_UNIT/NMDUNT dimensions
+  part NAMED_UNIT/NMDUNT dimensions|write=null_reference
   part SI_UNIT/SUNT prefix?|no=2|strict, name|no=3|strict
   part VOLUME_UNIT/VLMUNT
   share nothing
@@ -1050,6 +1058,7 @@ class StepGeom_CartesianTransformationOperator : StepGeom_GeometricRepresentatio
 
 class StepGeom_CartesianTransformationOperator2d : StepGeom_CartesianTransformationOperator
   step CARTESIAN_TRANSFORMATION_OPERATOR_2D CTO2
+  check "cartesian_transformation_operator"
   params -name, -name, name, axis1, axis2, local_origin, scale
 
 class StepGeom_CartesianTransformationOperator3d : StepGeom_CartesianTransformationOperator
@@ -1838,7 +1847,7 @@ class StepShape_RightCircularCylinder : StepGeom_GeometricRepresentationItem
 class StepShape_SeamEdge : StepShape_OrientedEdge
   pcurve_reference: StepGeom_Pcurve
   step SEAM_EDGE
-  params name="representation_item.name", *edge.edge_start, *edge.edge_end, edge_element="oriented_edge.edge_element", orientation="oriented_edge.orientation", pcurve_reference
+  params name="representation_item.name", edge_start="edge.edge_start"|read=derived, edge_end="edge.edge_end"|read=derived, edge_element="oriented_edge.edge_element", orientation="oriented_edge.orientation", pcurve_reference
   share edge_start, edge_end, edge_element, pcurve_reference
 
 class StepShape_ShapeDefinitionRepresentation : StepRepr_PropertyDefinitionRepresentation
@@ -1992,7 +2001,7 @@ class StepRepr_BetweenShapeAspect : StepRepr_ContinuosShapeAspect
   params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
 
 class StepRepr_BooleanRepresentationItem : StepRepr_RepresentationItem
-  value: bool
+  value: bool |asint
   step BOOLEAN_REPRESENTATION_ITEM
 
 class StepRepr_CentreOfSymmetry : StepRepr_DerivedShapeAspect
@@ -2029,7 +2038,7 @@ class StepRepr_CompositeShapeAspect : StepRepr_ShapeAspect
 
 class StepRepr_CompoundRepresentationItem : StepRepr_RepresentationItem
   item_element: [StepRepr_RepresentationItem]
-  step COMPOUND_REPRESENTATION_ITEM CMRPIT
+  step COMPOUND_REPRESENTATION_ITEM
 
 class StepRepr_ConfigurationDesign
   configuration: StepRepr_ConfigurationItem
@@ -2148,6 +2157,7 @@ class StepRepr_MechanicalDesignAndDraughtingRelationship : StepRepr_Representati
 
 class StepRepr_NextAssemblyUsageOccurrence : StepRepr_AssemblyComponentUsage
   step NEXT_ASSEMBLY_USAGE_OCCURRENCE NAUO
+  check "assembly_component_usage"
   params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition"|read=relating_product_definition, related_product_definition="product_definition_relationship.related_product_definition"|read=relating_product_definition, reference_designator
 
 class StepRepr_ParallelOffset : StepRepr_DerivedShapeAspect
@@ -2180,6 +2190,7 @@ class StepRepr_ProductDefinitionUsage : StepBasic_ProductDefinitionRelationship
 
 class StepRepr_PromissoryUsageOccurrence : StepRepr_AssemblyComponentUsage
   step PROMISSORY_USAGE_OCCURRENCE PRUSOC
+  check "assembly_component_usage"
   params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition"|read=relating_product_definition, related_product_definition="product_definition_relationship.related_product_definition"|read=relating_product_definition, reference_designator
 
 class StepRepr_PropertyDefinition
@@ -2351,7 +2362,7 @@ class StepRepr_Tangent : StepRepr_DerivedShapeAspect
   params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
 
 class StepRepr_ValueRange : StepRepr_CompoundRepresentationItem
-  step VALUE_RANGE
+  step VALUE_RANGE CMRPIT
   check "compound_representation_item"
 
 class StepRepr_ValueRepresentationItem : StepRepr_RepresentationItem
@@ -2625,10 +2636,12 @@ class StepVisual_ComplexTriangulatedSurfaceSet : StepVisual_TessellatedSurfaceSe
 class StepVisual_CompositeText : StepGeom_GeometricRepresentationItem
   collected_text: [StepVisual_TextOrCharacter] |sublist
   step COMPOSITE_TEXT CMPTXT
+  check "composite_text has not 2 parameter(s)"
 
 class StepVisual_CompositeTextWithExtent : StepVisual_CompositeText
   extent: StepVisual_PlanarExtent
   step COMPOSITE_TEXT_WITH_EXTENT CTWE
+  check "composite_text_with_extent has not 3 parameter(s)"
 
 class StepVisual_ContextDependentInvisibility : StepVisual_Invisibility
   presentation_context: StepVisual_InvisibilityContext
@@ -2683,6 +2696,7 @@ class StepVisual_DraughtingModel : StepRepr_Representation
 
 class StepVisual_DraughtingPreDefinedColour : StepVisual_PreDefinedColour
   step DRAUGHTING_PRE_DEFINED_COLOUR DPDC
+  check "draughting_pre_defined_colour has not 1 parameter(s)"
 
 class StepVisual_DraughtingPreDefinedCurveFont : StepVisual_PreDefinedCurveFont
   step DRAUGHTING_PRE_DEFINED_CURVE_FONT DPDCF
@@ -2816,7 +2830,8 @@ class StepVisual_RepositionedTessellatedItem : StepVisual_TessellatedItem
 
 class StepVisual_StyledItem : StepRepr_RepresentationItem
   styles: [StepVisual_PresentationStyleAssignment]
-  item: any
+  item: StepRepr_RepresentationItem |fill=styled_item
+  item_ap242: any |noparam
   step STYLED_ITEM STYITM
 
 class StepVisual_SurfaceSideStyle
@@ -3000,6 +3015,7 @@ class StepVisual_TextStyleForDefinedFont
 class StepVisual_TextStyleWithBoxCharacteristics : StepVisual_TextStyle
   characteristics: [box_characteristic] |read=box_characteristics|write=unknown_reference
   step TEXT_STYLE_WITH_BOX_CHARACTERISTICS TSWBC
+  check "text_style_with_box_characteristics has not 3 parameter(s)"
 
 class StepVisual_TriangulatedFace : StepVisual_TessellatedFace
   pnindex: [int] ="pnindex"/"integer"

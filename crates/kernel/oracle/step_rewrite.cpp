@@ -3,10 +3,15 @@
 //
 //   step_rewrite OUT_FOLDER FILE...   writes OUT_FOLDER/<n>.stp for each file and prints a line for each:
 //                                     n, status, entities, fails of the file, seconds to read, seconds to write
+// Each file is read by a process of its own, since OCCT crashes on some that are wrong: then there is no line for it.
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
+
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <Interface_Check.hxx>
 #include <STEPControl_Controller.hxx>
@@ -26,6 +31,14 @@ int main(int argc, char** argv) {
   const Handle(StepData_Protocol) protocol = Handle(StepData_Protocol)::DownCast(STEPEdit::Protocol());
   using clock = std::chrono::steady_clock;
   for (int i = 2; i < argc; ++i) {
+    std::fflush(stdout);
+    if (const pid_t child = fork(); child != 0) {
+      waitpid(child, nullptr, 0);
+      continue;
+    }
+    for (const int sig : {SIGSEGV, SIGABRT, SIGFPE, SIGBUS}) {
+      std::signal(sig, [](int) { _exit(9); });
+    }
     Handle(StepData_StepModel) model = new StepData_StepModel;
     model->InternalParameters.InitFromStatic();
     const auto t0 = clock::now();
@@ -52,5 +65,6 @@ int main(int argc, char** argv) {
     std::printf("%d %d %d %d %.4f %.4f\n", i - 2, status, model->NbEntities(), model->GlobalCheck()->NbFails(),
                 seconds(t0, t1), seconds(t1, t2));
     std::fflush(stdout);
+    _exit(0);
   }
 }

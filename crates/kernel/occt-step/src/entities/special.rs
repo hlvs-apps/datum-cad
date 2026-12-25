@@ -5,7 +5,7 @@ use super::step_basic::{ProductDefinitionOrReference, UncertaintyMeasureWithUnit
 use super::step_geom::{CartesianPoint, Direction, PcurveOrSurface};
 use super::step_repr::{CharacterizedDefinition, DescriptiveRepresentationItem, ProductDefinitionShape, RepresentationItem};
 use super::step_shape::{ShapeDimensionRepresentation, ToleranceValue};
-use super::step_visual::{CoordinatesList, NullStyle, PresentationStyleSelect, ShadingSurfaceMethod};
+use super::step_visual::{CoordinatesList, NullStyle, PresentationStyleSelect, ShadingSurfaceMethod, StyledItem};
 use super::{Any, BoxCharacteristic, Coords, DirectionCount, EnumText, Handle, Ref, SelectType, Shared, Text, ToAny};
 use crate::error::Result;
 use crate::step_data::{MemberClass, ParamType, ReadCx, SelectMember, StepWriter};
@@ -168,6 +168,13 @@ pub(super) fn read_tolerance_value(e: &mut ToleranceValue, cx: &mut ReadCx, num:
 
 // ---- single parameters ----
 
+/// `StepVisual_StyledItem::Init`. `Item()` only gives back representation items, so nothing else is written; everything a
+/// style may be put on is in `item_ap242`.
+pub(super) fn fill_styled_item(e: &mut StyledItem, cx: &mut ReadCx, num: i32, nump: i32, name: &str) {
+    e.item_ap242 = cx.read_any_entity(num, nump, name);
+    e.item = cx.model.cast(e.item_ap242);
+}
+
 /// The curves of a seam: not twice the same.
 pub(super) fn read_seam_geometry(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> Vec<PcurveOrSurface> {
     let mut first = None;
@@ -325,4 +332,15 @@ pub(super) fn read_curves(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> V
 /// A name that is there, for the messages of those who look for one.
 pub fn text_or_empty(text: &Text) -> &str {
     text.as_deref().unwrap_or("")
+}
+
+/// The dimensions of a unit of the SI: `StepBasic_SiUnit::Dimensions()` gives back a null handle, whatever was set.
+pub(super) fn write_null_reference<T>(_: &T, w: &mut StepWriter) {
+    w.send_handle(None);
+}
+
+/// A handle that is `*` in the file, and stays null.
+pub(super) fn read_derived<T>(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> Handle<T> {
+    cx.check_derived(num, nump, name);
+    None
 }

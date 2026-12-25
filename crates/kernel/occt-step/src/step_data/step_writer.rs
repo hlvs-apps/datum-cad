@@ -233,12 +233,11 @@ impl<'a> StepWriter<'a> {
                 self.line.add(rest);
                 return;
             }
-            let room = STEP_LONG.saturating_sub(self.line.len());
+            let room = self.line.room();
             if room == 0 || (need > 0 && room < need) {
                 self.flush(need);
                 continue;
             }
-            // The indent is not counted, so the line may have less room than that. What does not fit is lost, as in OCCT.
             let (piece, after) = rest.split_at(rest.len().min(room));
             self.line.add(piece);
             rest = after;
