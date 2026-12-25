@@ -485,15 +485,29 @@ fn pointed_holes_and_six_decimals() {
 #[test]
 #[ignore = "fault: turn_at_poles turns wires that pass a pole at a small distance to the wrong side"]
 fn points_a_little_beside_a_pole() {
+    let wrong = wrong_files(|case| case["is_inside_out"].is_null());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but every face of the file looks inward. OCCT turns the solids round.
+#[test]
+#[ignore = "fault: turn_at_poles takes a face of a solid that is inside out for one on the other side of its pole"]
+fn rounded_solids_that_are_inside_out() {
+    let wrong = wrong_files(|case| case["is_inside_out"] == true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Those files of `step_check2` that do not give a valid body of the right volume.
+fn wrong_files(is_asked: impl Fn(&serde_json::Value) -> bool) -> Vec<String> {
     let mut wrong = Vec::new();
-    for case in golden("step_check2") {
+    for case in golden("step_check2").iter().filter(|c| is_asked(c)) {
         let truth = case["volume"].as_f64().unwrap();
         let back = read(case["text"].as_str().unwrap()).unwrap();
         if (volume(&back) - truth).abs() > 1e-3 * truth || !is_valid(&back) {
             wrong.push(format!("{}: {:.3} for {truth:.3}, valid {}", case["what"], volume(&back), is_valid(&back)));
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    wrong
 }
 
 /// A plate with a hundred pointed holes, without curves on the surfaces. That two faces, which are no cones, say the wrong side
@@ -524,4 +538,37 @@ fn two_wrong_flags_do_not_make_reading_slow() {
     };
     let (right, wrong) = (seconds(&text), seconds(&wrong));
     assert!(wrong < 4. * right, "{wrong:.3} s with two wrong flags, {right:.3} s without");
+}
+
+/// Files whose faces all look inward: the solid is turned round.
+#[test]
+fn solids_that_are_inside_out() {
+    let ball = || MakeOneAxis::sphere(6.).solid().unwrap().into_shape();
+    let mut wrong = Vec::new();
+    let mut nb = 0;
+    for i in 0..60_u32 {
+        // Planes through the pole, which lean by 0 to 75 degrees to three sides.
+        let half = |k: u32| {
+            let lean = f64::from((i * 7 + k * 5) % 6) * PI / 12.;
+            let block = boxed([60., 60., 40.], [-30., -30., 0.]);
+            let leaning = placed(&block, [0., 1., 0.], lean, [0.; 3]);
+            placed(&leaning, [0., 0., 1.], f64::from(k * (1 + i % 3)) * PI / 2., [0., 0., 6.])
+        };
+        let body = (0..=i % 3).fold(ball(), |b, k| cut(b, half(k)));
+        let truth = volume(&body);
+        if truth < 1. || !is_valid(&body) {
+            continue;
+        }
+        nb += 1;
+        let text = without_pcurves(&text_of(&body));
+        let turned = |r: &String| if r.ends_with(".T.);") { r.replace(".T.);", ".F.);") } else { r.replace(".F.);", ".T.);") };
+        let all = records(&text);
+        let inside_out: Vec<String> = all.iter().map(|r| if r.contains("= ADVANCED_FACE") { turned(r) } else { r.clone() }).collect();
+        let back = read(&inside_out.join("\n")).unwrap();
+        if (volume(&back) - truth).abs() > 1e-3 * truth || !is_valid(&back) {
+            wrong.push(format!("{i}: {:.3} for {truth:.3}, valid {}", volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(nb >= 30, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
 }

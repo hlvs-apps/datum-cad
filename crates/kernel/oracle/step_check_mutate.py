@@ -393,8 +393,15 @@ def as_other_programs(rs):
     return True
 
 
+def inside_out(rs):
+    """Every face looks inward: the same body, if whoever reads it turns it round."""
+    if dice.random() < .5:
+        without_pcurves(rs)
+    return flags("ADVANCED_FACE", 1.)(rs)
+
+
 FLAG, FAR, PROGRAMS = [one_flag], [far_number], [as_other_programs]
-kinds = PROGRAMS if "--programs" in files else [rounded] if "--rounded" in files else [without_pcurves] if "--bare" in files else FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
+kinds = PROGRAMS if "--programs" in files else [rounded] if "--rounded" in files else [without_pcurves] if "--bare" in files else [inside_out] if "--inside-out" in files else FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
 each = "--each" in files  # Every file once, NAME.stp becomes NAME.SEED.stp.
 files = [f for f in files if not f.startswith("--")]
 for i in range(len(files) if each else n):
@@ -403,7 +410,7 @@ for i in range(len(files) if each else n):
     if not rs:
         continue
     done = []
-    for _ in range(1 if dice.random() < .6 else dice.randint(2, 3)):
+    for _ in range(1 if kinds == [inside_out] or dice.random() < .6 else dice.randint(2, 3)):
         k = dice.randrange(len(kinds))
         if kinds[k](rs):
             done.append(k)
