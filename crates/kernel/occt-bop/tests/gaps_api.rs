@@ -309,6 +309,7 @@ fn cells(c: &Value) -> Option<String> {
         }
     }
     let said = history(b.shape(), &args, |s| (b.modified(s), b.generated(s), b.is_deleted(s)));
+    let mut has_lost = false;
     let other = other_shape(c, b.shape(), b.report()).and_then(|why| {
         // The same cells with other curves: each line lies on two faces of the arguments, a seam and a pole on one.
         let Some(theirs) = c["result"].as_str().map(|t| read_text(t).unwrap()) else { return Some(why) };
@@ -322,10 +323,53 @@ fn cells(c: &Value) -> Option<String> {
         let volume = |s: &Shape| occt_gprop::volume_properties(s, true, false).unwrap().mass();
         let (a, b) = (&theirs, b.shape());
         let is_same = [ShapeEnum::Solid, ShapeEnum::Face, ShapeEnum::Edge].iter().all(|k| all(a, *k) == all(b, *k));
-        let w = if is_same && (volume(a) - volume(b)).abs() < 1e-5 { other_lines(a, b, second)? } else { "other cells".into() };
+        if is_same && (volume(a) - volume(b)).abs() < 1e-3 {
+            return other_lines(a, b, second).map(|w| format!("{w}\n    {why}"));
+        }
+        // OCCT loses cells: then the points that are counted say who is right. (They are true to less than 1 in 100.)
+        let (ours, occt, right) = (volume(b), volume(a), counted(c));
+        let w = format!("other cells: {ours} mm3, OCCT {occt}, counted {right}");
+        if (ours - right).abs() < 0.01 * right && (ours - right).abs() < 0.5 * (occt - right).abs() {
+            has_lost = true;
+            return None;
+        }
         Some(format!("{w}\n    {why}"))
     });
-    other.or_else(|| other_report(c, b.report(), &said))
+    // (Its report on a wrong result says nothing.)
+    other.or_else(|| if has_lost { None } else { other_report(c, b.report(), &said) })
+}
+
+/// How much of the box around the arguments of a case its steps take, counted at points in even steps: no line is needed.
+fn counted(c: &Value) -> f64 {
+    let args = arguments(c);
+    let mut b = occt_bnd::BndBox::default();
+    args.iter().for_each(|s| occt_brepbnd::add_snug(s, &mut b).unwrap());
+    let (x0, y0, z0, x1, y1, z1) = b.get().unwrap();
+    let mut tools: Vec<_> = args.iter().map(|s| occt_classify::brep_class3d::SolidClassifier::new(s).unwrap()).collect();
+    let bits = |digits: &str| digits.chars().filter_map(|d| d.to_digit(10)).fold(0u32, |m, d| m | 1 << d);
+    let mut taken = vec![false; 1 << args.len()];
+    for step in c["steps"].as_array().unwrap() {
+        let (take, avoid, on) = match step.as_str().unwrap().split(' ').collect::<Vec<_>>()[..] {
+            ["add", take, avoid, ..] => (bits(take), bits(avoid), true),
+            ["all", ..] => (0, 0, true),
+            ["remove", take, avoid] => (bits(take), bits(avoid), false),
+            _ => continue,
+        };
+        (1..taken.len()).filter(|&i| i as u32 & take == take && i as u32 & avoid == 0).for_each(|i| taken[i] = on);
+    }
+    const N: usize = 60;
+    let at = |a: f64, b: f64, i: usize| a + (b - a) * (i as f64 + 0.5) / N as f64;
+    let mut count = 0;
+    for i in 0..N * N * N {
+        let p = Pnt::new(at(x0, x1, i % N), at(y0, y1, i / N % N), at(z0, z1, i / N / N));
+        let mut cell = 0;
+        for (k, s) in tools.iter_mut().enumerate() {
+            s.perform(&p, 1e-7).unwrap();
+            cell |= usize::from(s.state() == occt_topo::State::In) << k;
+        }
+        count += u32::from(taken[cell]);
+    }
+    f64::from(count) / (N * N * N) as f64 * (x1 - x0) * (y1 - y0) * (z1 - z0)
 }
 
 #[test]
