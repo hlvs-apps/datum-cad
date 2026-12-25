@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use occt_blend::chfids::{AnySpine, ChFiDSCommonPoint, ChFiDSFaceInterference, HSpine, HSurfData, State as ChFiDSState};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, SurfaceAdaptor};
@@ -52,12 +53,20 @@ fn comp_common_point(fil_point: &mut ChFiDSCommonPoint, arc: &Edge, pe: &PointOn
     fil_point.set_arc(precision::p_intersection(), arc.clone(), pe.parameter(), arc.orientation().compose(or));
 }
 
+/// `Copy()`: another object. A surface or curve that two pieces shared would be taken for the same one, and the edge
+/// between two faces on one surface for its seam.
+fn copy<T: Clone>(h: Option<&Arc<T>>) -> Option<Arc<T>> {
+    h.map(|h| Arc::new(T::clone(h)))
+}
+
 /// `CpInterf`, ChFi3d_Builder_SpKP.cxx line 116: the same interference with a curve of its own.
 fn cp_interf(dstr: &DataStructure, fi: &ChFiDSFaceInterference) -> ChFiDSFaceInterference {
     let mut new_f = fi.clone();
     let toc = dstr.curve(fi.line_index());
-    let mut new_c = ds::Curve::new(toc.curve().cloned(), toc.tolerance(), false);
+    let mut new_c = ds::Curve::new(copy(toc.curve()), toc.tolerance(), false);
     new_f.set_line_index(dstr.add_curve(&mut new_c));
+    *new_f.change_pcurve_on_face() = copy(fi.p_curve_on_face());
+    *new_f.change_pcurve_on_surf() = copy(fi.p_curve_on_surf());
     new_f
 }
 
@@ -66,7 +75,7 @@ fn cp_interf(dstr: &DataStructure, fi: &ChFiDSFaceInterference) -> ChFiDSFaceInt
 pub(super) fn cp_sd(dstr: &DataStructure, data: &HSurfData) -> HSurfData {
     let data = data.get();
     let tos = dstr.surface(data.surf());
-    let surf = dstr.add_surface(&ds::Surface::new(tos.surface().cloned(), tos.tolerance()));
+    let surf = dstr.add_surface(&ds::Surface::new(copy(tos.surface()), tos.tolerance()));
     let new_data = HSurfData::default();
     new_data.change(|d| {
         d.change_surf(surf);
