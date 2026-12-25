@@ -456,7 +456,7 @@ fn build(n: &Node) -> R<Shape> {
         }
         "thicken" => {
             let mut m = occt_offset::MakeThickSolid::new();
-            m.make_thick_solid_by_simple(&kid(0)?, x(0));
+            t(m.make_thick_solid_by_simple(&kid(0)?, x(0)))?;
             if !m.is_done() {
                 return Err("thicken: not done".into());
             }

@@ -29,8 +29,8 @@ impl MakeThickSolid {
     }
 
     /// `MakeThickSolidBySimple`: a solid between the shell and its parallel shell, which keeps the topology.
-    pub fn make_thick_solid_by_simple(&mut self, the_s: &Shape, the_offset_value: f64) {
-        self.base.perform_by_simple(the_s, the_offset_value);
+    pub fn make_thick_solid_by_simple(&mut self, the_s: &Shape, the_offset_value: f64) -> Result<()> {
+        self.base.perform_by_simple(the_s, the_offset_value)
     }
 
     /// `MakeThickSolidByJoin`: the solid without `closing_faces`, with walls of the thickness `offset`, outwards when
