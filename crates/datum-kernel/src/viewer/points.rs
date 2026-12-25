@@ -342,7 +342,10 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
         PointKindRaw::Middle => {
             let spans = c.spans(Continuity::CN)?;
             let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], None);
-            let lengths = spans.windows(2).map(length).collect::<std::result::Result<Vec<f64>, _>>()?;
+            let lengths = spans
+                .windows(2)
+                .map(length)
+                .collect::<std::result::Result<Vec<f64>, _>>()?;
             // The span with the middle, and how far behind its start that lies.
             let (mut start, mut left) = (spans[0], 0.5 * lengths.iter().sum::<f64>());
             for (length, &next) in lengths.iter().zip(&spans[1..spans.len() - 1]) {

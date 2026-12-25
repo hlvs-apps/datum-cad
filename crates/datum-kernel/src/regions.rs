@@ -110,7 +110,9 @@ pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64
 pub(crate) fn length_of(curve: &GeomAdaptorCurve) -> Answer<f64> {
     let spans = curve.spans(Continuity::CN)?;
     let (first, last) = (curve.first_parameter(), curve.last_parameter());
-    Ok(AbscissaPoint::length_over(curve, &spans, first, last, None)?)
+    Ok(AbscissaPoint::length_over(
+        curve, &spans, first, last, None,
+    )?)
 }
 
 /// Whether the whole of `edge` lies in or on the solid: the middle of every piece between its crossings with
