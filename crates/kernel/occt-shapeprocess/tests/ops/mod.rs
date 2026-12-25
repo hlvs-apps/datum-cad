@@ -11,6 +11,7 @@ use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalys
 
 use occt_shapefix::{
     shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+use occt_shapeupgrade::UnifySameDomain;
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
@@ -257,6 +258,40 @@ fn small_check(s: &Shape, said: &mut String) -> R {
     Ok(s.clone())
 }
 
+/// unify[-e][-f][-b][-i][-u][-t][-k], as in the oracle.
+fn unify(op: &str, s: &Shape, said: &mut String) -> R {
+    let has = |k: &str| op.contains(k);
+    let mut u = UnifySameDomain::from_shape(s.clone(), !has("-e"), !has("-f"), has("-b"));
+    u.allow_internal_edges(has("-i"));
+    u.set_safe_input_mode(!has("-u"));
+    if has("-t") {
+        u.set_linear_tolerance(1e-3);
+        u.set_angular_tolerance(1e-3);
+    }
+    if has("-k") {
+        for e in Explorer::find(s, ShapeEnum::Edge).step_by(3) {
+            u.keep_shape(&e);
+        }
+    }
+    u.build()?;
+    for t in [ShapeEnum::Face, ShapeEnum::Edge, ShapeEnum::Vertex] {
+        let (mut m, mut r) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+        top_exp::map_shapes(s, t, &mut m);
+        if !u.shape().is_null() {
+            top_exp::map_shapes(u.shape(), t, &mut r);
+        }
+        for x in m.iter() {
+            *said += if u.history().is_removed(x) { "x" } else { "" };
+            for q in u.history().modified(x) {
+                *said += if r.contains(q) { "m" } else { "?" };
+            }
+            *said += if u.history().generated(x).is_empty() { "," } else { "g," };
+        }
+        *said += " ";
+    }
+    Ok(u.shape().clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
@@ -312,6 +347,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             t.set_tolerance(s, 1e-3, ShapeEnum::Vertex);
             Ok(s.clone())
         }
+        _ if op.starts_with("unify") => unify(op, s, said),
         "smallcheck" => small_check(s, said),
         "freebounds" | "freeboundssew" => {
             let f = if op == "freebounds" { ShapeFixFreeBounds::shared(s, 0.5, true, false)? } else { ShapeFixFreeBounds::sewn(s, 1e-4, 0.5, true, false)? };

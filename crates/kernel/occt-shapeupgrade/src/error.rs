@@ -15,7 +15,13 @@ pub enum Error {
     BRepBuilder2(occt_brepbuilder2::Error),
     ShapeAnalysis(occt_shapeanalysis::Error),
     ShapeFix(occt_shapefix::Error),
-    Bop(occt_bop::Error),
+    Approx2(occt_approx2::Error),
+    BRepAdaptor(occt_brepadaptor::Error),
+    Classify(occt_classify::Error),
+    GeomFill(occt_geomfill::Error),
+    IntSS(occt_intss::Error),
+    ProjApprox(occt_projapprox::Error),
+    NotImplemented(&'static str),
     InvalidInput(&'static str),
     Construction(&'static str),
 }
@@ -32,7 +38,13 @@ impl fmt::Display for Error {
             Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
             Error::ShapeAnalysis(e) => write!(f, "shapeanalysis: {e}"),
             Error::ShapeFix(e) => write!(f, "shapefix: {e}"),
-            Error::Bop(e) => write!(f, "bop: {e}"),
+            Error::Approx2(e) => write!(f, "approx: {e}"),
+            Error::BRepAdaptor(e) => write!(f, "adaptor: {e}"),
+            Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::GeomFill(e) => write!(f, "geomfill: {e}"),
+            Error::IntSS(e) => write!(f, "intersection: {e}"),
+            Error::ProjApprox(e) => write!(f, "projection: {e}"),
+            Error::NotImplemented(what) => write!(f, "not ported: {what}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Error::Construction(msg) => write!(f, "construction error: {msg}"),
         }
@@ -60,6 +72,11 @@ impl_from!(occt_brepbuilder::Error, BRepBuilder);
 impl_from!(occt_brepbuilder2::Error, BRepBuilder2);
 impl_from!(occt_shapeanalysis::Error, ShapeAnalysis);
 impl_from!(occt_shapefix::Error, ShapeFix);
-impl_from!(occt_bop::Error, Bop);
+impl_from!(occt_approx2::Error, Approx2);
+impl_from!(occt_brepadaptor::Error, BRepAdaptor);
+impl_from!(occt_classify::Error, Classify);
+impl_from!(occt_geomfill::Error, GeomFill);
+impl_from!(occt_intss::Error, IntSS);
+impl_from!(occt_projapprox::Error, ProjApprox);
 
 pub type Result<T> = std::result::Result<T, Error>;
