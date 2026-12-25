@@ -31,6 +31,7 @@ use occt_geom::{
     GeomSurface, HCurve, HSurface, Plane, Shape as GeomShape, Surface,
 };
 use occt_geomfill::geomlib::planar_surface;
+use occt_geomfill::geomlib_extend::extend_surf_by_length;
 use occt_geomfill::sweep::{ApproxStyle, Sweep as GeomFillSweep};
 use occt_gp::precision::{angular, confusion, p_confusion};
 use occt_gp::{Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
@@ -46,6 +47,8 @@ use crate::enums::TransitionStyle;
 use crate::location_law::LocationLaw;
 use crate::section_law::SectionLaw;
 use crate::{Error, Result};
+
+mod corner;
 
 // ---------------------------------------------------------------------------
 // Simple 2D shape table (1-based indexing matching OCCT HArray2<TopoDS_Shape>)
@@ -128,7 +131,6 @@ fn has_pcurves(e: &Edge) -> bool {
 }
 
 /// `Box` in `BRepFill_Sweep.cxx`.
-#[allow(dead_code)]
 fn box_of_section(sec: &mut dyn occt_geomfill::section::SectionLaw, u: f64) -> Result<BndBox> {
     let (nb_poles, _, _) = sec.section_shape();
     let mut poles = vec![Pnt::new(0.0, 0.0, 0.0); nb_poles];
@@ -845,6 +847,8 @@ pub struct Sweep<'a> {
     my_v_edges: ShapeGrid,
     my_tapes: Vec<Shell>,
     my_v_edges_modified: IndexedDataMapOfShape<Shape>,
+    /// The faces that fill round corners.
+    my_aux_shape: Vec<Shape>,
     my_tol3d: f64,
     my_bound_tol: f64,
     my_tol2d: f64,
@@ -874,6 +878,7 @@ impl<'a> Sweep<'a> {
             my_v_edges: ShapeGrid::new(0, 0),
             my_tapes: Vec::new(),
             my_v_edges_modified: IndexedDataMapOfShape::new(),
+            my_aux_shape: Vec::new(),
             my_tol3d: 1.0e-4,
             my_bound_tol: 1.0,
             my_tol2d: 1.0e-5,
@@ -1145,34 +1150,16 @@ impl<'a> Sweep<'a> {
             }
         }
 
-        if nb_trous > 0 && transition != TransitionStyle::Modified {
-            if let Some(res) = crate::corner::try_build_corner_sweep(
-                self.loc,
-                self.sec,
-                transition,
-                self.my_tol3d,
-            )? {
-                self.my_shape = res.shape;
-                self.my_faces = res.faces;
-                self.my_u_edges = res.u_edges;
-                self.my_v_edges = res.v_edges;
-                self.my_tapes = res.tapes;
-                self.is_done = true;
-                return Ok(());
-            }
-            return Err(Error::NotImplemented(
-                "BRepFill_Sweep::PerformCorner (Right/Round requires BRepFill_TrimShellCorner / BOP)",
-            ));
-        }
-
         self.my_u_edges = ShapeGrid::new(nb_law + 1, nb_path);
         self.my_v_edges = ShapeGrid::new(nb_law, nb_path + 1);
         self.my_faces = ShapeGrid::new(nb_law, nb_path);
         let bb = Builder;
         self.my_tapes = (0..nb_law).map(|_| bb.make_shell()).collect();
 
+        let mut bounds = ShapeGrid::new(nb_law, 2);
         if nb_part == 1 {
-            self.is_done = self.build_shell(1, nb_path + 1, reversed_edges, tapes, rails)?;
+            let extend = if nb_trous == 1 { self.eval_extrapol(1, transition)? } else { 0.0 };
+            self.is_done = self.build_shell(1, nb_path + 1, reversed_edges, tapes, rails, [extend, extend])?;
         } else {
             let mut i_first = 1usize;
             self.is_done = true;
@@ -1185,14 +1172,29 @@ impl<'a> Sweep<'a> {
                 } else {
                     trous[ii - 1]
                 };
-                self.is_done =
-                    self.build_shell(i_first, i_last, reversed_edges, tapes, rails)?;
+                let extend = [self.eval_extrapol(i_first, transition)?, self.eval_extrapol(i_last, transition)?];
+                self.is_done = self.build_shell(i_first, i_last, reversed_edges, tapes, rails, extend)?;
+                if self.is_done && i_first > 1 {
+                    corner::translate(&self.my_v_edges, i_first, &mut bounds, 2);
+                    self.is_done = self.perform_corner(i_first, transition, &bounds)?;
+                }
                 i_first = i_last;
+                corner::translate(&self.my_v_edges, i_first, &mut bounds, 1);
             }
         }
-
         if !self.is_done {
             return Ok(());
+        }
+        // The ends of a closed path meet in a corner too.
+        if self.loc.is_closed() && trous.last() == Some(&(nb_path + 1)) {
+            corner::translate(&self.my_v_edges, nb_path + 1, &mut bounds, 1);
+            corner::translate(&self.my_v_edges, 1, &mut bounds, 2);
+            if !self.perform_corner(1, transition, &bounds)? {
+                self.is_done = false;
+                return Ok(());
+            }
+            let first = self.my_v_edges.clone();
+            corner::translate(&first, 1, &mut self.my_v_edges, nb_path + 1);
         }
 
         // Build shell
@@ -1214,6 +1216,10 @@ impl<'a> Sweep<'a> {
         } {
             self.is_done = false;
             return Ok(());
+        }
+
+        for f in &self.my_aux_shape {
+            bb.add(shell.as_shape(), f)?;
         }
 
         // Substitute modified V-edges
@@ -1434,6 +1440,7 @@ impl<'a> Sweep<'a> {
         reversed_edges: &mut MapOfShape,
         tapes: &mut TapeMap,
         rails: &mut TapeMap,
+        [extend_first, extend_last]: [f64; 2],
     ) -> Result<bool> {
         let bb = Builder;
         let nb_path = i_last - i_first;
@@ -1509,10 +1516,15 @@ impl<'a> Sweep<'a> {
                 if !sw.is_done() {
                     return Ok(false);
                 }
-                let surf = sw
+                let mut surf = sw
                     .surface()
                     .cloned()
                     .ok_or(Error::Failure("BRepFill_Sweep: null surface"))?;
+                for (len, after) in [(extend_first, false), (extend_last, true)] {
+                    if len > 0.0 && ipath == if after { nb_path } else { 1 } {
+                        surf = extend_surf_by_length(&surf, len, 1, sw.exchange_uv(), after)?;
+                    }
+                }
                 let k = idx(isec, ipath, nb_path);
                 tab_s[k] = Some(Arc::new(surf));
                 tab_err[k] = sw.error_on_surface();

@@ -185,6 +185,11 @@ fn all(golden: &str) -> Tally {
                 t.cases += 1;
                 t.text += 1;
             }
+            // OCCT gives a status where the port gives the reason.
+            (Err(_), None) if c["done"].as_bool() == Some(false) => {
+                t.cases += 1;
+                t.text += 1;
+            }
             (Err(e), None) => t.fail(name, "error", &e.to_string()),
         }
     }

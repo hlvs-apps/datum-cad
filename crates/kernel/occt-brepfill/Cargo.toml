@@ -23,6 +23,9 @@ occt-projapprox = { path = "../occt-projapprox" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-bopds = { path = "../occt-bopds" }
+occt-inttools = { path = "../occt-inttools" }
+occt-shapefix = { path = "../occt-shapefix" }
 occt-check = { path = "../occt-check" }
 occt-prim = { path = "../occt-prim" }
 occt-classify = { path = "../occt-classify" }
