@@ -61,13 +61,13 @@ pub const THE_INFINI: f64 = 1.0e7;
 /// The tolerance of the functions that OCCT gives as a default argument (Extrema_ExtPC, Extrema_ExtPC2d).
 const TOL_F: f64 = 1.0e-10;
 
-fn as_edge(s: &Shape) -> Edge {
+pub(crate) fn as_edge(s: &Shape) -> Edge {
     Edge::from_shape_unchecked(s.clone())
 }
-fn as_face(s: &Shape) -> Face {
+pub(crate) fn as_face(s: &Shape) -> Face {
     Face::from_shape_unchecked(s.clone())
 }
-fn as_vertex(s: &Shape) -> Vertex {
+pub(crate) fn as_vertex(s: &Shape) -> Vertex {
     Vertex::from_shape_unchecked(s.clone())
 }
 
@@ -76,12 +76,12 @@ fn surface_of(f: &Face) -> Result<HSurface> {
     bt::surface_transformed(f)?.ok_or(NullObject("BRep_Tool::Surface"))
 }
 /// BRep_Tool::Surface(F, L)
-fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
+pub(crate) fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
     let (s, l) = bt::surface(f);
     Ok((s.ok_or(NullObject("BRep_Tool::Surface"))?, l))
 }
 /// BRep_Tool::CurveOnSurface(E, F, First, Last), where the pcurve has to be there.
-fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+pub(crate) fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, first, last, _) = bt::curve_on_surface(e, f);
     Ok((c.ok_or(NullObject("BRep_Tool::CurveOnSurface"))?, first, last))
 }
@@ -95,21 +95,21 @@ fn edge_adaptor(e: &Edge) -> Result<CurveAdaptor> {
     Ok(BRepAdaptorCurve::new(e)?.into())
 }
 /// The basis surface of a Geom_RectangularTrimmedSurface, or the surface itself.
-fn untrimmed(s: &HSurface) -> HSurface {
+pub(crate) fn untrimmed(s: &HSurface) -> HSurface {
     match s.as_ref() {
         Surface::RectangularTrimmed(t) => t.basis_surface().clone(),
         _ => s.clone(),
     }
 }
 /// The basis curve of a Geom_TrimmedCurve, or the curve itself.
-fn untrimmed_curve(c: HCurve) -> HCurve {
+pub(crate) fn untrimmed_curve(c: HCurve) -> HCurve {
     match c.as_ref() {
         Curve::Trimmed(t) => t.basis_curve().clone(),
         _ => c,
     }
 }
 /// The basis curve of a Geom2d_TrimmedCurve, or the curve itself.
-fn untrimmed_curve2d(c: HCurve2d) -> HCurve2d {
+pub(crate) fn untrimmed_curve2d(c: HCurve2d) -> HCurve2d {
     match c.as_ref() {
         Curve2d::Trimmed(t) => t.basis_curve().clone(),
         _ => c,

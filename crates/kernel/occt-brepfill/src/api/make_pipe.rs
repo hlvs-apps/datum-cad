@@ -55,6 +55,10 @@ impl MakePipe {
         &self.my_pipe
     }
 
+    pub fn into_pipe(self) -> Pipe {
+        self.my_pipe
+    }
+
     pub fn build(&mut self) {
         self.my_shape = self.my_pipe.shape().clone();
         let mut the_map = IndexedMapOfShape::new();
