@@ -297,7 +297,7 @@ fn run_parts(golden: &str) {
         if std::env::var("BODY").is_ok_and(|b| b != name) {
             continue;
         }
-        parts::check(&mut t, name, &read(&c["brep"]), &c["parts"]);
+        parts::check(&mut t, name, &c["brep"], &c["parts"]);
     }
     t.finish(golden);
 }

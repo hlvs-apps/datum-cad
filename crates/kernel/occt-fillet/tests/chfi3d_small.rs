@@ -39,7 +39,7 @@ fn search_sing() {
     }
 }
 
-/// A builder without contours answers as the C++ does, and says which function it lacks.
+/// A builder without contours answers as the C++ does. An edge becomes one.
 #[test]
 fn no_contours() {
     let s = a_box();
@@ -50,8 +50,9 @@ fn no_contours() {
     assert!(m.first_vertex(1).unwrap().as_shape().is_null());
     assert!(!m.closed(1).unwrap() && !m.has_result() && m.bad_shape().is_err());
     assert_eq!(m.get_fillet_shape(), FilletShape::Rational);
-    assert!(matches!(m.add_radius(1.0, &e), Err(Error::NotImplemented("ChFi3d_FilBuilder::Add"))));
+    m.add_radius(1.5, &e).unwrap();
+    assert_eq!((m.nb_contours(), m.contour(&e), m.radius(1).unwrap()), (1, 1, 1.5));
     let mut c = MakeChamfer::new(&s);
     assert!(!c.is_done() && c.nb_edges(1).is_err());
-    assert!(matches!(c.shape(), Err(Error::NotImplemented("ChFi3d_Builder::Compute"))));
+    assert!(matches!(c.shape(), Err(Error::Construction(_))));
 }
