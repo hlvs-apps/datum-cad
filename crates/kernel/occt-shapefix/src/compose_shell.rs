@@ -91,6 +91,8 @@ pub struct ShapeFixComposeShell {
     pub root: ShapeFixRoot,
     /// The surface is closed and the wires go round it: they are cut at the seam.
     pub closed_mode: bool,
+    /// A neighbour of the face lies on the same surface and needs the pcurves of their common edges there.
+    pub keeps_pcurves: bool,
     transfer_param_tool: TransferParamTool,
     grid: CompositeSurface,
     loc: Location,
@@ -112,6 +114,7 @@ impl Default for ShapeFixComposeShell {
         Self {
             root: ShapeFixRoot::new(),
             closed_mode: false,
+            keeps_pcurves: false,
             transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
@@ -2196,7 +2199,12 @@ impl ShapeFixComposeShell {
                     ctx.replace(&edge, &e);
                     e
                 };
+                let kept = if self.keeps_pcurves && !bt::is_closed_on_face(&new_edge, &self.face) { pcurve(&new_edge, &self.face) } else { (None, 0., 0.) };
                 sbe.reassign_pcurve(&new_edge, &self.face, &face);
+                if let (Some(c), f, l) = kept {
+                    b.update_edge_pcurve_face(&new_edge, Some(c), &self.face, 0.)?;
+                    b.range_face(&new_edge, &self.face, f, l)?;
+                }
                 if need_t {
                     if let (Some(c2d), f, l) = sae.pcurve_face(&new_edge, &face, false) {
                         let (mut newf, mut newl) = (f, l);

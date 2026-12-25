@@ -760,6 +760,17 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
 /// Bodies whose faces `unify` joins where OCCT leaves them apart (DEPARTURES.md, `Shifts`).
 const JOINED: [(&str, &str); 4] =
     [("unify", "doubles57_tiny_sound"), ("unify", "doubles22_large_sound"), ("unify", "doubles33_here_sound"), ("unify", "thread26_nested_sound")];
+/// Bodies that lose pcurves, and with them a part of their size, when OCCT cuts them (DEPARTURES.md, `keeps_pcurves`).
+const CUT: [(&str, &str); 8] = [
+    ("divide-closed2", "cylupper_sound"),
+    ("divide-parts", "coneupper_sound"),
+    ("messages-split", "coneupper_sound"),
+    ("divide-angle", "turned2_placed_sound"),
+    ("divide-area", "turned2_placed_sound"),
+    ("process-split", "turned2_placed_sound"),
+    ("divide-angle", "other_axes18_here_sound"),
+    ("divide-area", "loft26_nested_sound"),
+];
 /// Bodies with faces whose pcurves do not hang together. Nothing sound comes of them, here or in OCCT.
 const BROKEN: [(&str, &str); 6] = [
     ("unify-e", "spherehalves_shift"),
@@ -770,13 +781,14 @@ const BROKEN: [(&str, &str); 6] = [
     ("unify", "halves9_tiny_gaps"),
 ];
 
-/// What is wrong with a result, if anything: the first difference to OCCT, or, where the port joins more faces, that the
-/// body is not valid any more or has changed.
+/// What is wrong with a result, if anything: the first difference to OCCT, or, where OCCT is wrong, that the body has another
+/// size than before or, when faces were joined, is not valid.
 pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> Option<String> {
     if BROKEN.contains(&(op, on)) {
         return got.as_ref().err().cloned();
     }
-    if !JOINED.contains(&(op, on)) {
+    let joined = JOINED.contains(&(op, on));
+    if !joined && !CUT.contains(&(op, on)) {
         return Some(judge(want, says, said, got)).filter(|v| !v.starts_with("same") || v.contains("SAYS"));
     }
     let kept = || -> Result<bool, Box<dyn std::error::Error>> {
@@ -786,12 +798,17 @@ pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &s
             Ok([volume_properties(s, false, false)?.mass(), surface_properties(s, false)?.mass()])
         };
         let ([v, a], [w, b]) = (size(input)?, size(got)?);
-        let fewer = Explorer::find(got, ShapeEnum::Face).count() < Explorer::find(&read_text(want)?, ShapeEnum::Face).count();
-        Ok(fewer && (a - b).abs() < 1e-5 * a && (v - w).abs() < 1e-5 * a.powf(1.5) && occt_check::Analyzer::new(got, true)?.is_valid_shape()?)
+        let same_size = |v: f64, w: f64, a: f64, b: f64| (a - b).abs() < 1e-5 * a && (v - w).abs() < 1e-5 * a.powf(1.5);
+        let wanted = read_text(want)?;
+        let [x, c] = size(&wanted)?;
+        let faces = |s: &Shape| Explorer::find(s, ShapeEnum::Face).count();
+        // As long as OCCT has it right, there is no reason to differ from it.
+        let better = if joined { faces(got) < faces(&wanted) && occt_check::Analyzer::new(got, true)?.is_valid_shape()? } else { !same_size(v, x, a, c) };
+        Ok(better && same_size(v, w, a, b))
     };
     match kept() {
         Ok(true) => None,
-        Ok(false) => Some("not joined, not valid or of another size".into()),
+        Ok(false) => Some("no better than OCCT, or of another size".into()),
         Err(e) => Some(e.to_string()),
     }
 }

@@ -110,14 +110,15 @@ fn more_mirrored_halves_keep_their_volume() {
     volume_is(&after_in(BOTH, "unify", "halves1122_tiny_sound"), 3.4260410598417037e-06);
 }
 
+/// Three faces of a bend lie on one cylinder, side by side, and have one pcurve at each common edge.
 #[test]
-#[ignore = "fault, OCCT has it too: a bend is cut into angles and loses a part"]
 fn a_bend_cut_by_angles_keeps_its_volume() {
-    volume_is(&after_in(BOTH, "process-split", "bends2014_placed_sound"), 357.20150056518423);
+    for op in ["process-split", "divide-area"] {
+        volume_is(&after_in(BOTH, op, "bends2014_placed_sound"), 357.20150056518423);
+    }
 }
 
 #[test]
-#[ignore = "fault, OCCT has it too: ShapeDivideClosed makes a cone larger"]
 fn a_closed_cone_cut_keeps_its_volume() {
     volume_is(&after_in(BOTH, "divide-closed", "cones2042_here_sound"), 947.1518479893059);
 }
