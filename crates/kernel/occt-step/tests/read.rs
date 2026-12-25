@@ -284,6 +284,38 @@ fn a_faceted_body_keeps_its_voids() {
     assert!((volume - (12f64.powi(3) - 4f64.powi(3))).abs() < 1e-9, "{volume} {log:?}");
 }
 
+/// A ring without a hole: a circle of radius 2 that touches the axis it is turned about, in an upper and a lower half. OCCT
+/// loses the upper half, since it does not see that the surface has a point there.
+#[test]
+fn a_ring_that_touches_its_axis_is_read_whole() {
+    let flat = |n: usize, u: f64, v: f64, along: &str| {
+        // A line in the plane of the parameters as a curve on the surface #110.
+        format!("#{n}=CARTESIAN_POINT('',({u:?},{v:?}));#{}=DIRECTION('',({along}));#{}=VECTOR('',#{},1.);#{}=LINE('',#{n},#{});\
+            #{}=DEFINITIONAL_REPRESENTATION('',(#{}),#99);#{}=PCURVE('',#110,#{});",
+            n + 1, n + 2, n + 1, n + 3, n + 2, n + 4, n + 3, n + 5, n + 4)
+    };
+    let tau = std::f64::consts::TAU;
+    let half = |n: usize, bounds: &str| {
+        format!("#{}=EDGE_LOOP('',({bounds}));#{}=FACE_BOUND('',#{},.T.);#{n}=ADVANCED_FACE('',(#{}),#110,.T.);", n + 1, n + 2, n + 1, n + 2)
+    };
+    let text = format!(
+        "{BEGIN}#99=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''));\
+        #100=CARTESIAN_POINT('',(2.,0.,0.));#101=DIRECTION('',(0.,-1.,0.));#102=AXIS2_PLACEMENT_3D('',#100,#101,#6);\
+        #103=CIRCLE('',#102,2.);#104=AXIS1_PLACEMENT('',#4,#5);#110=SURFACE_OF_REVOLUTION('',#103,#104);\
+        #105=CIRCLE('',#7,4.);#106=CARTESIAN_POINT('',(4.,0.,0.));#107=VERTEX_POINT('',#106);#108=VERTEX_POINT('',#4);\
+        {}{}{}{}#150=SURFACE_CURVE('',#105,(#125,#135),.CURVE_3D.);#151=SEAM_CURVE('',#103,(#145,#165),.CURVE_3D.);\
+        #152=EDGE_CURVE('',#107,#107,#150,.T.);#153=EDGE_CURVE('',#107,#108,#151,.T.);#154=EDGE_CURVE('',#108,#107,#151,.T.);\
+        #155=ORIENTED_EDGE('',*,*,#152,.T.);#156=ORIENTED_EDGE('',*,*,#153,.T.);#157=ORIENTED_EDGE('',*,*,#153,.F.);\
+        #158=ORIENTED_EDGE('',*,*,#154,.T.);#159=ORIENTED_EDGE('',*,*,#152,.F.);#170=ORIENTED_EDGE('',*,*,#154,.F.);{}{}\
+        #190=CLOSED_SHELL('',(#175,#180));#191=MANIFOLD_SOLID_BREP('',#190);#192=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#7,#191),#3);{}{END}",
+        flat(120, 0., 0., "1.,0."), flat(130, 0., tau, "1.,0."), flat(140, 0., 0., "0.,1."), flat(160, tau, 0., "0.,1."),
+        half(175, "#155,#156,#157"), half(180, "#158,#159,#170"), product(192),
+    );
+    let Outcome { log, shapes, .. } = read(text.into_bytes(), "");
+    let volume = occt_gprop::volume_properties(&shapes[0], false, false).unwrap().mass();
+    assert!((volume - 2. * std::f64::consts::PI.powi(2) * 2. * 4.).abs() < 1e-6, "{volume} {log:?}");
+}
+
 /// The product whose shape is the representation `rep`.
 fn product(rep: usize) -> String {
     format!("#30=PRODUCT_DEFINITION_SHAPE('','',#31);#31=PRODUCT_DEFINITION('','',#19,#20);#32=SHAPE_DEFINITION_REPRESENTATION(#30,#{rep});")
