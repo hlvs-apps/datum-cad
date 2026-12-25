@@ -254,9 +254,51 @@ jobs:
           echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
+  # The geometry kernel (crates/kernel), a cargo workspace of its own that nothing in datum uses yet.
+  # It needs no package of OpenCASCADE. The same container as the other jobs: its stored numbers hold for
+  # one version of the C library's sine and cosine.
+  kernel:
+    needs: proven
+    if: ${{ !cancelled() && !needs.proven.outputs.run }}
+    runs-on: ubuntu-24.04
+    container: { image: "ubuntu:26.04" }
+    timeout-minutes: 45
+    defaults: { run: { shell: bash, working-directory: crates/kernel } }
+    env:
+      FIRST_PACKAGES: git ca-certificates curl build-essential python3
+    steps:
+      - name: Packages
+        working-directory: /
+        run: |
+          { apt-get update -qq && apt-get install -y -qq --no-install-recommends $FIRST_PACKAGES; } > /tmp/apt.log 2>&1 ||
+            { tail -40 /tmp/apt.log; exit 1; }
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 2 }
+      # The first parent of a pull request's merge commit, and of a merge on main, is main before it.
+      - name: Is there anything to test?
+        id: changed
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if git diff --quiet HEAD^1 HEAD -- . ../../.github/workflows/ci.yml; then
+            echo "The kernel is as it was: nothing to test." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.changed.outputs.yes }}
+        name: Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" -c clippy
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - if: ${{ steps.changed.outputs.yes }}
+        name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - if: ${{ steps.changed.outputs.yes }}
+        name: Tests
+        run: python3 test_all.py
+
   # One name for "all of it passed": the check a branch rule or a script asks for.
   passed:
-    needs: [proven, lint, build, test]
+    needs: [proven, lint, build, test, kernel]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -266,12 +308,12 @@ jobs:
     steps:
       - name: Every gate passed, here or in the run that proved these files
         run: |
-          results="${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }}"
-          echo "lint, build, test: $results${PROVEN_BY:+; proven by run $PROVEN_BY}"
+          results="${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }} ${{ needs.kernel.result }}"
+          echo "lint, build, test, kernel: $results${PROVEN_BY:+; proven by run $PROVEN_BY}"
           if [ -n "$PROVEN_BY" ]; then
-            [[ "$results" =~ ^(success|skipped)\ (success|skipped)\ skipped$ ]]
+            [[ "$results" =~ ^(success|skipped)\ (success|skipped)\ skipped\ skipped$ ]]
           else
-            [ "$results" = "success success success" ]
+            [ "$results" = "success success success success" ]
           fi
       # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json). A run
       # that skipped a gate records nothing.

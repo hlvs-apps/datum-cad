@@ -163,12 +163,35 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/boolean.cpp",
         "src/boolean.h",
+        "src/bounds.cpp",
+        "src/bounds.h",
+        "src/carriers.cpp",
+        "src/carriers.h",
+        "src/chords.cpp",
+        "src/chords.h",
         "src/cone_crossing.cpp",
         "src/cone_crossing.h",
+        "src/crossings.cpp",
+        "src/crossings.h",
+        "src/hulls.cpp",
+        "src/hulls.h",
+        "src/lost_lines.cpp",
+        "src/lost_lines.h",
         "src/measure.cpp",
         "src/measure.h",
+        "src/near_filler.cpp",
+        "src/near_filler.h",
+        "src/overlap.cpp",
+        "src/overlap.h",
         "src/rays.cpp",
         "src/rays.h",
+        "src/shape_box.cpp",
+        "src/shape_box.h",
+        "src/sheet.cpp",
+        "src/sheet.h",
+        "src/skin.h",
+        "src/step_file.cpp",
+        "src/step_file.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);
@@ -202,14 +225,24 @@ const SHIM_SOURCES: &[&str] = &[
     "src/boolean.cpp",
     "src/boolean.h",
     "src/boxes.h",
+    "src/carriers.cpp",
+    "src/carriers.h",
+    "src/chords.cpp",
+    "src/chords.h",
     "src/cone_crossing.cpp",
     "src/cone_crossing.h",
+    "src/crossings.cpp",
+    "src/crossings.h",
     "src/doubts.cpp",
     "src/doubts.h",
     "src/facets.cpp",
     "src/facets.h",
     "src/fem.rs",
+    "src/hulls.cpp",
+    "src/hulls.h",
     "src/lib.rs",
+    "src/lost_lines.cpp",
+    "src/lost_lines.h",
     "src/measure.cpp",
     "src/measure.h",
     "src/mesh_part.cpp",
@@ -224,8 +257,14 @@ const SHIM_SOURCES: &[&str] = &[
     "src/overlap.h",
     "src/rays.cpp",
     "src/rays.h",
+    "src/shape_box.cpp",
+    "src/shape_box.h",
+    "src/shared_box.cpp",
+    "src/sheet.cpp",
+    "src/sheet.h",
     "src/shim.cpp",
     "src/shim.h",
+    "src/skin.h",
     "src/splines.cpp",
     "src/splines.h",
     "src/step_file.cpp",
@@ -281,8 +320,6 @@ fn main() {
         .file("src/meshed.cpp")
         .file("src/near_filler.cpp")
         .file("src/nested.cpp")
-        .file("src/overlap.cpp")
-        .file("src/rays.cpp")
         .file("src/splines.cpp")
         .file("src/step_file.cpp")
         .file("src/step_solids.cpp")
@@ -296,21 +333,27 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
-
-    // Loops over the poles of splines, 25 times as slow where they are not optimised: then more than
-    // half the time of a test of a design with a coil. The numbers are the same.
-    let mut bounds = cc::Build::new();
-    bounds
-        .cpp(true)
+    // What searches and measures by itself, without the kernel, is optimised in a debug build too: the
+    // tests spend their time in it (loops over the poles of splines are 25 times as slow otherwise).
+    // After the shim, which needs it.
+    cxx_build::bridges(Vec::<&str>::new())
         .file("src/bounds.cpp")
+        .file("src/carriers.cpp")
+        .file("src/chords.cpp")
+        .file("src/crossings.cpp")
+        .file("src/hulls.cpp")
+        .file("src/lost_lines.cpp")
+        .file("src/overlap.cpp")
+        .file("src/rays.cpp")
+        .file("src/shape_box.cpp")
+        .file("src/shared_box.cpp")
+        .file("src/sheet.cpp")
         .std("c++17")
+        .opt_level(2)
         .include(&include)
         .include(&manifest)
-        .warnings(false);
-    if env::var("OPT_LEVEL").as_deref() == Ok("0") {
-        bounds.opt_level(2);
-    }
-    bounds.compile("datum_occt_bounds"); // after the shim, which needs it
+        .warnings(false)
+        .compile("datum_occt_search");
 
     println!("cargo:rustc-link-search=native={libdir}");
     for tk in TK_LIBS {

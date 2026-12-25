@@ -33,6 +33,13 @@
 
 ## Architecture
 
+- **[P3] STEP: read and write tolerances, kinematics and FEM data**  
+  **Priority:** P3  
+  **Issue:** [#240](https://github.com/hlvs-apps/datum-cad/issues/240)  
+  The port of OCCT's STEP in `crates/kernel` leaves these entity groups out, because datum uses none of them: tolerances and
+  dimensions, AP242 kinematics, AP209 FEM, the extras of AP203. Files that hold them are read all the same.  
+  **When:** a design needs a tolerance or a datum plane of a supplier's STEP, or has to write one for a workshop.
+
 - **[P3] Language-level `color:` attribute on parts (viewer, STEP, 3MF, Fusion)**  
   **Priority:** P3  
   **What:** Let the author write `color: <name|rgb>` on a part and carry it through IR, the web
@@ -682,19 +689,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from #47, #48 and #49 (2026-12-23)
 
-### Kernel booleans silently lose what curved solids share
-
-**What:** Hold `interference`, `clearance`, the collision, insertion and motion checks, and `fuse` / `cut` / `intersect`, against the measurement without a boolean (`crates/datum-occt/src/overlap.cpp`), as `volume`, `mass` and `weight` are.
-
-**Why:** Two rings that share 311 mm³ read "no collision" in `datum assembly`; a `fuse` of a hollow ball and a post keeps their overlap twice.
-
-**Context:** Asking it in every collision check cost 30 to 96 % more CPU time on the spring examples: it needs a cheap first test. At a small gap between a round and a flat face it says too much (a pin 0.2 mm from a wall read as touching), so `interference` and `clearance` need a second direction first.
-
-**Effort:** M
-**Issue:** #66
-**Priority:** P1
-**Depends on:** None
-
 ### Smaller limits found on the way
 
 **What:** (1) A carriage on a `rest` is run out from under a rider that then has to be held by hand; try the parts that leave nothing without a hold first (`threading.rs`, `thread_out`). (2) The pruned and the exhaustive search give different steps for a key under a roof: an L-shaped way against a path with turns. (3) `region_overlap` can lose a piece of a FEM region in the kernel's common (7 of 9802 mm² on the printed coil spring). (4) The order of `import_assembly`'s members hangs on the last digits where their centres stand level (`solid_before` in `shim.cpp`). (5) A loading pocket or an open top of a guide is not searched as a way in. (6) The step of a part that turns on the shaft of a bought part of its unit does not name that part (`mounting.rs`).
@@ -704,19 +698,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Depends on:** None
 
 ## Deferred from the first five backlog fixes (2026-12-23)
-
-### The remaining side and point tests of the kernel use OCCT's coarse face search
-
-**What:** Let `BooleanOperand::side` (the check after a boolean), `fillet_in` / `chamfer_in` and the choice of FEM faces (`faces_in_region`) find crossings through `rays.cpp`, as `ray_hits` and `classify_points` do. They use OCCT's `BRepClass3d_SolidClassifier` alone.
-
-**Why:** OCCT searches a free-form face on a mesh of some 40 x 40 points and steps over narrow openings (#53). A wrong side could let a wrong boolean pass its check, refuse a right one, or pick a wrong edge or face. Not reproduced for any of them.
-
-**Context:** `BooleanOperand::side` confirms a contradiction by other means before it counts one, so a miss there more likely hides a fault than invents one. Left alone in the fix of #53 because #48 and #49 were changing the same code.
-
-**Effort:** M
-**Issue:** #63
-**Priority:** P2
-**Depends on:** None
 
 ### Smaller follow-ups of the same fixes
 
@@ -829,9 +810,12 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
-#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #180 to #222. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #180, #187 to #190, #215), builds that never end (#118, #158, #159), crashes (#115, #117).
+#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #181 to #239. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #187 to #190, #215), builds that never end (#118, #158, #159, #223), crashes (#115, #117).
 
 ## Completed
+
+- **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).
+- **[P2] The remaining side and point tests of the kernel use OCCT's coarse face search (#63)** — **Completed:** v0.43.3.0 (2026-12-25). They go through the exact rays (`rays.cpp`).
 
 - **[P1] The insertion order ignores bought parts on straight steps (#67)** — **Completed:** v0.43.2.0 (2026-12-24). What is bought and fixed to a part goes along with it in every step (`insertion/aboard.rs`).
 - **[P2] A part supplied as STL under a bolt (#71)** — **Completed:** v0.43.2.0 (2026-12-24). Heads and washers sit on the triangles (`bearing.rs`, `mesh_part.cpp`), and a volume with a large round mesh has close bounds (`shared_bounds`).

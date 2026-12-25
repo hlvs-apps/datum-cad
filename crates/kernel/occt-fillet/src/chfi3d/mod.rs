@@ -1,0 +1,27 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/ChFi3d/`:
+//! - `ChFi3d.cxx` (`concavity`, `is_tangent_faces`, `search_sing`)
+//! - `ChFi3d_FilletShape.hxx`
+//! - `ChFi3d_Builder.{hxx,cxx}` & `ChFi3d_Builder_{0,1,2,6,C1,C2,CnCrn,SpKP}.cxx`
+//! - `ChFi3d_FilBuilder.{hxx,cxx}` & `ChFi3d_FilBuilder_{C2,C3}.cxx`
+//! - `ChFi3d_ChBuilder.{hxx,cxx}` & `ChFi3d_ChBuilder_{C2,C3}.cxx`
+//! - `ChFi3d_SearchSing.{hxx,cxx}`
+
+pub(crate) mod axisym_chamfer;
+pub mod builder;
+pub mod ch_builder;
+pub mod fil_builder;
+pub(crate) mod general_builder;
+pub(crate) mod polyhedron_fillet;
+pub(crate) mod rolling_ball;
+pub mod solid_builder;
+
+pub use builder::{search_sing, ChFi3dBuilder, FilletShape};
+pub use ch_builder::ChFi3dChBuilder;
+pub use fil_builder::ChFi3dFilBuilder;
+pub use solid_builder::{classify_edge_concavity, ChamferEdgeSpec, FilletEdgeSpec, FilletHistory};

@@ -21,8 +21,9 @@
 // Over some thousand random pairs of solids whose common is known, the most it said too much was
 // 0.014 mm^3. It can be off by more than its error where a curved face passes a flat one at a small
 // gap: the bulge of a triangle that stands steep to w reaches far along w, and across the gap. So it
-// is no judge of contacts and gaps (`interference`, `clearance`), only of what a volume counts twice,
-// which such an amount does not change; or it is asked along several directions, as no triangle stands
+// is no judge of contacts and gaps (`interference`, `clearance`): only of what a volume counts twice,
+// which such an amount does not change, and of solids whose faces cross for certain (`Crosser`) where
+// no boolean of the two is right; or it is asked along several directions, as no triangle stands
 // steep to all of them (triangle_bodies.cpp). It can also miss a round edge that reaches into the other
 // solid between two corners of its triangles, by less than they leave out there (`COARSEST` at most).
 // The kernel does not lose such a common: an edge that enters a face is what it looks for first.
@@ -43,7 +44,6 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Builder.hxx>
@@ -64,32 +64,10 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Trsf.hxx>
 
+#include "src/shape_box.h"
+#include "src/skin.h"
+
 namespace datum_occt {
-
-// No surface is known better than this (mm): the kernel joins what is closer than 1e-7.
-static constexpr double LEAST_REST = 1e-6;
-
-// One triangle, counterclockwise seen from outside, and the face above it.
-struct Patch {
-  std::array<gp_XYZ, 3> at;
-  // How far the face lies outside the middle of edge 0-1, 1-2 and 2-0.
-  std::array<double, 3> bulge{0.0, 0.0, 0.0};
-  double own = LEAST_REST;   // how far the solid may be from the face
-  double rest = LEAST_REST;  // how far it may be from the quadratic through these
-  double lean = 0.0;         // the same, where a line meets it askew: times 1 / cos
-  int face = -1;  // of a curved face: its surface in `Skin::surfaces`, and where on it the
-  std::array<gp_XY, 3> uv;  // corners lie
-};
-
-// The closed surface of one solid, or of faces that make none, where its TShape stands.
-struct Skin {
-  std::vector<Patch> patches;
-  std::vector<Handle(Geom_Surface)> surfaces;
-  double open = 0.0;  // the area (mm^2) by which it does not close
-  double off = 0.0;   // how far (mm^3) its volume is from the kernel's beyond both errors
-  bool usable = false;
-  bool sheet = false;  // it is open
-};
 
 namespace {
 
@@ -218,7 +196,7 @@ bool cut_up(const TopoDS_Shape& shape, Skin& skin) {
   }
   out.clear();
   Bnd_Box box;
-  BRepBndLib::Add(shape, box);
+  add_box(shape, box);
   if (box.IsVoid() || box.IsOpen()) {
     return false;
   }
@@ -328,14 +306,23 @@ std::shared_ptr<const Skin> make_skin(const TopoDS_Shape& shape) {
 
 // ---- the sum over the pairs of triangles ---------------------------------------------------
 
-// The directions u, v and w: turned so that no wall of a usual part stands upright along w, where
-// it would cover nothing.
+// The directions u, v and w, the last one that of `view`. (What stands upright along w covers nothing.)
 using Frame = std::array<gp_XYZ, 3>;
+Frame frame_along(gp_XYZ w) {
+  w.Normalize();
+  gp_XYZ u = gp_XYZ(0.92387953, -0.31783725, 0.21356).Crossed(w);
+  if (!(u.Modulus() > 0.1)) {
+    u = gp_XYZ(-0.31783725, 0.21356, 0.92387953).Crossed(w);
+  }
+  u.Normalize();
+  return {u, w.Crossed(u), w};
+}
+
+// Those of `along`: X, Y and Z change places from one to the next.
 const Frame& frame(Along along) {
   static const std::array<Frame, 3> all = [] {
     std::array<Frame, 3> out;
     for (int k = 0; k < 3; ++k) {
-      // (X, Y and Z change places.)
       const auto turned = [&](double x, double y, double z) {
         const double c[3] = {x, y, z};
         return gp_XYZ(c[k], c[(k + 1) % 3], c[(k + 2) % 3]);
@@ -408,8 +395,8 @@ struct Placed {
   double most = 0.0;  // no face is further from its triangle
   Bnd_Box box;        // of the corners, along the axes of the world
   gp_Trsf stand;      // from where the skin is to where the body stands
-  gp_XYZ from;        // the point all of the above is measured from, one for both shapes
-  const Frame* axes;  // u, v and w
+  gp_XYZ from;        // the point all of the above is measured from, and the directions u, v and w:
+  Frame axes;         // both one for both shapes
 
   const std::vector<Patch>& patches() const { return cut.empty() ? skin->patches : cut; }
 
@@ -421,7 +408,7 @@ struct Placed {
       x -= from;
       box.Add(gp_Pnt(x));
       for (int c = 0; c < 3; ++c) {
-        const double q = x.Dot((*axes)[c]);
+        const double q = x.Dot(axes[c]);
         corners[k].SetCoord(c + 1, q);
         lo[c] = std::min(lo[c], q);
         hi[c] = std::max(hi[c], q);
@@ -436,7 +423,7 @@ struct Placed {
 Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from,
              const Frame& axes) {
   Placed out;
-  out.axes = &axes;
+  out.axes = axes;
   out.from = from;
   out.stand = body.Location().Transformation();
   out.skin = std::move(skin);
@@ -820,7 +807,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
   for (int c = 0; c < 3; ++c) {
     double from = 0.0, to = 0.0;
     for (int k = 0; k < 3; ++k) {
-      const double d = (*a.axes)[c].Coord(k + 1);
+      const double d = a.axes[c].Coord(k + 1);
       const double x = std::max(p[k], q[k]) - room, y = std::min(p[k + 3], q[k + 3]) + room;
       if (!(x < y)) {
         return;
@@ -954,7 +941,7 @@ std::vector<Body> boxed(const TopoDS_Shape& s, const Bnd_Box* known) {
   }
   for (const TopoDS_Shape& x : bodies_of(s)) {
     out.push_back({x, Bnd_Box(), nullptr});
-    BRepBndLib::Add(x, out.back().box);
+    add_box(x, out.back().box);
   }
   return out;
 }
@@ -1084,9 +1071,19 @@ std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   return entry->skin;
 }
 
+const gp_XYZ Overlap::VIEW(0.38196601, 0.27639320, 0.88167787);
+
 Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along,
                  const Bnd_Box* a_box, const Bnd_Box* b_box) {
-  const Frame& axes = frame(along);
+  measure(a, b, skins, frame(along), a_box, b_box);
+}
+
+Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view) {
+  measure(a, b, skins, frame_along(view), nullptr, nullptr);
+}
+
+void Overlap::measure(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins,
+                      const std::array<gp_XYZ, 3>& axes, const Bnd_Box* a_box, const Bnd_Box* b_box) {
   std::vector<Body> as = boxed(a, a_box), bs = boxed(b, b_box);
   // Measured from the middle of `a`: far from the origin, the rounding of the lines that the
   // triangles are cut along would be a volume.
@@ -1165,8 +1162,8 @@ std::optional<Bounds> shared_bounds(const TopoDS_Shape& a, const TopoDS_Shape& b
   const Frame& axes = frame(Along::First);
   std::vector<Body> as = boxed(a, nullptr), bs = boxed(b, nullptr);
   Bnd_Box box_a, box_b;
-  BRepBndLib::Add(a, box_a);
-  BRepBndLib::Add(b, box_b);
+  add_box(a, box_a);
+  add_box(b, box_b);
   if (box_a.IsVoid() || box_a.IsOpen() || box_b.IsVoid() || box_b.IsOpen()) {
     return std::nullopt;
   }
