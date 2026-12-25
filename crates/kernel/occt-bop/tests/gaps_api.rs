@@ -284,3 +284,24 @@ fn shapes_are_connected_and_periodic_as_in_occt() {
 fn many_shapes_are_connected_and_periodic_as_in_occt() {
     check("gaps_periodic_many", periodic);
 }
+
+/// BRepLib_MakeSolid(CompSolid): two boxes that share a face become one body without it.
+#[test]
+fn a_compsolid_becomes_one_solid() {
+    use occt_brepbuilder::MakeSolid;
+    use occt_prim::api::MakeBox;
+    use occt_topo::{Builder, CompSolid, Explorer};
+    let of = |a: [f64; 3], b: [f64; 3]| {
+        MakeBox::from_corners(&Pnt::new(a[0], a[1], a[2]), &Pnt::new(b[0], b[1], b[2])).solid().unwrap().into_shape()
+    };
+    let mut glued = occt_bop::BuilderAlgo::new();
+    glued.set_arguments(vec![of([0., 0., 0.], [2., 3., 4.]), of([2., 0., 0.], [7., 3., 4.])]);
+    glued.build();
+    let c = Builder.make_compsolid().into_shape();
+    Explorer::find(glued.shape(), ShapeEnum::Solid).for_each(|s| Builder.add(&c, &s).unwrap());
+    let m = MakeSolid::from_compsolid(&CompSolid::try_from(c).unwrap()).unwrap();
+    let mut faces = IndexedMapOfShape::new();
+    top_exp::map_shapes(m.shape(), ShapeEnum::Face, &mut faces);
+    let volume = occt_gprop::volume_properties(m.shape(), true, false).unwrap().mass();
+    assert_eq!((faces.extent(), m.deleted_faces().len(), (volume - 84.0).abs() < 1e-9), (10, 1, true), "{volume}");
+}
