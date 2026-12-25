@@ -392,3 +392,136 @@ fn a_corner_of_a_turned_ellipse_is_valid() {
         assert!(is_valid(&body), "{}", case["what"]);
     }
 }
+
+/// The numbers of the points, directions, surfaces and circles with so many decimals, as many programs write them.
+fn rounded(text: &str, decimals: usize) -> String {
+    let kinds = ["= CARTESIAN_POINT(", "= DIRECTION(", "_SURFACE(", "= CIRCLE("];
+    let round = |r: &String| {
+        let (head, list) = r.split_once("('',").filter(|_| kinds.iter().any(|k| r.contains(k)))?;
+        let number = |part: &str| {
+            let digits = part.trim_matches(|c: char| !(c.is_ascii_digit() || "+-.E".contains(c)));
+            match digits.parse::<f64>() {
+                Ok(x) if digits.contains('.') => part.replace(digits, &format!("{x:.decimals$}")),
+                _ => part.to_owned(),
+            }
+        };
+        Some(format!("{head}('',{}", list.split(',').map(number).collect::<Vec<_>>().join(",")))
+    };
+    let all: Vec<String> = records(text).iter().map(|r| round(r).unwrap_or_else(|| r.clone())).collect();
+    all.join("\n")
+}
+
+fn fuse(a: Shape, b: Shape) -> Shape {
+    let mut m = BooleanOperation::with_shapes(a, b, Operation::Fuse);
+    m.build();
+    m.shape().clone()
+}
+
+/// A shape turned about an axis through the origin and moved.
+fn placed(s: &Shape, axis: [f64; 3], angle: f64, to: [f64; 3]) -> Shape {
+    let turn = Trsf::rotation(&Ax1::new(Pnt::new(0., 0., 0.), Dir::new(axis[0], axis[1], axis[2]).unwrap()), angle);
+    let there = Location::new(&Trsf::translation(&Vec3::new(to[0], to[1], to[2]))).multiplied(&Location::new(&turn));
+    s.moved(&there)
+}
+
+/// Of so many bodies, those that come back from their file with six decimals wrong or not valid.
+fn wrong_with_six_decimals(bodies: impl Iterator<Item = (String, Shape, f64)>) -> (usize, Vec<String>) {
+    let (mut nb, mut wrong) = (0, Vec::new());
+    for (what, body, truth) in bodies {
+        if (volume(&body) - truth).abs() > 1e-4 * truth || !is_valid(&body) {
+            continue;
+        }
+        nb += 1;
+        let file = rounded(&text_of(&body), 6);
+        if let Ok(folder) = std::env::var("STEP_CHECK_OUT") {
+            std::fs::write(format!("{folder}/{}.stp", what.replace([' ', '/', ','], "_")), &file).unwrap();
+        }
+        match read(&file) {
+            Some(back) if (volume(&back) - truth).abs() < 1e-3 * truth && is_valid(&back) => {}
+            Some(back) => wrong.push(format!("{what}: {:.3} for {truth:.3}, valid {}", volume(&back), is_valid(&back))),
+            None => wrong.push(format!("{what}: nothing")),
+        }
+    }
+    (nb, wrong)
+}
+
+/// Pins with two round ends, whose balls lie with their axes in the six directions. The files have six decimals. OCCT reads all
+/// of them right.
+#[test]
+#[ignore = "fault: curves on the surface that the reader computed again count as those of the file, and the face goes to the other side of the ball"]
+fn pins_with_round_ends_and_six_decimals() {
+    let turns = [([1., 0., 0.], 0.), ([1., 0., 0.], PI), ([1., 0., 0.], PI / 2.), ([1., 0., 0.], -PI / 2.), ([0., 1., 0.], PI / 2.), ([0., 1., 0.], -PI / 2.)];
+    let bodies = (0..72_u32).map(|i| {
+        let (r, h) = (4. + f64::from(i / 36), 6.);
+        let ball = MakeOneAxis::sphere(r).solid().unwrap().into_shape();
+        let ((a, by), (b, on)) = (turns[i as usize % 6], turns[i as usize / 6 % 6]);
+        let pin = MakeOneAxis::cylinder(r, h).solid().unwrap().into_shape();
+        let body = fuse(fuse(pin, placed(&ball, a, by, [0.; 3])), placed(&ball, b, on, [0., 0., h]));
+        (format!("pin {r}, {a:?} {by:.2}, {b:?} {on:.2}"), body, PI * r * r * h + 4. / 3. * PI * r.powi(3))
+    });
+    let (nb, wrong) = wrong_with_six_decimals(bodies);
+    assert!(nb >= 60, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
+}
+
+/// Blocks with the hole of a pointed tool, which lie any way. The files have six decimals. OCCT reads all of them right.
+#[test]
+#[ignore = "fault: fix_missing_seam gives a cone that has its seam a second one, if the tip is a hair above the end of the wire"]
+fn pointed_holes_and_six_decimals() {
+    let bodies = (0..300_u32).map(|i| {
+        let (r, h) = (1. + f64::from(i % 7) * 0.5, 2. + f64::from(i % 5));
+        let tool = MakeOneAxis::cone(r, 0., h).unwrap().solid().unwrap().into_shape();
+        let block = cut(boxed([20., 20., 8.], [-10., -10., 0.]), tool);
+        let axis = [f64::from(i % 3) - 1., f64::from(i % 4) - 1.5, 1.];
+        let body = placed(&block, axis, f64::from(i) * 0.21, [f64::from(i % 11), f64::from(i % 13), 3.]);
+        (format!("hole {r} {h} no {i}"), body, 3200. - PI * r * r * h / 3.)
+    });
+    let (nb, wrong) = wrong_with_six_decimals(bodies);
+    assert!(nb >= 290, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
+}
+
+/// Files whose points lie a little beside the edges (`oracle/step_check2.cpp`, `oracle/step_check_mutate.py`). OCCT reads them right.
+#[test]
+#[ignore = "fault: turn_at_poles turns wires that pass a pole at a small distance to the wrong side"]
+fn points_a_little_beside_a_pole() {
+    let mut wrong = Vec::new();
+    for case in golden("step_check2") {
+        let truth = case["volume"].as_f64().unwrap();
+        let back = read(case["text"].as_str().unwrap()).unwrap();
+        if (volume(&back) - truth).abs() > 1e-3 * truth || !is_valid(&back) {
+            wrong.push(format!("{}: {:.3} for {truth:.3}, valid {}", case["what"], volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A plate with a hundred pointed holes, without curves on the surfaces. That two faces, which are no cones, say the wrong side
+/// is no reason to heal all of it again for each cone.
+#[test]
+#[ignore = "fault: other_side translates and heals the whole body up to 24 times more, whatever flags are wrong"]
+fn two_wrong_flags_do_not_make_reading_slow() {
+    let hole = |i: u32| {
+        let at = [2. + 4. * f64::from(i % 10), 2. + 4. * f64::from(i / 10), 5.];
+        placed(MakeOneAxis::cone(1., 0., 3.).unwrap().solid().unwrap().as_shape(), [1., 0., 0.], PI, at)
+    };
+    let plate = (0..100).fold(boxed([40., 40., 5.], [0.; 3]), |plate, i| cut(plate, hole(i)));
+    let text = without_pcurves(&text_of(&plate));
+    let planes: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= PLANE(")).map(|r| format!(",{},.", r.split_once(" = ").unwrap().0)).collect();
+    let turned = |r: &String| if r.ends_with(".T.);") { r.replace(".T.);", ".F.);") } else { r.replace(".F.);", ".T.);") };
+    let faces = records(&text).into_iter().filter(|r| r.contains("= ADVANCED_FACE") && planes.iter().any(|p| r.contains(p)));
+    let wrong = faces.take(2).fold(text.clone(), |t, face| t.replace(&face, &turned(&face)));
+    assert!(wrong != text);
+    let seconds = |text: &str| {
+        let times = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            let back = read(text).unwrap();
+            let time = start.elapsed().as_secs_f64();
+            assert!((volume(&back) - (8000. - 100. * PI)).abs() < 1e-1, "{}", volume(&back));
+            time
+        });
+        times.fold(f64::INFINITY, f64::min)
+    };
+    let (right, wrong) = (seconds(&text), seconds(&wrong));
+    assert!(wrong < 4. * right, "{wrong:.3} s with two wrong flags, {right:.3} s without");
+}
