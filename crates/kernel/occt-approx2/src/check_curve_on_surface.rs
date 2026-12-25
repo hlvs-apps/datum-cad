@@ -3,9 +3,6 @@
 //! computes the maximum distance between a 3D curve and a curve-on-surface over their shared parameter range
 //! using exact analytic extrema for Line/Line and (Circle|Ellipse)/(Circle|Ellipse), and PSO + NewtonMinimum
 //! (with a second refined PSO fallback) per knot sub-interval otherwise.
-//!
-//! Includes a private copy of `math_PSO` (`performPSOWithGivenParticles`) and `math_BullardGenerator` because
-//! `occt-math` does not export them yet (and `occt-brepbuilder2`'s copy is `pub(crate)` and grid-only).
 
 use std::f64::consts::PI;
 
@@ -19,178 +16,7 @@ use occt_math::{
     Status, TrigonometricFunctionRoots, Vector,
 };
 
-use crate::app_cont::{cmax, cmin};
-
-// ------------------------------------------------------------------------------------------ private math_PSO
-
-const BORDER_DIVISOR: f64 = 1.0e4;
-
-struct Bullard {
-    hi: u32,
-    lo: u32,
-}
-
-impl Bullard {
-    fn new(seed: u32) -> Self {
-        Bullard { hi: seed, lo: seed ^ 0x4961_6E42 }
-    }
-    fn next_int(&mut self) -> u32 {
-        self.hi = (self.hi >> 2).wrapping_add(self.hi << 2);
-        self.hi = self.hi.wrapping_add(self.lo);
-        self.lo = self.lo.wrapping_add(self.hi);
-        self.hi
-    }
-    fn next_real(&mut self) -> f64 {
-        self.next_int() as f64 / (0xFFFF_FFFFu32 as f64)
-    }
-}
-
-#[derive(Clone)]
-struct Particle {
-    position: [f64; 1],
-    velocity: [f64; 1],
-    best_position: [f64; 1],
-    distance: f64,
-    best_distance: f64,
-}
-
-impl Particle {
-    fn new() -> Self {
-        Particle {
-            position: [0.0],
-            velocity: [0.0],
-            best_position: [0.0],
-            distance: f64::MAX,
-            best_distance: f64::MAX,
-        }
-    }
-}
-
-fn best_particle(pool: &[Particle]) -> usize {
-    let mut b = 0;
-    for i in 1..pool.len() {
-        if pool[i].distance < pool[b].distance {
-            b = i;
-        }
-    }
-    b
-}
-
-fn worst_particle(pool: &[Particle]) -> usize {
-    let mut w = 0;
-    for i in 1..pool.len() {
-        if pool[w].distance < pool[i].distance {
-            w = i;
-        }
-    }
-    w
-}
-
-/// math_PSO::performPSOWithGivenParticles (1D specialization matching GeomLib_CheckCurveOnSurface).
-fn pso_with_particles(
-    func: &mut TargetFunc<'_>,
-    particles: &mut [Particle],
-    low: f64,
-    upp: f64,
-    step: f64,
-    nb_iter: i32,
-) -> (f64, f64) {
-    let min_u = low + (upp - low) / BORDER_DIVISOR;
-    let max_u = upp - (upp - low) / BORDER_DIVISOR;
-
-    let mut rnd = Bullard::new(1);
-    for p in particles.iter_mut() {
-        let ksi = rnd.next_real();
-        p.velocity[0] = step * (ksi - 0.5) * 2.0;
-    }
-
-    let bp = best_particle(particles);
-    let mut best_global_pos = particles[bp].position[0];
-    let mut best_global_dist = particles[bp].distance;
-
-    let term_vel = step / 2048.0;
-    let mut min_u_val: Option<f64> = None;
-    let mut max_u_val: Option<f64> = None;
-
-    for a_step in 1..nb_iter {
-        let mut min_vel = f64::MAX;
-
-        for p in particles.iter_mut() {
-            let ksi1 = rnd.next_real();
-            let ksi2 = rnd.next_real();
-            let retent = 0.72900;
-            let person = 1.49445;
-            let social = 1.49445;
-
-            let prev_pos = p.position[0];
-            p.velocity[0] = p.velocity[0] * retent
-                + (p.best_position[0] - p.position[0]) * (person * ksi1)
-                + (best_global_pos - p.position[0]) * (social * ksi2);
-            p.position[0] += p.velocity[0];
-            p.position[0] = cmin(cmax(p.position[0], min_u), max_u);
-            min_vel = cmin(p.velocity[0].abs(), min_vel);
-
-            let cur_pos = p.position[0];
-            if cur_pos == min_u {
-                let v = match min_u_val {
-                    Some(v) => Some(v),
-                    None => {
-                        let v = func.eval_value(min_u);
-                        if let Some(val) = v {
-                            min_u_val = Some(val);
-                        }
-                        v
-                    }
-                };
-                if let Some(val) = v {
-                    p.distance = val;
-                }
-            } else if cur_pos == max_u {
-                let v = match max_u_val {
-                    Some(v) => Some(v),
-                    None => {
-                        let v = func.eval_value(max_u);
-                        if let Some(val) = v {
-                            max_u_val = Some(val);
-                        }
-                        v
-                    }
-                };
-                if let Some(val) = v {
-                    p.distance = val;
-                }
-            } else if cur_pos != prev_pos || p.distance == f64::MAX {
-                if let Some(v) = func.eval_value(cur_pos) {
-                    p.distance = v;
-                }
-            }
-            if p.distance < p.best_distance {
-                p.best_distance = p.distance;
-                p.best_position[0] = p.position[0];
-                if p.distance < best_global_dist {
-                    best_global_dist = p.distance;
-                    best_global_pos = p.position[0];
-                }
-            }
-        }
-
-        if min_vel <= term_vel {
-            if a_step > 16 {
-                break;
-            }
-            for p in particles.iter_mut() {
-                let ksi = rnd.next_real();
-                if p.position[0] == min_u || p.position[0] == max_u {
-                    p.velocity[0] = if p.position[0] == min_u { step * ksi } else { -step * ksi };
-                } else {
-                    p.velocity[0] = step * (ksi - 0.5) * 2.0;
-                }
-            }
-        }
-    }
-
-    (best_global_dist, best_global_pos)
-}
+use occt_math::pso::{pso_given, Pool};
 
 // ------------------------------------------------------------------------------------------ target function
 
@@ -376,13 +202,16 @@ struct TargetFunc<'a> {
     fast_surf: FastSurf,
     fast3: FastCurve3,
     fast2: FastCurve2,
+    /// The last values: a particle held at a border asks for the same one in every step.
+    seen: [(f64, f64); 8],
+    next_seen: usize,
 }
 
 impl<'a> TargetFunc<'a> {
     fn new(c1: &'a CurveAdaptor, c2: &'a CurveOnSurface, first: f64, last: f64, fast_surf: FastSurf) -> Self {
         let fast3 = build_fast_curve3(c1, first, last);
         let fast2 = build_fast_curve2(c2, first, last);
-        TargetFunc { c1, c2, first, last, fast_surf, fast3, fast2 }
+        TargetFunc { c1, c2, first, last, fast_surf, fast3, fast2, seen: [(f64::NAN, 0.0); 8], next_seen: 0 }
     }
 
     #[inline(always)]
@@ -522,11 +351,8 @@ impl<'a> TargetFunc<'a> {
         let period = 2.0 * PI;
         let first = elclib::in_period(self.first, 0.0, period);
         let shift = first - self.first;
-        let last = first + cmin(self.last - self.first, period);
-        let scale = cmax(
-            cmax(cmax(a_cos_cos.abs(), a_cos_sin.abs()), cmax(a_cos.abs(), a_sin.abs())),
-            a_const.abs(),
-        );
+        let last = first + (self.last - self.first).min(period);
+        let scale = [a_cos_cos, a_cos_sin, a_cos, a_sin, a_const].iter().fold(0.0, |m: f64, x| m.max(x.abs()));
         let roots = TrigonometricFunctionRoots::new(
             a_cos_cos / scale,
             a_cos_sin / scale,
@@ -571,8 +397,15 @@ impl MultipleVarFunction for TargetFunc<'_> {
         1
     }
     fn value(&mut self, x: &Vector, f: &mut f64) -> bool {
-        match self.eval_value(x[1]) {
+        let x = x[1];
+        if let Some((_, v)) = self.seen.iter().find(|(at, _)| *at == x) {
+            *f = *v;
+            return true;
+        }
+        match self.eval_value(x) {
             Some(v) => {
+                self.seen[self.next_seen] = (x, v);
+                self.next_seen = (self.next_seen + 1) % self.seen.len();
                 *f = v;
                 true
             }
@@ -724,68 +557,62 @@ fn fill_sub_intervals(
     (intervals, nb_particles)
 }
 
+/// PSO_Perform: the swarm started from samples at a constant step, the best of which take the place of the worst
+/// particles. Returns (value, parameter), or none on a range without length.
 fn pso_perform(
     func: &mut TargetFunc<'_>,
     par_inf: f64,
     par_sup: f64,
     epsilon: f64,
     nb_particles: usize,
-    particles: &mut Vec<Particle>,
 ) -> Option<(f64, f64)> {
     let delta_param = par_sup - par_inf;
     if delta_param < precision::p_confusion() {
         return None;
     }
-    let step_par = epsilon * delta_param;
-    particles.clear();
-    particles.resize(nb_particles, Particle::new());
+    let mut pool = Pool::new(nb_particles, 1);
     let nb_ctrl = 3 * nb_particles;
     let step = delta_param / (nb_ctrl - 1) as f64;
     let mut prm = par_inf;
     for count in 1..=nb_ctrl {
         if let Some(val) = func.eval_value(prm) {
-            let wi = worst_particle(particles);
-            if val <= particles[wi].best_distance {
-                particles[wi].position[0] = prm;
-                particles[wi].best_position[0] = prm;
-                particles[wi].distance = val;
-                particles[wi].best_distance = val;
+            let w = pool.worst();
+            let p = &mut pool.p[w];
+            if val <= p.best_distance {
+                p.position[0] = prm;
+                p.best_position[0] = prm;
+                p.distance = val;
+                p.best_distance = val;
             }
         }
         prm = if count + 1 == nb_ctrl { par_sup } else { prm + step };
     }
-    Some(pso_with_particles(func, particles, par_inf, par_sup, step_par, 100))
+    let (value, at) = pso_given(func, &[par_inf], &[par_sup], &[epsilon * delta_param], &mut pool, nb_particles, 100);
+    Some((value, at[0]))
 }
 
-fn min_computing(
-    func: &mut TargetFunc<'_>,
-    epsilon: f64,
-    nb_particles: usize,
-    particles: &mut Vec<Particle>,
-    out_par: &mut Vector,
-) -> Option<(f64, f64)> {
-    let par_inf = func.first;
-    let par_sup = func.last;
-
-    if let Some((bv, bp)) = func.elementary_maximum() {
-        return Some((bv, bp));
+/// MinComputing
+fn min_computing(func: &mut TargetFunc<'_>, epsilon: f64, nb_particles: usize) -> Option<(f64, f64)> {
+    let (par_inf, par_sup) = (func.first, func.last);
+    if let Some(best) = func.elementary_maximum() {
+        return Some(best);
     }
-
-    let (mut best_value, mut best_param) = pso_perform(func, par_inf, par_sup, epsilon, nb_particles, particles)?;
+    let (mut best_value, mut best_param) = pso_perform(func, par_inf, par_sup, epsilon, nb_particles)?;
+    // The swarm's place is near the best one; Newton's method makes it exact.
+    let mut out_par = Vector::new(1, 1);
     out_par[1] = best_param;
-
     let mut min_sol = NewtonMinimum::new(func, 1.0e-7, 40, 1.0e-6, true);
-    min_sol.perform(func, out_par);
+    min_sol.perform(func, &out_par);
     if min_sol.is_done() && min_sol.status() == Status::Ok {
         if let (Ok(loc), Ok(minv)) = (min_sol.location(), min_sol.minimum()) {
             best_param = loc[1];
             best_value = minv;
         }
     } else {
+        // Or the swarm again, on a smaller range.
         let step = epsilon * (par_sup - par_inf);
-        let lo = best_param - 0.5 * step;
-        let hi = best_param + 0.5 * step;
-        if let Some((val, p)) = pso_perform(func, lo, hi, epsilon, nb_particles, particles) {
+        let (lo, hi) = (best_param - 0.5 * step, best_param + 0.5 * step);
+        if let Some((val, p)) = pso_perform(func, lo, hi, epsilon, nb_particles) {
             if val < best_value {
                 best_value = val;
                 best_param = p;
@@ -838,6 +665,11 @@ impl CheckCurveOnSurface {
         self.tol_range = tol_range;
     }
 
+    /// Perform() with a null curve on surface.
+    pub fn fail_without_curve(&mut self) {
+        self.error_status = 1;
+    }
+
     pub fn perform(&mut self, cos: &CurveOnSurface) {
         let Some(ref curve) = self.curve else {
             self.error_status = 1;
@@ -861,12 +693,10 @@ impl CheckCurveOnSurface {
         }
         let mut best_dist = f64::MAX;
         let mut best_par = intervals[0];
-        let mut particles = Vec::with_capacity(nb_particles as usize);
-        let mut out_par = Vector::new(1, 1);
         let fast_surf = FastSurf::from_cos(cos);
         for i in 0..(intervals.len() - 1) {
             let mut func = TargetFunc::new(curve, cos, intervals[i], intervals[i + 1], fast_surf);
-            let (d, p) = match min_computing(&mut func, epsilon_range, nb_particles as usize, &mut particles, &mut out_par) {
+            let (d, p) = match min_computing(&mut func, epsilon_range, nb_particles as usize) {
                 Some(r) => r,
                 None => (f64::MAX, func.first),
             };

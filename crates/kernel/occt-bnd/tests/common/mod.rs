@@ -192,14 +192,24 @@ impl Table {
 
 /// Runs every case of a golden: `f(op, args)` returns `Ok(values)` or `Err(())` for an OCCT exception.
 pub fn run(name: &str, budget: u64, fun: impl FnMut(&str, &mut Rd) -> Result<Vec<f64>, ()>) {
-    run_with_rings(name, budget, &std::cell::Cell::new(false), fun)
+    run_with_departures(name, budget, &std::cell::Cell::new(Departure::None), fun)
 }
 
-/// [`run`], but `f` sets `ring` when the case is the box of a patch of a ring, which may reach farther than OCCT's.
-pub fn run_with_rings(
+/// How the box of a case may depart from OCCT's (DEPARTURES.md).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Departure {
+    None,
+    /// It may reach farther.
+    Farther,
+    /// It is another one, or OCCT has none. The case looks at points itself.
+    Another,
+}
+
+/// [`run`], but `f` says which cases may depart from OCCT.
+pub fn run_with_departures(
     name: &str,
     budget: u64,
-    ring: &std::cell::Cell<bool>,
+    departure: &std::cell::Cell<Departure>,
     mut fun: impl FnMut(&str, &mut Rd) -> Result<Vec<f64>, ()>,
 ) {
     let cases = golden(name);
@@ -208,15 +218,16 @@ pub fn run_with_rings(
         let op = c["op"].as_str().unwrap();
         let a = fs(&c["a"]);
         let mut rd = Rd::new(&a);
-        ring.set(false);
+        departure.set(Departure::None);
         let got = fun(op, &mut rd);
         match (&c.get("e"), got) {
             (Some(_), Err(())) => t.errors += 1,
+            (_, Ok(_)) if departure.get() == Departure::Another => {}
             (Some(_), Ok(v)) => panic!("{op} case {i}: OCCT threw, Rust returned {v:?}"),
             (None, Err(())) => panic!("{op} case {i}: Rust failed, OCCT returned {:?}", c["r"]),
             (None, Ok(mut v)) => {
                 let occt = fs(&c["r"]);
-                if ring.get() {
+                if departure.get() == Departure::Farther {
                     let_ring_reach_farther(&mut v, &occt);
                 }
                 t.check(op, i, &v, &occt)

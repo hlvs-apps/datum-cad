@@ -119,6 +119,7 @@ pub struct BoxSet<D> {
     elements: Vec<D>,
     boxes: Vec<BvhBox3>,
     nodes: Vec<Node>,
+    leaf_node_size: usize,
 }
 
 impl<D> Default for BoxSet<D> {
@@ -132,7 +133,12 @@ const LEAF_NODE_SIZE: usize = 5;
 
 impl<D> BoxSet<D> {
     pub fn with_capacity(n: usize) -> Self {
-        Self { elements: Vec::with_capacity(n), boxes: Vec::with_capacity(n), nodes: Vec::new() }
+        Self::with_leaf_size(n, LEAF_NODE_SIZE)
+    }
+
+    /// `BVH_LinearBuilder(theLeafNodeSize)`: up to this many elements in a leaf.
+    pub fn with_leaf_size(n: usize, leaf_node_size: usize) -> Self {
+        Self { elements: Vec::with_capacity(n), boxes: Vec::with_capacity(n), nodes: Vec::new(), leaf_node_size }
     }
 
     pub fn clear(&mut self) {
@@ -210,7 +216,7 @@ impl<D> BoxSet<D> {
     fn emit_hierarchy(&mut self, codes: &[u32], digit: i32, start: usize, end: usize) -> u32 {
         let at = self.nodes.len() as u32;
         let node = |kind| Node { kind, cmin: [0.0; 3], cmax: [0.0; 3] };
-        if end - start <= LEAF_NODE_SIZE {
+        if end - start <= self.leaf_node_size {
             self.nodes.push(node(Kind::Leaf { first: start as u32, last: end as u32 - 1 }));
             return at;
         }

@@ -6,8 +6,10 @@
 mod common;
 use common::*;
 use occt_bnd::BndBox;
+use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepextrema::{DistShapeShape, DistanceSS, ExtCC, ExtCF, ExtFF, ExtPC, ExtPF, SolutionElem, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_geom::GeomSurface;
 use occt_gp::{precision, Pnt};
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
@@ -77,12 +79,22 @@ fn put_box(o: &mut Vec<f64>, b: &BndBox) {
     let (x0, y0, z0, x1, y1, z1) = b.get().unwrap();
     o.extend([0.0, x0, y0, z0, x1, y1, z1, b.get_gap()]);
 }
-/// Whether a face of the shape lies on a ring, whose box may reach farther than OCCT's.
-fn has_ring(s: &Shape) -> bool {
+/// Whether a face of the shape has a box that may reach farther than OCCT's (DEPARTURES.md): on a ring, or on a closed
+/// spline surface over the end of its period.
+fn may_reach_farther(s: &Shape) -> bool {
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
-        let surface = occt_topo::brep::tool::surface(&Face::from_shape_unchecked(ex.current().clone())).0;
-        if surface.is_some_and(|s| matches!(&*s, occt_geom::Surface::Torus(_))) {
+        let f = Face::from_shape_unchecked(ex.current().clone());
+        let own = occt_topo::brep::tool::surface(&f).0.is_some_and(|s| match &*s {
+            occt_geom::Surface::Torus(_) => true,
+            occt_geom::Surface::BSpline(b) => {
+                let ((u1, u2, v1, v2), a) = (b.bounds(), BRepAdaptorSurface::new(&f, true).expect("a surface"));
+                let (over_u, over_v) = (a.first_u_parameter() < u1 || a.last_u_parameter() > u2, a.first_v_parameter() < v1 || a.last_v_parameter() > v2);
+                b.is_u_periodic() && over_u || b.is_v_periodic() && over_v
+            }
+            _ => false,
+        });
+        if own {
             return true;
         }
         ex.next();
@@ -356,7 +368,7 @@ fn extrema2_dss() {
                 let (side, t, i) = (id[0] as usize, id[1] as usize, id[2] as usize);
                 let m = if side == 0 { &m1 } else { &m2 };
                 let sh = m.0[t].find_key(i);
-                if has_ring(sh) && r.x.is_empty() && r.v.len() == 8 {
+                if may_reach_farther(sh) && r.x.is_empty() && r.v.len() == 8 {
                     occt_testkit::let_ring_box_reach_farther(&mut r.v, &fs(&g["v"]), [(1, 4), (2, 5), (3, 6)]);
                 }
                 let is_bezier_face = sh.shape_type() == ShapeEnum::Face
