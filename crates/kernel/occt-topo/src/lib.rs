@@ -17,5 +17,7 @@ pub use error::{Error, Result};
 pub use top_abs::{Orientation, ShapeEnum, State};
 pub use top_exp::Explorer;
 pub use top_loc::{Datum3D, Location};
-pub use top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
+pub use top_tools::{
+    DataMapOfShape, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape,
+};
 pub use topods::{Builder, CompSolid, Compound, Edge, Face, Shape, Shell, Solid, TShape, Vertex, Wire};
