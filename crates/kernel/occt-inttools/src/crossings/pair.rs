@@ -1,0 +1,170 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! What two pieces of two surfaces can have in common: nothing, a contact, or one stretch of a crossing line.
+
+use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, V};
+use occt_classify::pieces::{Node, Piece};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// No point of the one lies on the other.
+    Apart,
+    /// One of them stays on one side of the other, but for the tolerance: they touch, or lie in one place.
+    Contact,
+    /// They cross in one line at most, which begins and ends at the borders of the pieces.
+    Single,
+    /// Not known: cut the pieces.
+    Open,
+}
+
+/// How far the second derivatives of a piece are off those of its middle: for the piece, and for its first derivatives.
+struct Rest {
+    all: f64,
+    slope: [f64; 2],
+}
+
+impl Rest {
+    fn of(piece: &Piece) -> Rest {
+        let [uu, uv, vv] = piece.bend.change;
+        Rest { all: 0.5 * uu + uv + 0.5 * vv, slope: [uu + uv, uv + vv] }
+    }
+}
+
+/// The normal of the middle, and the sine of the widest angle to it that the normal of any point has. None if that says
+/// nothing.
+fn normals(node: &Node, piece: &Piece) -> Option<(V, f64)> {
+    let [a, b, _] = node.axes;
+    let n = cross(a, b);
+    let size = length(n);
+    let [ta, tb] = [piece.bend.turn(0), piece.bend.turn(1)];
+    let off = length(a) * tb + length(b) * ta + ta * tb;
+    (off < size).then(|| (times(n, 1.0 / size), off / size))
+}
+
+/// Whether a plane square to `d` lies between the two nodes.
+fn plane_between(a: &Node, b: &Node, d: V) -> bool {
+    let size = length(d);
+    if size < 1e-300 {
+        return false;
+    }
+    let wide = |n: &Node| n.axes[..n.count].iter().map(|x| dot(*x, d).abs()).sum::<f64>() + n.off * size;
+    dot(sub(a.centre, b.centre), d).abs() > wide(a) + wide(b)
+}
+
+pub(super) fn apart(a: &Node, b: &Node) -> bool {
+    let to = sub(b.centre, a.centre);
+    if length(to) > a.reach + b.reach || plane_between(a, b, to) {
+        return true;
+    }
+    // The faces of the two boxes; those of flat pieces are their planes.
+    let faces = |n: &Node| match n.count {
+        2 => [cross(n.axes[0], n.axes[1]), [0.0; 3], [0.0; 3]],
+        _ => n.axes,
+    };
+    if faces(a).into_iter().chain(faces(b)).any(|d| plane_between(a, b, d)) {
+        return true;
+    }
+    a.count == 2 && b.count == 2 && a.axes[..2].iter().any(|x| b.axes[..2].iter().any(|y| plane_between(a, b, cross(*x, *y))))
+}
+
+/// The least and the largest value of `q + g s + s h s / 2` for `s` from -1 to 1 both ways.
+fn range_of(q: f64, g: [f64; 2], h: [f64; 3]) -> (f64, f64) {
+    let at = |x: f64, y: f64| q + g[0] * x + g[1] * y + 0.5 * h[0] * x * x + h[1] * x * y + 0.5 * h[2] * y * y;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut see = |x: f64, y: f64| {
+        if x.abs() <= 1.0 && y.abs() <= 1.0 {
+            let value = at(x, y);
+            (low, high) = (low.min(value), high.max(value));
+        }
+    };
+    for x in [-1.0, 1.0] {
+        see(x, -1.0);
+        see(x, 1.0);
+        // The flat places of the sides; no number where there is none.
+        see(x, -(g[1] + h[1] * x) / h[2]);
+        see(-(g[0] + h[1] * x) / h[0], x);
+    }
+    let det = h[0] * h[2] - h[1] * h[1];
+    see((h[1] * g[1] - h[2] * g[0]) / det, (h[1] * g[0] - h[0] * g[1]) / det);
+    (low, high)
+}
+
+pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
+    if apart(a.0, b.0) {
+        return Verdict::Apart;
+    }
+    let (Some((m, wide_m)), Some((n, wide_n))) = (normals(a.0, a.1), normals(b.0, b.1)) else { return Verdict::Open };
+    let sine = length(cross(m, n));
+    // sin(x + y) for the two cones.
+    let cones = wide_m * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide_m * wide_m).sqrt();
+    let narrow = wide_m * wide_m + wide_n * wide_n < 1.0;
+    if narrow && sine > cones {
+        return Verdict::Single;
+    }
+    if sine > 0.7 || wide_m > 0.7 || wide_n > 0.7 {
+        return Verdict::Open;
+    }
+    let small_first = if a.0.reach <= b.0.reach { side_by_side(a, b, tol) } else { side_by_side(b, a, tol) };
+    small_first.unwrap_or(Verdict::Open)
+}
+
+/// Two pieces that run nearly side by side: how far the points of `a` are from `b`, along the normal of the middle of `b`,
+/// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest.
+fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Option<Verdict> {
+    let ([a0, a1, _], [b0, b1, _]) = (a.0.axes, b.0.axes);
+    let n = cross(b0, b1);
+    let n = times(n, 1.0 / length(n));
+    let (bb0, bb1, b01) = (dot(b0, b0), dot(b1, b1), dot(b0, b1));
+    let det = bb0 * bb1 - b01 * b01;
+    let dual = [times(along(times(b0, bb1), -b01, b1), 1.0 / det), times(along(times(b1, bb0), -b01, b0), 1.0 / det)];
+    let to = sub(a.0.centre, b.0.centre);
+    // Where on `b` a point of `a` lies: `t = at + turn s`, give or take `shift`.
+    let at = dual.map(|d| dot(d, to));
+    let turn = dual.map(|d| [dot(d, a0), dot(d, a1)]);
+    let sizes = dual.map(length);
+    let off = a.0.off + b.0.off;
+    let shift = sizes.map(|d| d * off);
+    if shift.iter().any(|s| *s > 1.0) {
+        return None;
+    }
+    let (rest_a, rest_b) = (Rest::of(a.1), Rest::of(b.1));
+    let [ka, kb] = [a.1.second.map(|x| dot(n, x)), b.1.second.map(|x| dot(n, x))];
+    // The normal part of `b` and its slope where the middle of `a` lies.
+    let bend = |x: [f64; 2]| 0.5 * kb[0] * x[0] * x[0] + kb[1] * x[0] * x[1] + 0.5 * kb[2] * x[1] * x[1];
+    let slope = [kb[0] * at[0] + kb[1] * at[1], kb[1] * at[0] + kb[2] * at[1]];
+    let q = dot(n, to) - bend(at);
+    let g = [0, 1].map(|i| dot(n, [a0, a1][i]) - slope[0] * turn[0][i] - slope[1] * turn[1][i]);
+    let back = |i: usize, k: usize| {
+        kb[0] * turn[0][i] * turn[0][k] + kb[1] * (turn[0][i] * turn[1][k] + turn[1][i] * turn[0][k]) + kb[2] * turn[1][i] * turn[1][k]
+    };
+    let h = [ka[0] - back(0, 0), ka[1] - back(0, 1), ka[2] - back(1, 1)];
+    let steep = [kb[0].abs() + kb[1].abs(), kb[1].abs() + kb[2].abs()];
+    let error = rest_a.all + rest_b.all + (0..2).map(|k| steep[k] * (1.0 + shift[k]) * shift[k]).sum::<f64>();
+    let (low, high) = range_of(q, g, h);
+    if low - error > 0.0 || high + error < 0.0 {
+        return Some(Verdict::Apart);
+    }
+    // How far the way of `t` with `s` is from straight.
+    let turns = [b.1.bend.turn(0), b.1.bend.turn(1)];
+    let reach = |k: usize, i: usize| {
+        let own = [a.1.bend.turn(0), a.1.bend.turn(1)][i];
+        sizes[k] * (own + turns[0] * turn[0][i].abs() + turns[1] * turn[1][i].abs())
+    };
+    let swing = sizes[0] * turns[0] + sizes[1] * turns[1];
+    if swing < 0.5 {
+        let wrong = [0, 1].map(|i| {
+            let mut e = rest_a.slope[i];
+            for k in 0..2 {
+                let astray = reach(k, i) / (1.0 - swing);
+                let drift = kb[k].abs() * shift[0] + kb[k + 1].abs() * shift[1];
+                e += rest_b.slope[k] * (turn[k][i].abs() + astray) + steep[k] * astray + drift * turn[k][i].abs();
+            }
+            e
+        });
+        // Along the slope of the middle it goes one way everywhere.
+        let falls = (h[0] * g[0] + h[1] * g[1]).abs() + (h[1] * g[0] + h[2] * g[1]).abs();
+        if g[0] * g[0] + g[1] * g[1] > falls + g[0].abs() * wrong[0] + g[1].abs() * wrong[1] {
+            return Some(Verdict::Single);
+        }
+    }
+    (low - error > -tol || high + error < tol).then_some(Verdict::Contact)
+}

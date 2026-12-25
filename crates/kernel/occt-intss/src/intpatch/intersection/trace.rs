@@ -1,0 +1,232 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! Follows a crossing line of two surfaces from a point of it to both of its ends. Not in OCCT: its walks
+//! (IntWalk_PWalking, IntWalk_IWalking) are for the lines whose start points it finds itself. This one takes any two
+//! surfaces, goes in steps as short as the line is bent, and says how the line ends.
+
+use super::seams::{Ders, Fix, Two, Uv, V};
+use super::seams::{along, cross, dot, norm, sub, unit};
+use crate::intpatch::wline::WLine;
+
+/// Where a line ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// At the border of the range of a parameter.
+    Border,
+    /// Where it began.
+    Closed,
+    /// Where the surfaces touch: another line may go through that point.
+    Touch,
+    /// It could not be followed further.
+    Lost,
+}
+
+/// A line, and what is at its two ends.
+pub struct Traced {
+    pub at: Vec<Uv>,
+    pub ends: [End; 2],
+}
+
+const MOST_STEPS: usize = 20_000;
+/// The line turns by no more than this within a step.
+const TURN: f64 = 0.12;
+
+/// A point of the line and which way it goes there. `sign` tells the two sides of a point where the surfaces touch.
+#[derive(Clone, Copy)]
+struct Stand {
+    x: Uv,
+    p: V,
+    t: V,
+    sign: f64,
+}
+
+impl<'a> Two<'a> {
+    fn stand(&self, x: Uv, like: Option<V>) -> Option<Stand> {
+        let g = self.ders(&x)?;
+        let raw = unit(cross(unit(cross(g.d[0], g.d[1]), 1e-14)?, unit(cross(g.d[2], g.d[3]), 1e-14)?), 1e-9)?;
+        let sign = if like.is_some_and(|l| dot(l, raw) < 0.0) { -1.0 } else { 1.0 };
+        Some(Stand { x, p: g.p, t: raw.map(|c| c * sign), sign })
+    }
+
+    /// The line through `x`, which lies on both surfaces, with `x` at its start if it is closed.
+    pub fn trace(&self, x: &Uv) -> Option<Traced> {
+        let start = self.stand(*x, None)?;
+        let (mut back, end) = self.one_way(Stand { t: start.t.map(|c| -c), sign: -1.0, ..start });
+        if end == End::Closed {
+            return Some(Traced { at: back, ends: [end; 2] });
+        }
+        let (on, last) = self.one_way(start);
+        back.reverse();
+        back.extend_from_slice(&on[1..]);
+        Some(Traced { at: back, ends: [end, last] })
+    }
+
+    /// How fast each parameter changes along `t`.
+    fn rates(g: &Ders, t: V) -> Option<Uv> {
+        let mut rate = [0.0; 4];
+        for s in [0, 2] {
+            let (a, b) = (g.d[s], g.d[s + 1]);
+            let (aa, bb, ab) = (dot(a, a), dot(b, b), dot(a, b));
+            let det = aa * bb - ab * ab;
+            if det <= 0.0 {
+                return None;
+            }
+            rate[s] = (dot(t, a) * bb - dot(t, b) * ab) / det;
+            rate[s + 1] = (dot(t, b) * aa - dot(t, a) * ab) / det;
+        }
+        Some(rate)
+    }
+
+    fn one_way(&self, from: Stand) -> (Vec<Uv>, End) {
+        let mut out = vec![from.x];
+        let mut now = from;
+        let mut wish = f64::INFINITY;
+        while out.len() < MOST_STEPS {
+            let Some(rate) = self.ders(&now.x).and_then(|g| Self::rates(&g, now.t)) else { return (out, End::Lost) };
+            let widest = (0..4).filter(|&i| rate[i].abs() > 1e-15).map(|i| self.step[i] / rate[i].abs()).fold(1e100, f64::min);
+            let mut h = widest.min(wish);
+            let short = 0.5 * self.tol;
+            let next = loop {
+                if h < short {
+                    break None;
+                }
+                match self.step_on(&now, &rate, h) {
+                    Some(next) => break Some(next),
+                    None => h *= 0.5,
+                }
+            };
+            let Some(next) = next else { return self.end_at_touch(out, &now, 100.0 * self.tol) };
+            // Back at the start: it lies between here and the next point.
+            let to = sub(from.p, now.p);
+            let ahead = dot(to, now.t);
+            let near = |i: usize| (from.x[i] - now.x[i] - rate[i] * ahead).abs() <= 0.5 * self.step[i];
+            if out.len() > 2 && ahead > 0.0 && ahead <= h * 1.000001 && dot(now.t, from.t) > 0.5 && (0..4).all(near) {
+                let aside = norm(along(to, now.t, -ahead));
+                if aside < 0.2 * ahead + self.tol {
+                    out.push(from.x);
+                    return (out, End::Closed);
+                }
+            }
+            // The first border on the way.
+            let over = |x: &Uv| (0..4).any(|i| x[i] < self.lo[i] || x[i] > self.hi[i]);
+            if over(&next.x) {
+                return self.end_at_border(out, &now, &next);
+            }
+            if next.sign != now.sign {
+                return self.end_at_touch(out, &now, 2.0 * h);
+            }
+            wish = if dot(now.t, next.t) > (0.4 * TURN).cos() { 1.7 * h } else { h };
+            out.push(next.x);
+            now = next;
+        }
+        (out, End::Lost)
+    }
+
+    fn step_on(&self, now: &Stand, rate: &Uv, h: f64) -> Option<Stand> {
+        let x = self.solve(std::array::from_fn(|c| now.x[c] + rate[c] * h), &Fix::Ahead(now.p, now.t, h))?;
+        let next = self.stand(x, Some(now.t))?;
+        let way = sub(next.p, now.p);
+        let aside = norm(along(way, now.t, -h));
+        // Its parameters go about as fast as the line says: elsewhere another line runs beside this one.
+        let steady = (0..4).all(|i| (x[i] - now.x[i] - rate[i] * h).abs() <= 0.3 * (rate[i] * h).abs() + 0.2 * self.step[i]);
+        (steady && aside < TURN * h && dot(now.t, next.t) > TURN.cos()).then_some(next)
+    }
+
+    fn end_at_border(&self, mut out: Vec<Uv>, now: &Stand, next: &Stand) -> (Vec<Uv>, End) {
+        // The part of the step up to each border that is crossed, the nearest first.
+        let mut cuts: Vec<(f64, usize, f64)> = Vec::new();
+        for i in 0..4 {
+            for (value, beyond) in [(self.lo[i], next.x[i] < self.lo[i]), (self.hi[i], next.x[i] > self.hi[i])] {
+                if beyond {
+                    let way = next.x[i] - now.x[i];
+                    cuts.push((if way == 0.0 { 0.0 } else { ((value - now.x[i]) / way).clamp(0.0, 1.0) }, i, value));
+                }
+            }
+        }
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &(part, i, value) in &cuts {
+            let guess: Uv = std::array::from_fn(|c| now.x[c] + (next.x[c] - now.x[c]) * part);
+            let Some(mut x) = self.solve(guess, &Fix::Param(i, value)) else { continue };
+            x[i] = value;
+            let slack = |c: usize| 1e-9 * self.width(c);
+            if (0..4).any(|c| x[c] < self.lo[c] - slack(c) || x[c] > self.hi[c] + slack(c)) {
+                continue;
+            }
+            let x = std::array::from_fn(|c| x[c].clamp(self.lo[c], self.hi[c]));
+            // (A line of two points is no line.)
+            if let Some(g) = self.ders(&x) {
+                let far = norm(sub(g.p, now.p));
+                if far > 4.0 * self.tol {
+                    if let Some(middle) = self.solve(std::array::from_fn(|c| 0.5 * (now.x[c] + x[c])), &Fix::Ahead(now.p, now.t, 0.5 * far)) {
+                        out.push(middle);
+                    }
+                }
+                if far > 0.0 {
+                    out.push(x);
+                }
+                return (out, End::Border);
+            }
+        }
+        let far = norm(sub(next.p, now.p));
+        self.end_at_touch(out, now, 2.0 * far)
+    }
+
+    /// The point where the surfaces touch, no farther than `reach` from here.
+    fn end_at_touch(&self, mut out: Vec<Uv>, now: &Stand, reach: f64) -> (Vec<Uv>, End) {
+        let Some((x, p, gap)) = self.touch(now.x) else { return (out, End::Lost) };
+        if gap > 20.0 * self.tol || norm(sub(p, now.p)) > reach.max(100.0 * self.tol) {
+            return (out, End::Lost);
+        }
+        let slack = |c: usize| 1e-5 * self.width(c);
+        if (0..4).any(|c| x[c] < self.lo[c] - slack(c) || x[c] > self.hi[c] + slack(c)) {
+            return (out, End::Lost);
+        }
+        out.push(std::array::from_fn(|c| x[c].clamp(self.lo[c], self.hi[c])));
+        (out, End::Touch)
+    }
+
+    /// The nearest place where the surfaces are side by side: their distance along the normal goes neither up nor down there.
+    fn touch(&self, mut x: Uv) -> Option<(Uv, V, f64)> {
+        let miss = |x: &Uv| -> Option<Uv> {
+            let g = self.ders(x)?;
+            let (a, b) = (unit(g.d[2], 1e-300)?, unit(g.d[3], 1e-300)?);
+            let n = unit(cross(g.d[0], g.d[1]), 1e-300)?;
+            let to = sub(g.p, g.q);
+            Some([dot(to, a), dot(to, b), dot(n, a), dot(n, b)])
+        };
+        for _ in 0..25 {
+            let f = miss(&x)?;
+            let mut m = [[0.0; 5]; 4];
+            for c in 0..4 {
+                let e = 1e-6 * self.width(c);
+                let (mut lo, mut hi) = (x, x);
+                (lo[c], hi[c]) = (x[c] - e, x[c] + e);
+                let (l, r) = (miss(&lo)?, miss(&hi)?);
+                for k in 0..4 {
+                    m[k][c] = (r[k] - l[k]) / (2.0 * e);
+                }
+            }
+            for k in 0..4 {
+                m[k][4] = -f[k];
+            }
+            let s = super::seams::gauss(m)?;
+            let mut most = 0.0f64;
+            for c in 0..4 {
+                if !s[c].is_finite() || s[c].abs() > 0.2 * self.width(c) {
+                    return None;
+                }
+                x[c] += s[c];
+                most = most.max(s[c].abs() / self.width(c));
+            }
+            if most < 1e-13 {
+                break;
+            }
+        }
+        let g = self.ders(&x)?;
+        Some((x, g.p, norm(sub(g.p, g.q))))
+    }
+
+    /// The traced line as one that `IntTools_FaceFace` makes a curve of.
+    pub fn line_of(&self, traced: &Traced) -> Option<WLine> {
+        self.line(&traced.at)
+    }
+}

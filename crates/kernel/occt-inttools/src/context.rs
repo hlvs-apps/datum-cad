@@ -3,6 +3,9 @@
 
 
 use occt_bnd::{BndBox, BndObb};
+use std::sync::Arc;
+
+use occt_classify::pieces::Part;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -83,6 +86,8 @@ pub struct Context {
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     obb_map: IndexedDataMapOfShape<BndObb>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
+    /// The surfaces of faces in pieces, for the crossings that OCCT loses.
+    pieces_map: IndexedDataMapOfShape<Arc<Part>>,
     hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
 }
@@ -105,6 +110,7 @@ impl Context {
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             obb_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
+            pieces_map: IndexedDataMapOfShape::new(),
             hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
         }
@@ -183,6 +189,14 @@ impl Context {
             return Ok(self.surf_adaptor_map.find_from_index(idx));
         }
         Ok(self.surf_adaptor_map.find_from_index(idx))
+    }
+
+    pub(crate) fn pieces(&mut self, f: &Face) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(f.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(f.as_shape(), Arc::new(Part::without_outline(f)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
     }
 
     pub fn uv_bounds(&mut self, f: &Face) -> Result<(f64, f64, f64, f64)> {

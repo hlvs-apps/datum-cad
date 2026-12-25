@@ -10,7 +10,8 @@
 
 mod engines;
 pub(crate) mod infinite;
-mod seams;
+pub mod seams;
+pub mod trace;
 
 pub use infinite::{check_singular_points, define_uv_max_step, prepare_surfaces};
 

@@ -20,6 +20,7 @@ use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::{Domain, GInter};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
+use occt_intss::intpatch::intersection::seams::Two;
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
 use occt_intss::intpatch::line::Line as PatchLine;
 use occt_intss::intsurf::pnt_on_2s::PntOn2S;
@@ -28,6 +29,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Explorer, Face, Orientation, ShapeEnum, State};
 
 use crate::context::Context;
+use crate::crossings::Search;
 use crate::curve::Curve3d;
 use occt_extrema::proj_lib::{project_plane, Elementary};
 
@@ -306,6 +308,9 @@ impl FaceFace {
             for line in &lines {
                 self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
             }
+            if !f1.as_shape().is_same(f2.as_shape()) && !is_conic(type1, type2) {
+                self.find_lost(&sa1, &sa2, &mut dom1, &mut dom2, ctx)?;
+            }
             self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
 
             if b_reverse {
@@ -338,6 +343,49 @@ impl FaceFace {
                     PntOn2Faces::new(pf2, pf1)
                 };
                 self.my_pnts.push(p2f);
+            }
+        }
+        Ok(())
+    }
+
+    /// Not in OCCT: the lines that were not found (see [`crate::crossings`]).
+    fn find_lost(
+        &mut self,
+        sa1: &SurfaceAdaptor,
+        sa2: &SurfaceAdaptor,
+        dom1: &mut BaseTopolTool<'_>,
+        dom2: &mut BaseTopolTool<'_>,
+        ctx: &mut Context,
+    ) -> Result<()> {
+        let (Some(face1), Some(face2)) = (self.my_face1.clone(), self.my_face2.clone()) else { return Ok(()) };
+        let (Some(hs1), Some(hs2)) = (self.my_hs1.clone(), self.my_hs2.clone()) else { return Ok(()) };
+        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(()) };
+        let pieces = [ctx.pieces(&face1)?, ctx.pieces(&face2)?];
+        let two = Two::new(sa1, sa2, self.my_tol)?;
+        let mut search = Search::new(&two, [s1, s2], self.my_tol);
+        for c in &self.my_seq_of_curve {
+            search.know(c)?;
+        }
+        let lost = search.run(&pieces[0], &pieces[1])?;
+        if std::env::var_os("SAY").is_some() {
+            eprintln!(
+                "{:?} {:?}: {} curves, {} lost, {} stuck, {} pairs, {} left",
+                hs1.get_type(), hs2.get_type(), self.my_seq_of_curve.len(), lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left
+            );
+        }
+        let known = self.my_seq_of_curve.len();
+        for w in lost.lines {
+            self.make_curve(&PatchLine::W(w), &hs1, &hs2, dom1, dom2, self.my_tol, ctx)?;
+        }
+        if std::env::var_os("SAY").is_some() {
+            for c in &self.my_seq_of_curve[known..] {
+                eprintln!("  new {:?}", c.bounds());
+            }
+        }
+        for x in lost.stuck {
+            let inside = ctx.is_point_in_on_face(&face1, &Pnt2d::new(x[0], x[1]))? && ctx.is_point_in_on_face(&face2, &Pnt2d::new(x[2], x[3]))?;
+            if inside {
+                return Err(Error::NotDone("IntTools_FaceFace: a crossing line of two faces could not be followed"));
             }
         }
         Ok(())
@@ -1328,6 +1376,12 @@ fn surf_parameters(
     let (u1, v1) = q1.parameters(ptref);
     let (u2, v2) = q2.parameters(ptref);
     Ok((u1, v1, u2, v2))
+}
+
+/// Whether the crossing of these two is known by a formula, complete with all its parts.
+fn is_conic(a: SurfaceType, b: SurfaceType) -> bool {
+    use SurfaceType::{Cone, Cylinder, Plane, Sphere};
+    matches!((a, b), (Plane, Plane | Cylinder | Cone | Sphere) | (Cylinder | Cone | Sphere, Plane) | (Sphere, Sphere))
 }
 
 #[allow(clippy::too_many_arguments)]

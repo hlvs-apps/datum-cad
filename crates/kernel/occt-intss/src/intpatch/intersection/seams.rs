@@ -27,43 +27,43 @@ use occt_gp::Pnt;
 use occt_intana::{QuadQuadGeo, ResultType};
 use std::f64::consts::TAU;
 
-type V = [f64; 3];
+pub type V = [f64; 3];
 /// u, v on the first surface, u, v on the second.
-type Uv = [f64; 4];
+pub type Uv = [f64; 4];
 
 fn xyz(p: &Pnt) -> V {
     [p.x(), p.y(), p.z()]
 }
-fn sub(a: V, b: V) -> V {
+pub(super) fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn along(a: V, d: V, t: f64) -> V {
+pub(super) fn along(a: V, d: V, t: f64) -> V {
     [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
 }
-fn dot(a: V, b: V) -> f64 {
+pub(super) fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: V, b: V) -> V {
+pub(super) fn cross(a: V, b: V) -> V {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn norm(a: V) -> f64 {
+pub(super) fn norm(a: V) -> f64 {
     dot(a, a).sqrt()
 }
-fn unit(a: V, least: f64) -> Option<V> {
+pub(super) fn unit(a: V, least: f64) -> Option<V> {
     let n = norm(a);
     (n > least).then(|| [a[0] / n, a[1] / n, a[2] / n])
 }
 
 /// The two surfaces, the range of their four parameters, and which of them close on themselves.
-struct Two<'a> {
+pub struct Two<'a> {
     s1: &'a Surface,
     s2: &'a Surface,
-    lo: Uv,
-    hi: Uv,
-    closed: [bool; 4],
+    pub lo: Uv,
+    pub hi: Uv,
+    pub closed: [bool; 4],
     /// No step of a walk changes a parameter by more.
-    step: Uv,
-    tol: f64,
+    pub(super) step: Uv,
+    pub(super) tol: f64,
 }
 
 /// The end of a line: where it is, and which way the line goes there.
@@ -75,14 +75,14 @@ struct End {
 }
 
 /// Point on either surface and the four derivatives.
-struct Ders {
-    p: V,
-    q: V,
-    d: [V; 4],
+pub struct Ders {
+    pub p: V,
+    pub q: V,
+    pub d: [V; 4],
 }
 
 /// What a point on both surfaces has to fulfil besides.
-enum Fix {
+pub enum Fix {
     /// One parameter has this value.
     Param(usize, f64),
     /// It lies this far from the point along the direction.
@@ -90,7 +90,7 @@ enum Fix {
 }
 
 impl<'a> Two<'a> {
-    fn new(s1: &'a Surface, s2: &'a Surface, tol: f64) -> Result<Two<'a>> {
+    pub fn new(s1: &'a Surface, s2: &'a Surface, tol: f64) -> Result<Two<'a>> {
         let lo = [s1.first_u_parameter(), s1.first_v_parameter(), s2.first_u_parameter(), s2.first_v_parameter()];
         let hi = [s1.last_u_parameter(), s1.last_v_parameter(), s2.last_u_parameter(), s2.last_v_parameter()];
         let closed = [s1.is_u_closed()?, s1.is_v_closed()?, s2.is_u_closed()?, s2.is_v_closed()?];
@@ -98,18 +98,18 @@ impl<'a> Two<'a> {
         Ok(Two { s1, s2, lo, hi, closed, step, tol })
     }
 
-    fn width(&self, i: usize) -> f64 {
+    pub fn width(&self, i: usize) -> f64 {
         self.hi[i] - self.lo[i]
     }
 
-    fn ders(&self, x: &Uv) -> Option<Ders> {
+    pub fn ders(&self, x: &Uv) -> Option<Ders> {
         let (a, b) = (self.s1.d1(x[0], x[1]).ok()?, self.s2.d1(x[2], x[3]).ok()?);
         let v = |d: &occt_gp::Vec3| [d.x(), d.y(), d.z()];
         Some(Ders { p: xyz(&a.p), q: xyz(&b.p), d: [v(&a.d1u), v(&a.d1v), v(&b.d1u), v(&b.d1v)] })
     }
 
     /// Moves `x` to a point of both surfaces that fulfils `fix` (Newton). None where it does not get there.
-    fn solve(&self, mut x: Uv, fix: &Fix) -> Option<Uv> {
+    pub fn solve(&self, mut x: Uv, fix: &Fix) -> Option<Uv> {
         for _ in 0..30 {
             let g = self.ders(&x)?;
             let mut m = [[0.0; 5]; 4];
@@ -283,7 +283,7 @@ impl<'a> Two<'a> {
         None
     }
 
-    fn line(&self, at: &[Uv]) -> Option<WLine> {
+    pub(super) fn line(&self, at: &[Uv]) -> Option<WLine> {
         let mut l = LineOn2S::new();
         for x in at {
             let mut p = PntOn2S::new();
@@ -314,7 +314,7 @@ impl<'a> Two<'a> {
     }
 }
 
-fn gauss(mut m: [[f64; 5]; 4]) -> Option<Uv> {
+pub(super) fn gauss(mut m: [[f64; 5]; 4]) -> Option<Uv> {
     for c in 0..4 {
         let b = (c..4).max_by(|&i, &k| m[i][c].abs().total_cmp(&m[k][c].abs()))?;
         if m[b][c].abs() < 1e-12 {
