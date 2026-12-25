@@ -112,7 +112,7 @@ pub fn std_max(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Copies the values an adaptor returned into the array of the caller, which may be longer.
+/// Copies values into the array of the caller, which may be longer.
 #[inline]
 pub fn copy_into(t: &mut [f64], v: &[f64]) {
     for (d, s) in t.iter_mut().zip(v) {

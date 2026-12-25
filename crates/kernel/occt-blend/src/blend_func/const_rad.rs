@@ -311,7 +311,7 @@ impl BlendFuncConstRad {
         }
         // Processing of X
         if !my_x_ok {
-            self.xval = x.clone();
+            copy_into(self.xval.as_mut_slice(), x.as_slice());
             self.my_x_order = order;
             // The surfaces
             match self.my_x_order {
@@ -1046,20 +1046,20 @@ impl BlendFuncConstRad {
 
     pub fn value(&mut self, x: &Vector, f: &mut Vector) -> Result<bool> {
         let ok = self.compute_values(x, 0, false, 0.0)?;
-        *f = self.e.clone();
+        copy_into(f.as_mut_slice(), self.e.as_slice());
         Ok(ok)
     }
 
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
         let ok = self.compute_values(x, 1, false, 0.0)?;
-        *d = self.dedx.clone();
+        copy_into(d.as_mut_slice(), self.dedx.as_slice());
         Ok(ok)
     }
 
     pub fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
         let ok = self.compute_values(x, 1, false, 0.0)?;
-        *f = self.e.clone();
-        *d = self.dedx.clone();
+        copy_into(f.as_mut_slice(), self.e.as_slice());
+        copy_into(d.as_mut_slice(), self.dedx.as_slice());
         Ok(ok)
     }
 
