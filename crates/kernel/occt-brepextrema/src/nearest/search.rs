@@ -95,6 +95,9 @@ struct Pair<'a> {
     /// The size of both: where nothing else decides the larger come first, so that no corner is left out if the search has to
     /// end early.
     size: f64,
+    /// Where a reach is asked for, the distance of the flat pieces: of those that may be as near as that, those that look
+    /// nearest come first. Else 0.
+    hope: f64,
     number: usize,
     /// So many cuts to wait before Newton's method is tried again.
     wait: u8,
@@ -114,7 +117,7 @@ enum Holds {
 impl Ord for Pair<'_> {
     fn cmp(&self, o: &Self) -> Ordering {
         // (The heap gives the greatest first.)
-        o.least.total_cmp(&self.least).then(self.size.total_cmp(&o.size)).then(o.number.cmp(&self.number))
+        o.least.total_cmp(&self.least).then(o.hope.total_cmp(&self.hope)).then(self.size.total_cmp(&o.size)).then(o.number.cmp(&self.number))
     }
 }
 impl PartialOrd for Pair<'_> {
@@ -226,7 +229,8 @@ impl<'a> Search<'a> {
                 _ => Holds::Unknown,
             };
             let number = self.looks;
-            self.pairs.push(Pair { a, b, least, flat, at, size: a.reach + b.reach, number, wait, holds });
+            let hope = if self.enough > 0.0 { flat } else { 0.0 };
+            self.pairs.push(Pair { a, b, least, flat, at, size: a.reach + b.reach, hope, number, wait, holds });
         }
         Ok(())
     }
