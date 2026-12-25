@@ -706,8 +706,8 @@ impl CompProjectedCurve {
             self.max_dist,
         )? {
             // The same place on the other side of a seam is no other place. OCCT asks for PConfusion only, and a curve along a
-            // seam hops between its two sides.
-            let same = |tol: f64| cmax(precision::p_confusion(), tol);
+            // seam hops between its two sides. Without a largest distance it is as in OCCT, for tolerances can be coarse then.
+            let same = |tol: f64| if self.max_dist > 0. { cmax(precision::p_confusion(), tol) } else { precision::p_confusion() };
             if self.surface.is_u_periodic()? && ((u - pt.y()).abs() - self.surface.u_period()?).abs() < same(self.tol_u) {
                 u = pt.y();
             }
@@ -1211,11 +1211,7 @@ impl CompProjectedCurve {
                     imin = k;
                 }
             }
-            let (u, v) = ext.point(imin)?.parameter();
-            // OCCT takes the place as it is, which can lie a period away, on the other side of a seam.
-            let beside = |x: f64, near: f64, period: f64| x + period * ((near - x) / period).round();
-            u0 = if self.surface.is_u_periodic()? { beside(u, u0, self.surface.u_period()?) } else { u };
-            v0 = if self.surface.is_v_periodic()? { beside(v, v0, self.surface.v_period()?) } else { v };
+            (u0, v0) = ext.point(imin)?.parameter();
         }
         Ok(Pnt2d::new(u0, v0))
     }
