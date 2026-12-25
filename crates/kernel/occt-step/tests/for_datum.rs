@@ -230,3 +230,10 @@ fn same_as_the_shim() {
 fn same_as_the_shim_for_many() {
     compare("step_for_datum_all");
 }
+
+/// Faces on what is swept from the offset of a curve, for which a file has no word: they are written on splines.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn surfaces_without_a_word_as_the_shim() {
+    compare("step_for_datum_swept");
+}
