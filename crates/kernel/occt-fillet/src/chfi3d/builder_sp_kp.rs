@@ -63,7 +63,7 @@ fn cp_interf(dstr: &DataStructure, fi: &ChFiDSFaceInterference) -> ChFiDSFaceInt
 
 /// `CpSD`, ChFi3d_Builder_SpKP.cxx line 144: a new `SurfData` between the same faces, with a surface and curves of its
 /// own and without vertices.
-fn cp_sd(dstr: &DataStructure, data: &HSurfData) -> HSurfData {
+pub(super) fn cp_sd(dstr: &DataStructure, data: &HSurfData) -> HSurfData {
     let data = data.get();
     let tos = dstr.surface(data.surf());
     let surf = dstr.add_surface(&ds::Surface::new(tos.surface().cloned(), tos.tolerance()));
@@ -87,7 +87,7 @@ fn parameter_of(p: Option<&PointOnHatching>) -> f64 {
 
 /// `AdjustParam`, ChFi3d_Builder_SpKP.cxx line 162: the bounds of a domain in the period that starts at `wref`, and
 /// whether it goes over that start.
-fn adjust_param(dom: &Domain, wref: f64, period: f64, pitol: f64) -> (f64, f64, bool) {
+pub(super) fn adjust_param(dom: &Domain, wref: f64, period: f64, pitol: f64) -> (f64, f64, bool) {
     let mut f = dom.first_point.as_ref().map_or(0.0, |p| p.parameter());
     let mut l = dom.second_point.as_ref().map_or(period, |p| p.parameter());
     if period == 0.0 {
@@ -129,7 +129,7 @@ fn next_edge(spine: &AnySpine, ii: i32, sens: i32) -> Option<i32> {
 
 /// `ParamOnSpine`, ChFi3d_Builder_SpKP.cxx line 217: the parameter on the spine of a parameter on a tangency line.
 /// `pok` says whether it is good.
-fn param_on_spine(
+pub(super) fn param_on_spine(
     dstr: &DataStructure,
     ptg: f64,
     cd: &HSurfData,
@@ -188,7 +188,7 @@ fn param_on_spine(
 }
 
 /// `YaUnVoisin`, ChFi3d_Builder_SpKP.cxx line 336: the edge of the spine beside another one.
-fn ya_un_voisin(spine: &AnySpine, iedge: i32, isfirst: bool) -> Option<i32> {
+pub(super) fn ya_un_voisin(spine: &AnySpine, iedge: i32, isfirst: bool) -> Option<i32> {
     if spine.nb_edges() == 1 {
         return None;
     }
@@ -216,7 +216,7 @@ fn set_spine_param(sd: &HSurfData, par: f64, isfirst: bool) {
 }
 
 /// `ResetProl`, ChFi3d_Builder_SpKP.cxx line 510: ends the `SurfData` at the end of the edge.
-fn reset_prol(dstr: &DataStructure, cd: &HSurfData, spine: &HSpine, iedge: i32, isfirst: bool) -> Result<f64> {
+pub(super) fn reset_prol(dstr: &DataStructure, cd: &HSurfData, spine: &HSpine, iedge: i32, isfirst: bool) -> Result<f64> {
     let spine = spine.get();
     let bc = spine.current_elementary_spine(iedge)?;
     let par = if isfirst { 0.0 } else { bc.last_parameter() - bc.first_parameter() };
@@ -233,7 +233,7 @@ fn surface_of(dstr: &DataStructure, cd: &HSurfData) -> Result<HSurface> {
 
 /// `Tri`, ChFi3d_Builder_SpKP.cxx line 548: the indices of the domains of a hatching, sorted by their first parameters.
 /// The domain that goes over the start of a closed line is made whole. `None` when the hatching is wrong.
-fn tri(h: &mut Hatcher, i_h: i32, wref: f64, period: f64, pitol: f64) -> Result<Option<Vec<i32>>> {
+pub(super) fn tri(h: &mut Hatcher, i_h: i32, wref: f64, period: f64, pitol: f64) -> Result<Option<Vec<i32>>> {
     // Without a line there is one domain in the C++, and it fails when it is asked for.
     let nbdom = if i_h == 0 { 1 } else { h.domains(i_h).len() as i32 };
     let mut ind: Vec<i32> = (1..=nbdom).collect();

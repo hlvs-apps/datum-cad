@@ -9,7 +9,6 @@
 use std::f64::consts::PI;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use occt_blend::blend::{
     BlendCurvPointFuncInv, BlendFuncInv, BlendFunction, BlendPoint, BlendRstRstFunction,
@@ -177,8 +176,8 @@ fn pnt2d((u, v): (f64, f64)) -> Pnt2d {
 
 /// The functions of a ball that rolls between two faces.
 enum Rolling {
-    Const(BlendFuncConstRad, BlendFuncConstRadInv),
-    Evol(BlendFuncEvolRad, BlendFuncEvolRadInv),
+    Const(Box<(BlendFuncConstRad, BlendFuncConstRadInv)>),
+    Evol(Box<(BlendFuncEvolRad, BlendFuncEvolRadInv)>),
 }
 
 impl Rolling {
@@ -197,7 +196,7 @@ impl Rolling {
             func.set(fsp.radius()?, choix);
             f_inv.set(fsp.radius()?, choix);
             func.set_section_shape(shape);
-            Ok(Rolling::Const(func, f_inv))
+            Ok(Rolling::Const(Box::new((func, f_inv))))
         } else {
             let law = law_of(fsp, h_guide)?;
             let mut func = BlendFuncEvolRad::new(s1.clone(), s2.clone(), guide.clone(), law.clone());
@@ -205,14 +204,14 @@ impl Rolling {
             func.set_choix(choix);
             f_inv.set_choix(choix);
             func.set_section_shape(shape);
-            Ok(Rolling::Evol(func, f_inv))
+            Ok(Rolling::Evol(Box::new((func, f_inv))))
         }
     }
 
     fn functions(&mut self) -> (&mut dyn BlendFunction, &mut dyn BlendFuncInv) {
         match self {
-            Rolling::Const(func, f_inv) => (func, f_inv),
-            Rolling::Evol(func, f_inv) => (func, f_inv),
+            Rolling::Const(f) => (&mut f.0, &mut f.1),
+            Rolling::Evol(f) => (&mut f.0, &mut f.1),
         }
     }
 
@@ -221,8 +220,8 @@ impl Rolling {
         let ((u1, v1), (u2, v2)) = (p.parameters_on_s1()?, p.parameters_on_s2()?);
         let w = p.parameter();
         Ok(circ_section(match self {
-            Rolling::Const(func, _) => func.section_circ(w, u1, v1, u2, v2)?,
-            Rolling::Evol(func, _) => func.section_circ(w, u1, v1, u2, v2)?,
+            Rolling::Const(f) => f.0.section_circ(w, u1, v1, u2, v2)?,
+            Rolling::Evol(f) => f.0.section_circ(w, u1, v1, u2, v2)?,
         }))
     }
 }
@@ -1290,7 +1289,7 @@ impl Builder {
     }
 
     /// `ChFi3d_FilBuilder::SplitSurf`, ChFi3d_FilBuilder.cxx line 2274: cuts the surface where it shrinks to a point.
-    pub fn fil_split_surf(&mut self, seq_data: &mut Vec<HSurfData>, line: &Arc<Line>) -> Result<()> {
+    pub fn fil_split_surf(&mut self, seq_data: &mut Vec<HSurfData>, line: &Rc<Line>) -> Result<()> {
         let nbpnt = line.nb_points();
         if nbpnt < 3 {
             return Ok(());
