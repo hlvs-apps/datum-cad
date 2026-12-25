@@ -4,6 +4,63 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.0.0] - 2026-12-25
+
+### Changed
+
+- **All pictures come from the viewer's own renderer.** `datum draw --color`, `datum configure --render`, the sheets of
+  `datum robot-plan` and the viewer's pictures for agents were drawn by OpenCASCADE's OpenGL renderer. They are clearer
+  now: faces seen from the front are shaded instead of white, the flanks of gears are no longer black with lines, the
+  edges of fillets are faint, and the seam of a cylinder is gone. Views stand on the sheet exactly where the line drawing
+  has them, so grip marks and axes of robot-plan sheets lie on the part.
+- **No X server any more.** datum does not start Xvfb and does not read `DISPLAY` or `DATUM_XVFB`. A machine without a
+  graphics card needs Mesa's software Vulkan driver (`sudo apt install mesa-vulkan-drivers`); without any device `--color`
+  ends with E0471, which names the package.
+
+## [0.43.3.1] - 2026-12-25
+
+### Added
+
+- **`examples/gripper.datum`**, a robot gripper with parallel jaws: a stepper motor, a pinion and a rack, bought screws
+  and a robot flange to ISO 9409-1-50-4-M6. `datum assembly` moves it through its whole stroke and finds a mounting
+  order. [How an LLM built it](docs/GRIPPER.md) shows what datum caught on the way and what it did not.
+
+### Changed
+
+- **A new README**: short, with pictures, for somebody who sees datum for the first time. What it held before has moved:
+  the viewer's manual to [docs/VIEWER.md](docs/VIEWER.md), building from source to
+  [docs/BUILDING.md](docs/BUILDING.md), the milestones to [VISION.md](VISION.md#what-has-shipped). The commands and the
+  language are in [AGENTS.md](AGENTS.md) and [LANGUAGE.md](LANGUAGE.md), as before.
+
+## [0.43.3.0] - 2026-12-25
+
+### Fixed
+
+- **What curved solids share is no longer lost.** The kernel can lose the line in which two curved faces cross, and says
+  nothing: two rings that share 311 mm³ read "no collision", and a `fuse` of a hollow ball and a post kept their overlap
+  twice. datum now finds the places where faces cross by itself and holds every `interference`, `clearance`, collision,
+  insertion and motion check, and every `cut`, `fuse` and `intersect` against them. A result that lost something is made
+  again with the lost line drawn in. Where that does not help, a boolean is E0417, and a check gives the range in which
+  the shared volume lies, or is INDETERMINATE (#66).
+- **`clearance` finds the nearest place on curved faces and edges.** A cone and a cylinder read 9.01 mm where 8.93 mm are
+  right, so an obligation could pass falsely (#180).
+- Two equal curved parts in one place no longer read as 0 mm³ shared.
+- **Parts with a few flat faces at small angles are no longer left undecided.** Since v0.43.1.0 a collision check of two
+  such parts was INDETERMINATE where their large curved faces could not be measured closely enough.
+- **`fillet_in`, `chamfer_in` and FEM regions** no longer take an edge or a face through a narrow notch in a region with a
+  free-form face (#63).
+- A `fillet_in` that the kernel gives up on is an error (E0430) and no longer a crash.
+- `volume` gives one number for three round STL bars that overlap only in pairs, instead of a range (#75).
+
+### Changed
+
+- Where only a range is known, `interference` and `datum assembly` pass or fail if both of its ends do, and the report
+  shows the range.
+- Some booleans of rings that cross at a small angle are still refused. That takes some seconds now, up from 0.1 s (#225).
+- Some plain pairs of rings that were built before are refused (E0417), because the kernel leaves two faces that do not
+  meet; a later cut of such a solid could silently do nothing (#235).
+- An obligation with `==` passes where the whole range of the value lies within its tolerance.
+
 ## [0.43.2.0] - 2026-12-24
 
 ### Fixed
