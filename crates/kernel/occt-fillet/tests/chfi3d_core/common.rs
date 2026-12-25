@@ -247,7 +247,34 @@ pub fn nearly(port: &Value, occt: &Value) -> bool {
     }
 }
 
+/// What `f` makes of each case, in the order of the cases, on all processors.
+#[allow(dead_code)] // Not every program with this file asks.
+pub fn side_by_side<T: Send>(cases: &[Value], f: impl Fn(&Value) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(cases.len());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(c) = cases.get(i) else { break };
+                let made = f(c);
+                done.lock().unwrap().push((i, made));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 impl Tally {
+    /// Adds what another one has counted.
+    #[allow(dead_code)] // Not every program with this file asks.
+    pub fn add(&mut self, other: Tally) {
+        self.same += other.same;
+        self.other.extend(other.other);
+    }
     pub fn check(&mut self, what: impl Fn() -> String, port: &Value, occt: &Value) {
         match difference(port, occt, "") {
             None => self.same += 1,

@@ -212,12 +212,6 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
-/// Whether a periodic spline has enough knots to be continued over the end of its period for the flat knots. OCCT reads
-/// before the array where it has not.
-pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
-    !periodic || mults.first().is_some_and(|m| degree + 1 - m <= mults[1..].iter().sum())
-}
-
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
     let &[mf, ref inner @ .., ml] = mults else { return 0 };

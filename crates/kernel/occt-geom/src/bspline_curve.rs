@@ -94,7 +94,7 @@ pub(crate) fn check_curve_data(npoles: usize, knots: &[f64], mults: &[i32], degr
     if !are_knots_apart(knots) {
         return Err(Error::Construction("BSpline curve: Knots interval values too close"));
     }
-    if npoles as i32 != bsc::nb_poles(degree, periodic, mults) || !bsc::can_be_continued(degree, periodic, mults) {
+    if npoles as i32 != bsc::nb_poles(degree, periodic, mults) {
         return Err(Error::Construction("BSpline curve: # Poles and degree mismatch"));
     }
     Ok(())

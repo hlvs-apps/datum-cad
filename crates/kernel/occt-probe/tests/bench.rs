@@ -51,7 +51,7 @@ fn says(lines: &str) -> String {
 /// What occt-probe says about a body with this volume.
 fn body(prefix: &str, volume: f64) -> String {
     let lines = format!(
-        "solids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid 1\nvolume_plain {volume}\nvolume {volume}\narea 1000\n\
+        "solids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid 1\nvolume_plain {volume}\nvolume {volume}\narea_plain 1000\narea 1000\n\
          face_types 4x4\npoints_wrong 0 of 300"
     );
     lines.lines().map(|l| format!("{prefix}{l}\n")).collect()
@@ -93,24 +93,24 @@ fn a_lost_line_fails_the_bench() {
         "{}mesh_volume 523\nfaces_without_mesh 0\nmesh_off_surface 0.01\nmesh_off_formula 0.01\nend ok",
         body("", 523.598776)
     );
-    let of_every_body = ["solids", "open_shells", "loose", "valid", "volume ", "volume_plain", "area", "points_wrong"];
+    let of_every_body = ["solids", "open_shells", "loose", "valid", "volume ", "volume_plain", "area ", "area_plain", "points_wrong"];
     let lines = |case: &'static str, said: &str, more: &[&'static str]| {
         assert!(!fails(case, said), "{case}");
         let lost: Vec<&str> = of_every_body.iter().chain(more).copied().filter(|name| !fails(case, &without(said, name))).collect();
         assert!(lost.is_empty(), "{case}: nobody misses {lost:?}");
     };
     lines(RINGS, &rings(RINGS_VOLUME), &[]);
-    lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_area", "back_points_wrong", "back_"]);
+    lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_area ", "back_points_wrong", "back_"]);
     lines("mesh-ball", &meshed, &["mesh_volume", "faces_without_mesh", "mesh_off_surface", "mesh_off_formula"]);
 }
 
 /// A program that dies after the box has not done what it was asked for.
 #[test]
 fn a_crash_after_the_box_fails_the_bench() {
-    let boxes = "box_plain -11 -11 -7 11 11 7\nbox_tight -11 -11 -7 11 11 7";
+    let boxes = format!("{}box_plain -11 -11 -7 11 11 7\nbox_tight -11 -11 -7 11 11 7", body("", 1421.0));
     assert!(!fails("box-ring-tilted", &format!("{boxes}\nend ok")));
-    assert!(is_worse_than("", "box-ring-tilted", &format!("{}\nexit 101", says(boxes))));
-    assert!(fails("box-ring-tilted", boxes));
+    assert!(is_worse_than("", "box-ring-tilted", &format!("{}\nexit 101", says(&boxes))));
+    assert!(fails("box-ring-tilted", &boxes));
 }
 
 /// In a case that is wrong already a new fault, or one that grew, is worse.
@@ -179,10 +179,19 @@ fn a_wrong_area_or_number_of_solids_fails_the_bench() {
 
 #[test]
 fn a_box_without_numbers_fails_the_bench() {
-    let tight = "box_tight -11 -11 -7 11 11 7\nend ok";
+    let tight = format!("box_tight -11 -11 -7 11 11 7\n{}end ok", body("", 1421.0));
     assert!(!fails("box-ring-tilted", &format!("box_plain -11 -11 -7 11 11 7\n{tight}")));
     for plain in ["NaN NaN NaN NaN NaN NaN", "-11 -11", ""] {
         assert!(fails("box-ring-tilted", &format!("box_plain {plain}\n{tight}")), "{plain:?}");
+    }
+}
+
+/// The common part of two bodies that do not touch has no solid; that has to be said, too.
+#[test]
+fn an_empty_common_part_is_told_from_no_answer() {
+    assert!(!fails("86-02-common", "solids 0\nend ok"));
+    for wrong in ["solids 1", "solids unknown: failed", "faces 0"] {
+        assert!(fails("86-02-common", &format!("{wrong}\nend ok")), "{wrong}");
     }
 }
 

@@ -6,15 +6,17 @@
 //! wires: the edges that cross are the same.
 
 use crate::data::{
-    EdgeData, FaceData, ModelData, PCurveData, Parameters, STATUS_FAILURE, STATUS_OPEN_WIRE, STATUS_OUTDATED,
+    EdgeData, FaceData, ModelData, PCurveData, Parameters, WireData, STATUS_FAILURE, STATUS_OPEN_WIRE, STATUS_OUTDATED,
     STATUS_SELF_INTERSECTING_WIRE,
 };
 use crate::edge_discret::amplify_edge;
 use crate::error::Result;
 use crate::geom_tool::{int_seg_seg, IntFlag};
+use crate::mesh_algo::{is_outline_filled, wire_points};
 use crate::shape_tool::{compute_face_deflection, compute_wire_deflection};
 use occt_bnd::BndBox2d;
 use occt_gp::{gp, precision, Pnt, Pnt2d, Vec2d, XY};
+use occt_geom::geom2d::GeomCurve2d;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::topods::Vertex;
@@ -54,9 +56,19 @@ fn collect_segments(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Vec
     face.wires.iter().map(|w| w.edges.iter().flat_map(of_edge).collect()).collect()
 }
 
+/// The edges of a face to be made finer.
+#[derive(Clone, Default)]
+pub struct Crossing {
+    /// These cross another one, or themselves. The face gets no mesh where they still do in the end.
+    pub must: BTreeSet<usize>,
+    /// OCCT lets these pass: they cross another one at a small angle, as the coarse polygons of two curves do that run beside
+    /// each other, or make a small loop. The face gets a mesh in any case.
+    pub may: BTreeSet<usize>,
+}
+
 /// BRepMesh_FaceChecker::Perform: the edges that cross another one, or themselves, on the face.
-pub fn intersecting_edges(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
+pub fn intersecting_edges(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Crossing {
+    let mut found = Crossing::default();
     let wires = collect_segments(face, face_idx, edges);
     // (OCCT takes twice the deflection, to fit its regressions.)
     let tolerance = 2.0 * face.deflection;
@@ -82,17 +94,41 @@ pub fn intersecting_edges(face: &FaceData, face_idx: usize, edges: &[EdgeData]) 
             }
             // (No segment that crosses another one has no length.)
             let angle = Vec2d::from_points(&s1.p1, &s1.p2).angle(&Vec2d::from_points(&s2.p1, &s2.p2)).unwrap_or(0.0);
-            if angle.abs() < MAX_TANGENT_ANGLE {
-                continue;
-            }
-            if first.wire == second.wire && loop_size(&wires[first.wire][first.at..second.at], &at.xy()) < max_loop_size {
-                continue;
-            }
-            found.insert(s1.edge_idx);
-            found.insert(s2.edge_idx);
+            let is_passed = angle.abs() < MAX_TANGENT_ANGLE
+                || first.wire == second.wire && loop_size(&wires[first.wire][first.at..second.at], &at.xy()) < max_loop_size;
+            let to = if is_passed { &mut found.may } else { &mut found.must };
+            to.insert(s1.edge_idx);
+            to.insert(s2.edge_idx);
         }
     }
     found
+}
+
+/// Whether a closed row of points runs back on itself.
+fn is_without_area(points: &[Pnt2d]) -> bool {
+    let Some(first) = points.first() else { return true };
+    let sides = || points.iter().zip(points.iter().skip(1).chain([first]));
+    let length: f64 = sides().map(|(a, b)| a.distance(b)).sum();
+    let double: f64 = sides().map(|(a, b)| a.xy().subtracted(first.xy()).crossed(b.xy().subtracted(first.xy()))).sum();
+    double.abs() <= 2.0 * precision::p_confusion() * length
+}
+
+/// Points on the curves of a wire themselves, as many on each.
+fn places_on_curves(wire: &WireData, face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Vec<Pnt2d> {
+    const NB: usize = 16;
+    let mut places = Vec::new();
+    for &(e, orientation) in &wire.edges {
+        let Some(p) = edges[e].find_pcurve_index(face_idx, orientation) else { continue };
+        let side = &edges[e].pcurves[p];
+        let (Some(curve), first, last, _) = bt::curve_on_surface(&edges[e].edge.oriented(side.orientation), &face.face) else { continue };
+        let at = |i: usize| curve.d0(first + (last - first) * i as f64 / NB as f64).ok();
+        if side.is_forward() {
+            places.extend((0..NB).filter_map(at));
+        } else {
+            places.extend((1..=NB).rev().filter_map(at));
+        }
+    }
+    places
 }
 
 /// The area that a wire runs round between the two segments where it crosses itself.
@@ -257,35 +293,44 @@ fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &mut [EdgeDa
 }
 
 /// process, but for fixFaceBoundaries: the edges to be made finer, None where there are none.
-fn edges_to_amplify(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Option<BTreeSet<usize>> {
+fn edges_to_amplify(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Option<Crossing> {
     if face.is_set(STATUS_FAILURE) {
         return None;
     }
-    let crossing = intersecting_edges(face, face_idx, edges);
-    if !crossing.is_empty() {
+    let mut crossing = intersecting_edges(face, face_idx, edges);
+    if !crossing.must.is_empty() {
+        crossing.may.clear();
         return Some(crossing);
+    }
+    // Other than OCCT (DEPARTURES.md): these are made finer too, where there are triangles missing or too many.
+    if !crossing.may.is_empty() && !crate::as_occt() {
+        return (!is_outline_filled(face, face_idx, edges, params)).then_some(crossing);
     }
     // A face without area as yet: one wire of two edges, both without a point between their ends.
     let [wire] = &face.wires[..] else { return None };
-    // Other than OCCT (DEPARTURES.md): one edge that ends where it began, too, if it has two places at most. The face would
-    // stay without triangles.
     let nb_points = |&(e, o): &(usize, _)| edges[e].find_pcurve_index(face_idx, o).map_or(0, |p| edges[e].pcurves[p].len());
-    let is_bare = match &wire.edges[..] {
-        [one] => (2..4).contains(&nb_points(one)) && !edges[one.0].degenerated && !crate::as_occt(),
-        [one, other] => nb_points(one) == 2 && nb_points(other) == 2,
-        _ => false,
-    };
-    is_bare.then(|| wire.edges.iter().map(|&(e, _)| e).collect())
+    if matches!(&wire.edges[..], [one, other] if nb_points(one) == 2 && nb_points(other) == 2) {
+        return Some(Crossing { must: wire.edges.iter().map(|&(e, _)| e).collect(), ..Crossing::default() });
+    }
+    // Other than OCCT (DEPARTURES.md): any edges, and any number of points on one line. The face would stay without triangles.
+    if crate::as_occt()
+        || !is_without_area(&wire_points(wire, face_idx, edges))
+        || is_without_area(&places_on_curves(wire, face, face_idx, edges))
+    {
+        return None;
+    }
+    let curved = wire.edges.iter().map(|&(e, _)| e).filter(|&e| !edges[e].degenerated);
+    Some(Crossing { may: curved.collect(), ..Crossing::default() })
 }
 
 /// BRepMesh_ModelHealer::performInternal
-pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
+pub fn heal_model(model: &mut ModelData, given: &Parameters) -> bool {
     // MinSize is as small as can be: a rude discretization may cross itself, and then could not be mended.
-    let params = Parameters { min_size: precision::confusion(), ..params.clone() };
+    let params = Parameters { min_size: precision::confusion(), ..given.clone() };
     let topo_faces = model.topo_faces();
     let ModelData { faces, edges, .. } = model;
-    let mut crossing: Vec<Option<BTreeSet<usize>>> = vec![None; faces.len()];
-    let process = |faces: &mut [FaceData], edges: &mut [EdgeData], which: &[bool], crossing: &mut [Option<BTreeSet<usize>>]| {
+    let mut crossing: Vec<Option<Crossing>> = vec![None; faces.len()];
+    let process = |faces: &mut [FaceData], edges: &mut [EdgeData], which: &[bool], crossing: &mut [Option<Crossing>]| {
         for (i, face) in faces.iter_mut().enumerate().filter(|(i, _)| which[*i]) {
             if fix_face_boundaries(face, i, edges, &params).is_err() {
                 face.set_status(STATUS_FAILURE);
@@ -293,7 +338,7 @@ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
         }
         let edges: &[EdgeData] = edges;
         let found = occt_parallel::map_mut(params.in_parallel, false, faces, &mut (), || (), |_, i, face| {
-            which[i].then(|| edges_to_amplify(face, i, edges))
+            which[i].then(|| edges_to_amplify(face, i, edges, given))
         });
         for (to, found) in crossing.iter_mut().zip(found) {
             if let Some(found) = found {
@@ -306,14 +351,20 @@ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
 
     // amplifyEdges
     const ITER_NB: usize = 5;
-    for _ in 0..ITER_NB {
+    // Other than OCCT (DEPARTURES.md), whose rounds are over after as many: the edges that may be made finer have their turn
+    // after those that must. No edge gets more of them.
+    let rounds_nb = if crate::as_occt() { ITER_NB } else { 2 * ITER_NB };
+    let mut times = vec![0; edges.len()];
+    for _ in 0..rounds_nb {
         // popEdgesToUpdate
-        let to_update: BTreeSet<usize> = crossing.iter_mut().filter_map(Option::take).flatten().collect();
+        let to_update: BTreeSet<usize> =
+            crossing.iter().flatten().flat_map(|c| c.must.iter().chain(&c.may)).copied().filter(|&e| times[e] < ITER_NB).collect();
         if to_update.is_empty() {
             break;
         }
         let mut to_check = vec![false; faces.len()];
         for e in to_update {
+            times[e] += 1;
             let edge = &mut edges[e];
             edge.pcurves.iter().for_each(|p| to_check[p.face_idx] = true);
             let is_short = |p: &PCurveData| faces[p.face_idx].wires.first().is_some_and(|w| w.edges.len() <= 2);
@@ -325,7 +376,7 @@ pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
         }
         process(faces, edges, &to_check, &mut crossing);
     }
-    for (face, _) in faces.iter_mut().zip(&crossing).filter(|(_, c)| c.is_some()) {
+    for (face, _) in faces.iter_mut().zip(&crossing).filter(|(_, c)| c.as_ref().is_some_and(|c| !c.must.is_empty())) {
         face.set_status(STATUS_SELF_INTERSECTING_WIRE | STATUS_FAILURE);
     }
     true

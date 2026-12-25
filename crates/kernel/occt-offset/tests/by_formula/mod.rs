@@ -32,7 +32,6 @@ const OCCT_IS_WRONG: &[&str] = &[
     // Faces that cross each other, or a wall that is missing.
     "7_rounded_block_top_moved_up",
     "elliptic_cyl_shrunk_past_curv",
-    "l-tray-with-a-rounded-floor",
     "l_block_open_step_inward",
     "l_block_open_step_outward",
     "offset_shape_rounded_plate_collapse",
