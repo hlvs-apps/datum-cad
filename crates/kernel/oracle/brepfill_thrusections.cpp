@@ -176,7 +176,7 @@ static void datum() {
   loft("blobs-3", {blob(2), blob(1.5, 10), blob(2.5, 24)});
   loft("blobs-6", {blob(2), blob(1.9, 1), blob(1.7, 2.5), blob(1.5, 10), blob(1.8, 17), blob(2.2, 30)});
   loft("blob-circle", {blob(2), circle(3, 12), blob(1, 20)});
-  loft("tilted-circles", {circle(4), tilted(circle(4), {1, 0, 10}, gp_Dir(0.3, 0, 1)), tilted(circle(4), {5, 0, 19}, gp_Dir(0.8, 0, 1))});
+  loft("tilted-circles", {circle(4), tilted(circle(4), {1, 0, 10}, gp_Dir(0.28, 0, 0.96)), tilted(circle(4), {5, 0, 19}, gp_Dir(0.6, 0, 0.8))});
   loft("tilted-hexagons", {ngon(6, 4), tilted(ngon(6, 4), {1, 0, 10}, gp_Dir(0.3, 0.1, 1)), tilted(ngon(6, 3), {5, 1, 19}, gp_Dir(0.8, 0.2, 1))});
   loft("tilted-blobs", {blob(2), tilted(blob(1.8), {1, 0, 10}, gp_Dir(0.3, 0, 1)), tilted(blob(1.6), {5, 0, 19}, gp_Dir(0.8, 0, 1)), tilted(blob(1.4), {12, 0, 24}, gp_Dir(1, 0, 0.3))});
   loft("off-axis", {circle(4), circle(3, 10, 5, 2), circle(5, 22, 9, -3)});

@@ -5,7 +5,7 @@ mod common;
 
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
 use occt_brepfill::api::MakePipeShell;
-use occt_brepfill::{Error, Result, TransitionMode, TypeOfContact};
+use occt_brepfill::{Result, TransitionMode, TypeOfContact};
 use occt_geomfill::law::{LawFunc, LawInterpol, LawLinear, LawS};
 use occt_gp::{Ax2, Dir, Pnt, Pnt2d};
 use occt_testkit::{f, fa, fs};
@@ -180,7 +180,7 @@ fn all(golden: &str) -> Tally {
         match (run(&c, &mut t), c.get("error").and_then(Value::as_str)) {
             (Ok(()), None) => {}
             (Ok(()), Some(w)) => t.fail(name, "outcome", &format!("no error, OCCT: {w}")),
-            (Err(Error::NotImplemented(w)), _) => t.fail(name, "missing", w),
+            (Err(e), _) if e.to_string().contains("NotImplemented") => t.fail(name, "missing", &e.to_string()),
             (Err(_), Some(_)) => {
                 t.cases += 1;
                 t.text += 1;

@@ -68,9 +68,10 @@ inline TopoDS_Shape reread(const TopoDS_Shape& s) {
     BRep_Builder b;
     BRepTools::Read(r, in, b);
     const string u = text(r);
-    if (u == t) break;
+    if (u == t) return r;
     t = u;
   }
+  std::fprintf(stderr, "THE TEXT OF THIS INPUT DOES NOT SETTLE: choose other numbers\n");
   return r;
 }
 

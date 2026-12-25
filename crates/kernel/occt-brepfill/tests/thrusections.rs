@@ -6,7 +6,7 @@ mod common;
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, Tally};
 use occt_approx::bspl_compute_line::ParametrizationType;
 use occt_brepfill::api::ThruSections;
-use occt_brepfill::{Error, Result};
+use occt_brepfill::Result;
 use occt_geom::Shape as GeomShape;
 use occt_testkit::{f, fs};
 use occt_topo::top_abs::ShapeEnum;
@@ -111,7 +111,7 @@ fn all(golden: &str) -> Tally {
         match (run(&c, &mut t), c.get("error").and_then(Value::as_str)) {
             (Ok(()), None) => {}
             (Ok(()), Some(w)) => t.fail(name, "outcome", &format!("no error, OCCT: {w}")),
-            (Err(Error::NotImplemented(w)), _) => t.fail(name, "missing", w),
+            (Err(e), _) if e.to_string().contains("NotImplemented") => t.fail(name, "missing", &e.to_string()),
             // (OCCT says that it is not done where the port says why.)
             (Err(e), w) if w.is_some() || c["done"].as_bool() == Some(false) => {
                 println!("{name}: refused, {e}");
