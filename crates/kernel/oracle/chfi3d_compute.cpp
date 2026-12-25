@@ -4,6 +4,7 @@
 
 #include <ChFi3d_FilBuilder.hxx>
 #include <TopOpeBRepBuild_HBuilder.hxx>
+#include <TopOpeBRepDS_HDataStructure.hxx>
 
 using namespace cf;
 
@@ -34,6 +35,19 @@ static void fillet(L &o, const Body &b, const Index &ix, const std::vector<TopoD
     c.i(B.Contains(e)).i(B.Contains(e, k)).i(k);
   }
   o.raw(c.str());
+  // The data structure that the builder works on: what Compute does to the tolerances and the ranges of the curves.
+  L d;
+  const TopOpeBRepDS_DataStructure &ds = B.myDS->DS();
+  d.i(ds.NbSurfaces()).i(ds.NbCurves()).i(ds.NbPoints()).i(ds.NbShapes());
+  for (int i = 1; i <= ds.NbSurfaces(); ++i) d.n(ds.Surface(i).Tolerance());
+  for (int i = 1; i <= ds.NbCurves(); ++i) {
+    double f = 0, l = 0;
+    bool r = ds.Curve(i).Range(f, l);
+    d.n(ds.Curve(i).Tolerance()).i(r).n(r ? f : 0).n(r ? l : 0);
+  }
+  for (int i = 1; i <= ds.NbPoints(); ++i) d.n(ds.Point(i).Tolerance()).p(ds.Point(i).Point());
+  for (int i = 1; i <= ds.NbShapes(); ++i) d.i(ix.of(ds.Shape(i)));
+  o.raw(d.str());
   if (B.IsDone()) {
     L g;
     for (TopAbs_ShapeEnum t : {TopAbs_EDGE, TopAbs_VERTEX}) {

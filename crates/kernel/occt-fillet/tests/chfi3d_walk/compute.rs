@@ -34,7 +34,8 @@ fn fillet(s: &Shape, ix: &Index, es: &[Edge], r: f64) -> Result<(Value, Option<S
     }
     o.i(b.nb_faulty_vertices());
     for i in 1..=b.nb_faulty_vertices() {
-        o.i(ix.of(&b.faulty_vertex(i)?));
+        let v = b.faulty_vertex(i)?;
+        o.i(ix.of(&v));
     }
     let mut c = L::new();
     for i in 1..=b.nb_elements() {
@@ -47,6 +48,26 @@ fn fillet(s: &Shape, ix: &Index, es: &[Edge], r: f64) -> Result<(Value, Option<S
         c.i(b.contains(e)).i(i).i(k);
     }
     o.raw(c.list());
+    let mut d = L::new();
+    let hds = b.hds();
+    let ds = hds.ds();
+    d.i(ds.nb_surfaces()).i(ds.nb_curves()).i(ds.nb_points()).i(ds.nb_shapes());
+    for i in 1..=ds.nb_surfaces() {
+        d.n(ds.surface(i).tolerance());
+    }
+    for i in 1..=ds.nb_curves() {
+        let c = ds.curve(i);
+        let (f, l) = c.range().unwrap_or((0.0, 0.0));
+        d.n(c.tolerance()).b(c.range().is_some()).n(f).n(l);
+    }
+    for i in 1..=ds.nb_points() {
+        let p = ds.point(i)?;
+        d.n(p.tolerance()).p(p.point());
+    }
+    for i in 1..=ds.nb_shapes() {
+        d.i(ix.of(&ds.shape(i, true)));
+    }
+    o.raw(d.list());
     if b.is_done() {
         let mut g = L::new();
         for t in [ShapeEnum::Edge, ShapeEnum::Vertex] {
@@ -138,5 +159,5 @@ fn whole_fillets_of_a_few_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn whole_fillets_of_all_bodies() {
-    run("chfi3d_compute", 1);
+    run("x_l_prism", 1);
 }
