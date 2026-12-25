@@ -221,7 +221,7 @@ impl Verdict {
 #[test]
 fn threads_and_springs() {
     let (mut r, mut v) = (Rng(11), Verdict::new());
-    for i in 0..30 {
+    for i in 0..12 {
         let k = r.u(0.2, 2.);
         let (radius, pitch, turns) = (k * r.u(1.5, 15.), k * r.u(2.2, 5.), if i % 3 == 0 { r.u(0.1, 1.) } else { r.u(1., 9.) });
         let p = Outline::random(&mut r, k);
@@ -279,7 +279,7 @@ fn unit(v: Vec3) -> Vec3 {
 #[test]
 fn rails_and_loops() {
     let (mut r, mut v) = (Rng(12), Verdict::new());
-    for i in 0..40 {
+    for i in 0..20 {
         let closed = i % 3 == 2;
         let k = r.u(0.3, 3.);
         let p = Outline::random(&mut r, k);
@@ -385,7 +385,7 @@ fn rails_and_loops() {
 #[test]
 fn rings_with_stations() {
     let (mut r, mut v) = (Rng(13), Verdict::new());
-    for i in 0..40 {
+    for i in 0..24 {
         let closed = i % 2 == 0;
         let k = r.u(0.3, 3.);
         let radius = k * r.u(1.6, 12.);

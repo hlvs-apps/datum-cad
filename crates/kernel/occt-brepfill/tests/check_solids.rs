@@ -2,10 +2,12 @@
 //! Sweeps and lofts of outlines as modelled parts have them: mirrored, offset, rational. What is right comes from a
 //! formula or from what OCCT says of the same input (`oracle/check_sweeps_solids.cpp`).
 
-#![allow(dead_code)] // of the test taken in only what is needed
+#![allow(dead_code, clippy::duplicate_mod)] // of the tests taken in only what is needed
 
 #[path = "draft.rs"]
 mod draft;
+#[path = "pipeshell.rs"]
+mod pipeshell;
 
 use std::f64::consts::PI;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -122,7 +124,7 @@ fn free_and_round() -> [Wire; 2] {
         .map(|i| (PI / 3. * i as f64, if i % 2 == 0 { r } else { 2. * r }))
         .map(|(a, q)| Pnt::new(q * a.cos(), q * a.sin(), 6.))
         .collect();
-    let round = BSplineCurve::new_rational(corner, vec![1., 0.5, 1., 0.5, 1., 0.5], vec![0., 2.0943951023931953, 4.1887902047863905, 6.2831853071795862], vec![2; 4], 2, true, true).unwrap();
+    let round = BSplineCurve::new_rational(corner, vec![1., 0.5, 1., 0.5, 1., 0.5], vec![0., 2. * PI / 3., 4. * PI / 3., 2. * PI], vec![2; 4], 2, true, true).unwrap();
     [wire(&[edge(Curve::BSpline(free))]), wire(&[edge(Curve::BSpline(round))])]
 }
 
@@ -262,4 +264,38 @@ fn a_spline_wall_cut_by_a_plane() {
 #[ignore = "fault: the skin on an offset curve reaches less far than OCCT's"]
 fn a_skin_on_an_offset_curve() {
     as_occt("reach");
+}
+
+/// Builds the pipe shells of one fault, and their solids.
+fn pipe_shells(fault: &str) -> Vec<Result<Shape, String>> {
+    let cases = occt_testkit::golden("check_sweeps_solids_faults");
+    let run = |c: &serde_json::Value| -> occt_brepfill::Result<Shape> {
+        let mut mk = pipeshell::set_up(c, &pipeshell::inputs(c))?;
+        mk.build()?;
+        mk.make_solid()?;
+        Ok(mk.shape().clone())
+    };
+    let told = |c| match catch_unwind(AssertUnwindSafe(|| run(c))) {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("panic".into()),
+    };
+    cases.iter().filter(|c| c["fault"] == fault).map(told).collect()
+}
+
+/// Round the rim of a plate with round corners and mitred bends. A vertex of the grid is missing: OCCT raises.
+#[test]
+#[ignore = "fault: Sweep::update_vertex asks a vertex that is not there for its point and panics"]
+fn a_rim_with_a_missing_vertex() {
+    let r = pipe_shells("no vertex");
+    assert!(r.len() == 1 && !matches!(&r[0], Err(e) if e == "panic"), "panics");
+}
+
+/// A path with a bend of 0.0107 rad among others, mitred. OCCT makes a valid solid of it.
+#[test]
+#[ignore = "fault: round walls that meet at less than 0.02 rad (occt-intss, near_parallel_starts) leave a body that is not valid"]
+fn a_mitred_path_with_a_small_bend() {
+    for s in pipe_shells("bend") {
+        let s = s.unwrap();
+        assert!(occt_check::Analyzer::new(&s, true).unwrap().is_valid(&s).unwrap());
+    }
 }
