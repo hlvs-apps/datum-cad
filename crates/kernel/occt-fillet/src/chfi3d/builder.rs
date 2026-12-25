@@ -212,7 +212,7 @@ impl ChFi3dBuilder {
         for (i, st) in self.my_list_stripe.iter().enumerate() {
             if let Some(sp) = st.spine() {
                 for j in 1..=sp.nb_edges() {
-                    if sp.edges(j).as_shape().is_same(e.as_shape()) {
+                    if sp.edges(j).is_ok_and(|x| x.is_same(e)) {
                         return i + 1;
                     }
                 }

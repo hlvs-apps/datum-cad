@@ -24,7 +24,7 @@ pub mod spine;
 pub mod surf_data;
 
 pub use el_spine::ChFiDSElSpine;
-pub use spine::{ChFiDSChamfSpine, ChFiDSFilSpine, ChFiDSSpine};
+pub use spine::{ChFiDSAnySpine, ChFiDSChamfSpine, ChFiDSFilSpine, ChFiDSSpine};
 pub use surf_data::{ChFiDSStripe, ChFiDSSurfData};
 
 /// Port of `ChFiDS_ChamfMethod`.
@@ -400,7 +400,7 @@ impl ChFiDSRegul {
     }
 
     pub fn set_curve(&mut self, ic: i32) {
-        self.icurv = ic;
+        self.icurv = ic.abs();
     }
 
     pub fn set_s1(&mut self, is1: i32, is_face: bool) {
@@ -494,8 +494,9 @@ impl ChFiDSStripeMap {
             .map(|(_, l)| l.as_slice())
     }
 
+    /// `FindFromIndex(I)`, from 1.
     pub fn find_from_index(&self, i: usize) -> Option<&[Arc<ChFiDSStripe>]> {
-        self.entries.get(i).map(|(_, l)| l.as_slice())
+        self.entries.get(i.checked_sub(1)?).map(|(_, l)| l.as_slice())
     }
 
     pub fn extent(&self) -> usize {

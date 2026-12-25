@@ -14,8 +14,9 @@ use occt_geom::geom2d::Curve2d;
 use occt_gp::Pnt2d;
 use occt_topo::Orientation;
 
-use crate::chfids::spine::ChFiDSSpine;
-use crate::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference};
+use crate::chfids::spine::{ChFiDSAnySpine, ChFiDSSpine};
+use crate::chfids::{ChFiDSCircSection, ChFiDSCommonPoint, ChFiDSFaceInterference};
+use crate::error::{Error, Result};
 
 /// Port of `ChFiDS_SurfData`.
 #[derive(Clone, Debug)]
@@ -43,6 +44,7 @@ pub struct ChFiDSSurfData {
     twistons1: bool,
     twistons2: bool,
     isonepiece: bool,
+    simul: Option<Arc<Vec<ChFiDSCircSection>>>,
 }
 
 impl Default for ChFiDSSurfData {
@@ -71,6 +73,7 @@ impl Default for ChFiDSSurfData {
             twistons1: false,
             twistons2: false,
             isonepiece: false,
+            simul: None,
         }
     }
 }
@@ -80,8 +83,11 @@ impl ChFiDSSurfData {
         Self::default()
     }
 
+    /// `Copy(Other)`. The curves on the sides stay as they are.
     pub fn copy_from(&mut self, other: &Self) {
+        let (c1, c2, one_piece) = (self.index_of_c1, self.index_of_c2, self.isonepiece);
         *self = other.clone();
+        (self.index_of_c1, self.index_of_c2, self.isonepiece) = (c1, c2, one_piece);
     }
 
     pub fn index(&self, of_s: i32) -> i32 {
@@ -105,17 +111,50 @@ impl ChFiDSSurfData {
         self.index_of_s2 = idx;
     }
 
-    pub fn index_of_c1(&self) -> i32 {
-        self.index_of_c1
+    /// `IndexOfC1()`: the curve that is the first side of the surface.
+    pub fn index_of_c1(&self) -> Result<i32> {
+        self.index_of_c(1)
     }
-    pub fn index_of_c2(&self) -> i32 {
-        self.index_of_c2
+    /// `IndexOfC2()`: the curve that is the second side of the surface.
+    pub fn index_of_c2(&self) -> Result<i32> {
+        self.index_of_c(2)
     }
+    /// `SetIndexOfC1(Index)`: 0 means that the side is no curve.
     pub fn change_index_of_c1(&mut self, idx: i32) {
         self.index_of_c1 = idx;
     }
+    /// `SetIndexOfC2(Index)`: 0 means that the side is no curve.
     pub fn change_index_of_c2(&mut self, idx: i32) {
         self.index_of_c2 = idx;
+    }
+    /// `IndexOfC(OnS)`.
+    pub fn index_of_c(&self, on_s: i32) -> Result<i32> {
+        let i = if on_s == 1 { self.index_of_c1 } else { self.index_of_c2 };
+        if i == 0 {
+            return Err(Error::Failure("Interference pas sur courbe"));
+        }
+        Ok(i)
+    }
+    /// `IsOnCurve(OnS)`.
+    pub fn is_on_curve(&self, on_s: i32) -> bool {
+        if on_s == 1 {
+            self.is_on_curve1()
+        } else {
+            self.is_on_curve2()
+        }
+    }
+
+    /// `Simul()`: the sections of a simulation.
+    pub fn simul(&self) -> Option<&Arc<Vec<ChFiDSCircSection>>> {
+        self.simul.as_ref()
+    }
+    /// `SetSimul(S)`.
+    pub fn set_simul(&mut self, s: Arc<Vec<ChFiDSCircSection>>) {
+        self.simul = Some(s);
+    }
+    /// `ResetSimul()`.
+    pub fn reset_simul(&mut self) {
+        self.simul = None;
     }
 
     pub fn surf(&self) -> i32 {
@@ -258,7 +297,7 @@ pub struct ChFiDSStripe {
     parfin1: f64,
     pardeb2: f64,
     parfin2: f64,
-    my_spine: Option<ChFiDSSpine>,
+    my_spine: Option<ChFiDSAnySpine>,
     my_hdata: Vec<Arc<ChFiDSSurfData>>,
     pcrv1: Option<Curve2d>,
     pcrv2: Option<Curve2d>,
@@ -331,11 +370,17 @@ impl ChFiDSStripe {
         &mut self.my_hdata
     }
 
+    /// `Spine()` as the base class.
     pub fn spine(&self) -> Option<&ChFiDSSpine> {
+        self.my_spine.as_deref()
+    }
+
+    /// `Spine()` as what it is.
+    pub fn any_spine(&self) -> Option<&ChFiDSAnySpine> {
         self.my_spine.as_ref()
     }
 
-    pub fn change_spine(&mut self) -> &mut Option<ChFiDSSpine> {
+    pub fn change_spine(&mut self) -> &mut Option<ChFiDSAnySpine> {
         &mut self.my_spine
     }
 
