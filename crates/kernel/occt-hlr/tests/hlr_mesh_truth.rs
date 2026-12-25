@@ -318,10 +318,10 @@ fn look(c: &Value) -> Option<Judged> {
     Some(Judged { id: c["id"].as_str().unwrap().into(), port, occt: occt.ok(), size: m.size })
 }
 
-fn cases(name: &str) -> Vec<Value> {
+fn cases(names: &[&str]) -> Vec<Value> {
     let files = match std::env::var("HLR_MESH_TRUTH") {
         Ok(files) => files.split(':').map(Into::into).collect(),
-        Err(_) => vec![occt_testkit::golden_path(name)],
+        Err(_) => names.iter().map(|n| occt_testkit::golden_path(n)).collect::<Vec<_>>(),
     };
     let text: String = files.iter().map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).collect();
     text.lines().map(|l| l.trim_end_matches(',')).filter(|l| l.starts_with("{\"id\"")).map(|l| serde_json::from_str(l).expect("a case")).collect()
@@ -355,9 +355,9 @@ fn run(cases: &[Value]) -> Vec<Judged> {
 }
 
 /// Prints what is wrong in both drawings of all cases, and fails when the port's has more wrong than OCCT's.
-#[test]
-fn no_worse_than_occt() {
-    let all = run(&cases("hlr_mesh_truth"));
+fn compare(names: &[&str], left_out: &[&str]) {
+    let cases: Vec<Value> = cases(names).into_iter().filter(|c| !left_out.iter().any(|id| c["id"] == *id)).collect();
+    let all = run(&cases);
     let mut worse = 0;
     let (mut port, mut occt) = ((0.0, 0), (0.0, 0));
     for r in &all {
@@ -389,4 +389,18 @@ fn no_worse_than_occt() {
     }
     println!("{} drawings: wrong length over size {:.4} and {} borders missing, OCCT {:.4} and {}; {worse} worse", all.len(), port.0, port.1, occt.0, occt.1);
     assert_eq!(worse, 0);
+}
+
+#[test]
+fn no_worse_than_occt() {
+    compare(&["hlr_mesh_truth"], &[]);
+}
+
+/// Without two bodies that hide nothing by their own faces: the faces of a solid that is inner itself (odd-42), and of one
+/// with some faces turned round (odd-77).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn no_worse_than_occt_on_many_bodies() {
+    let names = ["hlr_check", "hlr_check_designs", "hlr_check_faulty", "hlr_check_parallels", "hlr_known"];
+    compare(&names, &["odd-42", "odd-77"]);
 }

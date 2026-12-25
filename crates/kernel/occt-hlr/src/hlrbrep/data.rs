@@ -433,7 +433,7 @@ impl HlrData {
 
             let mut face_box: Option<(MinMaxIndices, MinMaxIndices)> = None;
             let mut wire_box = (MinMaxIndices::default(), MinMaxIndices::default());
-            let HlrData { edges, faces, .. } = self;
+            let HlrData { edges, faces, sur_d, .. } = self;
             let Some(fd) = &mut faces[face] else { continue };
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
@@ -460,6 +460,8 @@ impl HlrData {
             let (min, max) = face_box.unwrap_or_default();
             encode_min_max(&min, &max, &mut fd.wires.min_max);
             fd.size = size_box(&min, &max);
+            let length = |i: usize| if i < 8 { max.min[i] - min.min[i] } else { max.max[i - 8] - min.max[i - 8] };
+            fd.extent = (0..16).map(|i| length(i) as f64 / sur_d[i]).fold(0.0, f64::max);
         }
         Ok(())
     }
@@ -934,42 +936,54 @@ impl HlrData {
     /// Classify(E, ED, LevelFlag, Level, param): is a point of the edge behind the face, and how many times? With a
     /// parameter that point; without one the whole edge by a point in it, and the count stops at the first.
     pub fn classify(&mut self, e: usize, param: Option<f64>) -> Result<(State, i32)> {
-        let (count, _) = self.before(e, param, Rays::All, 0.0, self.thickness())?;
+        let (count, _) = self.before(e, param, Rays::All, 0.0, self.thickness(self.big_size))?;
         Ok((if count > 0 { State::In } else { State::Out }, count))
     }
 
-    /// How far before the edge a point of the face has to lie to count.
-    fn thickness(&self) -> f64 {
-        self.big_size
-            * match (self.i_face_test, self.le.out_line || self.le.internal) {
-                (false, _) => 0.000001,
-                (true, false) => 0.001,
-                (true, true) => 0.01,
-            }
+    /// How far before the edge a point of the face has to lie to count. OCCT measures it by the size of the drawing, which
+    /// is too much for the small faces of a big one.
+    fn thickness(&self, size: f64) -> f64 {
+        size * match (self.i_face_test, self.le.out_line || self.le.internal) {
+            (false, _) => 0.000001,
+            (true, false) => 0.001,
+            (true, true) => 0.01,
+        }
     }
 
     /// Is a point of the edge behind the face? None where it is not to be told. An outline is known only to about a
-    /// thousandth, so one that lies on another face, as when two bodies are alike, may come out a hair behind it, and other
-    /// edges behind the approximation of a face. The ray through a point of an outline may also meet the fold that the
-    /// outline belongs to; then one side of the line at least is free. When `quick`, this is many
+    /// thousandth, so the ray through a point of it may meet the fold that it belongs to; then one side of the line at
+    /// least is free. The same goes for an outline that lies on another face, as when two bodies are alike, and that is
+    /// not hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many
     /// times faster, but on a face without a simple form a narrow fold may be missed.
     pub fn is_behind(&mut self, e: usize, param: f64, quick: bool) -> Result<Option<bool>> {
-        let hair = 5e-4 * self.big_size;
+        let size = self.face(self.i_face)?.extent;
+        let (hair, thickness) = (5e-4 * size, self.thickness(size));
         let rays = if quick { Rays::One } else { Rays::All };
-        let (mut count, mut depth) = self.before(e, Some(param), rays, 0.0, self.thickness())?;
+        let (mut count, mut depth) = self.before(e, Some(param), rays, 0.0, thickness)?;
         if count == 0 && !quick {
-            (count, depth) = self.before(e, Some(param), Rays::Fine, 0.0, self.thickness())?;
+            (count, depth) = self.before(e, Some(param), Rays::Fine, 0.0, thickness)?;
         }
+        let own_outline = self.i_face_test && self.le.internal;
         if count == 0 {
+            // Exactly behind the border of another part of the face only one side is covered.
+            if own_outline && !quick {
+                for side in [hair, -hair] {
+                    if self.before(e, Some(param), rays, side, thickness)?.1 > 0.05 * size {
+                        return Ok(None);
+                    }
+                }
+            }
             return Ok(Some(false));
         }
+        let outline = self.edges[e].outline;
+        let on_the_face = if outline && !self.i_face_test { Some(false) } else { None };
         if depth < hair {
-            return Ok(if self.edges[e].outline && !self.i_face_test { Some(false) } else { None });
+            return Ok(on_the_face);
         }
-        if self.i_face_test && self.le.internal {
+        if outline {
             for side in [hair, -hair] {
-                if self.before(e, Some(param), rays, side, self.thickness())?.0 == 0 {
-                    return Ok(None);
+                if self.before(e, Some(param), rays, side, thickness)?.0 == 0 {
+                    return Ok(on_the_face);
                 }
             }
         }

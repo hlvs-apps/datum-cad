@@ -117,6 +117,8 @@ pub struct FaceData {
     pub wires: WiresBlock,
     pub geometry: HlrSurface,
     pub size: f64,
+    /// The greatest length of its box, on the page and along the line of sight.
+    pub extent: f64,
     pub tolerance: f32,
 }
 
@@ -136,6 +138,7 @@ impl FaceData {
             wires,
             geometry: HlrSurface::new(f)?,
             size: 0.0,
+            extent: 0.0,
             tolerance: brep_tool::tolerance_face(f) as f32,
         })
     }
