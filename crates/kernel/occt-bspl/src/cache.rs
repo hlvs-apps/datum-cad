@@ -200,8 +200,14 @@ impl<const D: usize> CurveCache<D> {
     /// D1: point and tangent.
     #[inline]
     pub fn d1(&self, p: f64) -> ([f64; D], [f64; D]) {
+        self.d1_local(self.local(p))
+    }
+
+    /// D1Local.
+    #[inline]
+    pub fn d1_local(&self, local: f64) -> ([f64; D], [f64; D]) {
         let mut a = [0.0; 8];
-        self.derivative_local(self.local(p), 1, &mut a);
+        self.derivative_local(local, 1, &mut a);
         let dm = self.dm();
         (arr(&a), arr(&a[dm..]))
     }

@@ -185,7 +185,7 @@ const TOL: f64 = gp::resolution();
 
 /// Geom_OffsetCurveUtils::CalculateD0.
 #[inline]
-fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) -> bool {
+pub(crate) fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) -> bool {
     let mut ndir = d1.xyz().crossed(dir);
     let r = ndir.modulus();
     if r <= TOL {
