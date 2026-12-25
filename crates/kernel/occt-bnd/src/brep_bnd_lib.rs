@@ -35,7 +35,7 @@ fn gp_err(_: occt_gp::Error) -> Error {
 // ------------------------------------------------------------------------------------------- BRepTools::UVBounds
 
 /// BRepTools::AddUVBounds(F, E, B).
-fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
+pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     let (c2d, t1, t2, _) = bt::curve_on_surface(e, f);
     let Some(c2d) = c2d else { return Ok(()) };
     let ga = Geom2dAdaptorCurve::new(&c2d).map_err(geom_err)?;
@@ -146,8 +146,8 @@ fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     Ok(())
 }
 
-/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
-pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+/// BRepTools::AddUVBounds(F, B).
+pub fn add_uv_bounds(face: &Face, b: &mut BndBox2d) -> Result<()> {
     let mut f = face.clone();
     f.set_orientation(Orientation::Forward);
     let mut bx = BndBox2d::new();
@@ -163,8 +163,14 @@ pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
             bx.update(umin, vmin, umax, vmax);
         }
     }
-    let mut b = BndBox2d::new();
     b.add(&bx);
+    Ok(())
+}
+
+/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
+pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+    let mut b = BndBox2d::new();
+    add_uv_bounds(face, &mut b)?;
     if b.is_void() {
         return Ok((0., 0., 0., 0.));
     }

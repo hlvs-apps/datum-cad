@@ -3,8 +3,8 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::HashSet;
 
 use occt_inttools::ShrunkRange;
 use occt_topo::ShapeEnum;
@@ -26,7 +26,7 @@ impl PaveFiller {
         }
 
         let types = [t1, t2];
-        let mut seen: HashSet<i32> = HashSet::new();
+        let mut seen: IntSet = IntSet::new();
         let mut blocks: Vec<PaveBlockHandle> = Vec::new();
         let mut ranges: Vec<ShrunkRange> = Vec::new();
 

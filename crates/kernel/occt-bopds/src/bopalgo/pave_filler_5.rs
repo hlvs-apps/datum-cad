@@ -3,18 +3,19 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorCurve;
-use occt_geom::{Curve, CurveType, SurfaceType};
-use occt_gp::{precision, Pnt2d, Vec3};
+use occt_geom::{CurveType, SurfaceType};
+use occt_gp::{precision, Pnt2d};
 use occt_inttools::tools::Tools as IntTools;
 use occt_inttools::{CommonPrt, Context, EdgeFace, Range};
 use occt_topo::brep::tool as bt;
 use occt_topo::Builder;
-use occt_topo::{Edge, Face, ShapeEnum, State, Vertex};
+use occt_topo::{Edge, Face, Location, ShapeEnum, Vertex};
 
 use crate::bopalgo::options::AlertKind;
 use crate::bopalgo::pave_filler::{EdgeRangeDistance, GlueEnum, PaveFiller};
@@ -25,66 +26,51 @@ use crate::boptools::algo_tools_2d::AlgoTools2D;
 use crate::boptools::box_tree::{BoxTree, BvhBox3};
 use crate::boptools::parallel::{is_simple_edge, is_simple_face};
 use crate::boptools::AlgoTools;
+use crate::error::{Error, Result};
 
-/// Fast exact analytic Line-Plane transverse intersection (avoids constructing full EdgeFace/IntCurveSurface adaptors
-/// on thousands of simple transverse line-plane pairs).
-///
-/// Only when FClass2d cleanly classifies the point strictly IN (well away from boundary edges); otherwise `None`, to
-/// fall back to EdgeFace.
-fn cross_line_plane(ctx: &mut Context, e: &Edge, f: &Face, range: &Range, fuzz: f64) -> Option<CommonPrt> {
-    let plane = ctx
-        .surface_adaptor(f)
-        .ok()
-        .filter(|bas| bas.get_type() == SurfaceType::Plane)
-        .and_then(|bas| bas.plane().ok())?;
-    let line = match bt::curve_transformed(e).ok()?.0?.as_ref() {
-        Curve::Line(l) => *l,
-        Curve::Trimmed(tc) => match tc.basis_curve().as_ref() {
-            Curve::Line(l) => *l,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let d_dir = Vec3::from_dir(line.position().direction());
-    let n_dir = Vec3::from_dir(plane.axis().direction());
-    let denom = d_dir.dot(&n_dir);
-    if denom.abs() <= 1.0e-2 {
-        return None;
+/// `BOPAlgo_EdgeFace::Perform`: the common parts and the least distance. Shapes far from the origin are intersected
+/// near it.
+#[allow(clippy::too_many_arguments)]
+fn edge_face(
+    ctx: &mut Context,
+    e: &Edge,
+    f: &Face,
+    boxes: &[BndBox; 2],
+    range: Range,
+    fuzz: f64,
+    quick: bool,
+) -> Result<(Vec<CommonPrt>, f64)> {
+    let mut ef = EdgeFace::new();
+    let trsf = AlgoToolsBOP::trsf_to_point(&boxes[0], &boxes[1]);
+    match &trsf {
+        Some(t) => {
+            let l = Location::new(t);
+            ef.set_edge(e.moved(&l));
+            ef.set_face(f.moved(&l));
+        }
+        None => {
+            ef.set_edge(e.clone());
+            ef.set_face(f.clone());
+        }
     }
-    let v0 = Vec3::from_points(line.position().location(), plane.location());
-    let t_int = v0.dot(&n_dir) / denom;
-    let tol_sum = bt::tolerance_edge(e) + bt::tolerance_face(f) + fuzz + precision::confusion();
-    let dt = tol_sum / denom.abs();
-    let (rf, rl) = range.range();
-    let margin = (dt * 4.0).max(1.0e-4);
-    if !(t_int > rf + margin && t_int < rl - margin) {
-        return None;
+    ef.set_range(range);
+    ef.set_fuzzy_value(fuzz);
+    ef.use_quick_coincidence_check(quick);
+    ef.perform(ctx)?;
+    if !ef.is_done() {
+        return Err(Error::NotDone("IntTools_EdgeFace"));
     }
-    let p_int = line.position().location().translated(&d_dir.multiplied(t_int));
-    let ax = plane.position();
-    let vp = Vec3::from_points(ax.location(), &p_int);
-    let p2d = Pnt2d::new(
-        vp.dot(&Vec3::from_dir(ax.x_direction())),
-        vp.dot(&Vec3::from_dir(ax.y_direction())),
-    );
-    if !matches!(ctx.fclass2d(f).ok()?.perform(&p2d), Ok(State::In)) {
-        return None;
+    let mut parts: Vec<CommonPrt> = ef.common_parts().iter().map(|c| c.clone_full()).collect();
+    if trsf.is_some() {
+        parts.iter_mut().for_each(|c| c.set_edge1(e.clone()));
     }
-    let mut cp = CommonPrt::new();
-    cp.set_edge1(e.clone());
-    cp.set_type(ShapeEnum::Vertex);
-    cp.set_range1(Range::new(t_int - dt, t_int + dt));
-    cp.set_vertex_parameter1(t_int);
-    Some(cp)
+    Ok((parts, ef.minimal_distance()))
 }
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::PerformEF`.
     pub(crate) fn perform_ef(&mut self) {
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t0 = std::time::Instant::now();
         self.fill_shrunk_data_types(ShapeEnum::Edge, ShapeEnum::Face);
-        let t1 = std::time::Instant::now();
 
         let pairs = {
             let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) else {
@@ -95,7 +81,6 @@ impl PaveFiller {
         if pairs.is_empty() {
             return;
         }
-        let n_pairs = pairs.len();
 
         if self.glue == GlueEnum::Full {
             for (ne, nf) in pairs {
@@ -109,15 +94,16 @@ impl PaveFiller {
         struct EfTask {
             ne: i32,
             nf: i32,
-            pb: PaveBlockHandle,
             e: Edge,
             f: Face,
             new_sr: Range,
             pb_range: Range,
             quick: bool,
+            boxes: [BndBox; 2],
         }
 
         let mut tasks: Vec<EfTask> = Vec::new();
+        let mut blocks: Vec<PaveBlockHandle> = Vec::new();
         let mut pb_box_cache: HashMap<u64, BndBox> = HashMap::new();
 
         for (ne, nf) in pairs {
@@ -131,7 +117,7 @@ impl PaveFiller {
                 continue;
             };
             let bbf = *self.ds().shape_info(nf).bnd_box();
-            let (mpbf_ids, mv_in, mv_on): (HashSet<u64>, BTreeSet<i32>, BTreeSet<i32>) = {
+            let (mpbf_ids, mv_in, mv_on): (HashSet<u64>, IntSet, IntSet) = {
                 let fi = self.ds_mut().change_face_info(nf);
                 (
                     fi.pave_blocks_on().iter().map(|p| p.id()).collect(),
@@ -163,54 +149,39 @@ impl PaveFiller {
                 let pb_range =
                     AlgoTools::correct_range_ef(&e, &f, &pbr_range_raw).unwrap_or(pbr_range_raw);
 
-                self.fpb_done.entry(nf).or_default().insert(pb.id());
+                self.fpb_done.or_default(nf).insert(pb.id());
+                blocks.push(pb);
                 tasks.push(EfTask {
                     ne,
                     nf,
-                    pb,
                     e: e.clone(),
                     f: f.clone(),
                     new_sr,
                     pb_range,
                     quick,
+                    boxes: [*self.ds().shape_info(ne).bnd_box(), bbf],
                 });
             }
         }
 
-        let t2 = std::time::Instant::now();
-        let n_tasks = tasks.len();
         let fuzz = self.options.fuzzy_value();
-        let mut m_iefc: BTreeSet<i32> = BTreeSet::new();
+        let mut m_iefc: IntSet = IntSet::new();
         let mut mvcpb: Vec<(Vertex, CoupleOfPaveBlocks)> = Vec::new();
         let mut mpbli: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
-        let mut ef_inface_ns = 0u128;
 
         // As in OCCT, intersect every pair first (they do not depend on each other), then treat the results in order.
         // Each thread has its own context, as in BOPTools_Parallel; this one keeps what it already holds.
-        let te0 = std::time::Instant::now();
-        let mut inputs: Vec<(Edge, Face, Range, bool)> =
-            tasks.iter().map(|t| (t.e.clone(), t.f.clone(), t.pb_range, t.quick)).collect();
-        let run_parallel = self.options.run_parallel();
-        let own = &mut self.context;
         let long = !tasks.iter().all(|t| is_simple_edge(&t.e) && is_simple_face(&t.f));
-        let results = occt_parallel::map_mut(run_parallel, long, &mut inputs, own, Context::new, |ctx, _, (e, f, range, quick)| {
-            if !*quick {
-                if let Some(cp) = cross_line_plane(ctx, e, f, range, fuzz) {
-                    return Some((vec![cp], 0.0));
-                }
-            }
-            let mut ef = EdgeFace::new();
-            ef.set_edge(e.clone());
-            ef.set_face(f.clone());
-            ef.set_range(*range);
-            ef.set_fuzzy_value(fuzz);
-            ef.use_quick_coincidence_check(*quick);
-            (ef.perform(ctx).is_ok() && ef.is_done()).then(|| (ef.common_parts().to_vec(), ef.minimal_distance()))
-        });
-        let ef_perf_ns = te0.elapsed().as_nanos();
-
-        for (task, result) in tasks.into_iter().zip(results) {
-            let Some((cprts, min_d)) = result else {
+        let results = occt_parallel::map_mut(
+            self.options.run_parallel(),
+            long,
+            &mut tasks,
+            &mut self.context,
+            Context::new,
+            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.pb_range, fuzz, t.quick),
+        );
+        for ((task, pb), result) in tasks.into_iter().zip(blocks).zip(results) {
+            let Ok((cprts, min_d)) = result else {
                 self.add_intersection_failed_warning();
                 continue;
             };
@@ -218,8 +189,8 @@ impl PaveFiller {
             let tol_f = bt::tolerance_face(&task.f);
 
             if cprts.is_empty() {
-                if min_d < precision::infinite() && min_d > tol_e + tol_f {
-                    let (t1, t2) = task.pb.borrow().range();
+                if min_d < f64::MAX && min_d > tol_e + tol_f {
+                    let (t1, t2) = pb.borrow().range();
                     self.distances
                         .entry(Pair::from_indices(task.ne, task.nf))
                         .or_default()
@@ -232,9 +203,9 @@ impl PaveFiller {
                 continue;
             }
 
-            let (t1, t2) = task.pb.borrow().range();
-            let (nv0, nv1) = task.pb.borrow().indices();
-            let is_splittable = task.pb.borrow().is_splittable();
+            let (t1, t2) = pb.borrow().range();
+            let (nv0, nv1) = pb.borrow().indices();
+            let is_splittable = pb.borrow().is_splittable();
             let (mut ts1, mut ts2) = (task.new_sr.first(), task.new_sr.last());
 
             if cprts[0].shape_type() == ShapeEnum::Vertex {
@@ -253,10 +224,7 @@ impl PaveFiller {
                 matches!((ct, st), (Some(CurveType::Line), Some(SurfaceType::Plane)))
             };
 
-            let (mv_on, mv_in): (BTreeSet<i32>, BTreeSet<i32>) = {
-                let fi = self.ds_mut().change_face_info(task.nf);
-                (fi.vertices_on().clone(), fi.vertices_in().clone())
-            };
+            self.ds_mut().change_face_info(task.nf);
 
             for cp in &cprts {
                 match cp.shape_type() {
@@ -273,8 +241,8 @@ impl PaveFiller {
                         ];
 
                         if (on_pave[0] && on_pave[1]) || (line_plane && (on_pave[0] || on_pave[1])) {
-                            let bv0 = check_face_paves(nv0, &mv_on, &mv_in);
-                            let bv1 = check_face_paves(nv1, &mv_on, &mv_in);
+                            let bv0 = self.check_face_paves(nv0, task.nf);
+                            let bv1 = self.check_face_paves(nv1, task.nf);
                             if bv0 && bv1 {
                                 let mut cp_e = cp.clone();
                                 cp_e.set_type(ShapeEnum::Edge);
@@ -284,8 +252,8 @@ impl PaveFiller {
                                 self.ds_mut().change_interf_ef().push(ef_i);
                                 self.ds_mut().add_interf(task.ne, task.nf);
                                 m_iefc.insert(task.nf);
-                                AlgoToolsBOP::fill_map_pb_int(&task.pb, task.nf, &mut mpbli);
-                                break;
+                                AlgoToolsBOP::fill_map_pb_int(&pb, task.nf, &mut mpbli);
+                                continue;
                             }
                         }
 
@@ -295,7 +263,7 @@ impl PaveFiller {
 
                         let nvs = [nv0, nv1];
                         for j in 0..2 {
-                            if on_pave[j] && !check_face_paves(nvs[j], &mv_on, &mv_in) {
+                            if on_pave[j] && !self.check_face_paves(nvs[j], task.nf) {
                                 on_pave[j] = self.force_interf_vf(nvs[j], task.nf);
                             }
                         }
@@ -331,7 +299,7 @@ impl PaveFiller {
                             continue;
                         }
 
-                        if self.check_face_paves_vertex(&vnew, &mv_on) {
+                        if self.check_face_paves_vertex(&vnew, task.nf) {
                             continue;
                         }
 
@@ -341,12 +309,10 @@ impl PaveFiller {
                             tol_vnew = tol_vnew.max((r.last() - r.first()) / 2.0);
                         }
                         let pnew = bt::pnt(&vnew);
-                        let ti0 = std::time::Instant::now();
                         let in_face = self
                             .context
                             .is_point_in_face_3d(&pnew, &task.f, tol_vnew)
                             .unwrap_or(false);
-                        ef_inface_ns += ti0.elapsed().as_nanos();
                         if !in_face {
                             continue;
                         }
@@ -360,7 +326,7 @@ impl PaveFiller {
                         self.ds_mut().add_interf(task.ne, task.nf);
 
                         let mut cpb =
-                            CoupleOfPaveBlocks::from_pave_blocks(task.pb.clone(), task.pb.clone());
+                            CoupleOfPaveBlocks::from_pave_blocks(pb.clone(), pb.clone());
                         cpb.set_index_interf(ix);
                         cpb.set_tolerance(tol_vnew);
                         mvcpb.push((vnew, cpb));
@@ -369,24 +335,23 @@ impl PaveFiller {
                         m_iefc.insert(task.nf);
                         let mut ef_i = InterfEF::default();
                         ef_i.set_indices(task.ne, task.nf);
-                        let bv0 = check_face_paves(nv0, &mv_on, &mv_in);
-                        let bv1 = check_face_paves(nv1, &mv_on, &mv_in);
+                        let bv0 = self.check_face_paves(nv0, task.nf);
+                        let bv1 = self.check_face_paves(nv1, task.nf);
                         if !bv0 || !bv1 {
                             self.ds_mut().change_interf_ef().push(ef_i);
                             self.ds_mut().add_interf(task.ne, task.nf);
-                            break;
+                            continue;
                         }
                         ef_i.set_common_part(cp.clone());
                         self.ds_mut().change_interf_ef().push(ef_i);
                         self.ds_mut().add_interf(task.ne, task.nf);
-                        AlgoToolsBOP::fill_map_pb_int(&task.pb, task.nf, &mut mpbli);
+                        AlgoToolsBOP::fill_map_pb_int(&pb, task.nf, &mut mpbli);
                     }
                     _ => {}
                 }
             }
         }
 
-        let t3 = std::time::Instant::now();
         // Post treatment
         let mut ds = self.ds.take().unwrap();
         AlgoToolsBOP::perform_common_blocks_faces(&mpbli, &mut ds, &mut self.context);
@@ -394,30 +359,20 @@ impl PaveFiller {
         self.update_vertices_of_cb();
         self.perform_new_vertices(&mut mvcpb, false);
         self.ds_mut().update_face_info_in_set(&m_iefc);
-        let t4 = std::time::Instant::now();
-        if prof && (t4 - t0).as_secs_f64() * 1e3 >= 0.4 {
-            eprintln!(
-                "    [EF pairs={n_pairs} tasks={n_tasks}] shrunk={:.3}ms prep={:.3}ms ef_perf={:.3}ms in_face={:.3}ms rest_loop={:.3}ms post={:.3}ms",
-                (t1 - t0).as_secs_f64() * 1e3,
-                (t2 - t1).as_secs_f64() * 1e3,
-                ef_perf_ns as f64 * 1e-6,
-                ef_inface_ns as f64 * 1e-6,
-                ((t3 - t2).as_nanos().saturating_sub(ef_perf_ns + ef_inface_ns)) as f64 * 1e-6,
-                (t4 - t3).as_secs_f64() * 1e3,
-            );
-        }
     }
 
-    fn check_face_paves_vertex(&self, v_new: &Vertex, mv_on: &BTreeSet<i32>) -> bool {
+    fn check_face_paves_vertex(&self, v_new: &Vertex, nf: i32) -> bool {
         let ds = self.ds();
-        for &nv in mv_on {
-            if let Some(v) = ds.shape(nv).as_vertex() {
-                if AlgoTools::compute_vv(v_new, &v, precision::confusion()) == 0 {
-                    return true;
-                }
-            }
-        }
-        false
+        ds.face_info(nf).is_some_and(|fi| {
+            fi.vertices_on().iter().filter_map(|nv| ds.shape(*nv).as_vertex()).any(|v| {
+                AlgoTools::compute_vv(v_new, &v, precision::confusion()) == 0
+            })
+        })
+    }
+
+    /// `BOPAlgo_PaveFiller::CheckFacePaves`: whether the vertex lies on the bounds of the face or in it, as of now.
+    fn check_face_paves(&self, nv: i32, nf: i32) -> bool {
+        self.ds().face_info(nf).is_some_and(|fi| fi.vertices_on().contains(&nv) || fi.vertices_in().contains(&nv))
     }
 
     /// `BOPAlgo_PaveFiller::ForceInterfVF`.
@@ -478,7 +433,7 @@ impl PaveFiller {
         if ees.is_empty() {
             return;
         }
-        let mfe: HashSet<i32> = ds
+        let mfe: IntSet = ds
             .shape_info(f)
             .sub_shapes()
             .iter()
@@ -569,13 +524,14 @@ impl PaveFiller {
         struct ForceEfTask {
             ne: i32,
             nf: i32,
-            pb: PaveBlockHandle,
             e: Edge,
             f: Face,
             fuzz_use: f64,
             range: Range,
+            boxes: [BndBox; 2],
         }
         let mut tasks: Vec<ForceEfTask> = Vec::new();
+        let mut blocks: Vec<PaveBlockHandle> = Vec::new();
         let mut selected: Vec<i32> = Vec::new();
         let nb_s = self.ds().nb_source_shapes() as i32;
 
@@ -604,9 +560,9 @@ impl PaveFiller {
                 continue;
             }
 
-            let (mvf, mpb_f_ids): (BTreeSet<i32>, HashSet<u64>) = {
+            let (mvf, mpb_f_ids): (IntSet, HashSet<u64>) = {
                 let fi = self.ds().face_info(nf).unwrap();
-                let mut mvf = BTreeSet::new();
+                let mut mvf = IntSet::new();
                 for vs in [fi.vertices_on(), fi.vertices_in(), fi.vertices_sc()] {
                     mvf.extend(vs.iter().copied());
                 }
@@ -734,14 +690,15 @@ impl PaveFiller {
                 };
                 if do_intersect {
                     let (rp1, rp2) = pb.borrow().range();
+                    blocks.push(pb.clone());
                     tasks.push(ForceEfTask {
                         ne,
                         nf,
-                        pb: pb.clone(),
                         e,
                         f: f.clone(),
                         fuzz_use: fuzz + tol_add,
                         range: Range::new(rp1, rp2),
+                        boxes: [*self.ds().shape_info(ne).bnd_box(), box_f],
                     });
                 }
             }
@@ -751,20 +708,20 @@ impl PaveFiller {
             return;
         }
 
+        let made = occt_parallel::map_mut(
+            self.options.run_parallel(),
+            !tasks.iter().all(|t| is_simple_edge(&t.e) && is_simple_face(&t.f)),
+            &mut tasks,
+            &mut self.context,
+            Context::new,
+            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.range, t.fuzz_use, true),
+        );
         let mut mpbli: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
-        for task in tasks {
-            let mut ef = EdgeFace::new();
-            ef.set_edge(task.e);
-            ef.set_face(task.f);
-            ef.set_fuzzy_value(task.fuzz_use);
-            ef.use_quick_coincidence_check(true);
-            ef.set_range(task.range);
-
-            if ef.perform(&mut self.context).is_err() || !ef.is_done() {
+        for ((task, pb), made) in tasks.into_iter().zip(blocks).zip(made) {
+            let Ok((cparts, _)) = made else {
                 self.add_intersection_failed_warning();
                 continue;
-            }
-            let cparts = ef.common_parts();
+            };
             if cparts.len() != 1 || cparts[0].shape_type() != ShapeEnum::Edge {
                 continue;
             }
@@ -778,9 +735,9 @@ impl PaveFiller {
             self.ds_mut()
                 .change_face_info(task.nf)
                 .change_pave_blocks_in()
-                .add(task.pb.clone());
+                .add(pb.clone());
             if add_interf {
-                AlgoToolsBOP::fill_map_pb_int(&task.pb, task.nf, &mut mpbli);
+                AlgoToolsBOP::fill_map_pb_int(&pb, task.nf, &mut mpbli);
             }
         }
 
@@ -790,8 +747,4 @@ impl PaveFiller {
             self.ds = Some(ds);
         }
     }
-}
-
-fn check_face_paves(nv: i32, mv_on: &BTreeSet<i32>, mv_in: &BTreeSet<i32>) -> bool {
-    mv_on.contains(&nv) || mv_in.contains(&nv)
 }

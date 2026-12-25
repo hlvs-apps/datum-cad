@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::f64::consts::FRAC_PI_2;
 
 use occt_bop::tools::make_connexity_blocks_raw;
+use occt_bopds::boptools::algo_tools_3d::NearEdge;
 use occt_bopds::AlgoTools3D;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_geom::{GeomCurve, Shape as Cont, SurfaceType};
@@ -340,8 +341,11 @@ impl Analyse {
         let a_e_in_f = topods::edge(&a_e_in_f)?;
         let (a_c3d, f, l) = bt::curve_transformed(&a_e_in_f)?;
         let a_p_on_e = a_c3d.ok_or(Error::NullObject(NAME))?.value((f + l) / 2.0)?;
-        let near = AlgoTools3D::point_near_edge_step(&a_e_in_f, &a_f_opposite, (f + l) / 2.0, 1.0e-5)?;
-        let a_p_in_f = near.map_or(Pnt::default(), |(_, p)| p);
+        let near = AlgoTools3D::point_near_edge_step(&a_e_in_f, &a_f_opposite, (f + l) / 2.0, 1.0e-5, a_ctx)?;
+        let a_p_in_f = match near {
+            NearEdge::In(_, p) | NearEdge::Out(_, p) => p,
+            NearEdge::NoCurve => Pnt::default(),
+        };
         if Vec3::from_points(&a_p_on_e, &a_p_in_f).dot(&Vec3::from_dir(&a_dn)) < 0.0 {
             a_f_new = a_f_new.reversed();
         }
