@@ -145,21 +145,33 @@ pub(crate) fn lies(
         points_of_triangle(t, [low, high], &mut points);
     }
     let solids = solids_in(backend, body, &mesh, None, [low, high])?;
-    points.extend(solids.into_iter().flatten().map(|p| [p[0], p[1]]));
+    points.extend(solids.cut.into_iter().flatten().map(|p| [p[0], p[1]]));
+    for t in &solids.whole {
+        points_of_triangle(t, [low, high], &mut points);
+    }
     Ok(round(&points))
 }
 
-/// The surface, in triangles, of what the solids of `body` beside its `mesh` have between the heights
-/// `low` and `high` and within the diameter `outer` (`None`: however far away).
+/// The surface of solids, in triangles.
+#[derive(Default)]
+struct Shown {
+    /// Of what is there.
+    cut: Vec<[[f64; 3]; 3]>,
+    /// Of all of them, and nothing cut: the kernel makes no triangles of some pieces.
+    whole: Vec<[[f64; 3]; 3]>,
+}
+
+/// What the solids of `body` beside its `mesh` have between the heights `low` and `high` and within the diameter
+/// `outer` (`None`: however far away).
 fn solids_in(
     backend: &mut impl GeometryBackend,
     body: Handle,
     mesh: &[[[f64; 3]; 3]],
     outer: Option<f64>,
     [low, high]: [f64; 2],
-) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+) -> GeometryResult<Shown> {
     let Some(solids) = solids_beside(backend, body, mesh)? else {
-        return Ok(Vec::new());
+        return Ok(Shown::default());
     };
     let height = high - low;
     let column = match outer {
@@ -175,13 +187,42 @@ fn solids_in(
         }
     };
     let Some(shared) = shared_with(backend, solids, column)? else {
-        return Ok(Vec::new());
+        return Ok(Shown::default());
     };
-    let shown = backend.collision_mesh(shared);
-    let shown = shown.ok_or_else(|| {
-        GeometryError::new("the material round a bolt's line could not be meshed")
-    })?;
-    Ok(shown.triangles(&Transform::IDENTITY))
+    let mut shown = Shown::default();
+    if let Some(cut) = backend.collision_mesh(shared) {
+        shown.cut = cut.triangles(&Transform::IDENTITY);
+    } else {
+        shown.whole = in_triangles(backend, solids).map_err(|e| {
+            GeometryError::new(format!(
+                "the material round a bolt's line could not be meshed: {}",
+                e.message
+            ))
+        })?;
+    }
+    Ok(shown)
+}
+
+/// The surface of a whole part in triangles.
+pub(crate) fn in_triangles(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+    if let Some(shown) = backend.collision_mesh(part) {
+        return Ok(shown.triangles(&Transform::IDENTITY));
+    }
+    // (There is none of a part with a surface that is hard to bound.)
+    let shown = backend.display_meshes(&[part], &|_| 0.5 * CHORD_MM).pop();
+    let shown = shown.ok_or_else(|| GeometryError::new("a part was not meshed"))??;
+    let corners = shown.mesh.positions.iter();
+    let corners: Vec<[f64; 3]> = corners.map(|p| shown.at.apply(p.map(f64::from))).collect();
+    let each = shown.mesh.tris.iter();
+    let each = each.map(|t| {
+        let [a, b, c] = t.map(|k| corners.get(k as usize).copied());
+        Some([a?, b?, c?])
+    });
+    let all: Option<Vec<[[f64; 3]; 3]>> = each.collect();
+    all.ok_or_else(|| GeometryError::new("the mesh of a part is broken"))
 }
 
 /// [`Lies`] of the pieces these `points` are the corners of, none of which reaches half round the

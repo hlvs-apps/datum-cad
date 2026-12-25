@@ -54,12 +54,13 @@ pub(crate) fn along(
     if high - low <= SAME_MM {
         return Ok(Vec::new());
     }
-    let mesh = backend.mesh_triangles(body)?;
+    let mut mesh = backend.mesh_triangles(body)?;
     let solids = solids_in(backend, body, &mesh, Some(within.outer), [low, high])?;
+    mesh.extend(solids.whole);
     let radius = 0.5 * within.outer;
     // (A round wall of a mesh stands a little inside its circle.)
     let each = (mesh.iter().map(|t| (t, radius - CHORD_MM)))
-        .chain(solids.iter().map(|t| (t, radius)))
+        .chain(solids.cut.iter().map(|t| (t, radius)))
         .filter_map(|(t, radius)| Piece::of(t, radius));
     let section = Section {
         pieces: each.collect(),

@@ -2003,3 +2003,17 @@ fn a_washer_may_go_in_before_its_bolt() {
         );
     }
 }
+
+// Value: protects=a hole with a draft that is also cut away on one side is measured although the kernel makes no
+// triangles of the piece round the bolt; fails_when=that piece is all that is looked at (INDETERMINATE for a right
+// design); why_new=the kernel meshes the pieces of the other cases; seam=none; no_claim=which pieces it does not
+#[test]
+fn a_drafted_hole_with_a_pocket_is_measured() {
+    engaged(
+        "    let base = cut(move(box(90mm, 80mm, 45mm), -45mm, -40mm, 58.5mm), fuse(move(cone(3.234mm, 3.399mm, 18mm, datum_z()), -27mm, -22mm, 86mm), move(rotate(cylinder(2mm, 18mm, datum_z()), 0, 1, 0, 90deg), -36mm, -22mm, 97.5mm)));
+    let lid = cut(move(box(88mm, 76mm, 6.25mm), -44mm, -38mm, 103.5mm), fuse(move(cylinder(4.4mm, 8.25mm, datum_z()), -27mm, -22mm, 102.5mm), move(cylinder(8mm, 3.25mm, datum_z()), -27mm, -22mm, 107.5mm), move(cylinder(4.4mm, 8.25mm, datum_z()), 0mm, -32mm, 102.5mm)));
+    bolt(provide(base.h, Hole { d: 3mm }), provide(lid.h, Hole { d: 3mm }), cap_screw(M4, 10));
+    return assembly(base, lid);",
+        6.0,
+    );
+}
