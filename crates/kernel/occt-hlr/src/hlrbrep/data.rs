@@ -954,41 +954,38 @@ impl HlrData {
     /// Is a point of the edge behind the face? None where it is not to be told. An outline is known only to about a
     /// thousandth, so the ray through a point of it may meet the fold that it belongs to; then one side of the line at
     /// least is free. An outline that lies on another face, as when two bodies are alike, meets a fold too, and is not
-    /// hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many
-    /// times faster, but on a face without a simple form a narrow fold may be missed.
+    /// hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many times faster, but on a face
+    /// without a simple form a narrow fold may be missed.
     pub fn is_behind(&mut self, e: usize, param: f64, quick: bool) -> Result<Option<bool>> {
         let size = self.face(self.i_face)?.extent;
         let (hair, thickness) = (5e-4 * size, self.thickness(size));
-        let rays = if quick { Rays::One } else { Rays::All };
-        let (mut count, mut depth) = self.before(e, Some(param), rays, 0.0, thickness)?;
-        if count == 0 && !quick {
-            (count, depth) = self.before(e, Some(param), Rays::Fine, 0.0, thickness)?;
-        }
-        let own_outline = self.i_face_test && self.le.internal;
-        if count == 0 {
-            // Exactly behind the border of another part of the face only one side is covered.
-            if own_outline && !quick {
-                for side in [hair, -hair] {
-                    if self.before(e, Some(param), rays, side, thickness)?.1 > 0.05 * size {
-                        return Ok(None);
-                    }
+        // What the quick rays find is there; where they find nothing the others look.
+        let ways: &[Rays] = if quick { &[Rays::One] } else { &[Rays::One, Rays::All, Rays::Fine] };
+        let before = |me: &mut Self, side: f64| -> Result<f64> {
+            for rays in ways {
+                let (count, depth) = me.before(e, Some(param), *rays, side, thickness)?;
+                if count > 0 && (depth >= hair || *rays != Rays::One || quick) {
+                    return Ok(depth);
                 }
             }
-            return Ok(Some(false));
+            Ok(0.0)
+        };
+        let own_outline = self.i_face_test && self.le.internal;
+        let depth = before(self, 0.0)?;
+        if depth == 0.0 {
+            // Exactly behind the border of another part of the face only one side is covered.
+            let half_covered = own_outline && !quick && (before(self, hair)? > 0.05 * size || before(self, -hair)? > 0.05 * size);
+            return Ok(if half_covered { None } else { Some(false) });
         }
         let other_outline = self.edges[e].outline && !self.i_face_test;
         if depth < hair {
             return Ok(if other_outline { Some(false) } else { None });
         }
-        if own_outline || other_outline {
-            let mut free = false;
-            for side in [hair, -hair] {
-                free = free || self.before(e, Some(param), rays, side, thickness)?.0 == 0;
-            }
-            if free && own_outline {
+        if (own_outline || other_outline) && (before(self, hair)? == 0.0 || before(self, -hair)? == 0.0) {
+            if own_outline {
                 return Ok(None);
             }
-            if free && self.lies_in_a_fold(e, param, depth)? {
+            if self.lies_in_a_fold(e, param, depth)? {
                 return Ok(Some(false));
             }
         }
