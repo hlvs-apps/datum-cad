@@ -40,7 +40,7 @@ calls	fillet-spline	refused	fillet: not done	{}
 calls	fillet-swept	refused	fillet: not done	{}
 calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000	{"text": 1.0}
 calls	path-in-space	refused	pipe: not done	{}
-calls	read-offset_spline_wall	WRONG	volume -6653.549 for -7107.889, plain volume -6562.669 for -6653.549	{"volume": 454.0, "plain volume": 90.9}
+calls	read-offset_spline_wall	inexact	plain volume -6654.217 for -6652.29	{"plain volume": 1.93}
 calls	read-periodic_bspline_cylinder	inexact	plain volume 634.068 for 628.3185	{"plain volume": 5.75}
 calls	shell-ellipse	inexact	plain volume 844.3769 for 844.4744	{"plain volume": 0.0975}
 pairs	ballring-005-common	inexact	plain volume 117.746 for 118.0945	{"plain volume": 0.349}
