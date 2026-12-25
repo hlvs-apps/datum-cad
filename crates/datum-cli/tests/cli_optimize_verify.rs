@@ -1482,12 +1482,37 @@ impl Boxes {
                 .collect();
             there.iter().any(|has| has.moved != there[0].moved)
         });
-        match itself && emitted && !apart {
-            true => self.together(of),
-            false => Says::Nothing,
+        if !itself || !emitted || apart {
+            return Says::Nothing;
+        }
+        // (Where one deliverable has both of them, that is what is asked for.)
+        let at_once = self.deliverables.iter().filter_map(|d| {
+            let all: Option<Vec<Has>> = of.iter().map(|&part| self.has(d, part)).collect();
+            let says = all?.into_iter().map(|has| has.how.says());
+            let says = says.fold(Says::All, |a, b| if a > b { a } else { b });
+            (says != Says::Nothing).then_some(says)
+        });
+        let at_once = at_once.reduce(|a, b| if a < b { a } else { b });
+        match at_once {
+            Some(says) if of.len() > 1 && self.together(of) != Says::Nothing => says,
+            _ => self.together(of),
         }
     }
 }
+
+/// What there is of each box.
+type At<'a> = dyn Fn(usize) -> Option<[[f64; 3]; 2]> + 'a;
+
+/// The metric, its unit and how far from its value the bounds are, how it is measured, what the deliverables say,
+/// and whether it is a lower bound that holds the more the less there is.
+type Claim<'a> = (
+    String,
+    &'a str,
+    f64,
+    &'a dyn Fn(&At) -> f64,
+    Vec<Says>,
+    bool,
+);
 
 /// How far two boxes are from each other.
 fn distance([a, b]: [[[f64; 3]; 2]; 2]) -> f64 {
@@ -1613,21 +1638,18 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
     ]);
     // Of the boxes as they were built, and of what a deliverable has of them.
     let built = |part: usize| Some(How::Itself.emitted(part));
-    let clearance = |at: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| {
+    let clearance = |at: &At| {
         let pairs = a.1.iter().flat_map(|&x| b.1.iter().map(move |&y| [x, y]));
         let pairs = pairs.filter_map(|[x, y]| Some(distance([at(x)?, at(y)?])));
         pairs.fold(f64::INFINITY, f64::min)
     };
-    let volume = |at: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| {
+    let volume = |at: &At| {
         let boxes = a.1.iter().filter_map(|&part| at(part));
         let sides = boxes.map(|[low, high]| (0..3).map(|k| high[k] - low[k]).product::<f64>());
         sides.sum::<f64>()
     };
-    let within = |_: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| 0.0;
-    type Measure<'a> = &'a dyn Fn(&dyn Fn(usize) -> Option<[[f64; 3]; 2]>) -> f64;
-    // The metric, its unit and how far from its value the bounds are, what the deliverables say, and whether it is a
-    // lower bound that holds the more the less there is.
-    let mut claims: Vec<(String, &str, f64, Measure, Vec<Says>, bool)> = Vec::new();
+    let within = |_: &At| 0.0;
+    let mut claims: Vec<Claim> = Vec::new();
     let of_place = boxes.told(a, b);
     claims.push(match a == b {
         true => (
@@ -1692,15 +1714,20 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                 there.then(|| (measure(&at) >= bound) == at_least)
             };
             let so: Vec<bool> = boxes.deliverables.iter().filter_map(so).collect();
+            let of: Vec<usize> = match of_volume {
+                true => a.1.to_vec(),
+                false => a.1.iter().chain(b.1).copied().collect(),
+            };
+            let all_of = |d: &[Option<Has>; 3]| of.iter().all(|&part| boxes.has(d, part).is_some());
+            let at_once = boxes.deliverables.iter().any(all_of);
             let wrong = match worst {
                 // (Some members of a union are no more than the rest of it: they may be further away.)
                 0 if at_least == lower => so.contains(&false),
                 0 if a.1.len() + b.1.len() > 2 || so.is_empty() => false,
                 0 if of_volume => !so.contains(&true),
                 0 => so.contains(&false),
-                // (Two parts of different deliverables hold together what they do by themselves.)
-                1 if of_volume && a.1.len() > 1 => false,
-                1 => !so.is_empty() && !so.contains(&false),
+                // (Else parts of different deliverables are measured where they were built.)
+                1 => at_once && !so.contains(&false),
                 _ => false,
             };
             assert!(

@@ -4816,8 +4816,8 @@ collected warning. See `E0468` above.)_
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
-- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or is on a shape
-  that is not emitted as it is: LANGUAGE.md §9; the message says what to name instead). Drives exit
+- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or what was
+  measured does not say it of what is emitted: LANGUAGE.md §9; the message says what to name instead). Drives exit
   **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
   no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a

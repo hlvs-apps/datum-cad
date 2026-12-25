@@ -582,11 +582,12 @@ impl Held {
     /// Whether the volume of the operand is that of something emitted, `each` being the deliverables one by one
     /// and their frames. It is the same wherever the operand stands. Of one that is not emitted as such every
     /// member has to be, and those of one body, which counts once what they share, have to stand to each other
-    /// as they are measured.
+    /// as they are measured. Where one deliverable has them all, that is what is asked for; else each as any of
+    /// them has it.
     pub fn volume<'f>(
         &self,
         design: &Design,
-        each: impl Iterator<Item = (Option<ShapeId>, &'f Frames)> + Clone,
+        each: impl Iterator<Item = (Option<ShapeId>, &'f Frames)>,
         pred: &ObligationPredicate,
     ) -> Result<Sure, NotHeld> {
         let id = pred.a;
@@ -594,18 +595,28 @@ impl Held {
         if self.pieces(design, all, id) == [id] {
             return Ok(sure(&[self.emitted(design, all, id, id)?]));
         }
+        let bodies = bodies(design, &[id]);
         let mut told = Vec::new();
-        for body in bodies(design, &[id]) {
-            for &piece in &body {
+        for body in &bodies {
+            for &piece in body {
                 told.push(self.emitted(design, all, piece, id)?);
             }
-            self.is_one_body(design, all, &body, id)?;
-            for (root, frames) in each.clone() {
-                let frames = &*self.beside(design, self.root(root), frames, pred);
-                self.is_one_body(design, frames, &body, id)?;
+            self.is_one_body(design, all, body, id)?;
+        }
+        let mut at_once: Option<Sure> = None;
+        for (root, frames) in each {
+            let frames = &*self.beside(design, self.root(root), frames, pred);
+            for body in &bodies {
+                self.is_one_body(design, frames, body, id)?;
+            }
+            let pieces = bodies.iter().flatten();
+            let stand = pieces.map(|&piece| self.emitted(design, frames, piece, id));
+            let stand: Result<Vec<_>, NotHeld> = stand.collect();
+            if let (Ok(stand), None | Some(Sure::ForLess(_))) = (stand, at_once) {
+                at_once = Some(sure(&stand));
             }
         }
-        Ok(sure(&told))
+        Ok(at_once.unwrap_or_else(|| sure(&told)))
     }
 
     /// [`Self::stand`] of a piece whose volume is asked for: no body of its own, which nobody emits.
