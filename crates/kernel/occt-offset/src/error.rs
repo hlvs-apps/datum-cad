@@ -207,4 +207,7 @@ from!(
     IntAna(occt_intana::Error),
 );
 
+/// What an infinite offset gives, or one that is no number: OCCT goes on with it, into the end of the program.
+pub(crate) const NOT_A_SIZE: Error = Error::Domain("the offset is not a finite number");
+
 pub type Result<T> = std::result::Result<T, Error>;

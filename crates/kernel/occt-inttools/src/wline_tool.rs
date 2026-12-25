@@ -33,8 +33,8 @@ fn make_p2s(pt: occt_gp::Pnt, u1: f64, v1: f64, u2: f64, v2: f64) -> PntOn2S {
 pub struct WLineTool;
 
 impl WLineTool {
-    /// Returns `true` if either endpoint of `wl[ifprm..=ilprm]` lies in a degenerated
-    /// zone on `f1` or `f2` (`IntTools_WLineTool::NotUseSurfacesForApprox`).
+    /// `IntTools_WLineTool::NotUseSurfacesForApprox`: whether an end of `wl[ifprm..=ilprm]` lies at a bound of a surface
+    /// or in a zone where it is degenerated.
     /// `ifprm` and `ilprm` are 1-based indices matching OCCT's `IntSurf_LineOn2S`.
     pub fn not_use_surfaces_for_approx(
         f1: &Face,

@@ -241,7 +241,7 @@ impl Offset {
                                 Some(ov) => as_vertex(ov),
                                 None => {
                                     let ov = Builder.make_vertex_empty();
-                                    Builder.update_vertex(&ov, p, bt::tolerance_vertex(v))?;
+                                    Builder.update_vertex(&ov, p, bt::try_tolerance_vertex(v)?)?;
                                     map_ss.bind(v, ov.as_shape().clone());
                                     ov
                                 }
@@ -501,7 +501,7 @@ impl Offset {
         self.shape = vertex.as_shape().clone();
 
         // The axis of the sphere is chosen so that no pole and no seam lies in the new face.
-        let origin = bt::pnt(vertex);
+        let origin = bt::try_pnt(vertex)?;
         let edges: Vec<Edge> = l_edge.iter().map(as_edge).collect();
         let mut mw = MakeWire::new();
         mw.add_list(&edges)?;
@@ -517,7 +517,7 @@ impl Offset {
         let axis = Ax3::new(origin, vdir, Dir::from_vec(xdir)?)?;
         let s: HSurface = Arc::new(Surface::Sphere(SphericalSurface::new(axis, offset.abs())?));
 
-        let tol = bt::tolerance_vertex(vertex);
+        let tol = bt::try_tolerance_vertex(vertex)?;
         let mut ss = s.clone();
         // The approximation keeps the parameters: projections on the sphere stay right.
         if polynomial {

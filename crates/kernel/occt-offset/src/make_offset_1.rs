@@ -136,7 +136,7 @@ pub fn process_micro_edge(the_edge: &Edge) -> Result<bool> {
     }
     let micro = AlgoTools::is_micro_edge(the_edge, true)?;
     if micro && BRepAdaptorCurve::new(the_edge)?.get_type() == CurveType::Line {
-        let len = bt::pnt(&v1).distance(&bt::pnt(&v2));
+        let len = bt::try_pnt(&v1)?.distance(&bt::try_pnt(&v2)?);
         Builder.update_vertex_tol(&v1, len / 2.0)?;
         Builder.update_vertex_tol(&v2, len / 2.0)?;
     }
@@ -1567,9 +1567,9 @@ impl<'a> BuildOffsetFaces<'a> {
             if let [first, .., last] = lv_alone.as_slice() {
                 let vw1 = topods::vertex(first)?;
                 let vw2 = topods::vertex(last)?;
-                let pi1 = bt::pnt(&vi1);
-                let dist1 = pi1.square_distance(&bt::pnt(&vw1));
-                let dist2 = pi1.square_distance(&bt::pnt(&vw2));
+                let pi1 = bt::try_pnt(&vi1)?;
+                let dist1 = pi1.square_distance(&bt::try_pnt(&vw1)?);
+                let dist2 = pi1.square_distance(&bt::try_pnt(&vw2)?);
                 (vi1, vi2) = if dist1 < dist2 { (vw1, vw2) } else { (vw2, vw1) };
             }
         } else {
@@ -1614,8 +1614,8 @@ impl<'a> BuildOffsetFaces<'a> {
         if vo[0].is_same(&vo[1]) {
             return Ok(false);
         }
-        let vi = Vec3::from_points(&bt::pnt(&vi1), &bt::pnt(&vi2));
-        let vo = Vec3::from_points(&bt::pnt(&vo[0]), &bt::pnt(&vo[1]));
+        let vi = Vec3::from_points(&bt::try_pnt(&vi1)?, &bt::try_pnt(&vi2)?);
+        let vo = Vec3::from_points(&bt::try_pnt(&vo[0])?, &bt::try_pnt(&vo[1])?);
         let inverted = (vi.angle(&vo)? - std::f64::consts::PI).abs() < 1.0e-4;
         if inverted {
             for e in &le_images {
@@ -4129,8 +4129,8 @@ impl<'a> BuildOffsetFaces<'a> {
             }
             if invalid && mv_check_add.contains(&v) {
                 // Or in one of the solids?
-                let p = bt::pnt(&v);
-                let tol_v = bt::tolerance_vertex(&v);
+                let p = bt::try_pnt(&v)?;
+                let tol_v = bt::try_tolerance_vertex(&v)?;
                 for sol in Explorer::find(&self.solids, ShapeEnum::Solid) {
                     let sc = self.context.solid_classifier(&topods::solid(&sol)?)?;
                     sc.perform(&p, tol_v)?;

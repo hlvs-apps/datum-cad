@@ -811,7 +811,7 @@ pub fn assemble_edge(
             if !is_autonom_vertex_of_faces(&cv, p_ds, f1, f2)? {
                 return Ok(Edge::default());
             }
-            glue_tol = bt::tolerance_vertex(&cv);
+            glue_tol = bt::try_tolerance_vertex(&cv)?;
             let (v11, v12) = top_exp::vertices(&cur_edge, false);
             let (v21, v22) = top_exp::vertices(&an_edge, false);
             (vfirst, vlast) = if v11.is_same(&cv) && v21.is_same(&cv) {
@@ -1243,7 +1243,7 @@ pub fn extent_edge(f: &Face, ef: &Face, e: &Edge) -> Result<Edge> {
 
 /// `ProjectVertexOnEdge`: gives the vertex a parameter on the edge, at an end of it or where it lies nearest.
 pub fn project_vertex_on_edge(v: &Vertex, e: &Edge, tol_conf: f64) -> Result<bool> {
-    let p = bt::pnt(v);
+    let p = bt::try_pnt(v)?;
     let c = AdCurve::new(edge_adaptor(e)?)?;
     let a = c.adaptor();
     let mut u = None;
@@ -2108,7 +2108,7 @@ pub fn try_parameter(oe: &Edge, v: &Vertex, ne: &Edge, tol_conf: f64) -> Result<
     let oc = edge_adaptor(oe)?;
     let nc = edge_adaptor(ne)?;
     let (nf, nl) = (nc.first_parameter(), nc.last_parameter());
-    let p = bt::pnt(v);
+    let p = bt::try_pnt(v)?;
     let mut u = None;
     for o in [oc.first_parameter(), oc.last_parameter()] {
         if p.distance(&oc.value(o)?) < tol_conf && o > nf && o < nl && p.distance(&nc.value(o)?) < tol_conf {
@@ -2554,7 +2554,7 @@ pub fn update_vertex_tolerances(the_face: &Face) -> Result<()> {
     top_exp::map_shapes_and_ancestors(the_face, ShapeEnum::Vertex, ShapeEnum::Edge, &mut ve_map);
     for (a_vertex, elist) in ve_map.iter() {
         let a_vertex = as_vertex(a_vertex);
-        let pnt_vtx = bt::pnt(&a_vertex);
+        let pnt_vtx = bt::try_pnt(&a_vertex)?;
         for an_edge in elist {
             let an_edge = as_edge(an_edge);
             let (v1, v2) = top_exp::vertices(&an_edge, false);

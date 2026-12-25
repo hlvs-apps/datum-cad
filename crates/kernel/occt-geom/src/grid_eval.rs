@@ -19,6 +19,7 @@ use occt_bspl::{bsplclib, bsplslib};
 use occt_gp::{elclib, Ax1, Pnt, Trsf, Vec3, XYZ};
 
 use crate::offset_curve::{calculate_d0, calculate_d1};
+use crate::offset_surface::eval::evaluate_d0_with;
 use crate::{
     BSplineCurve, BSplineSurface, Curve, CurveD1, Error, GeomCurve, GeomSurface, HCurve, HSurface, Result, Surface,
 };
@@ -430,39 +431,6 @@ fn bspline_surface_grid(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<G
     Ok(g)
 }
 
-/// Geom_OffsetSurfaceUtils::ComputeNormal + CalculateD0 (non-singular).
-fn offset_d0_nonsingular(p: Pnt, d1u: Vec3, d1v: Vec3, offset: f64) -> Option<Pnt> {
-    use occt_gp::precision;
-    if precision::is_infinite(d1u.x())
-        || precision::is_infinite(d1u.y())
-        || precision::is_infinite(d1u.z())
-        || precision::is_infinite(d1v.x())
-        || precision::is_infinite(d1v.y())
-        || precision::is_infinite(d1v.z())
-    {
-        return None;
-    }
-    let mut u = d1u;
-    let mut v = d1v;
-    let nu2 = u.square_magnitude();
-    let nv2 = v.square_magnitude();
-    if nu2 > 1.0 {
-        u.divide(nu2.sqrt());
-    }
-    if nv2 > 1.0 {
-        v.divide(nv2.sqrt());
-    }
-    let mut n = u.crossed(&v);
-    const TOL: f64 = 1.0e-9;
-    if n.square_magnitude() <= TOL * TOL {
-        return None;
-    }
-    let d = n.magnitude();
-    n.divide(d);
-    let xyz = p.xyz().added(n.xyz().multiplied(offset));
-    Some(Pnt(xyz))
-}
-
 /// GeomGridEval_BSplineSurface::EvaluateGridD1.
 fn bspline_surface_grid_d1(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<Vec<[XYZ; 3]>> {
     const THE_CACHE_THRESHOLD: usize = 2;
@@ -584,12 +552,17 @@ fn offset_surface_grid(o: &crate::OffsetSurface, us: &[f64], vs: &[f64]) -> Resu
     if basis.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Grid::default());
     }
+    // As in OCCT the points near a pole go through the adaptor of the basis surface, whose digits are its own; a point
+    // without a normal stays on the basis surface.
+    let adaptor = crate::GeomAdaptorSurface::new(o.basis_surface())?;
     for (i, (&u, &v)) in us.iter().flat_map(|u| vs.iter().map(move |v| (u, v))).enumerate() {
-        let near = basis.as_ref().and_then(|b| offset_d0_nonsingular(Pnt(b[i][0]), Vec3(b[i][1]), Vec3(b[i][2]), o.offset()));
-        g.pts.push(match near {
-            Some(p) => p,
-            None => o.d0(u, v)?,
-        });
+        let first = match &basis {
+            Some(b) => crate::SurfD1 { p: Pnt(b[i][0]), d1u: Vec3(b[i][1]), d1v: Vec3(b[i][2]) },
+            None => adaptor.d1(u, v)?,
+        };
+        let mut p = first.p;
+        evaluate_d0_with(u, v, first, &adaptor, o.offset(), o.osculating_surface().map(|s| &**s), &mut p)?;
+        g.pts.push(p);
     }
     Ok(g)
 }

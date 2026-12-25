@@ -154,7 +154,7 @@ impl SimpleOffset {
         if edges_list.is_empty() {
             return Ok(());
         }
-        let curr_pnt = bt::pnt(the_vertex);
+        let curr_pnt = bt::try_pnt(the_vertex)?;
         let mut offset_points: Vec<Pnt> = Vec::new();
         let mut max_edge_tol = 0.0;
         for x in edges_list {
@@ -233,7 +233,7 @@ impl Modification for SimpleOffset {
     /// The parameter stays.
     fn new_parameter(&self, v: &Vertex, e: &Edge) -> occt_brepbuilder2::Result<Option<(f64, f64)>> {
         let p = bt::parameter(v, e)?;
-        let tol = self.vertex_info.get(&key(v)).map_or_else(|| bt::tolerance_vertex(v), |nvd| nvd.tol);
+        let tol = self.vertex_info.get(&key(v)).map_or_else(|| bt::try_tolerance_vertex(v), |nvd| Ok(nvd.tol))?;
         Ok(Some((p, tol)))
     }
 
