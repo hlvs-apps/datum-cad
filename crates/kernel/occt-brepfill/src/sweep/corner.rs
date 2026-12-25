@@ -333,7 +333,8 @@ impl Sweep<'_> {
         let turn = t1.angle(&t2)?;
         let mut sortant = None;
         if turn < self.my_ang_min {
-            let (f1, f2) = (self.frame_tangent(i1, false)?, self.frame_tangent(i2, true)?);
+            // OCCT looks at the end of the second piece too, not at its start: a path of one piece has no corner here.
+            let (f1, f2) = (self.frame_tangent(i1, false)?, self.frame_tangent(i2, false)?);
             if f1.angle(&f2)? < self.my_ang_min {
                 return Ok(true);
             }

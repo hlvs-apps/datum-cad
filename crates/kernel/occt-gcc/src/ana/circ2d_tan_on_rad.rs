@@ -3,7 +3,7 @@
 
 use crate::ent::{Position, QualifiedCirc, QualifiedLin};
 use crate::error::{Error, Result};
-use crate::util::{circ2d, dir2d, dir2d_xy, Arr1};
+use crate::util::{circ2d, dir2d, dir2d_xy, Arr1, RESOLUTION};
 use occt_gp::{elclib, Ax2d, Circ2d, Dir2d, Lin2d, Pnt2d, Vec2d, XY};
 use occt_intana::ana2d::AnaIntersection;
 use occt_math::DirectPolynomialRoots;
@@ -618,12 +618,18 @@ impl Circ2dTanOnRad {
                 }
             }
             if sign != 0 {
+                if dist <= RESOLUTION {
+                    // Two circles with one centre: every point of the second one is a centre, and none is the first.
+                    return Err(Error::Construction);
+                }
                 center.set(
                     1,
                     Pnt2d::from_xy(on_circ.location().xy() + sign as f64 * r2 * dir1on.at(1)?.xy()),
                 )?;
                 s.cirsol.set(1, circ2d(&Ax2d::new(center.at(1)?, dirx), radius))?;
                 let distcc1 = center.at(1)?.distance(&center1);
+                // OCCT counts the solution after it has written the qualifier, at the index 0, before its array.
+                s.nbr_sol = 1;
                 if !qualified1.is_unqualified() {
                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                 } else if (distcc1 + radius - r1).abs() < tol {
@@ -633,8 +639,9 @@ impl Circ2dTanOnRad {
                 } else {
                     s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                 }
-                s.nbr_sol = 1;
-                signe[(s.nbr_sol - 1) as usize] = 1;
+                // OCCT has 1 here also for a circle inside the first one, whose point lies on the other side.
+                let inside = r1 > radius && distcc1 <= r1;
+                signe[0] = if inside { -1 } else { 1 };
                 s.well_done = true;
             }
             let mut ii = 0;
@@ -720,6 +727,8 @@ impl Circ2dTanOnRad {
                                 let axe = Ax2d::new(center, dirx);
                                 s.cirsol.set(s.nbr_sol, circ2d(&axe, radius))?;
                                 let dc1 = dir2d_xy(origin1.xy() - center.xy());
+                                // As in OCCT the side of the next pass is lost here: below 1 this is 0, and the next
+                                // centres lie on the line itself.
                                 sign = dc1.dot(&norm_l1) as i32;
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;

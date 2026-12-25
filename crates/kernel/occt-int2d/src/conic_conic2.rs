@@ -397,15 +397,13 @@ impl IntConicConic {
         let d = closed_copy(de)?;
         let mut b = Bounds::new();
         let maxtol = e.minor_radius() / 10.0;
-        let mut ep = *e;
-        ep.set_major_radius(e.major_radius() + maxtol)?;
-        ep.set_minor_radius(e.minor_radius() + maxtol)?;
+        // The minor radius may be the longer one by the last digit.
+        let ep = e.with_radii_nc(e.major_radius() + maxtol, e.minor_radius() + maxtol);
         let bp = Bounded::Parab(p);
         let ana = AnaIntersection::parab_conic(p, &Conic::from_elips(&ep));
         b.widen(&ana, &bp, maxtol, PARAM_MAX_ON_PARABOLA)?;
         if e.minor_radius() > maxtol {
-            ep.set_minor_radius(e.minor_radius() - maxtol)?;
-            ep.set_major_radius(e.major_radius() - maxtol)?;
+            let ep = e.with_radii_nc(e.major_radius() - maxtol, e.minor_radius() - maxtol);
             let ana = AnaIntersection::parab_conic(p, &Conic::from_elips(&ep));
             b.widen(&ana, &bp, maxtol, PARAM_MAX_ON_PARABOLA)?;
         }

@@ -2,10 +2,12 @@
 
 use std::f64::consts::PI;
 
+use occt_bop::ArgumentAnalyzer;
 use occt_gp::{gp, Pnt};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::MakeRevol;
-use occt_topo::{Orientation, Shape, ShapeEnum};
+use occt_topo::brep::tool::is_closed;
+use occt_topo::{Explorer, Orientation, Shape, ShapeEnum};
 
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
@@ -51,6 +53,38 @@ pub(crate) fn valid_positive_solid(mut solid: Shape) -> Answer<Shape> {
         }
         return Ok(turned.into_shape());
     }
+    Ok(solid)
+}
+
+/// An error when faces of `solid` cross each other. That a solid is valid does not say so. `what` names it.
+pub(crate) fn require_no_crossing(solid: &Shape, what: &str) -> Answer<()> {
+    let mut check = ArgumentAnalyzer::new();
+    check.set_shape1(solid.clone());
+    check.self_inter_mode = true;
+    check.perform();
+    if let Some(why) = check.failure() {
+        fail!("could not check whether {what} intersects itself: {why}");
+    }
+    if check.has_faulty() {
+        fail!("{what} intersects itself");
+    }
+    Ok(())
+}
+
+/// `solid`, turned right side out: one valid solid inside one closed shell whose faces do not cross. An error
+/// for anything else.
+pub(crate) fn sound_solid(solid: Shape) -> Answer<Shape> {
+    if solid.is_null() || solid.shape_type() != ShapeEnum::Solid {
+        fail!("the surfaces did not produce one solid");
+    }
+    let shells: Vec<Shape> = Explorer::find(&solid, ShapeEnum::Shell).collect();
+    match &shells[..] {
+        [shell] if is_closed(shell) => {}
+        [] | [_] => fail!("the solid has an open or missing shell"),
+        _ => fail!("the solid contains more than one shell"),
+    }
+    let solid = valid_positive_solid(solid)?;
+    require_no_crossing(&solid, "the solid")?;
     Ok(solid)
 }
 

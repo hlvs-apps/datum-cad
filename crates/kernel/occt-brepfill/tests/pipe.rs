@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffsetAPI_MakePipe` and `BRepFill_Pipe` against `oracle/brepfill_pipe.cpp`.
 
-mod common;
+pub mod common;
 
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
 use occt_brepfill::api::MakePipe;
@@ -24,7 +24,7 @@ fn same(t: &mut Tally, name: &str, what: &str, got: Result<Shape>, want: &Value)
     }
 }
 
-fn run(c: &Value, t: &mut Tally) -> Result<()> {
+pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let (spine, profile) = (wire(&c["spine"]), shape(&c["profile"]));
     let kind = match c["mode"].as_i64().unwrap() {

@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffsetAPI_MakeEvolved` against `oracle/brepfill_evolved.cpp`.
 
-mod common;
+pub mod common;
 
 use common::{Agree, check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
 use occt_brepbuilder::make_edge::MakeEdge;
@@ -50,7 +50,7 @@ fn settled(s: &Shape) -> Shape {
     }
 }
 
-fn run(c: &Value, volume: bool, t: &mut Tally) -> Result<()> {
+pub fn run(c: &Value, volume: bool, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let yes = |k: &str| c[k].as_bool().unwrap();
     let (spine, profile) = (shape(&c["spine"]), wire(&c["profile"]));

@@ -29,6 +29,16 @@ pub enum JoinType {
     Intersection,
 }
 
+/// By which rules the map of bisectors is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rules {
+    /// With the repairs that DEPARTURES.md names.
+    #[default]
+    Repaired,
+    /// As OCCT does it, to the last bit.
+    Occt,
+}
+
 /// Bisector::IsConvex
 pub fn is_convex(cu: &Curve2d, sign: f64) -> Result<bool> {
     let u1 = (cu.last_parameter() + cu.first_parameter()) / 2.;

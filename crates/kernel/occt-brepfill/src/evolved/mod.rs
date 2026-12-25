@@ -31,7 +31,7 @@ use occt_int2d::GInter;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer as MatExplorer, LinkTopoBilo};
 use occt_mat2d::mat::{NodeId, Side as MatSide};
 use occt_mat2d::mat2d::cut_curve;
-use occt_mat2d::JoinType;
+use occt_mat2d::{JoinType, Rules};
 use occt_prim::prism::Prism;
 use occt_prim::revol::Revol;
 use occt_projapprox::geom_proj_lib::project_on_plane;
@@ -629,7 +629,7 @@ impl Evolved {
         let mut glue = Quilt::new();
         let mut make = |face: &Face, left: bool| -> Result<()> {
             let exp = MatExplorer::new(face)?;
-            let locus = BisectingLocus::new(&exp, 1, MatSide::Left, JoinType::Arc, false)?;
+            let locus = BisectingLocus::new(&exp, 1, MatSide::Left, JoinType::Arc, false, Rules::Occt)?;
             let link = LinkTopoBilo::new(&exp, &locus)?;
             for (w, &(is_left, kind)) in work_profiles.iter().zip(&sides) {
                 if is_left != left {

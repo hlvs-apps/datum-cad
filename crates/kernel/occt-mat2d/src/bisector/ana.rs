@@ -9,9 +9,9 @@ use occt_geom::geom2d::{
     Circle2d, Curve2d, Ellipse2d, GeomCurve2d, Hyperbola2d, Line2d, OtherGeomCurve2d, Parabola2d, TrimmedCurve2d,
 };
 use occt_geom::{Curve2dD1, Curve2dD2, Curve2dD3, Shape};
-use occt_gp::{elclib, precision, Circ2d, D2d, Dir2d, Lin2d, Pnt2d, Trsf2d, Vec2d, XY};
+use occt_gp::{elclib, precision, Circ2d, D2d, Dir2d, Lin2d, Pnt2d, Trsf2d, Vec2d};
 
-use super::JoinType;
+use super::{JoinType, Rules};
 use crate::gcc_ana::{lin_pnt_2d_bisec, pnt_2d_bisec, Bisec as GccBisec, Circ2dBisec, CircLin2dBisec, CircPnt2dBisec};
 use crate::{Error, Result};
 
@@ -70,11 +70,10 @@ fn distance(s: &Sector, bisector: &GccBisec, mut sense: bool, is_bisec_of_two_li
     };
     let distance = p.distance(&point);
 
-    // A null vector has no direction. OCCT goes on with numbers that are none, and every comparison with them is false.
-    let dir = |v: &Vec2d| Dir2d::from_vec(v).unwrap_or(Dir2d::from_xy_unchecked(XY::new(f64::NAN, f64::NAN)));
-    let first = dir(&s.first);
-    let second = dir(&s.second);
-    let tang = dir(&tangent);
+    // The vectors are null where two contours touch: their connection has no length.
+    let first = Dir2d::new_nc(s.first.x(), s.first.y());
+    let second = Dir2d::new_nc(s.second.x(), s.second.y());
+    let tang = Dir2d::from_vec(&tangent)?;
     let sec_rev = second.reversed();
 
     if sense {
@@ -184,6 +183,7 @@ impl BisecAna {
         join_type: JoinType,
         tolerance: f64,
         on_curve: bool,
+        rules: Rules,
     ) -> Result<BisecAna> {
         let d1 = first_curve.d1(first_curve.last_parameter())?;
         let d2 = second_curve.d1(second_curve.first_parameter())?;
@@ -199,7 +199,7 @@ impl BisecAna {
         // The sector between the curves, and the one between the given vectors.
         // The ends of the curves say little about the way when one is a long arc. OCCT goes by them always; with round
         // corners they count here only where the sector leaves it open.
-        let by_reference = join_type != JoinType::Arc;
+        let by_reference = join_type != JoinType::Arc || rules == Rules::Occt;
         let between =
             Sector { point: *point, first: tan1, second: tan2, reference: line_bis_vec, by_reference, direction };
         let inside = if on_curve {

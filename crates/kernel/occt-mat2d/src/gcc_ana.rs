@@ -85,7 +85,7 @@ impl Circ2dBisec {
         // The ellipse of the points between the circles.
         let ellipse_sum = || -> Result<Bisec> {
             let b = ((r1 * r1 + r2 * r2 - dist * dist) / 4. + r1 * r2 / 2.).sqrt();
-            Ok(Bisec::Ell(Elips2d::new(&acencen, (r1 + r2) / 2.0, b, true)?))
+            Ok(Bisec::Ell(Elips2d::new_nc(&acencen, (r1 + r2) / 2.0, b, true)))
         };
         let hyper_diff = || -> Result<Hypr2d> {
             let b = (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0;
@@ -114,11 +114,11 @@ impl Circ2dBisec {
                     Ok(Bisec::Cir(Circ2d::new(&acencen, (r1 - r2) / 2., true)?))
                 } else {
                     let b = ((r1 * r1 + r2 * r2 - dist * dist) / 4. - r1 * r2 / 2.).sqrt();
-                    Ok(Bisec::Ell(Elips2d::new(&acencen, (r1 - r2) / 2.0, b, true)?))
+                    Ok(Bisec::Ell(Elips2d::new_nc(&acencen, (r1 - r2) / 2.0, b, true)))
                 }
             }
             (2, true, 1) => line(pcen, medcen),
-            (2, true, _) => Ok(Bisec::Ell(Elips2d::new(&acencen, r1, (r1 * r1 - dist * dist / 4.0).sqrt(), true)?)),
+            (2, true, _) => Ok(Bisec::Ell(Elips2d::new_nc(&acencen, r1, (r1 * r1 - dist * dist / 4.0).sqrt(), true))),
             (2, false, 1) => Ok(Bisec::Hpr(hyper_diff()?)),
             (2, false, 2) => Ok(Bisec::Hpr(hyper_diff()?.other_branch())),
             (2, false, _) => ellipse_sum(),
@@ -240,7 +240,7 @@ impl CircPnt2dBisec {
         let center = Pnt2d::new((xpoint + xcencir) / 2., (ypoint + ycencir) / 2.);
         let majax = Ax2d::new(center, Dir2d::new(xpoint - xcencir, ypoint - ycencir)?);
         match self.position {
-            -1 => Ok(Bisec::Ell(Elips2d::new(&majax, r1 / 2., (r1 * r1 - dist * dist).sqrt() / 2., true)?)),
+            -1 => Ok(Bisec::Ell(Elips2d::new_nc(&majax, r1 / 2., (r1 * r1 - dist * dist).sqrt() / 2., true))),
             0 => {
                 // The point is on the circle: the line through it and the centre.
                 let dirsol = if self.circle.is_direct() {

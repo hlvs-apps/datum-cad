@@ -264,24 +264,20 @@ impl Assembly {
         Ok(self.is_solved)
     }
 
-    /// The first constraint that each one has to do with: whose variables lie in the same block of H.
+    /// The first constraint that each one has to do with: whose variables lie in the same block of H. (OCCT keeps a table
+    /// of all pairs of variables, which takes gigabytes for a surface with many poles.)
     fn constraint_profile(&self) -> Vec<usize> {
         let n = self.nb_glob_var();
-        let mut h1 = vec![true; (n + 1) * (n + 1)];
-        let mut block_beg = 1;
+        let mut block = vec![0; n + 1];
+        let mut nb_blocks = 1;
         let mut i = 2;
         while i <= n {
             let block_end = i - 1;
             if !self.h.is_in_profile(i, block_end) {
                 match (i + 1..=n).find(|&j| self.h.is_in_profile(j, block_end)) {
                     None => {
-                        for j in i..=n {
-                            for k in block_beg..=block_end {
-                                h1[j * (n + 1) + k] = false;
-                                h1[k * (n + 1) + j] = false;
-                            }
-                        }
-                        block_beg = block_end + 1;
+                        block[i..].fill(nb_blocks);
+                        nb_blocks += 1;
                     }
                     Some(j) => i = j,
                 }
@@ -290,12 +286,12 @@ impl Assembly {
         }
         let nb = self.g.len();
         let mut first = vec![nb; nb + 1];
-        let variables = |g: &[Segment]| g.iter().flat_map(|s| s.lower..=s.upper()).collect::<Vec<_>>();
-        let all: Vec<Vec<usize>> = self.g.iter().map(|g| variables(g)).collect();
-        for i in 1..=nb {
-            let together = |j: &usize| all[i - 1].iter().any(|&k| all[j - 1].iter().any(|&l| h1[k * (n + 1) + l]));
-            if let Some(j) = (1..=i).find(together) {
-                first[i] = j;
+        let mut first_of_block = vec![nb; nb_blocks];
+        for (i, g) in (1..=nb).zip(&self.g) {
+            for v in g.iter().flat_map(|s| s.lower..=s.upper()) {
+                let f = &mut first_of_block[block[v]];
+                *f = (*f).min(i);
+                first[i] = first[i].min(*f);
             }
         }
         first

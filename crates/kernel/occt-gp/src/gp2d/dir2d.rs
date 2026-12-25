@@ -92,9 +92,10 @@ impl Dir2d {
     pub const fn from_xy_unchecked(v: XY) -> Dir2d {
         Dir2d(v)
     }
-    /// gp_Dir2d(X, Y) without the zero check (what library code compiled with `No_Exception` does).
+    /// gp_Dir2d(X, Y) without the zero check (what library code compiled with `No_Exception` does): the direction of a
+    /// null vector is no number, and every comparison with it is false.
     #[inline]
-    pub(crate) fn new_nc(x: f64, y: f64) -> Dir2d {
+    pub fn new_nc(x: f64, y: f64) -> Dir2d {
         Dir2d(normalized_nc(x, y))
     }
     /// gp_Dir2d::SetCoord(X, Y)

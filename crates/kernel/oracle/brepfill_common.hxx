@@ -40,6 +40,9 @@
 using std::string;
 using std::vector;
 
+// The inputs of the case that runs, for a program that tells of a crash.
+inline string started;
+
 inline string esc(const string& s) {
   string out = "\"";
   for (unsigned char c : s) {
@@ -58,7 +61,11 @@ inline string text(const TopoDS_Shape& s) {
   return o.str();
 }
 
+// The text a shape was read from, where that is not the text it would be written as.
+inline vector<std::pair<TopoDS_Shape, string>> read_from;
+
 // Reading makes directions unit vectors again, which changes their last digits: read until the text stays the same.
+// Some go round between two texts for ever: then both sides read the last of them.
 inline TopoDS_Shape reread(const TopoDS_Shape& s) {
   TopoDS_Shape r = s;
   string t = text(s);
@@ -71,11 +78,20 @@ inline TopoDS_Shape reread(const TopoDS_Shape& s) {
     if (u == t) return r;
     t = u;
   }
-  std::fprintf(stderr, "THE TEXT OF THIS INPUT DOES NOT SETTLE: choose other numbers\n");
+  std::istringstream in(t);
+  r = TopoDS_Shape();
+  BRep_Builder b;
+  BRepTools::Read(r, in, b);
+  read_from.emplace_back(r, t);
   return r;
 }
 
-inline string shape_json(const TopoDS_Shape& s) { return s.IsNull() ? "null" : esc(text(s)); }
+inline string shape_json(const TopoDS_Shape& s) {
+  if (s.IsNull()) return "null";
+  for (const auto& q : read_from)
+    if (q.first.IsEqual(s)) return esc(q.second);
+  return esc(text(s));
+}
 inline const char* yes(bool b) { return b ? "true" : "false"; }
 
 // ---- wires -------------------------------------------------------------------------------------------------

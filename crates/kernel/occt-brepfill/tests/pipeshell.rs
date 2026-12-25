@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffsetAPI_MakePipeShell` against `oracle/brepfill_pipeshell.cpp`.
 
-mod common;
+pub mod common;
 
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
 use occt_brepfill::api::MakePipeShell;
@@ -24,13 +24,13 @@ fn law(l: &[f64]) -> LawFunc {
     }
 }
 
-struct Inputs {
-    spine: topods::Wire,
-    other: Shape,
-    sections: Vec<Shape>,
+pub struct Inputs {
+    pub spine: topods::Wire,
+    pub other: Shape,
+    pub sections: Vec<Shape>,
 }
 
-fn inputs(c: &Value) -> Inputs {
+pub fn inputs(c: &Value) -> Inputs {
     let sections = c["sections"].as_array().unwrap().iter().map(|s| shape(&s["shape"])).collect();
     if c.get("both").is_some() {
         let both = shape(&c["both"]);
@@ -42,7 +42,7 @@ fn inputs(c: &Value) -> Inputs {
     Inputs { spine: wire(&c["spine"]), other: shape(&c["other"]), sections }
 }
 
-fn set_up(c: &Value, i: &Inputs) -> Result<MakePipeShell> {
+pub fn set_up(c: &Value, i: &Inputs) -> Result<MakePipeShell> {
     let mut mk = MakePipeShell::new(&i.spine);
     let dir = |k: &str| fa::<3>(&c[k]);
     match c["mode"].as_str().unwrap() {
@@ -104,7 +104,7 @@ fn set_up(c: &Value, i: &Inputs) -> Result<MakePipeShell> {
 }
 
 
-fn run(c: &Value, t: &mut Tally) -> Result<()> {
+pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let i = inputs(c);
     let n = c.get("simulate").and_then(Value::as_i64).unwrap_or(0) as i32;
@@ -120,6 +120,9 @@ fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let mut mk = set_up(c, &i)?;
     mk.build()?;
     let (done, status) = (mk.is_done(), mk.get_status() as i64);
+    if !done && c.get("error").is_some() {
+        return Err(occt_brepfill::Error::NotDone("BRepOffsetAPI_MakePipeShell"));
+    }
     if c["done"].as_bool() != Some(done) || c["status"].as_i64() != Some(status) {
         t.fail(name, "outcome", &format!("done {done} status {status}, OCCT {} {} {}", c["done"], c["status"], c["error"]));
         return Ok(());

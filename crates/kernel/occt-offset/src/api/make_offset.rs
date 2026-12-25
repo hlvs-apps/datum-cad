@@ -86,6 +86,10 @@ impl MakeWireOffset {
 
     /// Init(Spine, Join, IsOpenResult): the wires of a planar face.
     pub fn init_face(&mut self, spine: &Face, join: JoinType, is_open_result: bool) {
+        // The wires of a reversed face run the other way round, and OCCT then sees no hole inside another wire: the
+        // parallels of the wires cross each other.
+        let has_holes = TIterator::of(spine.as_shape()).count() > 1;
+        let spine = &if has_holes { spine.oriented(Orientation::Forward) } else { spine.clone() };
         self.face = Some(spine.clone());
         self.initialized = true;
         self.join = join;
@@ -144,12 +148,14 @@ impl MakeWireOffset {
                 f
             }
         };
+        // OCCT keeps the turned wires, and the other side is then built from them.
+        let mut wires = self.wires.clone();
         let wires2 = Explorer::find(face.as_shape(), ShapeEnum::Wire);
         if wires2.more() {
             let (o1, o2) = (first.orientation(), wires2.current().orientation());
             if (o1 == o2 && is_positive) || (o1 == o2.complement() && !is_positive) {
                 side.was_reversed = true;
-                for w in &mut self.wires {
+                for w in &mut wires {
                     *w = w.reversed();
                 }
             }
@@ -157,7 +163,7 @@ impl MakeWireOffset {
 
         let mut closed = Vec::new();
         let mut open = Vec::new();
-        for w in &self.wires {
+        for w in &wires {
             let (vf, vl) = wire_vertices(&topods::wire(w)?);
             if w.closed() || vf.is_same(&vl) {
                 closed.push(w.clone());

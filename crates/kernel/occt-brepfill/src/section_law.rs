@@ -505,9 +505,8 @@ fn totalsurf(
     let mut bs1: Option<HCurve> = None;
     for j in jdeb..jfin {
         if j + 1 == jfin && v_closed {
-            if let Some(ref b) = bs1 {
-                section.add_curve(b)?;
-            }
+            // A closed path that starts and ends in a point has no such curve; OCCT follows a null pointer then.
+            section.add_curve(bs1.as_ref().ok_or(Error::NullObject("BRepFill_NSections: a point at both ends of a closed path"))?)?;
         } else {
             let mut prev_edge = edges[0][j].clone();
             let no_curve = || Error::NullObject("EdgeToBSpline: null 3D curve");
@@ -677,7 +676,9 @@ impl NSections {
         vl: f64,
         build: bool,
     ) -> Result<Self> {
-        let ok = params.windows(2).all(|w| w[0] < w[1]);
+        // Sections at one place make no law. OCCT asks for equal parameters only: where rounding keeps them apart, it runs
+        // out of the knots of its surface.
+        let ok = params.windows(2).all(|w| w[1] - w[0] > p_confusion());
         let mut slf = Self {
             my_shapes: shapes.to_vec(),
             my_params: params.to_vec(),

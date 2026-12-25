@@ -746,7 +746,14 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            self.min_eigen_value = values[values.min()];
+            let smallest = values.min();
+            if smallest == 0 {
+                // No eigenvalue is a number. OCCT reads outside the vector here.
+                self.done = false;
+                self.status = Status::FunctionError;
+                return;
+            }
+            self.min_eigen_value = values[smallest];
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {

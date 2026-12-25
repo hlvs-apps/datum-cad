@@ -26,6 +26,7 @@ static void run(const string& name, const TopoDS_Shape& spine, const TopoDS_Wire
   const TopoDS_Shape s = reread(spine);
   const TopoDS_Wire p = TopoDS::Wire(reread(profile));
   string j = "{\"name\":" + oracle::str(name) + ",\"spine\":" + shape_json(s) + ",\"profile\":" + shape_json(p) + ",\"axe\":" + yes(axe) + ",\"solid\":" + yes(solid);
+  started = j;
   try {
     BRepOffsetAPI_MakeEvolved mk(s, p, GeomAbs_Arc, axe, solid, false, 1e-7, volume);
     const TopoDS_Shape r = mk.Shape();

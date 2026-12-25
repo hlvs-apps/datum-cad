@@ -20,4 +20,6 @@ bin/heal_ops: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKShHealing
 bin/%: %.cpp $(wildcard *.hxx)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)
+# It takes the other programs in.
+bin/check_sweeps: brepfill_pipeshell.cpp brepfill_thrusections.cpp brepfill_pipe.cpp brepfill_draft.cpp brepfill_evolved.cpp
 .PHONY: all

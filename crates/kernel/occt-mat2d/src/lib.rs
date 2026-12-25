@@ -14,5 +14,5 @@ pub mod mat;
 pub mod mat2d;
 pub mod offset_adaptor;
 
-pub use bisector::JoinType;
+pub use bisector::{JoinType, Rules};
 pub use error::{Error, Result};
