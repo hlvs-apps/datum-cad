@@ -1010,7 +1010,7 @@ fn a_search_that_gave_up_is_no_proof() {
 // once; why_new=the pairs above are round; seam=Sheet::cone_about, cross; no_claim=what a boolean makes of it
 // (It asks the search that the C++ side has beside its kernel, for every line. What the Rust kernel makes of twisted walls
 // is in `boolean_operands.rs`.)
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[test]
 fn a_twisted_wall_is_crossed_twice() {
     let mut b = backend();
@@ -1099,7 +1099,7 @@ fn a_twisted_wall_is_crossed_twice() {
 // tests meet beside such a border; seam=cross; no_claim=none
 // (It asks the search that the C++ side has beside its kernel. The Rust kernel has none: that the volume of the two is right is
 // asked by the other tests.)
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[test]
 fn a_face_on_the_border_of_two_patches_crosses_them() {
     let mut b = backend();

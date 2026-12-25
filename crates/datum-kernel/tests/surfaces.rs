@@ -1,5 +1,4 @@
 //! Patches and the solids made of them, against formulas.
-#![cfg(feature = "kernel")]
 
 use datum_kernel::{new_ctx, Digests, OcctCtx, UniquePtr};
 

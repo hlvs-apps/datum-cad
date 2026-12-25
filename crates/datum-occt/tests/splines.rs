@@ -1,7 +1,7 @@
 //! OCCT's splines write a value into themselves when they are first used, without a lock
 //! (`src/splines.cpp`). Every shape that other threads may read has it already.
 // The Rust kernel's splines compute nothing when first read, so there is nothing to settle.
-#![cfg(not(feature = "rust-kernel"))]
+#![cfg(feature = "opencascade")]
 
 mod common;
 

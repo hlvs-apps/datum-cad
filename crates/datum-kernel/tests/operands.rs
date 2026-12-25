@@ -1,6 +1,5 @@
 //! Booleans whose operands have several solids, against formulas: solids that overlap count once, and solids
 //! that touch stay the bodies they are. (Which face each face was: the tests in `src/groups.rs`.)
-#![cfg(feature = "kernel")]
 
 use std::f64::consts::PI;
 

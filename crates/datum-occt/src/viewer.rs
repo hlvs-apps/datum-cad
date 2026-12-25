@@ -15,10 +15,10 @@ use datum_core::geom::display::{
 };
 use datum_core::geom::{BBox, GeometryError, GeometryResult, Handle};
 
-#[cfg(feature = "rust-kernel")]
+#[cfg(not(feature = "opencascade"))]
 use datum_kernel::viewer as bridge;
 
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[cxx::bridge(namespace = "datum_occt")]
 mod bridge {
     /// One face: `kind` is OCCT's `GeomAbs_SurfaceType`.
@@ -165,7 +165,7 @@ mod bridge {
     }
 }
 
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 use crate::display_meshes::face_key;
 use crate::display_meshes::{Body, BodyFace, FacePart, Key};
 pub(crate) use bridge::OcctCtx;

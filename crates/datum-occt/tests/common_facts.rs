@@ -192,7 +192,7 @@ fn a_common_measured_with_the_facts_is_the_common_measured_without() {
     // The facts were used, and the measurements cover real overlaps (the B16 path).
     // (The Rust kernel checks no boolean against its operands, so there is none to skip.)
     assert!(
-        cfg!(feature = "rust-kernel") || skipped > 100,
+        !cfg!(feature = "opencascade") || skipped > 100,
         "{skipped} of {measured} booleans skipped the check"
     );
     assert!(overlaps > 40, "{overlaps} overlaps of {measured}");
@@ -438,7 +438,7 @@ fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
     }
     // The batch's facts hold the box's and the rod's solids, whatever the number of queries.
     // (The Rust kernel has no facts of a batch.)
-    if !cfg!(feature = "rust-kernel") {
+    if !!cfg!(feature = "opencascade") {
         assert_eq!(held, [2, 2], "shapes the batch's facts held");
     }
     // An exact-pairs batch over the mesh likewise: the box's solid only.
@@ -453,7 +453,7 @@ fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
         }
         // (The Rust kernel has no facts of a batch: the context keeps what it knows of a shape.)
         assert!(
-            cfg!(feature = "rust-kernel") || datum_occt::last_operand_facts_shapes() == 1,
+            !cfg!(feature = "opencascade") || datum_occt::last_operand_facts_shapes() == 1,
             "{threads} threads"
         );
     }

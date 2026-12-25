@@ -121,7 +121,7 @@ fn a_spline_that_reaches_the_deflection_late_keeps_its_mesh() {
     );
     assert_closed("spline", &mesh);
     let count = mesh.tris.len();
-    let as_before = if cfg!(feature = "rust-kernel") {
+    let as_before = if !cfg!(feature = "opencascade") {
         count < 6000
     } else {
         count > 50_000

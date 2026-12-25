@@ -1,5 +1,4 @@
 //! The bridge by itself: the arena, and shapes whose measures are known from a formula.
-#![cfg(feature = "kernel")]
 
 use std::f64::consts::PI;
 

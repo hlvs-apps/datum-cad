@@ -1,8 +1,8 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
+//! Without the feature `opencascade` the kernel is the one in Rust, and this only hashes the sources
+//! ([`rust_kernel`]). With it, this compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
-//! With the feature `rust-kernel` it does neither, and only hashes the sources ([`rust_kernel`]).
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -19,140 +19,11 @@
 //! `dpkg-architecture -qDEB_HOST_MULTIARCH`) and `<prefix>/lib64` that holds
 //! `libTKernel`, falling back to `<prefix>/lib`.
 
+#[cfg(not(feature = "opencascade"))]
 use std::env;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-/// OCCT 7.8+ "DE" (Data Exchange) modularization renamed the STEP/STL toolkits:
-/// `TKSTEP`/`TKSTL` became `TKDESTEP`/`TKDESTL`. These names target OCCT 7.9.x.
-const TK_LIBS: &[&str] = &[
-    "TKernel",
-    "TKMath",
-    "TKG2d",
-    "TKG3d",
-    "TKGeomBase",
-    "TKGeomAlgo",
-    "TKBRep",
-    "TKTopAlgo",
-    "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
-    "TKPrim",
-    "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
-    "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)
-    "TKBO",
-    "TKBool",
-    "TKShHealing",
-    "TKMesh",
-    "TKXSBase",
-    "TKDE",
-    "TKDESTEP",
-    "TKDESTL",
-    // XCAF (named + coloured assembled STEP: STEPCAFControl_Writer, XCAFDoc_*,
-    // TDocStd_Document, TDataStd_Name).
-    "TKXCAF",
-    "TKLCAF",
-    "TKCAF",
-    "TKCDF",
-];
-
-/// Toolkits to link ONLY IF the OCCT packaging actually ships them as distinct
-/// dylibs. On OCCT 7.9.3 (the reference build) `BRepGProp`/`GProp` — used by
-/// `common_volume` (volume properties) — resolve through already-linked toolkits
-/// (e.g. TKBRep/TKMath) and there is NO separate `libTKGProp`, so requesting it
-/// unconditionally fails the link. Other OCCT packagings DO split GProp into its
-/// own toolkit. We link it iff it is present, so the dependency is satisfied on
-/// both kinds of packaging without breaking the reference environment.
-const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp", "TKVCAF"];
-
-/// Whether `prefix` ships the OCCT headers (`<prefix>/include/opencascade`).
-fn has_headers(prefix: &str) -> bool {
-    Path::new(prefix).join("include/opencascade").is_dir()
-}
-
-fn occt_prefix() -> String {
-    if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {
-        return p;
-    }
-    if let Ok(p) = env::var("OPENCASCADE_ROOT") {
-        return p;
-    }
-    if let Ok(out) = Command::new("brew")
-        .args(["--prefix", "opencascade"])
-        .output()
-    {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            // `brew --prefix <formula>` prints the opt path whether or not the formula is
-            // installed (Linuxbrew on an apt host), so only a prefix with headers counts.
-            if !p.is_empty() && has_headers(&p) {
-                return p;
-            }
-        }
-    }
-    for p in ["/usr/local", "/usr"] {
-        if has_headers(p) {
-            return p.to_string();
-        }
-    }
-    "/usr/local/opt/opencascade".to_string()
-}
-
-/// The Debian/Ubuntu multiarch triplet for the cargo TARGET (`x86_64-linux-gnu`,
-/// `aarch64-linux-gnu`, `arm-linux-gnueabihf`, ...), or `None` off Linux / for an
-/// architecture without a known Debian name.
-fn target_multiarch() -> Option<String> {
-    if env::var("CARGO_CFG_TARGET_OS").ok()? != "linux" {
-        return None;
-    }
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").ok()?;
-    let little = env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("little");
-    let arch = match arch.as_str() {
-        "x86" => "i386",
-        "powerpc64" if little => "powerpc64le",
-        "x86_64" | "aarch64" | "arm" | "riscv64" | "s390x" | "loongarch64" => arch.as_str(),
-        // Anything else: `dpkg_multiarch` (the host's own triplet) still covers it.
-        _ => return None,
-    };
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    let abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
-    Some(format!("{arch}-linux-{target_env}{abi}"))
-}
-
-/// The host's multiarch triplet as dpkg reports it (only on a Debian-family host).
-fn dpkg_multiarch() -> Option<String> {
-    let out = Command::new("dpkg-architecture")
-        .args(["-qDEB_HOST_MULTIARCH"])
-        .output()
-        .ok()?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !t.is_empty()).then_some(t)
-}
-
-/// The OCCT library directory for `prefix` (see the module doc for the order).
-fn occt_libdir(prefix: &str) -> String {
-    if let Ok(d) = env::var("DATUM_OCCT_LIBDIR") {
-        return d;
-    }
-    let lib = format!("{prefix}/lib");
-    let mut candidates = vec![lib.clone()];
-    for triplet in [target_multiarch(), dpkg_multiarch()].into_iter().flatten() {
-        candidates.push(format!("{prefix}/lib/{triplet}"));
-    }
-    candidates.push(format!("{prefix}/lib64"));
-    candidates
-        .into_iter()
-        .find(|d| toolkit_present(d, "TKernel"))
-        .unwrap_or(lib)
-}
-
-/// Whether the OCCT lib directory ships a dylib/archive for toolkit `tk` (e.g.
-/// `libTKGProp.dylib`/`.so`/`.a`). Used to link an optional toolkit only when it
-/// actually exists, so a packaging that folds its symbols into another toolkit
-/// (no separate file) does not trip a "library not found" link error.
-fn toolkit_present(libdir: &str, tk: &str) -> bool {
-    ["dylib", "so", "a"]
-        .iter()
-        .any(|ext| Path::new(libdir).join(format!("lib{tk}.{ext}")).exists())
-}
+#[cfg(not(feature = "opencascade"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// SHA-256 (hex) over files in their order, each as (name length, name, content length, content).
 fn hash_of(files: impl IntoIterator<Item = (String, PathBuf)>) -> String {
@@ -171,55 +42,6 @@ fn hash_of(files: impl IntoIterator<Item = (String, PathBuf)>) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// [`hash_of`] files of this crate.
-fn hash_of_own(manifest: &str, names: &[&str]) -> String {
-    let path = |name: &&str| (name.to_string(), Path::new(manifest).join(name));
-    hash_of(names.iter().map(path))
-}
-
-/// [`hash_of`] the sources that decide FEM region selection.
-fn fem_source_hash(manifest: &str) -> String {
-    hash_of_own(
-        manifest,
-        &[
-            "src/shim.cpp",
-            "src/shim.h",
-            "src/boolean.cpp",
-            "src/boolean.h",
-            "src/bounds.cpp",
-            "src/bounds.h",
-            "src/carriers.cpp",
-            "src/carriers.h",
-            "src/chords.cpp",
-            "src/chords.h",
-            "src/cone_crossing.cpp",
-            "src/cone_crossing.h",
-            "src/crossings.cpp",
-            "src/crossings.h",
-            "src/hulls.cpp",
-            "src/hulls.h",
-            "src/lost_lines.cpp",
-            "src/lost_lines.h",
-            "src/measure.cpp",
-            "src/measure.h",
-            "src/near_filler.cpp",
-            "src/near_filler.h",
-            "src/overlap.cpp",
-            "src/overlap.h",
-            "src/rays.cpp",
-            "src/rays.h",
-            "src/shape_box.cpp",
-            "src/shape_box.h",
-            "src/sheet.cpp",
-            "src/sheet.h",
-            "src/skin.h",
-            "src/step_file.cpp",
-            "src/step_file.h",
-            "src/fem.rs",
-        ],
-    )
 }
 
 /// The files of this crate whose change reruns this build script anyway (it compiles the
@@ -294,11 +116,7 @@ const SHIM_SOURCES: &[&str] = &[
     "src/viewer_point.cpp",
 ];
 
-/// [`hash_of`] the [`SHIM_SOURCES`].
-fn shim_source_hash(manifest: &str) -> String {
-    hash_of_own(manifest, SHIM_SOURCES)
-}
-
+#[cfg(not(feature = "opencascade"))]
 /// Every file below `dir` that a build of the Rust kernel reads: sources and manifests.
 fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
     // Neither the kernel's own tests and answers nor what cargo built there.
@@ -318,9 +136,10 @@ fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The build with the feature `rust-kernel`: no C++ and no OpenCascade. What keys the caches is the
+/// The plain build: no C++ and no OpenCascade. What keys the caches is the
 /// hash of the kernel, of `datum-kernel` and of those sources of this crate that the other build
 /// hashes here too.
+#[cfg(not(feature = "opencascade"))]
 fn rust_kernel(manifest: &str) {
     let here = Path::new(manifest);
     let crates = here.parent().expect("datum-occt lives in crates/");
@@ -349,99 +168,297 @@ fn rust_kernel(manifest: &str) {
     );
 }
 
-fn main() {
-    if env::var_os("CARGO_FEATURE_RUST_KERNEL").is_some() {
-        rust_kernel(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-        return;
-    }
-    let prefix = occt_prefix();
-    let include = format!("{prefix}/include/opencascade");
-    let libdir = occt_libdir(&prefix);
-    let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+/// The build with the feature `opencascade`: compiles the C++ shim and links OpenCASCADE.
+#[cfg(feature = "opencascade")]
+mod opencascade {
+    use std::env;
+    use std::path::Path;
+    use std::process::Command;
 
-    cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
-        .file("src/shim.cpp")
-        .file("src/boolean.cpp")
-        .file("src/bounds_samples.cpp")
-        .file("src/cone_crossing.cpp")
-        .file("src/doubts.cpp")
-        .file("src/facets.cpp")
-        .file("src/measure.cpp")
-        .file("src/mesh_part.cpp")
-        .file("src/meshed.cpp")
-        .file("src/near_filler.cpp")
-        .file("src/nested.cpp")
-        .file("src/splines.cpp")
-        .file("src/step_file.cpp")
-        .file("src/step_solids.cpp")
-        .file("src/triangle_bodies.cpp")
-        .file("src/viewer_closest.cpp")
-        .file("src/viewer_faces.cpp")
-        .file("src/viewer_mesh.cpp")
-        .file("src/viewer_point.cpp")
-        .std("c++17")
-        .include(&include)
-        .include(&manifest) // so `include!("src/shim.h")` resolves
-        .warnings(false)
-        .compile("datum_occt_shim");
-    // What searches and measures by itself, without the kernel, is optimised in a debug build too: the
-    // tests spend their time in it (loops over the poles of splines are 25 times as slow otherwise).
-    // After the shim, which needs it.
-    cxx_build::bridges(Vec::<&str>::new())
-        .file("src/bounds.cpp")
-        .file("src/carriers.cpp")
-        .file("src/chords.cpp")
-        .file("src/crossings.cpp")
-        .file("src/hulls.cpp")
-        .file("src/lost_lines.cpp")
-        .file("src/overlap.cpp")
-        .file("src/rays.cpp")
-        .file("src/shape_box.cpp")
-        .file("src/shared_box.cpp")
-        .file("src/sheet.cpp")
-        .std("c++17")
-        .opt_level(2)
-        .include(&include)
-        .include(&manifest)
-        .warnings(false)
-        .compile("datum_occt_search");
+    use super::{hash_of, SHIM_SOURCES};
 
-    println!("cargo:rustc-link-search=native={libdir}");
-    for tk in TK_LIBS {
-        println!("cargo:rustc-link-lib=dylib={tk}");
+    /// [`hash_of`] files of this crate.
+    fn hash_of_own(manifest: &str, names: &[&str]) -> String {
+        let path = |name: &&str| (name.to_string(), Path::new(manifest).join(name));
+        hash_of(names.iter().map(path))
     }
-    // Link optional toolkits only when the packaging ships them (see the
-    // OPTIONAL_TK_LIBS doc): requesting a non-existent dylib is a hard link error,
-    // so we probe the libdir first.
-    for tk in OPTIONAL_TK_LIBS {
-        if toolkit_present(&libdir, tk) {
+
+    /// OCCT 7.8+ "DE" (Data Exchange) modularization renamed the STEP/STL toolkits:
+    /// `TKSTEP`/`TKSTL` became `TKDESTEP`/`TKDESTL`. These names target OCCT 7.9.x.
+    const TK_LIBS: &[&str] = &[
+        "TKernel",
+        "TKMath",
+        "TKG2d",
+        "TKG3d",
+        "TKGeomBase",
+        "TKGeomAlgo",
+        "TKBRep",
+        "TKTopAlgo",
+        "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
+        "TKPrim",
+        "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
+        "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)
+        "TKBO",
+        "TKBool",
+        "TKShHealing",
+        "TKMesh",
+        "TKXSBase",
+        "TKDE",
+        "TKDESTEP",
+        "TKDESTL",
+        // XCAF (named + coloured assembled STEP: STEPCAFControl_Writer, XCAFDoc_*,
+        // TDocStd_Document, TDataStd_Name).
+        "TKXCAF",
+        "TKLCAF",
+        "TKCAF",
+        "TKCDF",
+    ];
+
+    /// Toolkits to link ONLY IF the OCCT packaging actually ships them as distinct
+    /// dylibs. On OCCT 7.9.3 (the reference build) `BRepGProp`/`GProp` — used by
+    /// `common_volume` (volume properties) — resolve through already-linked toolkits
+    /// (e.g. TKBRep/TKMath) and there is NO separate `libTKGProp`, so requesting it
+    /// unconditionally fails the link. Other OCCT packagings DO split GProp into its
+    /// own toolkit. We link it iff it is present, so the dependency is satisfied on
+    /// both kinds of packaging without breaking the reference environment.
+    const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp", "TKVCAF"];
+
+    /// Whether `prefix` ships the OCCT headers (`<prefix>/include/opencascade`).
+    fn has_headers(prefix: &str) -> bool {
+        Path::new(prefix).join("include/opencascade").is_dir()
+    }
+
+    fn occt_prefix() -> String {
+        if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {
+            return p;
+        }
+        if let Ok(p) = env::var("OPENCASCADE_ROOT") {
+            return p;
+        }
+        if let Ok(out) = Command::new("brew")
+            .args(["--prefix", "opencascade"])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                // `brew --prefix <formula>` prints the opt path whether or not the formula is
+                // installed (Linuxbrew on an apt host), so only a prefix with headers counts.
+                if !p.is_empty() && has_headers(&p) {
+                    return p;
+                }
+            }
+        }
+        for p in ["/usr/local", "/usr"] {
+            if has_headers(p) {
+                return p.to_string();
+            }
+        }
+        "/usr/local/opt/opencascade".to_string()
+    }
+
+    /// The Debian/Ubuntu multiarch triplet for the cargo TARGET (`x86_64-linux-gnu`,
+    /// `aarch64-linux-gnu`, `arm-linux-gnueabihf`, ...), or `None` off Linux / for an
+    /// architecture without a known Debian name.
+    fn target_multiarch() -> Option<String> {
+        if env::var("CARGO_CFG_TARGET_OS").ok()? != "linux" {
+            return None;
+        }
+        let arch = env::var("CARGO_CFG_TARGET_ARCH").ok()?;
+        let little = env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("little");
+        let arch = match arch.as_str() {
+            "x86" => "i386",
+            "powerpc64" if little => "powerpc64le",
+            "x86_64" | "aarch64" | "arm" | "riscv64" | "s390x" | "loongarch64" => arch.as_str(),
+            // Anything else: `dpkg_multiarch` (the host's own triplet) still covers it.
+            _ => return None,
+        };
+        let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+        let abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
+        Some(format!("{arch}-linux-{target_env}{abi}"))
+    }
+
+    /// The host's multiarch triplet as dpkg reports it (only on a Debian-family host).
+    fn dpkg_multiarch() -> Option<String> {
+        let out = Command::new("dpkg-architecture")
+            .args(["-qDEB_HOST_MULTIARCH"])
+            .output()
+            .ok()?;
+        let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !t.is_empty()).then_some(t)
+    }
+
+    /// The OCCT library directory for `prefix` (see the module doc for the order).
+    fn occt_libdir(prefix: &str) -> String {
+        if let Ok(d) = env::var("DATUM_OCCT_LIBDIR") {
+            return d;
+        }
+        let lib = format!("{prefix}/lib");
+        let mut candidates = vec![lib.clone()];
+        for triplet in [target_multiarch(), dpkg_multiarch()].into_iter().flatten() {
+            candidates.push(format!("{prefix}/lib/{triplet}"));
+        }
+        candidates.push(format!("{prefix}/lib64"));
+        candidates
+            .into_iter()
+            .find(|d| toolkit_present(d, "TKernel"))
+            .unwrap_or(lib)
+    }
+
+    /// Whether the OCCT lib directory ships a dylib/archive for toolkit `tk` (e.g.
+    /// `libTKGProp.dylib`/`.so`/`.a`). Used to link an optional toolkit only when it
+    /// actually exists, so a packaging that folds its symbols into another toolkit
+    /// (no separate file) does not trip a "library not found" link error.
+    fn toolkit_present(libdir: &str, tk: &str) -> bool {
+        ["dylib", "so", "a"]
+            .iter()
+            .any(|ext| Path::new(libdir).join(format!("lib{tk}.{ext}")).exists())
+    }
+
+    /// [`hash_of`] the sources that decide FEM region selection.
+    fn fem_source_hash(manifest: &str) -> String {
+        hash_of_own(
+            manifest,
+            &[
+                "src/shim.cpp",
+                "src/shim.h",
+                "src/boolean.cpp",
+                "src/boolean.h",
+                "src/bounds.cpp",
+                "src/bounds.h",
+                "src/carriers.cpp",
+                "src/carriers.h",
+                "src/chords.cpp",
+                "src/chords.h",
+                "src/cone_crossing.cpp",
+                "src/cone_crossing.h",
+                "src/crossings.cpp",
+                "src/crossings.h",
+                "src/hulls.cpp",
+                "src/hulls.h",
+                "src/lost_lines.cpp",
+                "src/lost_lines.h",
+                "src/measure.cpp",
+                "src/measure.h",
+                "src/near_filler.cpp",
+                "src/near_filler.h",
+                "src/overlap.cpp",
+                "src/overlap.h",
+                "src/rays.cpp",
+                "src/rays.h",
+                "src/shape_box.cpp",
+                "src/shape_box.h",
+                "src/sheet.cpp",
+                "src/sheet.h",
+                "src/skin.h",
+                "src/step_file.cpp",
+                "src/step_file.h",
+                "src/fem.rs",
+            ],
+        )
+    }
+
+    /// [`hash_of`] the [`SHIM_SOURCES`].
+    fn shim_source_hash(manifest: &str) -> String {
+        hash_of_own(manifest, SHIM_SOURCES)
+    }
+
+    pub(super) fn build() {
+        let prefix = occt_prefix();
+        let include = format!("{prefix}/include/opencascade");
+        let libdir = occt_libdir(&prefix);
+        let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+
+        cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
+            .file("src/shim.cpp")
+            .file("src/boolean.cpp")
+            .file("src/bounds_samples.cpp")
+            .file("src/cone_crossing.cpp")
+            .file("src/doubts.cpp")
+            .file("src/facets.cpp")
+            .file("src/measure.cpp")
+            .file("src/mesh_part.cpp")
+            .file("src/meshed.cpp")
+            .file("src/near_filler.cpp")
+            .file("src/nested.cpp")
+            .file("src/splines.cpp")
+            .file("src/step_file.cpp")
+            .file("src/step_solids.cpp")
+            .file("src/triangle_bodies.cpp")
+            .file("src/viewer_closest.cpp")
+            .file("src/viewer_faces.cpp")
+            .file("src/viewer_mesh.cpp")
+            .file("src/viewer_point.cpp")
+            .std("c++17")
+            .include(&include)
+            .include(&manifest) // so `include!("src/shim.h")` resolves
+            .warnings(false)
+            .compile("datum_occt_shim");
+        // What searches and measures by itself, without the kernel, is optimised in a debug build too: the
+        // tests spend their time in it (loops over the poles of splines are 25 times as slow otherwise).
+        // After the shim, which needs it.
+        cxx_build::bridges(Vec::<&str>::new())
+            .file("src/bounds.cpp")
+            .file("src/carriers.cpp")
+            .file("src/chords.cpp")
+            .file("src/crossings.cpp")
+            .file("src/hulls.cpp")
+            .file("src/lost_lines.cpp")
+            .file("src/overlap.cpp")
+            .file("src/rays.cpp")
+            .file("src/shape_box.cpp")
+            .file("src/shared_box.cpp")
+            .file("src/sheet.cpp")
+            .std("c++17")
+            .opt_level(2)
+            .include(&include)
+            .include(&manifest)
+            .warnings(false)
+            .compile("datum_occt_search");
+
+        println!("cargo:rustc-link-search=native={libdir}");
+        for tk in TK_LIBS {
             println!("cargo:rustc-link-lib=dylib={tk}");
         }
+        // Link optional toolkits only when the packaging ships them (see the
+        // OPTIONAL_TK_LIBS doc): requesting a non-existent dylib is a hard link error,
+        // so we probe the libdir first.
+        for tk in OPTIONAL_TK_LIBS {
+            if toolkit_present(&libdir, tk) {
+                println!("cargo:rustc-link-lib=dylib={tk}");
+            }
+        }
+
+        // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
+
+        // The FEM region-selection code (the classifier + overlap in the shim, the
+        // Rust region rule in src/fem.rs) is hashed into every FEM region's cache key,
+        // so any change to it invalidates cached FEM results automatically.
+        println!(
+            "cargo:rustc-env=DATUM_OCCT_FEM_SOURCE_HASH={}",
+            fem_source_hash(&manifest)
+        );
+        println!(
+            "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={}",
+            shim_source_hash(&manifest)
+        );
+        println!(
+            "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCES={}",
+            SHIM_SOURCES.join(",")
+        );
+
+        for source in SHIM_SOURCES {
+            println!("cargo:rerun-if-changed={source}");
+        }
+        println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");
+        println!("cargo:rerun-if-env-changed=OPENCASCADE_ROOT");
+        println!("cargo:rerun-if-env-changed=DATUM_OCCT_LIBDIR");
     }
+}
 
-    // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
-
-    // The FEM region-selection code (the classifier + overlap in the shim, the
-    // Rust region rule in src/fem.rs) is hashed into every FEM region's cache key,
-    // so any change to it invalidates cached FEM results automatically.
-    println!(
-        "cargo:rustc-env=DATUM_OCCT_FEM_SOURCE_HASH={}",
-        fem_source_hash(&manifest)
-    );
-    println!(
-        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={}",
-        shim_source_hash(&manifest)
-    );
-    println!(
-        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCES={}",
-        SHIM_SOURCES.join(",")
-    );
-
-    for source in SHIM_SOURCES {
-        println!("cargo:rerun-if-changed={source}");
-    }
-    println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");
-    println!("cargo:rerun-if-env-changed=OPENCASCADE_ROOT");
-    println!("cargo:rerun-if-env-changed=DATUM_OCCT_LIBDIR");
+fn main() {
+    #[cfg(feature = "opencascade")]
+    opencascade::build();
+    #[cfg(not(feature = "opencascade"))]
+    rust_kernel(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
 }

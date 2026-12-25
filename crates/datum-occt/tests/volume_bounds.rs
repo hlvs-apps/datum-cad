@@ -7,7 +7,7 @@
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 use datum_occt::{boolean_volume_allowed, check_boolean_volume};
 
 fn backend() -> OcctBackend {
@@ -132,7 +132,7 @@ fn a_construction_is_the_boolean_it_stands_for() {
 
 // Value: protects=the bounds never pass a result that the measured volumes refuse, whatever those are within the bounds, on 200 000 made-up booleans near the limits; fails_when=a margin of `volume_allowed` is dropped or the allowed range differs from `require_volume`'s; why_new=new; seam=boolean_volume_allowed / check_boolean_volume; no_claim=that the bounds hold (the test above)
 // (The Rust side measures the volume of each result and bounds none.)
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[test]
 fn bounds_pass_nothing_that_the_volumes_refuse() {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;

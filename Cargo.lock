@@ -1255,7 +1255,6 @@ dependencies = [
 name = "datum-occt"
 version = "0.0.0"
 dependencies = [
- "cc",
  "cxx",
  "cxx-build",
  "datum-core",

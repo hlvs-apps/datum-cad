@@ -4,16 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "OpenCascade (OCCT) geometry backend for datum cad — a thin cxx wrapper implementing datum_core::geom::GeometryBackend."
+description = "The geometry backend of datum cad: datum_core::geom::GeometryBackend over the Rust kernel, or over OpenCASCADE."
 
 [features]
-# The kernel in Rust (crates/kernel, through crates/datum-kernel) in the place of OpenCASCADE: no C++ is
-# compiled and nothing of OpenCASCADE linked.
-rust-kernel = ["dep:datum-kernel"]
+# Without it the kernel is the one in Rust (crates/kernel, through crates/datum-kernel). With it the C++ shim
+# is compiled and an installed OpenCASCADE is linked in its place.
+opencascade = ["dep:cxx", "dep:cxx-build"]
 
 [dependencies]
-cxx = "1"
-datum-kernel = { path = "../datum-kernel", features = ["kernel"], optional = true }
+cxx = { version = "1", optional = true }
+datum-kernel = { path = "../datum-kernel" }
 datum-core = { path = "../datum-core" }
 datum-fem = { path = "../datum-fem" }
 postcard = { version = "1", features = ["use-std"] }
@@ -29,8 +29,7 @@ libc = "0.2"
 rayon.workspace = true
 
 [build-dependencies]
-cc = "1"
-cxx-build = "1"
+cxx-build = { version = "1", optional = true }
 sha2 = "0.11.1"
 
 [dev-dependencies]

@@ -236,19 +236,19 @@ pub use fem::{
 
 /// The types of the bridge that are cxx's with the one kernel and `datum-kernel`'s with the other.
 mod bridge_types {
-    #[cfg(not(feature = "rust-kernel"))]
+    #[cfg(feature = "opencascade")]
     pub(crate) use cxx::{Exception, UniquePtr};
-    // (A feature cannot take cxx out of the dependencies.)
-    #[cfg(feature = "rust-kernel")]
-    use cxx as _;
-    #[cfg(feature = "rust-kernel")]
+    // (A feature cannot take datum-kernel out of the dependencies.)
+    #[cfg(feature = "opencascade")]
+    use datum_kernel as _;
+    #[cfg(not(feature = "opencascade"))]
     pub(crate) use datum_kernel::{Exception, UniquePtr};
 }
 use bridge_types::{Exception, UniquePtr};
 
 /// The bridge to the Rust kernel: the names and signatures of the C++ one below
 /// (`docs/design/rust-backend.md`).
-#[cfg(feature = "rust-kernel")]
+#[cfg(not(feature = "opencascade"))]
 mod ffi {
     pub(crate) use datum_kernel::*;
 
@@ -271,7 +271,7 @@ mod ffi {
 // `project_hlr` takes a handle + a view dir + a page-up (8 args once cxx adds the `self`
 // receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -1078,7 +1078,7 @@ mod ffi {
 }
 
 /// [`ffi::append_bytes`].
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend_from_slice(bytes);
 }
@@ -5455,7 +5455,7 @@ mod tests {
         // The case is one where the seat WOULD be written: the pushed mask is extruded from
         // the seat's own patches, and its prisms add curves to the bore edges.
         // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
-        #[cfg(not(feature = "rust-kernel"))]
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, seat) != before,
             "the pushing bearing no longer writes the seat: this test lost its case"
@@ -5524,7 +5524,7 @@ mod tests {
         // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
         // extrude the shared pad faces and add curves to their edges.
         // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
-        #[cfg(not(feature = "rust-kernel"))]
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, coil) != before,
             "the pushing bearing no longer writes the coil: this test lost its case"

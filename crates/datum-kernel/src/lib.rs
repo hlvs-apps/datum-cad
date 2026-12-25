@@ -2,7 +2,7 @@
 //!
 //! `datum-occt` talks to its kernel through one flat bridge: a context that owns shapes, named by
 //! handles, and some 160 functions. With the C++ kernel that bridge is `src/shim.h`; with the cargo
-//! feature `rust-kernel` of `datum-occt` it is this crate, with the same names and signatures.
+//! feature `opencascade` of `datum-occt` it is this crate, with the same names and signatures.
 //! `docs/design/rust-backend.md` lists every function: where it is, how it is made and what it
 //! still needs of the kernel.
 //!
@@ -25,7 +25,6 @@
 //! * The locks around STEP, hidden lines and fillets: the kernel has no process-wide state.
 //! * `settle_splines`: a spline here computes its cached value once, behind a `OnceLock`.
 //! * The handlers of signals: a fault of the kernel is a panic, not a signal.
-#![cfg(feature = "kernel")]
 // The signatures are those of the C++ bridge, which takes its numbers one by one.
 #![allow(clippy::too_many_arguments)]
 

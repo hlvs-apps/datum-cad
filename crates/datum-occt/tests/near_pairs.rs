@@ -28,7 +28,7 @@ use datum_occt::{
     common_pairs_left_out, measure_commons_by_reference, measure_gaps_by_reference, piece_looks,
     separation_pairs_measured, OcctBackend,
 };
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 use datum_occt::{spline_outside, TestSpline};
 
 /// xorshift64*.
@@ -208,7 +208,7 @@ fn what_a_stop_shares_with_a_curved_track_is_exact() {
     }
     // (The Rust kernel has no such counters: its search leaves out what its bounds say.)
     assert!(
-        cfg!(feature = "rust-kernel") || left_out > 500,
+        !cfg!(feature = "opencascade") || left_out > 500,
         "only {left_out} pairs were left out"
     );
     assert!(
@@ -375,7 +375,7 @@ fn a_coil_round_a_rod_needs_no_search() {
 // is then proven apart; why_new=no other test has a curve or surface with weights, and an answer that is
 // wrong by a box is rare; seam=spline_outside; no_claim=that the boxes are tight.
 // The hook reads the boxes of the C++ side (bounds.cpp). The Rust kernel bounds pieces in occt_classify::pieces.
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[test]
 fn the_boxes_of_spline_pieces_hold_them() {
     let mut dice = Dice::new(5);
@@ -549,7 +549,7 @@ fn letters_and_rational_faces_are_measured_as_by_the_kernel() {
     std::fs::remove_dir_all(&dir).expect("clean up");
     // (The Rust kernel does not count them.)
     assert!(
-        cfg!(feature = "rust-kernel") || (left_out[0] > 300 && left_out[1] > 50),
+        !cfg!(feature = "opencascade") || (left_out[0] > 300 && left_out[1] > 50),
         "{left_out:?}"
     );
 }

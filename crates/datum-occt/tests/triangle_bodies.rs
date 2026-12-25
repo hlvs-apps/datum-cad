@@ -185,7 +185,7 @@ fn a_small_gap_beside_triangles_stays_a_gap() {
     }
     // (The Rust kernel measures nothing on triangles that could reach across.)
     assert!(
-        cfg!(feature = "rust-kernel") || reach > 3,
+        !cfg!(feature = "opencascade") || reach > 3,
         "too few triangles reach across a gap here"
     );
 }

@@ -1,5 +1,4 @@
 //! Flat faces and what is drawn from them, against formulas.
-#![cfg(feature = "kernel")]
 
 use std::f64::consts::PI;
 

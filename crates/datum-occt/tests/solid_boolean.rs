@@ -4,13 +4,13 @@
 
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 use datum_occt::boolean_witnesses;
 use datum_occt::{outer_shells_known, OcctBackend};
 
 /// Whether somebody counts how often a boolean of a part does without the kernel's classifier. The C++ side does; with the
 /// Rust kernel a part is cut as anything else is.
-const COUNTED: bool = cfg!(not(feature = "rust-kernel"));
+const COUNTED: bool = cfg!(feature = "opencascade");
 
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
@@ -140,7 +140,7 @@ fn a_cavity_is_the_kernels_to_find() {
 
 // Value: protects=the check of a boolean's faces does not ask the kernel's slow point classifier about a body with threads when the doubt is settled by a face that lies on another; fails_when=parts that touch flat on flat cost a classification of every other part; why_new=it did, a second per face in a printed machine; seam=require_faces (BooleanOperand::touches); no_claim=none
 // (It counts the questions of the C++ side's check, which the Rust kernel has not.)
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[test]
 fn parts_that_touch_do_not_ask_for_witnesses() {
     let p = &mut Pair::new();

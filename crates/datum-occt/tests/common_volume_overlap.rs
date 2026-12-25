@@ -230,7 +230,7 @@ fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
 /// [`refused`]; or, by the Rust kernel, which takes a mesh with a cavity for the solid it is, the right volume.
 fn refused_or(measured: Result<f64, GeometryError>, why: &str, right: f64) {
     match measured {
-        Ok(v) if cfg!(feature = "rust-kernel") => {
+        Ok(v) if !cfg!(feature = "opencascade") => {
             assert!((v - right).abs() < 1e-6, "{v}, not {right}");
         }
         measured => refused(measured, why),
@@ -637,7 +637,7 @@ fn a_hollow_stl_is_apart_where_its_surface_is() {
         let [pair] = &pairs[..] else {
             panic!("{name}: {pairs:?}");
         };
-        if cfg!(feature = "rust-kernel") && pair.unknown.is_none() {
+        if !cfg!(feature = "opencascade") && pair.unknown.is_none() {
             // (The solid with its cavity: then all of the ball is known to be in the wall.)
             assert!((pair.volume - smaller).abs() < 1e-6, "{name}: {pair:?}");
             continue;
