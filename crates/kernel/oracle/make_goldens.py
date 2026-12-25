@@ -75,9 +75,8 @@ PARTS = {
     "intss_prmprm": {"intss_prmprm": ["0"], "intss_prmprm_q": ["1"], "intss_prmprm_lst": ["2"], "intss_prmprm_grid": ["3"],
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
-    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
     "offset3d_random": {"offset3d_random_tool": ["tool"], "offset3d_random_pairs": ["pairs", "2"], "offset3d_random_offset": ["offset", "2"],
-                        "offset3d_sides_tool": ["sides_tool"], "offset3d_sides_offset": ["sides_offset"]},
+                        "offset3d_sides_tool": ["sides_tool"], "offset3d_sides_offset": ["sides_offset", "2"]},
     "step_caf": {"step_caf_all": ["100", "400"], "step_caf_odd": ["1000", "1150", "odd"], "step_caf_some": ["2000", "2300", "some"]},
     "step_geom_write": {"step_geom_write": [], "step_geom_write_many": ["100"]},
     "step_write": {"step_write": [], "step_write_own": ["all"]},
@@ -86,6 +85,11 @@ PARTS = {
     # These take shapes in files, or write such files: the head of each source names the calls.
     **{name: {} for name in ("mesh_copy", "mesh_corpus", "mesh_gen", "mesh_steps", "meshcheck", "meshcheck_cuts", "meshcheck_gen",
                               "meshcheck_odd")},
+    # Ten kinds of bodies in turn; "all": with all joins and options.
+    "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    "offset3d_make": {"offset3d_make_ordered": []},
+    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
+    "offset3d_splits": {"offset3d_splits_ordered": []},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 

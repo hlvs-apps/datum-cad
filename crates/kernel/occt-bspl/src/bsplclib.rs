@@ -1833,6 +1833,14 @@ pub fn prepare_insert_knots(
     Some((nb_poles, nb_knots))
 }
 
+#[test]
+fn knots_that_are_one_knot_for_the_count_only() {
+    let (knots, mults) = ([0.0, 4.6, 8.0, 14.2, 16.4, 20.3, 23.502839628426056], [2, 1, 1, 1, 1, 1, 2]);
+    let count = |add: &[f64]| prepare_insert_knots(3, true, &knots, &mults, add, Some(&[3, 3]), 3.552713678800501e-15, false);
+    assert_eq!(count(&[3.552713678800501e-15, 4.263256414560602e-15]), Some((11, 8)));
+    assert_eq!(count(&[1.0, 2.0]), Some((13, 9)));
+}
+
 /// The static Copy of BSplCLib.cxx: copies `n` values with wrap-around; `old_first`/`new_first` are 1-based and
 /// updated.
 fn copy_wrap(n: i32, old_first: &mut i32, old: &[f64], new_first: &mut i32, new: &mut [f64]) {

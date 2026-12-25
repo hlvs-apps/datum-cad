@@ -24,7 +24,6 @@ const OCCT_IS_WRONG: &[&str] = &[
     "box_spheroidal_cavity_grown",
     "box_spheroidal_cavity_shrunk",
     "meissner_body_grown",
-    "oblate_spheroid_grown",
     "reuleaux_tetrahedron_grown",
     "rounded_plate_t_eq_R_sharp_collapse",
     // The solid comes back as it was, instead of an error.
