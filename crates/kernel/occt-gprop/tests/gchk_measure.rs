@@ -30,7 +30,7 @@ fn a_spline_outline_pulled_up_or_turned_has_the_volume_and_area_of_the_formula()
     for (name, ours, occt) in errors() {
         let say = |x: [f64; 4]| x.map(|x| format!("{x:.1e}")).join(" ");
         eprintln!("{name}: {} OCCT {}", say(ours), say(occt));
-        for (i, limit) in [7e-3, 1e-4, 2e-5, 2e-5].into_iter().enumerate() {
+        for (i, limit) in [2e-4, 1e-4, 2e-5, 2e-5].into_iter().enumerate() {
             if ours[i] > limit {
                 bad.push(format!("{name} [{i}]: {:.1e}, OCCT {:.1e}", ours[i], occt[i]));
             }
