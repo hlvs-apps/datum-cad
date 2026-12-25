@@ -43,6 +43,7 @@ fn parameters(set: &Value) -> Parameters {
             "precision_val" => p.write_precision_val = v,
             "angle" => p.angle_unit = [AngleUnit::File, AngleUnit::Rad, AngleUnit::Deg][v as usize],
             "scaling" => p.write_scaling_trsf = v != 0.,
+            "clean" => p.clean_duplicates = v != 0.,
             _ => panic!("no setting {name}"),
         }
     }
@@ -88,6 +89,9 @@ fn write(case: &Value) -> Written {
             Err(e) => panic!("{}: {e}", case["name"]),
         });
         first.get_or_insert(shape);
+    }
+    if parameters.clean_duplicates {
+        writer.clean_duplicate_entities();
     }
     let text = String::from_utf8(writer.write_text().unwrap().0).unwrap();
     let mut map = IndexedMapOfShape::new();
@@ -151,13 +155,17 @@ fn compare(name: &str) {
             assert!(rust.text.contains("TESSELLATED_SOLID") && !occt.contains("TESSELLATED_SOLID"), "{title}");
             continue;
         }
-        let line = rust.text.lines().zip(occt.lines()).enumerate().find(|(_, (a, b))| a != b);
+        // OCCT forgets the schema when it takes out what is there twice, and writes the default one into the header.
+        let is_cleaned = case["set"]["clean"] == 1. && case["set"]["schema"] == 5.;
+        let of_file = |text: &str| text.find("DATA;").filter(|_| is_cleaned).map_or(0, |at| at);
+        let (rust_text, occt) = (&rust.text[of_file(&rust.text)..], &occt[of_file(occt)..]);
+        let line = rust_text.lines().zip(occt.lines()).enumerate().find(|(_, (a, b))| a != b);
         let line = line.map(|(i, (a, b))| format!("line {}:\n  Rust {a}\n  OCCT {b}", i + 1));
         let status: Vec<i64> = case["status"].as_array().unwrap().iter().map(|s| s.as_i64().unwrap()).collect();
         let parts = case["parts"].as_array().unwrap();
         let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| firsts(a) != firsts(b.as_str().unwrap()));
         let part = part.map(|(i, (a, b))| format!("part {}:\n  Rust {a}\n  OCCT {}", i + 1, b.as_str().unwrap()));
-        if rust.text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
+        if rust_text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
             wrong.push(title.clone());
             println!("{title}: status {:?} {status:?}, {} and {} letters", rust.status, rust.text.len(), occt.len());
             [line, part].iter().flatten().for_each(|l| println!("  {l}"));
@@ -173,6 +181,35 @@ fn compare(name: &str) {
     }
     println!("{nb} files compared, {} differ, {crashed} where OCCT crashes", wrong.len());
     assert!(nb > 0 && wrong.is_empty(), "{wrong:#?}");
+}
+
+/// OCCT crashes here. A box has six faces with four corners each, whatever kernel writes it.
+#[test]
+fn a_box_of_polygons() {
+    let case = golden("step_write").into_iter().find(|c| c["name"] == "box as 3").unwrap();
+    let text = write(&case).text.replace(['\n', ' '], "");
+    let count = |what: &str| text.matches(what).count();
+    assert_eq!((count("=FACETED_BREP("), count("=CLOSED_SHELL("), count("=PLANE(")), (1, 1, 6));
+    assert_eq!((count("=EDGE_CURVE("), count("=VERTEX_POINT(")), (0, 0));
+    let loops: Vec<Vec<&str>> = text.split("=POLY_LOOP('',(").skip(1).map(|l| l[..l.find(')').unwrap()].split(',').collect()).collect();
+    assert_eq!(loops.iter().map(Vec::len).collect::<Vec<_>>(), [4; 6]);
+    let mut corners = std::collections::BTreeSet::new();
+    for number in loops.iter().flatten() {
+        let from = text.find(&format!("{number}=CARTESIAN_POINT('',(")).unwrap();
+        let point = &text[from..][..text[from..].find(");").unwrap()];
+        let point = point.rsplit('(').next().unwrap().trim_end_matches(')');
+        let at: Vec<f64> = point.split(',').map(|x| x.parse().unwrap()).collect();
+        assert!(at.iter().all(|&x| x == 1. || x == 3.), "{point}");
+        corners.insert(point);
+    }
+    assert_eq!(corners.len(), 8);
+}
+
+#[test]
+fn no_shape_gives_no_file() {
+    let mut writer = Writer::default();
+    let status = writer.transfer(&Shape::default(), StepModelType::AsIs, &Parameters::from_static()).unwrap();
+    assert_eq!((status, writer.ws.model.nb_entities()), (ReturnStatus::Void, 0));
 }
 
 #[test]

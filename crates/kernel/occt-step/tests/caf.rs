@@ -160,10 +160,9 @@ fn difference(rust: &Value, occt: &Value, at: &str) -> Option<String> {
 fn location(v: &Value) -> Location {
     let Some(v) = v.as_array() else { return Location::default() };
     let v: Vec<f64> = v.iter().map(|x| x.as_f64().unwrap()).collect();
-    let matrix = Mat::new(v[0], v[1], v[2], v[4], v[5], v[6], v[8], v[9], v[10]);
-    let is_turned = (1..=3).any(|i| (1..=3).any(|j| matrix.value(i, j).unwrap() != f64::from(u8::from(i == j))));
-    let form = if is_turned { TrsfForm::CompoundTrsf } else { TrsfForm::Translation };
-    Location::new(&Trsf::from_parts_unchecked(1., form, matrix, XYZ::new(v[3], v[7], v[11])))
+    let matrix = Mat::new(v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
+    let form = TrsfForm::from_i32(v[1] as i32).unwrap();
+    Location::new(&Trsf::from_parts_unchecked(v[0], form, matrix, XYZ::new(v[11], v[12], v[13])))
 }
 
 fn document(case: &Value) -> Document {
@@ -310,6 +309,14 @@ fn compare(name: &str) {
     for case in golden(name) {
         let doc = document(&case);
         wrong.add("document", &case, difference(&Tree::new(&doc).json(), &case["document"], ""));
+        if case["error"] == "crashed" {
+            // OCCT cannot write it. What this crate writes holds all products and links.
+            let (text, _) = write(&case, &doc).unwrap();
+            let tree = read("main.stp", text.into(), false).unwrap();
+            let nb = |t: &Value| t["top"].as_array().unwrap().iter().filter(|p| !p["components"].is_null()).count();
+            wrong.add("crashed", &case, (nb(&tree) < nb(&case["document"])).then(|| tree.to_string()));
+            continue;
+        }
         match write(&case, &doc) {
             Ok((text, files)) => {
                 wrong.add("text", &case, text_difference(&text, case["text"].as_str().unwrap(), !files.is_empty()));
@@ -371,4 +378,11 @@ fn same_as_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_as_occt_for_many_trees() {
     compare("step_caf_all");
+}
+
+/// Some components are scaled or mirrored.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn same_as_occt_for_odd_trees() {
+    compare("step_caf_odd");
 }

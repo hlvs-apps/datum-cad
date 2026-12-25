@@ -66,3 +66,7 @@
 | `occt-shapeanalysis`, `shape_construct` | `ConvertSurfaceToBSpline` gives up when C0 fails too; `MakeTriangulation` cuts at most 1000 times. | OCCT tries again without end. |
 | `occt-shapeanalysis`, `canonical_recognition.rs` | The curves and surfaces of a shape with a location stay where they are. | OCCT moves a curve or a surface that is analytical already inside the shape it was asked about. |
 | `occt-shapeanalysis`, `check_small_face.rs` | The precision is -1 (that of the shape) until it is set. | OCCT does not set it to anything. |
+| `occt-step`, `step_construct/assembly.rs`, `step_control/writer.rs` | The links of an assembly and the products without a name are counted from 1 on in each file. | OCCT counts on for as long as the program runs: the same input gives another file the second time. |
+| `occt-step`, `topods_to_step/make_faceted_brep.rs` | A solid can be written as `FACETED_BREP`, with its triangles if it has any. | The test for the triangles is the wrong way round: OCCT crashes where there are none and forgets those that are there. |
+| `occt-step`, `topods_to_step` | The shape that is written keeps its offset surfaces and gets no normals. | OCCT puts a surface of revolution below an offset surface of the shape itself, cut to the first face on it, and stores the normals it computes in the triangulation. |
+| `occt-step`, `step_tidy` | A file from which duplicates were taken out names its own schema in the header. | OCCT makes a new model for it and forgets the settings, so an AP242 file says that it is AP214. |

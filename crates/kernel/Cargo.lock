@@ -820,6 +820,7 @@ dependencies = [
  "occt-sewing",
  "occt-shapediff",
  "occt-shapeupgrade",
+ "occt-step",
  "occt-testkit",
  "occt-topo",
 ]

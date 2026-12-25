@@ -1,10 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `STEPControl_Writer`: translates shapes into a model and writes it.
 
+use std::collections::BTreeMap;
+
 use super::{ActorWrite, ReturnStatus, WorkSession};
 use crate::api_header_section::make_header;
 use crate::destep::{Parameters, StepModelType};
 use crate::error::{Result, StepError};
+use crate::interface::Check;
 use crate::step_construct::ContextTool;
 use crate::step_data::{StepModel, StepWriter};
 use crate::step_tidy;
@@ -18,6 +21,8 @@ pub struct Writer {
     pub actor: ActorWrite,
     /// What stands in the header as the time: `2026-12-25T12:00:00`. OCCT asks the clock, this crate does not.
     pub time_stamp: String,
+    /// What went wrong with single entities when the text was made last, by their numbers (`WS()->LastRunCheckList()`).
+    pub checks: BTreeMap<i32, Check>,
 }
 
 impl Writer {
@@ -84,6 +89,7 @@ impl Writer {
         writer.send_model()?;
         let (text, checks) = writer.finish();
         let failed = checks.values().any(|c| c.has_failed());
+        self.checks = checks;
         Ok((text, if failed { ReturnStatus::Error } else { ReturnStatus::Done }))
     }
 
