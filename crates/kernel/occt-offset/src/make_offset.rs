@@ -2586,18 +2586,17 @@ pub fn trim_edges(
                 for nec in Explorer::find(ne, ShapeEnum::Edge) {
                     append_to_list(the_edges_origins.bound_or_default(&nec), s);
                 }
+                // C++ asks `if (theNewEdges.Add(NE))`, which is an index and always true: an edge that two faces have is
+                // shortened twice.
                 if ne.shape_type() == ShapeEnum::Edge {
-                    if new_edge(the_new_edges, ne)
-                        && !trim_edge(&topods::edge(ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)?
-                    {
+                    the_new_edges.add(ne);
+                    if !trim_edge(&topods::edge(ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
                         return Ok(false);
                     }
                 } else {
                     // Several edges. Those that no neighbour crosses leave the AsDes.
                     for nec in Explorer::find(ne, ShapeEnum::Edge) {
-                        if !new_edge(the_new_edges, &nec) {
-                            continue;
-                        }
+                        the_new_edges.add(&nec);
                         if !the_as_des2d.descendant(&nec).is_empty() {
                             if !trim_edge(&topods::edge(&nec)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
                                 return Ok(false);
@@ -2621,9 +2620,8 @@ pub fn trim_edges(
                 append_to_list(the_edges_origins.bound_or_default(&ne), s);
                 if let Some(e) = the_mes.seek(&ne) {
                     ne = e.oriented(s.orientation());
-                    if new_edge(the_new_edges, &ne)
-                        && !trim_edge(&topods::edge(&ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)?
-                    {
+                    the_new_edges.add(&ne);
+                    if !trim_edge(&topods::edge(&ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
                         return Ok(false);
                     }
                 } else {
@@ -2638,12 +2636,6 @@ pub fn trim_edges(
         }
     }
     Ok(true)
-}
-
-/// NCollection_IndexedMap::Add as it is used in `TrimEdges`: whether the edge was not there.
-fn new_edge(edges: &mut IndexedMapOfShape, e: &Shape) -> bool {
-    let n = edges.extent();
-    edges.add(e) > n
 }
 
 /// `TrimEdge`: shortens the edge to its first and last descendant in `as_des2d` and puts these two vertices into
