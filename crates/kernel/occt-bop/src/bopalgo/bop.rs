@@ -7,11 +7,12 @@
 
 use std::collections::HashSet;
 
-use occt_bopds::boptools::AlgoTools3D;
+use occt_bopds::boptools::{AlgoTools3D, ShapeSet};
 use occt_bopds::{GlueEnum, PaveFiller};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Explorer, Orientation, Shape, ShapeEnum};
 
+use crate::bopalgo::builder::Builder;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
 use crate::bopalgo::tools_provider::ToolsProvider;
@@ -19,24 +20,9 @@ use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
 use crate::shape_ext::{
     map_all_shapes, map_shapes_and_ancestors, map_shapes_type, IndexedDataMap, IndexedSet,
-    LocalShapeSet as ShapeSet, OrientedShapeKey, ShapeExt, ShapeKey,
+    ShapeExt, ShapeKey,
 };
 use crate::tools;
-
-#[derive(Clone)]
-struct ShapeSetKey(ShapeSet);
-
-impl PartialEq for ShapeSetKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for ShapeSetKey {}
-impl std::hash::Hash for ShapeSetKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
 
 /// Boolean operation builder (`BOPAlgo_BOP`).
 pub struct Bop {
@@ -242,7 +228,7 @@ impl Bop {
                 if dmax > i_dim_max[i] {
                     i_dim_max[i] = dmax;
                 }
-                if is_fuse && dmin != dmax {
+                if is_fuse && i_dim_min[i] != i_dim_max[i] {
                     self.tp
                         .builder
                         .report
@@ -365,19 +351,7 @@ impl Bop {
     }
 
     fn perform_internal_1(&mut self) {
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t_all = std::time::Instant::now();
-        let mut t = std::time::Instant::now();
-        let mark = |name: &str, t: &mut std::time::Instant| {
-            if prof {
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                if ms >= 0.05 {
-                    eprintln!("  [BOP] {name:<23} {ms:7.3} ms");
-                }
-                *t = std::time::Instant::now();
-            }
-        };
-
+        self.tp.builder.take_filler_context();
         self.check_data();
         if self.has_errors() {
             return;
@@ -386,49 +360,26 @@ impl Bop {
         if self.has_errors() {
             return;
         }
-
         if self.tp.builder.report.has_alert(BopAlertKind::EmptyShape) && self.treat_empty_shape() {
             self.tp.builder.prepare_history();
             return;
         }
-
-        self.tp.builder.context = occt_inttools::Context::new();
-
-        self.tp.builder.fill_images_vertices();
-        self.build_result_bop(ShapeEnum::Vertex);
-        self.tp.builder.fill_images_edges();
-        self.build_result_bop(ShapeEnum::Edge);
-        self.tp.builder.fill_images_containers(ShapeEnum::Wire);
-        self.build_result_bop(ShapeEnum::Wire);
-        mark("verts+edges+wires", &mut t);
-        self.tp.builder.fill_images_faces();
-        self.build_result_bop(ShapeEnum::Face);
-        mark("fill_images_faces", &mut t);
-        self.tp.builder.fill_images_containers(ShapeEnum::Shell);
-        self.build_result_bop(ShapeEnum::Shell);
-        self.tp.builder.fill_images_solids();
-        self.build_result_bop(ShapeEnum::Solid);
-        mark("fill_images_solids", &mut t);
-        self.tp.builder.fill_images_containers(ShapeEnum::CompSolid);
-        self.build_result_bop(ShapeEnum::CompSolid);
-        self.tp.builder.fill_images_compounds();
-        self.build_result_bop(ShapeEnum::Compound);
-
+        for t in Builder::IMAGE_TYPES {
+            self.tp.builder.fill_images(t);
+            if self.has_errors() {
+                return;
+            }
+            self.build_result_bop(t);
+        }
         self.build_shape();
-        mark("build_shape", &mut t);
         if self.has_errors() {
             return;
         }
         self.tp.builder.prepare_history();
-        mark("prepare_history", &mut t);
         if self.has_errors() {
             return;
         }
         self.tp.builder.post_treat();
-        mark("post_treat", &mut t);
-        if prof {
-            eprintln!("  [BOP] TOTAL                   {:7.3} ms", t_all.elapsed().as_secs_f64() * 1e3);
-        }
     }
 
     fn build_rc(&mut self) {
@@ -475,8 +426,8 @@ impl Bop {
         let mut check_edges = false;
         let mut m_args_im: IndexedSet<ShapeKey> = IndexedSet::new();
         let mut m_tools_im: IndexedSet<ShapeKey> = IndexedSet::new();
-        let mut m_set_args: IndexedDataMap<ShapeSetKey, Shape> = IndexedDataMap::new();
-        let mut m_set_tools: IndexedDataMap<ShapeSetKey, Shape> = IndexedDataMap::new();
+        let mut m_set_args: IndexedDataMap<ShapeSet, Shape> = IndexedDataMap::new();
+        let mut m_set_tools: IndexedDataMap<ShapeSet, Shape> = IndexedDataMap::new();
 
         for i in 0..2 {
             let ms = if i == 0 { &m_args } else { &m_tools };
@@ -506,7 +457,7 @@ impl Bop {
                     if sk.0.shape_type() == ShapeEnum::Solid {
                         let mut st = ShapeSet::new();
                         st.add(&sk.0, ShapeEnum::Face);
-                        let key = ShapeSetKey(st);
+                        let key = st;
                         if !m_set.contains_key(&key) {
                             m_set.add(key, sk.0.clone());
                         }
@@ -550,7 +501,7 @@ impl Bop {
             if !contains && sk.0.shape_type() == ShapeEnum::Solid {
                 let mut st = ShapeSet::new();
                 st.add(&sk.0, ShapeEnum::Face);
-                contains = m_set_check.contains_key(&ShapeSetKey(st));
+                contains = m_set_check.contains_key(&st);
             }
             if (is_common && contains) || (!is_common && !contains) {
                 let _ = bb.add(&c, &sk.0);
@@ -755,7 +706,7 @@ impl Bop {
             map_faces_to_build_solids(&sx, &mut mfs);
         }
 
-        let mut dm_sts: IndexedDataMap<ShapeSetKey, Shape> = IndexedDataMap::new();
+        let mut dm_sts: IndexedDataMap<ShapeSet, Shape> = IndexedDataMap::new();
         for sk in mu_sols.iter() {
             let mut found = false;
             let mut exp = Explorer::find(&sk.0, ShapeEnum::Face);
@@ -771,7 +722,7 @@ impl Bop {
             } else {
                 let mut st = ShapeSet::new();
                 st.add(&sk.0, ShapeEnum::Face);
-                let key = ShapeSetKey(st);
+                let key = st;
                 if !dm_sts.contains_key(&key) {
                     dm_sts.add(key, sk.0.clone());
                 }
@@ -1095,7 +1046,3 @@ fn map_faces_to_build_solids(sol: &Shape, mfs: &mut IndexedDataMap<ShapeKey, Vec
         }
     }
 }
-
-// Keep unused import clean.
-#[allow(dead_code)]
-fn _use_oriented(_: OrientedShapeKey) {}

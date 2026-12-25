@@ -10,7 +10,8 @@ use std::f64::consts::PI;
 use occt_bopds::boptools::{AlgoTools2D, ConnexityBlock};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::adaptor2d::Geom2dAdaptorCurve;
-use occt_geom::geom2d::GeomCurve2d;
+use occt_classify::lprop::CLProps2d;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, Line2d};
 use occt_geom::{CurveType, SurfaceType};
 use occt_gp::{precision, Dir2d, Pnt2d, Vec2d};
 use occt_int2d::{Domain as Domain2d, GInter};
@@ -123,26 +124,24 @@ impl WireSplitter {
     /// Runs `WireSplitter::Perform` on `wes`.
     pub fn perform(&mut self, wes: &mut WireEdgeSet) {
         self.report.clear();
-        if self.context.is_none() {
-            self.context = Some(Context::new());
-        }
-
         let mut lcb =
             tools::make_connexity_blocks(wes.start_elements(), occt_topo::ShapeEnum::Vertex, occt_topo::ShapeEnum::Edge);
-
         let face = wes.face().clone();
-        let ctx = self.context.as_mut().unwrap();
-
-        for cb in &mut lcb {
+        // The wires of the regular blocks come first.
+        lcb.retain(|cb| {
             if cb.is_regular() {
-                let w = Self::make_wire(cb.shapes());
-                wes.add_shape(w.into_shape());
-            } else {
-                Self::split_block(&face, cb, ctx);
-                for wx in cb.loops() {
-                    wes.add_shape(wx.clone());
-                }
+                wes.add_shape(Self::make_wire(cb.shapes()).into_shape());
             }
+            !cb.is_regular()
+        });
+        // The blocks do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
+        let long = lcb.iter().any(|cb| cb.shapes().len() > 100);
+        let own = self.context.get_or_insert_with(Context::new);
+        occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+            Self::split_block(&face, cb, ctx);
+        });
+        for w in lcb.iter().flat_map(ConnexityBlock::loops) {
+            wes.add_shape(w.clone());
         }
     }
 
@@ -345,17 +344,7 @@ fn trace_path(
     let mut coord_va: Vec<Pnt2d> = Vec::new();
     let mut info_idx: Vec<(usize, usize)> = Vec::new();
 
-    let total_edge_infos: usize = (0..smart_map.len())
-        .map(|i| smart_map.get_index(i).map_or(0, |(_, v)| v.len()))
-        .sum();
-    let max_steps = total_edge_infos.saturating_mul(2).saturating_add(16);
-    let mut steps = 0usize;
-
     loop {
-        steps += 1;
-        if steps > max_steps {
-            return;
-        }
         if ls.len() == 1 && ls[0].as_shape().is_same(e_out_a.as_shape()) {
             return;
         }
@@ -604,23 +593,19 @@ fn angle_2d(
         return 0.0;
     };
     let tol2d = 2.0 * tolerance_2d(v, bas);
-    let Ok(gac) = Geom2dAdaptorCurve::with_bounds(&c2d, first, last) else {
+    let Ok(gac) = Geom2dAdaptorCurve::new(&c2d) else {
         return 0.0;
     };
     let mut dt = gac.resolution(tol2d).max(precision::p_confusion());
 
     if gac.get_type() != CurveType::Line {
-        if let Ok(d2r) = c2d.d2(tv) {
-            let (d1, d2) = (d2r.d1, d2r.d2);
-            let d1_mag = d1.magnitude();
-            if d1_mag > precision::p_confusion() {
-                let curv = d1.crossed(&d2).abs() / (d1_mag * d1_mag * d1_mag);
-                if curv > precision::p_confusion() {
-                    let r = 1.0 / curv;
-                    let cosphi = (r / (r + tol2d)).clamp(-1.0, 1.0);
-                    dt = dt.max(cosphi.acos());
-                }
-            }
+        let curvature = CLProps2d::new(&c2d, tv, 2, precision::p_confusion())
+            .and_then(|mut p| if p.is_tangent_defined()? { p.curvature() } else { Ok(0.0) })
+            .unwrap_or(0.0);
+        if curvature > precision::p_confusion() {
+            // A curve with a big radius would get a small step otherwise.
+            let r = 1.0 / curvature;
+            dt = dt.max((r / (r + tol2d)).acos());
         }
     }
 
@@ -644,10 +629,18 @@ fn angle_2d(
     } else {
         Vec2d::from_points(&pv, &pv1)
     };
-    let Ok(dir2d) = Dir2d::new(v2d.x(), v2d.y()) else {
-        return 0.0;
-    };
-    tools::angle_2d_dir(&dir2d)
+    // Without a direction there is no angle, and no other angle is less or more than it.
+    Dir2d::new(v2d.x(), v2d.y()).map_or(f64::NAN, |d| angle_of(&d))
+}
+
+/// `Angle`: the angle of a direction from the U axis, from 0 to 2 PI.
+fn angle_of(d: &Dir2d) -> f64 {
+    let a = Dir2d::DX.angle(d);
+    if a < 0.0 {
+        a + (PI + PI)
+    } else {
+        a
+    }
 }
 
 fn tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
@@ -786,7 +779,7 @@ fn refine_angle_2d(
         let Ok(diri) = Dir2d::new(ai.cos(), ai.sin()) else {
             continue;
         };
-        let li = tools::make_line2d(pv, diri);
+        let li = std::sync::Arc::new(Curve2d::Line(Line2d::from_pnt_dir(pv, diri)));
         let Ok(gac2) = Geom2dAdaptorCurve::new(&li) else {
             continue;
         };
@@ -823,7 +816,7 @@ fn refine_angle_2d(
             if let Ok(p) = gac1.value(t) {
                 let v2d = Vec2d::from_points(&pv, &p);
                 if let Ok(dir2d) = Dir2d::new(v2d.x(), v2d.y()) {
-                    let ang = tools::angle_2d_dir(&dir2d);
+                    let ang = angle_of(&dir2d);
                     let da = clockwise_angle(a2, ang);
                     if da < delta {
                         return Some(ang);

@@ -6,7 +6,7 @@
 
 pub use occt_bnd::bvh::BvhBox3;
 use occt_bnd::bvh::{BoxSet, PairTraverse, Traverse};
-use occt_bnd::BndBox;
+use occt_bnd::{BndBox, BndBox2d};
 
 /// The numbers of boxes, to be found by what they meet (`BOPTools_BoxTree`).
 #[derive(Debug, Clone, Default)]
@@ -83,6 +83,22 @@ impl BoxTree {
         }
     }
 
+    /// Adds a box of the parameter plane; one that holds nothing can not be found.
+    pub fn add_bnd_2d(&mut self, element: i32, bx: &BndBox2d) {
+        if let Some(bvh) = flat(bx) {
+            self.add(element, bvh);
+        }
+    }
+
+    /// `select` for a tree of boxes of the parameter plane.
+    pub fn select_2d(&self, query: &BndBox2d) -> Vec<i32> {
+        let mut out = Vec::new();
+        if let Some(q) = flat(query) {
+            self.select_box(&q, &mut out);
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -109,4 +125,10 @@ impl BoxTree {
     pub fn select_pairs(tree1: &BoxTree, tree2: &BoxTree, same: bool, out: &mut Vec<(i32, i32)>) {
         tree1.0.select_pairs(&tree2.0, &mut PairSelector { sets: [&tree1.0, &tree2.0], same, out });
     }
+}
+
+/// `Bnd_Tools::Bnd2BVH(Bnd_Box2d)`.
+fn flat(b: &BndBox2d) -> Option<BvhBox3> {
+    let (xmin, ymin, xmax, ymax) = if b.is_void() { return None } else { b.get().ok()? };
+    Some(BvhBox3::from_minmax([xmin, ymin, 0.0], [xmax, ymax, 0.0]))
 }

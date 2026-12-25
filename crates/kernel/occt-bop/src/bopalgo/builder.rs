@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_bopds::boptools::parallel::is_simple_face;
-use occt_bopds::boptools::{AlgoTools2D, AlgoTools3D};
+use occt_bopds::boptools::{AlgoTools2D, AlgoTools3D, ShapeSet};
 use occt_bopds::{GlueEnum, PaveFiller, DS};
-use occt_geom::GeomSurface;
+use occt_approx2::geomlib::is_closed;
+use occt_brepbuilder2::brep_lib::build_pcurve_for_edge_on_plane;
 use occt_inttools::Context;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Explorer, Face, Orientation, Shape, ShapeEnum, State};
@@ -25,26 +26,10 @@ use crate::correct_tolerances::{correct_shape_tolerances, correct_tolerances};
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
 use crate::shape_ext::{
-    map_all_shapes, IndexedDataMap, IndexedSet, LocalShapeSet as ShapeSet, OrientedShapeKey,
+    map_all_shapes, IndexedDataMap, IndexedSet, OrientedShapeKey,
     ShapeExt, ShapeKey,
 };
 use crate::tools;
-
-/// Wrapper for `LocalShapeSet` implementing `Eq` + `Hash`.
-#[derive(Clone)]
-struct ShapeSetKey(ShapeSet);
-
-impl PartialEq for ShapeSetKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for ShapeSetKey {}
-impl std::hash::Hash for ShapeSetKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
 
 /// General Fuse builder (`BOPAlgo_Builder`).
 pub struct Builder {
@@ -286,7 +271,39 @@ impl Builder {
         self.shape_state.shape = bb.make_compound().into_shape();
     }
 
+    /// The types of sub-shapes, in the order in which the images are made.
+    pub(crate) const IMAGE_TYPES: [ShapeEnum; 8] = [
+        ShapeEnum::Vertex,
+        ShapeEnum::Edge,
+        ShapeEnum::Wire,
+        ShapeEnum::Face,
+        ShapeEnum::Shell,
+        ShapeEnum::Solid,
+        ShapeEnum::CompSolid,
+        ShapeEnum::Compound,
+    ];
+
+    /// The images of the source shapes of one type.
+    pub(crate) fn fill_images(&mut self, t: ShapeEnum) {
+        match t {
+            ShapeEnum::Vertex => self.fill_images_vertices(),
+            ShapeEnum::Edge => self.fill_images_edges(),
+            ShapeEnum::Face => self.fill_images_faces(),
+            ShapeEnum::Solid => self.fill_images_solids(),
+            ShapeEnum::Compound => self.fill_images_compounds(),
+            _ => self.fill_images_containers(t),
+        }
+    }
+
+    /// The builder works on with the context of the pave filler.
+    pub(crate) fn take_filler_context(&mut self) {
+        if let Some(pf) = &mut self.pave_filler {
+            self.context = std::mem::take(pf.context_mut());
+        }
+    }
+
     pub(crate) fn perform_internal_1(&mut self) {
+        self.take_filler_context();
         self.check_data();
         if self.has_errors() {
             return;
@@ -295,58 +312,13 @@ impl Builder {
         if self.has_errors() {
             return;
         }
-
-        // Sync context with filler's properties? We keep our own Context cache cleanly.
-        self.context = Context::new();
-
-        self.fill_images_vertices();
-        if self.has_errors() {
-            return;
+        for t in Self::IMAGE_TYPES {
+            self.fill_images(t);
+            if self.has_errors() {
+                return;
+            }
+            self.build_result(t);
         }
-        self.build_result(ShapeEnum::Vertex);
-
-        self.fill_images_edges();
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Edge);
-
-        self.fill_images_containers(ShapeEnum::Wire);
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Wire);
-
-        self.fill_images_faces();
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Face);
-
-        self.fill_images_containers(ShapeEnum::Shell);
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Shell);
-
-        self.fill_images_solids();
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Solid);
-
-        self.fill_images_containers(ShapeEnum::CompSolid);
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::CompSolid);
-
-        self.fill_images_compounds();
-        if self.has_errors() {
-            return;
-        }
-        self.build_result(ShapeEnum::Compound);
-
         self.prepare_history();
         if self.has_errors() {
             return;
@@ -392,13 +364,6 @@ impl Builder {
             let pbs = ds.pave_blocks(i as i32);
             // Work around upstream `occt-bopds` leaving `has_reference() == true` with empty
             // pave_blocks on unsplit degenerated edges (OCCT `ProcessDE` clears `myReference = -1`).
-            if pbs.is_empty() {
-                if let Some(e) = ae.as_edge() {
-                    if brep_tool::degenerated(&e) {
-                        continue;
-                    }
-                }
-            }
             let mut list = Vec::new();
             for pb in pbs {
                 let pbr = ds.real_pave_block(pb);
@@ -557,28 +522,15 @@ impl Builder {
     // -----------------------------------------------------------------------
 
     pub(crate) fn fill_images_faces(&mut self) {
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t0 = std::time::Instant::now();
         self.build_split_faces();
-        let t1 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.fill_same_domain_faces();
-        let t2 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.fill_internal_vertices();
-        let t3 = std::time::Instant::now();
-        if prof && (t3 - t0).as_secs_f64() * 1e3 >= 0.3 {
-            eprintln!(
-                "    [faces] split={:.3}ms sd={:.3}ms int_v={:.3}ms",
-                (t1 - t0).as_secs_f64() * 1e3,
-                (t2 - t1).as_secs_f64() * 1e3,
-                (t3 - t2).as_secs_f64() * 1e3
-            );
-        }
     }
 
     fn build_split_faces(&mut self) {
@@ -663,7 +615,7 @@ impl Builder {
                 }
                 if !has_internals {
                     if let Some(fd) =
-                        build_draft_face(&af, &self.images, &mut self.context, &mut self.report)
+                        build_draft_face(&af, &mut self.images, &mut self.context, &mut self.report)
                     {
                         faces_im.add(idx, vec![fd.into_shape()]);
                         continue;
@@ -699,9 +651,9 @@ impl Builder {
                 };
 
                 if !is_checked {
-                    if let (Some(surf), _) = brep_tool::surface(&af) {
-                        is_u_closed = surf.is_u_closed();
-                        is_v_closed = surf.is_v_closed();
+                    if let Ok(Some(surf)) = brep_tool::surface_transformed(&af) {
+                        (is_u_closed, is_v_closed) =
+                            is_closed(&surf, brep_tool::tolerance_edge(&e)).unwrap_or_default();
                     }
                     is_checked = true;
                 }
@@ -731,7 +683,8 @@ impl Builder {
                                 if !brep_tool::is_closed_on_face(&sp_e, &af) {
                                     let ok = AlgoTools3D::do_split_seam_on_face(&sp_e, &af)
                                         .unwrap_or(false)
-                                        || tools::do_split_seam_on_face_origin(&e, &sp_e, &af);
+                                        || AlgoTools3D::do_split_seam_on_face_by_origin(&e, &sp_e, &af)
+                                            .unwrap_or(false);
                                     if !ok {
                                         let bb = BRepBuilder;
                                         let ws = bb.make_compound().into_shape();
@@ -773,20 +726,9 @@ impl Builder {
                 le.push(sp.oriented_shape(Orientation::Reversed));
             }
 
-            // Ensure planar pcurves exist for all edges (matches BRepLib::BuildPCurveForEdgesOnPlane).
-            if let (Some(surf), _) = brep_tool::surface(&aff) {
-                if brep_tool::is_plane(Some(&surf)) {
-                    for es in &le {
-                        if let Some(e) = es.as_edge() {
-                            if !AlgoTools2D::has_curve_on_surface(&e, &aff) {
-                                let _ = AlgoTools2D::build_pcurve_for_edge_on_face(
-                                    &e,
-                                    &aff,
-                                    &mut self.context,
-                                );
-                            }
-                        }
-                    }
+            if !self.non_destructive {
+                for e in le.iter().filter_map(ShapeExt::as_edge) {
+                    let _ = build_pcurve_for_edge_on_plane(&e, &aff);
                 }
             }
 
@@ -859,13 +801,17 @@ impl Builder {
                 }
             }
             let mut prop = Vec::new();
-            for (k, pieces) in &self.images {
-                if let Some(parent) = f2p.get(k) {
-                    for p in pieces {
-                        let pk = ShapeKey(p.clone());
-                        if !f2p.contains_key(&pk) {
-                            prop.push((pk, parent.clone()));
-                        }
+            for i in 0..ds.nb_source_shapes() {
+                let si = ds.shape_info(i as i32);
+                if si.shape_type() != ShapeEnum::Face {
+                    continue;
+                }
+                let k = ShapeKey(si.shape_unwrap().clone());
+                let (Some(parent), Some(pieces)) = (f2p.get(&k), self.images.get(&k)) else { continue };
+                for p in pieces {
+                    let pk = ShapeKey(p.clone());
+                    if !f2p.contains_key(&pk) {
+                        prop.push((pk, parent.clone()));
                     }
                 }
             }
@@ -889,7 +835,7 @@ impl Builder {
             return;
         }
 
-        let mut eset_faces: IndexedDataMap<ShapeSetKey, Vec<Shape>> = IndexedDataMap::new();
+        let mut eset_faces: IndexedDataMap<ShapeSet, Vec<Shape>> = IndexedDataMap::new();
         let mut mf_planar: HashSet<ShapeKey> = HashSet::new();
 
         for n_f in fi_vec {
@@ -915,7 +861,7 @@ impl Builder {
                 let mut set = ShapeSet::new();
                 set.add(&p, ShapeEnum::Edge);
                 eset_faces
-                    .entry_or_default(ShapeSetKey(set))
+                    .entry_or_default(set)
                     .push(p.clone());
                 if check_planar {
                     mf_planar.insert(ShapeKey(p));
@@ -924,6 +870,7 @@ impl Builder {
         }
 
         let mut dmsls: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+        let mut to_check: Vec<(Face, Face)> = Vec::new();
         for i in 0..eset_faces.len() {
             let (_, lf) = eset_faces.get_index(i).unwrap();
             if lf.len() < 2 {
@@ -940,27 +887,24 @@ impl Builder {
                             continue;
                         }
                     }
-                    let is_sd = if cp1 && mf_planar.contains(&ShapeKey(f2.clone())) {
-                        true
+                    if cp1 && mf_planar.contains(&ShapeKey(f2.clone())) {
+                        fill_map(f1, f2, &mut dmsls);
                     } else if let (Some(ff1), Some(ff2)) = (f1.as_face(), f2.as_face()) {
-                        tools::are_faces_same_domain(
-                            &ff1,
-                            &ff2,
-                            &mut self.context,
-                            self.fuzzy_value,
-                        )
-                    } else {
-                        false
-                    };
-                    if is_sd {
-                        dmsls
-                            .entry_or_default(ShapeKey(f1.clone()))
-                            .push(f2.clone());
-                        dmsls
-                            .entry_or_default(ShapeKey(f2.clone()))
-                            .push(f1.clone());
+                        to_check.push((ff1, ff2));
                     }
                 }
+            }
+        }
+        // The pairs do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
+        let fuzzy = self.fuzzy_value;
+        let long = to_check.iter().any(|(f1, f2)| !is_simple_face(f1) || !is_simple_face(f2));
+        let own = &mut self.context;
+        let same = occt_parallel::map_mut(self.run_parallel, long, &mut to_check, own, Context::new, |ctx, _, (f1, f2)| {
+            tools::are_faces_same_domain(f1, f2, ctx, fuzzy)
+        });
+        for ((f1, f2), same) in to_check.iter().zip(same) {
+            if same {
+                fill_map(f1.as_shape(), f2.as_shape(), &mut dmsls);
             }
         }
 
@@ -1063,29 +1007,16 @@ impl Builder {
         if !has_solid {
             return;
         }
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t0 = std::time::Instant::now();
         let mut draft_solids: HashMap<ShapeKey, Shape> = HashMap::new();
         self.fill_in_3d_parts(&mut draft_solids);
-        let t1 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.build_split_solids(&draft_solids);
-        let t2 = std::time::Instant::now();
         if self.has_errors() {
             return;
         }
         self.fill_internal_shapes();
-        let t3 = std::time::Instant::now();
-        if prof && (t3 - t0).as_secs_f64() * 1e3 >= 0.5 {
-            eprintln!(
-                "    [solids] fill_in_3d={:.3}ms build_split={:.3}ms fill_int={:.3}ms",
-                (t1 - t0).as_secs_f64() * 1e3,
-                (t2 - t1).as_secs_f64() * 1e3,
-                (t3 - t2).as_secs_f64() * 1e3
-            );
-        }
     }
 
     fn fill_in_3d_parts(&mut self, draft_solids: &mut HashMap<ShapeKey, Shape>) {
@@ -1138,7 +1069,8 @@ impl Builder {
         let mut draft_solid_map: IndexedDataMap<ShapeKey, Shape> = IndexedDataMap::new();
 
         for (sol_s, bx) in l_solids_raw {
-            let sd = bb.make_solid().into_shape();
+            let mut sd = bb.make_solid().into_shape();
+            sd.set_orientation(sol_s.orientation());
             let mut lif = Vec::new();
             self.build_draft_solid(&sol_s, &sd, &mut lif);
             l_solids.push(sd.clone());
@@ -1235,7 +1167,7 @@ impl Builder {
     }
 
     fn build_split_solids(&mut self, draft_solids: &HashMap<ShapeKey, Shape>) {
-        let mut mst: HashSet<ShapeSetKey> = HashSet::new();
+        let mut mst: HashSet<ShapeSet> = HashSet::new();
         let mut solids_im: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
         let mut tasks: Vec<(Shape, Vec<Shape>)> = Vec::new();
 
@@ -1264,7 +1196,7 @@ impl Builder {
             }
             let mut st = ShapeSet::new();
             st.add(s, ShapeEnum::Face);
-            mst.insert(ShapeSetKey(st));
+            mst.insert(st);
         }
 
         for s in &source_solids {
@@ -1333,9 +1265,9 @@ impl Builder {
         }
 
         // Map shape-set -> representative solid for SD detection.
-        let mut mst_map: HashMap<ShapeSetKey, Shape> = mst
+        let mut mst_map: HashMap<ShapeSet, Shape> = mst
             .into_iter()
-            .filter_map(|k| k.0.shape().cloned().map(|s| (k, s)))
+            .filter_map(|k| k.shape().cloned().map(|s| (k, s)))
             .collect();
 
         for i in 0..solids_im.len() {
@@ -1347,7 +1279,7 @@ impl Builder {
             for sr in lsr {
                 let mut st = ShapeSet::new();
                 st.add(sr, ShapeEnum::Face);
-                let key = ShapeSetKey(st);
+                let key = st;
                 let (sx, flag_sd) = if let Some(existing) = mst_map.get(&key) {
                     (existing.clone(), true)
                 } else {
@@ -1370,7 +1302,7 @@ impl Builder {
     fn fill_internal_shapes(&mut self) {
         let mut l_sc = Vec::new();
         let mut fence = HashSet::new();
-        for arg in &self.arguments {
+        for arg in self.ds().map_or(&[][..], DS::arguments) {
             tools::treat_compound(arg, &mut l_sc, Some(&mut fence));
         }
 
@@ -1549,79 +1481,6 @@ impl Builder {
     // -----------------------------------------------------------------------
     // BOPAlgo_Builder_4.cxx (History)
     // -----------------------------------------------------------------------
-
-    #[allow(dead_code)]
-    pub(crate) fn loc_generated(&self, s: &Shape) -> Vec<Shape> {
-        let mut out = Vec::new();
-        if s.is_null() {
-            return out;
-        }
-        let t = s.shape_type();
-        if t != ShapeEnum::Edge && t != ShapeEnum::Face {
-            return out;
-        }
-        let Some(ref pf) = self.pave_filler else {
-            return out;
-        };
-        let ds = pf.ds();
-        let n_s = ds.index(s);
-        if n_s < 0 {
-            return out;
-        }
-        if !ds.shape_info(n_s).has_reference() {
-            return out;
-        }
-
-        let is_face = t == ShapeEnum::Face;
-        let mut fence: HashSet<i32> = HashSet::new();
-
-        if !is_face {
-            for ee in ds.interf_ee() {
-                if !ee.has_index_new() || (ee.index1() != n_s && ee.index2() != n_s) {
-                    continue;
-                }
-                let nv = ds.get_same_domain_index(ee.index_new());
-                if fence.insert(nv) {
-                    let v = ds.shape(nv);
-                    if self.shape_state.map_shape.contains(&ShapeKey(v.clone())) {
-                        out.push(v.clone());
-                    }
-                }
-            }
-        }
-        for ef in ds.interf_ef() {
-            if !ef.has_index_new() || (ef.index1() != n_s && ef.index2() != n_s) {
-                continue;
-            }
-            let nv = ds.get_same_domain_index(ef.index_new());
-            if fence.insert(nv) {
-                let v = ds.shape(nv);
-                if self.shape_state.map_shape.contains(&ShapeKey(v.clone())) {
-                    out.push(v.clone());
-                }
-            }
-        }
-
-        if !is_face {
-            return out;
-        }
-
-        if let Some(fi) = ds.face_info(n_s) {
-            for pb in fi.pave_blocks_sc().iter() {
-                let en = ds.shape(pb.borrow().edge());
-                if self.shape_state.map_shape.contains(&ShapeKey(en.clone())) {
-                    out.push(en.clone());
-                }
-            }
-            for &nv in fi.vertices_sc() {
-                let vn = ds.shape(nv);
-                if self.shape_state.map_shape.contains(&ShapeKey(vn.clone())) {
-                    out.push(vn.clone());
-                }
-            }
-        }
-        out
-    }
 
     pub(crate) fn prepare_history(&mut self) {
         self.prepare_history_with_modified(None);
@@ -1866,138 +1725,171 @@ impl Builder {
             }
         }
 
-        let mut obj_faces_ori: IndexedSet<OrientedShapeKey> = IndexedSet::new();
-        let mut tool_faces_ori: IndexedSet<OrientedShapeKey> = IndexedSet::new();
-        let mut obj_faces: IndexedSet<ShapeKey> = IndexedSet::new();
-        let mut tool_faces: IndexedSet<ShapeKey> = IndexedSet::new();
-
-        for (i, list) in [objects, tools_list].iter().enumerate() {
-            for shape in *list {
-                let mut exp_s = Explorer::find(shape, ShapeEnum::Solid);
-                while exp_s.more() {
-                    let sol = exp_s.current();
-                    let mut exp_f = Explorer::find(sol, ShapeEnum::Face);
-                    while exp_f.more() {
-                        let f = exp_f.current().clone();
-                        exp_f.next();
-                        if !matches!(f.orientation(), Orientation::Forward | Orientation::Reversed)
-                        {
-                            continue;
+        // The faces of the splits, as they lie on the groups, and the faces inside each group.
+        let mut faces_ori: [IndexedSet<OrientedShapeKey>; 2] = Default::default();
+        let mut faces: [IndexedSet<ShapeKey>; 2] = Default::default();
+        let mut inside: [HashSet<ShapeKey>; 2] = Default::default();
+        for (i, list) in [objects, tools_list].into_iter().enumerate() {
+            for solid in list.iter().flat_map(|s| explored(s, ShapeEnum::Solid)) {
+                for f in explored(&solid, ShapeEnum::Face) {
+                    if !matches!(f.orientation(), Orientation::Forward | Orientation::Reversed) {
+                        continue;
+                    }
+                    let images = self.images.get(&ShapeKey(f.clone())).cloned();
+                    let split = images.is_some();
+                    for mut image in images.unwrap_or_else(|| vec![f.clone()]) {
+                        if split && tools::is_split_to_reverse(&image, &f, &mut self.context).0 {
+                            image.reverse();
                         }
-                        let push_face = |fim: Shape,
-                                         map_ori: &mut IndexedSet<OrientedShapeKey>,
-                                         map: &mut IndexedSet<ShapeKey>| {
-                            map_ori.add(OrientedShapeKey(fim.clone()));
-                            map.add(ShapeKey(fim));
-                        };
-                        if let Some(im) = self.images.get(&ShapeKey(f.clone())).cloned() {
-                            for fim_ref in im {
-                                let mut fim = fim_ref;
-                                if tools::is_split_to_reverse(&fim, &f, &mut self.context).0 {
-                                    fim.reverse();
-                                }
-                                if i == 0 {
-                                    push_face(fim, &mut obj_faces_ori, &mut obj_faces);
-                                } else {
-                                    push_face(fim, &mut tool_faces_ori, &mut tool_faces);
-                                }
+                        faces_ori[i].add(OrientedShapeKey(image.clone()));
+                        faces[i].add(ShapeKey(image));
+                    }
+                }
+                for f in self.in_parts.get(&ShapeKey(solid)).into_iter().flatten() {
+                    inside[i].insert(ShapeKey(f.clone()));
+                }
+            }
+        }
+
+        let take_in = [obj_state == State::In, tools_state == State::In];
+        // Faces inside are of no use for a union; for a cut those inside both groups are not.
+        let avoid_in = !take_in[0] && !take_in[1];
+        let avoid_in_both = take_in[0] != take_in[1];
+        let same_ori_needed = take_in[0] == take_in[1];
+        let mut result_ori: IndexedSet<OrientedShapeKey> = IndexedSet::new();
+        let mut result_fence: HashSet<ShapeKey> = HashSet::new();
+        let mut fence: HashSet<ShapeKey> = HashSet::new();
+        let mut fence_ori: HashSet<OrientedShapeKey> = HashSet::new();
+        let mut to_avoid: HashSet<ShapeKey> = HashSet::new();
+        for i in 0..2 {
+            let opposite = 1 - i;
+            for OrientedShapeKey(f) in faces_ori[i].iter() {
+                let key = ShapeKey(f.clone());
+                let ori_key = OrientedShapeKey(f.clone());
+                let is_in = inside[i].contains(&key);
+                let is_in_opposite = inside[opposite].contains(&key);
+                if (avoid_in && (is_in || is_in_opposite)) || (avoid_in_both && is_in && is_in_opposite) {
+                    continue;
+                }
+                if !fence.insert(key.clone()) {
+                    if !faces[opposite].contains(&key) {
+                        // A face twice in one group lies inside it.
+                        if take_in[i] != same_ori_needed {
+                            to_avoid.insert(key.clone());
+                        }
+                    } else {
+                        // A face of both groups.
+                        let same_ori = !fence_ori.insert(ori_key.clone());
+                        if same_ori_needed == same_ori {
+                            if result_fence.insert(key) {
+                                result_ori.add(ori_key);
                             }
-                        } else if i == 0 {
-                            push_face(f, &mut obj_faces_ori, &mut obj_faces);
                         } else {
-                            push_face(f, &mut tool_faces_ori, &mut tool_faces);
+                            to_avoid.insert(key);
                         }
+                        continue;
                     }
-                    exp_s.next();
                 }
-            }
-        }
-
-        let mut in_objects: HashSet<ShapeKey> = HashSet::new();
-        let mut in_tools: HashSet<ShapeKey> = HashSet::new();
-        for (i, list) in [objects, tools_list].iter().enumerate() {
-            let target = if i == 0 {
-                &mut in_objects
-            } else {
-                &mut in_tools
-            };
-            for shape in *list {
-                let mut exp_s = Explorer::find(shape, ShapeEnum::Solid);
-                while exp_s.more() {
-                    if let Some(in_list) = self.in_parts.get(&ShapeKey(exp_s.current().clone())) {
-                        for f in in_list {
-                            target.insert(ShapeKey(f.clone()));
-                        }
+                if !fence_ori.insert(ori_key.clone()) {
+                    continue;
+                }
+                if take_in[i] == is_in_opposite {
+                    if is_in {
+                        result_ori.add(ori_key);
+                        result_ori.add(OrientedShapeKey(f.reversed_shape()));
+                    } else if take_in[i] && !same_ori_needed {
+                        result_ori.add(OrientedShapeKey(f.reversed_shape()));
+                    } else {
+                        result_ori.add(ori_key);
                     }
-                    exp_s.next();
+                    result_fence.insert(key);
                 }
             }
         }
-
-        let mut result_faces: Vec<Shape> = Vec::new();
-        let mut seen: HashSet<ShapeKey> = HashSet::new();
-        let take_face = |f_ori: &Shape,
-                         other_in: &HashSet<ShapeKey>,
-                         other_faces: &IndexedSet<ShapeKey>,
-                         want: State,
-                         out: &mut Vec<Shape>,
-                         seen: &mut HashSet<ShapeKey>| {
-            let fk = ShapeKey(f_ori.clone());
-            if other_faces.contains(&fk) {
-                if want == State::In && seen.insert(fk) {
-                    out.push(f_ori.clone());
-                }
-                return;
-            }
-            let st = if other_in.contains(&fk) {
-                State::In
-            } else {
-                State::Out
-            };
-            if st == want && seen.insert(fk) {
-                let mut f_out = f_ori.clone();
-                if want == State::In && other_faces.is_empty() {
-                    // noop
-                } else if want == State::In {
-                    f_out.reverse();
-                }
-                out.push(f_out);
-            }
-        };
-        for f in obj_faces_ori.iter() {
-            take_face(
-                &f.0,
-                &in_tools,
-                &tool_faces,
-                obj_state,
-                &mut result_faces,
-                &mut seen,
-            );
-        }
-        for f in tool_faces_ori.iter() {
-            take_face(
-                &f.0,
-                &in_objects,
-                &obj_faces,
-                tools_state,
-                &mut result_faces,
-                &mut seen,
-            );
-        }
+        let result_faces: Vec<Shape> =
+            result_ori.iter().filter(|f| !to_avoid.contains(&ShapeKey(f.0.clone()))).map(|f| f.0.clone()).collect();
 
         let bb = BRepBuilder;
-        let c = bb.make_compound().into_shape();
-        if !result_faces.is_empty() {
-            let mut bs = BuilderSolid::new();
-            bs.set_shapes(result_faces);
-            bs.set_avoid_internal_shapes(true);
-            bs.perform();
-            for sol in bs.areas() {
-                let _ = bb.add(&c, sol);
+        let mut bs = BuilderSolid::new();
+        bs.set_shapes(result_faces.clone());
+        bs.set_run_parallel(self.run_parallel);
+        bs.set_context(std::mem::take(&mut self.context));
+        bs.perform();
+        if let Some(used) = bs.take_context() {
+            self.context = used;
+        }
+        if bs.has_errors() {
+            return;
+        }
+        // Solids of the result, without those made of reversed faces only.
+        let mut result_solids: Vec<Shape> = Vec::new();
+        let mut used: HashSet<ShapeKey> = HashSet::new();
+        for solid in bs.areas() {
+            let known = |f: &Shape| {
+                let key = OrientedShapeKey(f.clone());
+                faces_ori[0].contains(&key) || faces_ori[1].contains(&key)
+            };
+            if explored(solid, ShapeEnum::Face).iter().any(known) {
+                map_all_shapes(solid, &mut used);
+                result_solids.push(solid.clone());
             }
         }
-        self.shape_state.shape = c;
+        // The faces left over make open solids.
+        let unused = bb.make_compound().into_shape();
+        for f in &result_faces {
+            if used.insert(ShapeKey(f.clone())) {
+                let _ = bb.add(&unused, f);
+            }
+        }
+        for block in tools::make_connexity_blocks_compounds(&unused, ShapeEnum::Edge, ShapeEnum::Face) {
+            let mut shell = tools::make_container(ShapeEnum::Shell);
+            for f in explored(&block, ShapeEnum::Face) {
+                let _ = bb.add(&shell, &f);
+            }
+            tools::orient_faces_on_shell(&mut shell);
+            let solid = tools::make_container(ShapeEnum::Solid);
+            let _ = bb.add(&solid, &shell);
+            result_solids.push(solid);
+        }
+
+        if !avoid_in {
+            // What the solids had inside: vertices, edges and shells of internal faces.
+            let mut in_parts: Vec<Shape> = Vec::new();
+            for solid in objects.iter().chain(tools_list).flat_map(|s| explored(s, ShapeEnum::Solid)) {
+                for part in solid.children(true, true) {
+                    let internal = |s: &Shape| s.orientation() == Orientation::Internal;
+                    if internal(&part) || part.children(true, true).first().is_some_and(internal) {
+                        in_parts.push(part);
+                    }
+                }
+            }
+            tools::fill_internals(&result_solids, &in_parts, &self.images, &mut self.context);
+        }
+
+        let result = bb.make_compound().into_shape();
+        for solid in &result_solids {
+            let _ = bb.add(&result, solid);
+        }
+        self.shape_state.shape = result;
+        self.prepare_history();
     }
+}
+
+/// The sub-shapes of a type, in the order of TopExp_Explorer.
+fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
+    let mut exp = Explorer::find(s, t);
+    let mut out = Vec::new();
+    while exp.more() {
+        out.push(exp.current().clone());
+        exp.next();
+    }
+    out
+}
+
+/// `BOPAlgo_Tools::FillMap`: `a` and `b` hang together.
+fn fill_map(a: &Shape, b: &Shape, map: &mut IndexedDataMap<ShapeKey, Vec<Shape>>) {
+    map.entry_or_default(ShapeKey(a.clone())).push(b.clone());
+    map.entry_or_default(ShapeKey(b.clone())).push(a.clone());
 }
 
 fn make_shape_blocks(dmsls: &IndexedDataMap<ShapeKey, Vec<Shape>>) -> Vec<Vec<Shape>> {
@@ -2042,7 +1934,7 @@ fn has_multi_connected(edge: &Shape, map: &mut HashMap<ShapeKey, Vec<Shape>>) ->
 /// `BuildDraftFace` from `BOPAlgo_Builder_2.cxx`.
 fn build_draft_face(
     face: &Face,
-    images: &HashMap<ShapeKey, Vec<Shape>>,
+    images: &mut HashMap<ShapeKey, Vec<Shape>>,
     ctx: &mut Context,
     report: &mut BopReport,
 ) -> Option<Face> {
@@ -2079,7 +1971,7 @@ fn build_draft_face(
             let is_degen = brep_tool::degenerated(&e);
             let is_closed = brep_tool::is_closed_on_face(&e, face);
 
-            let Some(le_im) = images.get(&ShapeKey(es.clone())) else {
+            let Some(le_im) = images.get_mut(&ShapeKey(es.clone())) else {
                 if !is_degen && has_multi_connected(es, &mut vert_counter) {
                     return None;
                 }
@@ -2090,9 +1982,9 @@ fn build_draft_face(
                 continue;
             };
 
-            for sp_ref in le_im {
-                let mut sp = sp_ref.clone();
-                if !is_degen && has_multi_connected(&sp, &mut vert_counter) {
+            // The images get the orientation too, as in the C++.
+            for sp in le_im.iter_mut() {
+                if !is_degen && has_multi_connected(sp, &mut vert_counter) {
                     return None;
                 }
                 if !is_closed && !m_edges.insert(ShapeKey(sp.clone())) {
@@ -2100,7 +1992,7 @@ fn build_draft_face(
                 }
                 sp.set_orientation(ori_e);
                 if is_degen {
-                    let _ = bb.add(&new_wire, &sp);
+                    let _ = bb.add(&new_wire, sp);
                     continue;
                 }
                 if is_closed {
@@ -2110,10 +2002,10 @@ fn build_draft_face(
                         }
                     }
                 }
-                if tools::is_split_to_reverse_with_warn(&sp, es, ctx, report) {
+                if tools::is_split_to_reverse_with_warn(sp, es, ctx, report) {
                     sp.reverse();
                 }
-                let _ = bb.add(&new_wire, &sp);
+                let _ = bb.add(&new_wire, sp);
             }
         }
         new_wire.set_orientation(w.orientation());

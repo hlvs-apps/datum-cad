@@ -22,6 +22,8 @@ use crate::bopalgo::options::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::AlgoToolsBOP;
 use crate::bopds::{CommonBlockHandle, Pair, PaveBlockHandle, ShapeInfo};
+use occt_brepbuilder2::brep_lib::missing_pcurve_on_plane;
+
 use crate::boptools::parallel::{is_simple_edge, is_simple_face};
 use crate::boptools::{AlgoTools, AlgoTools2D};
 use crate::error::{Error, Result};
@@ -65,7 +67,7 @@ impl PaveFiller {
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
                 if let Some(e) = exp.current().as_edge() {
-                    if let (Some(c), _, _, false) = bt::curve_on_surface(&e, &f) {
+                    if let Some(c) = missing_pcurve_on_plane(&e, &f) {
                         made.push((e, f.clone(), c));
                     }
                 }

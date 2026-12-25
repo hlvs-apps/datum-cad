@@ -12,7 +12,7 @@ use occt_extrema2::brep_bnd;
 use occt_extrema2::ext_ps::{ExtPS, ProjectPointOnSurf};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_extrema2::locate_ext_pc::LocateExtPC;
-use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
+use occt_geom::{Geom2dAdaptorCurve, Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{elclib, precision, Cone, Cylinder, Pln, Pnt, Pnt2d, Sphere, Torus};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
@@ -23,6 +23,7 @@ use occt_topo::{
 use crate::curve::Curve3d;
 use crate::error::Result;
 use crate::fclass2d::FClass2d;
+use crate::hatch::{Hatcher, Intersector};
 use crate::helpers::cmax;
 use crate::range_sample::SurfaceRangeLocalizeData;
 use crate::tools::Tools;
@@ -82,6 +83,7 @@ pub struct Context {
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
+    hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
 }
 
@@ -103,6 +105,7 @@ impl Context {
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
+            hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
         }
     }
@@ -151,6 +154,15 @@ impl Context {
         Ok(self.fclass2d_map.find_from_index(idx))
     }
 
+    /// Makes the classifier of a face anew, after wires were added to it.
+    pub fn renew_fclass2d(&mut self, f: &Face, tol: f64) -> Result<()> {
+        if self.fclass2d_map.find_index(f.as_shape()) == 0 {
+            self.fclass2d(f)?;
+        }
+        let idx = self.fclass2d_map.find_index(f.as_shape());
+        self.fclass2d_map.change_from_index(idx).init(f, tol)
+    }
+
     pub fn surface_adaptor(&mut self, f: &Face) -> Result<&BRepAdaptorSurface> {
         let idx = self.surf_adaptor_map.find_index(f.as_shape());
         if idx == 0 {
@@ -170,6 +182,28 @@ impl Context {
             sa.first_v_parameter(),
             sa.last_v_parameter(),
         ))
+    }
+
+    /// The hatcher over the edges of a face, for `BOPTools_AlgoTools3D::PointInFace`.
+    pub fn hatcher(&mut self, f: &Face) -> Result<&mut Hatcher> {
+        let mut idx = self.hatcher_map.find_index(f.as_shape());
+        if idx == 0 {
+            let mut hatcher = Hatcher::new(Intersector::new(1.0e-10, 1.0e-10), 1.0e-8, 1.0e-8, true, false);
+            let mut ff = f.clone();
+            ff.set_orientation(Orientation::Forward);
+            let mut exp = Explorer::find(ff.as_shape(), ShapeEnum::Edge);
+            while exp.more() {
+                let e = Edge::from_shape_unchecked(exp.current().clone());
+                exp.next();
+                let (Some(c2d), u1, u2, _) = bt::curve_on_surface(&e, &ff) else { continue };
+                if (u1 - u2).abs() < precision::p_confusion() {
+                    continue;
+                }
+                hatcher.add_element(Geom2dAdaptorCurve::with_bounds(&c2d, u1, u2)?, e.orientation());
+            }
+            idx = self.hatcher_map.add(ff.as_shape(), hatcher);
+        }
+        Ok(self.hatcher_map.change_from_index(idx))
     }
 
     pub fn surface_data(&mut self, f: &Face) -> &mut SurfaceRangeLocalizeData {
