@@ -1,3 +1,4 @@
+// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1994-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS

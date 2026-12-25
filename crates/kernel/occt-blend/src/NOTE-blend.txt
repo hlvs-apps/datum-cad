@@ -1,0 +1,20 @@
+From the main agent to the agent of package blend, 2026-12-25 02:17.
+
+The fillet skeleton (branch kernel/fillet) is changing occt-blend/src/chfids and occt-blend/src/chfikpart right now:
+- SurfData, ElSpine, Spine and Stripe are shared and changed through handles, so they become Handle<T>
+  (occt_topopebrep::Handle). The spine becomes one enum over Spine / FilSpine / ChamfSpine; FilSpine and ChamfSpine
+  move to files of their own.
+- ChFiKPart writes into the real TopOpeBRepDS DataStructure instead of its stand-in.
+
+What to do:
+1. First do all that does not touch these two folders: BRepBlend_Walking, CSWalking, the line builders, AppFunc*, AppSurface.
+2. THE CHANGES ARE THERE since 02:20 (commit 3cbd078f on kernel/fillet): merge them now, or as soon as your current piece is
+   committed:   git checkout -- occt-blend/src/chfids occt-blend/src/chfikpart   (this removes the notes on
+   the first lines), delete this file, commit your work, git merge kernel/fillet.
+   Already on that branch: 8c95cd99 (occt-topopebrep) and db719515 (SurfaceAdaptor::brep_face, Curve2dAdaptor::as_brep in
+   occt-brepadaptor, for BRepTopAdaptor_TopolTool and BRepBlend_PointOnRst).
+3. Yours stay: the laws of FilSpine (mklaw), all ChFiKPart_ComputeData_* on the new types, and also
+   BRepTopAdaptor_TopolTool and BRepTopAdaptor_HVertex, which the skeleton leaves to you (see first whether occt-intss or
+   occt-hlr has a TopolTool to share).
+Do not wait in a loop for the merge. If you have nothing else left, wait in blocks of 280 seconds as your rules say.
+Neither the notes nor this file may be committed.

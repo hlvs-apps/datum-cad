@@ -20,7 +20,7 @@ use crate::error::Result;
 use self::cslib::{dnnormal, dnnuv, normal_singular, NormalStatus, VecArray2};
 
 #[allow(dead_code, clippy::all)]
-pub(crate) mod cslib;
+pub mod cslib;
 pub mod geom_fill_circle;
 
 pub mod ch_asym;

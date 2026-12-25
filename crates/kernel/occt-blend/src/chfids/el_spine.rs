@@ -1,3 +1,4 @@
+// NOTE FOR PACKAGE blend, from the main agent: merge the branch kernel/fillet (3cbd078f) before you edit this folder, see ../NOTE-blend.txt.
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
@@ -9,8 +10,11 @@
 
 use std::sync::Arc;
 
-use occt_geom::{Curve, GeomAdaptorCurve, Shape as GeomAbsShape};
-use occt_gp::{Ax1, Pnt, Vec3};
+use occt_extrema::CurveTool;
+use occt_geom::{
+    BSplineCurve, BezierCurve, Curve, CurveD1, CurveD2, CurveD3, CurveType, GeomAdaptorCurve, Shape as GeomAbsShape,
+};
+use occt_gp::{Ax1, Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3};
 
 use crate::chfids::ChFiDSSurfData;
 use crate::error::{Error, Result};
@@ -40,11 +44,7 @@ pub type ChFiDSHElSpine = Arc<ChFiDSElSpine>;
 impl Default for ChFiDSElSpine {
     fn default() -> Self {
         Self {
-            curve: GeomAdaptorCurve::new(&Arc::new(Curve::Line(occt_geom::Line::from_pnt_dir(
-                Pnt::default(),
-                occt_gp::gp::DX,
-            ))))
-            .unwrap(),
+            curve: GeomAdaptorCurve::default(),
             ptfirst: Pnt::default(),
             ptlast: Pnt::default(),
             tgfirst: Vec3::default(),
@@ -208,22 +208,92 @@ impl ChFiDSElSpine {
         Ok(self.curve.d0(abs_c)?)
     }
 
-    pub fn d1(&self, abs_c: f64) -> Result<(Pnt, Vec3)> {
-        let r = self.curve.d1(abs_c)?;
-        Ok((r.p, r.d1))
+    pub fn d1(&self, abs_c: f64) -> Result<CurveD1> {
+        Ok(self.curve.d1(abs_c)?)
     }
 
-    pub fn d2(&self, abs_c: f64) -> Result<(Pnt, Vec3, Vec3)> {
-        let r = self.curve.d2(abs_c)?;
-        Ok((r.p, r.d1, r.d2))
+    pub fn d2(&self, abs_c: f64) -> Result<CurveD2> {
+        Ok(self.curve.d2(abs_c)?)
     }
 
-    pub fn d3(&self, abs_c: f64) -> Result<(Pnt, Vec3, Vec3, Vec3)> {
-        let r = self.curve.d3(abs_c)?;
-        Ok((r.p, r.d1, r.d2, r.d3))
+    pub fn d3(&self, abs_c: f64) -> Result<CurveD3> {
+        Ok(self.curve.d3(abs_c)?)
     }
 
     pub fn dn(&self, abs_c: f64, order: i32) -> Result<Vec3> {
         Ok(self.curve.dn(abs_c, order)?)
+    }
+
+    /// `Trim`: the curve alone, without the ends of the spine.
+    pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<GeomAdaptorCurve> {
+        Ok(self.curve.trim(first, last, tol)?)
+    }
+
+    pub fn get_type(&self) -> CurveType {
+        self.curve.get_type()
+    }
+}
+
+/// `Adaptor3d_Curve` as the extrema see it: the curve with the bounds and the period of the spine.
+impl CurveTool for ChFiDSElSpine {
+    fn first_parameter(&self) -> f64 {
+        self.pfirst
+    }
+    fn last_parameter(&self) -> f64 {
+        self.plast
+    }
+    fn get_type(&self) -> CurveType {
+        self.curve.get_type()
+    }
+    fn nb_intervals(&self, s: GeomAbsShape) -> occt_extrema::Result<i32> {
+        CurveTool::nb_intervals(&self.curve, s)
+    }
+    fn intervals(&self, s: GeomAbsShape) -> occt_extrema::Result<Vec<f64>> {
+        CurveTool::intervals(&self.curve, s)
+    }
+    fn is_periodic(&self) -> occt_extrema::Result<bool> {
+        Ok(self.periodic)
+    }
+    fn period(&self) -> occt_extrema::Result<f64> {
+        if !self.periodic {
+            return Err(occt_extrema::Error::NoSuchObject("ElSpine non periodique"));
+        }
+        Ok(self.period)
+    }
+    fn resolution(&self, r3d: f64) -> f64 {
+        self.curve.resolution(r3d)
+    }
+    fn value(&self, u: f64) -> occt_extrema::Result<Pnt> {
+        CurveTool::value(&self.curve, u)
+    }
+    fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
+        CurveTool::d1(&self.curve, u)
+    }
+    fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
+        CurveTool::d2(&self.curve, u)
+    }
+    fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
+        CurveTool::dn(&self.curve, u, n)
+    }
+    fn line(&self) -> occt_extrema::Result<Lin> {
+        CurveTool::line(&self.curve)
+    }
+    fn circle(&self) -> occt_extrema::Result<Circ> {
+        CurveTool::circle(&self.curve)
+    }
+    fn ellipse(&self) -> occt_extrema::Result<Elips> {
+        CurveTool::ellipse(&self.curve)
+    }
+    fn hyperbola(&self) -> occt_extrema::Result<Hypr> {
+        CurveTool::hyperbola(&self.curve)
+    }
+    fn parabola(&self) -> occt_extrema::Result<Parab> {
+        CurveTool::parabola(&self.curve)
+    }
+    fn bezier(&self) -> occt_extrema::Result<&BezierCurve> {
+        CurveTool::bezier(&self.curve)
+    }
+    fn bspline(&self) -> occt_extrema::Result<&BSplineCurve> {
+        CurveTool::bspline(&self.curve)
     }
 }

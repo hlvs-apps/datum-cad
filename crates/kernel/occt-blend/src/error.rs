@@ -24,6 +24,8 @@ pub enum Error {
     Failure(&'static str),
     /// `StdFail_NotDone`.
     NotDone(&'static str),
+    /// An error of a crate that `occt-blend` does not know.
+    Other(String),
     Gp(String),
     Math(String),
     Geom(String),
@@ -50,6 +52,7 @@ impl fmt::Display for Error {
             Error::NullObject(s) => write!(f, "NullObject: {s}"),
             Error::Failure(s) => write!(f, "Failure: {s}"),
             Error::NotDone(s) => write!(f, "NotDone: {s}"),
+            Error::Other(s) => write!(f, "{s}"),
             Error::Gp(s) => write!(f, "gp: {s}"),
             Error::Math(s) => write!(f, "math: {s}"),
             Error::Geom(s) => write!(f, "geom: {s}"),
