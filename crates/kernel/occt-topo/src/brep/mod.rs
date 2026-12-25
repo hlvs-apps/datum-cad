@@ -498,15 +498,11 @@ impl std::fmt::Debug for PlaneCurveCache {
 }
 
 impl PlaneCurveCache {
+    /// A curve of its own, as BRep_Tool::CurveOnPlane gives a new one each time: two faces never share it.
     #[inline]
     pub(crate) fn get(&self, key: &PlaneCurveKey) -> Option<HCurve2d> {
         let g = self.0.lock().unwrap();
-        for (k, c) in g.iter() {
-            if k == key {
-                return Some(c.clone());
-            }
-        }
-        None
+        g.iter().find(|(k, _)| k == key).map(|(_, c)| HCurve2d::new((**c).clone()))
     }
     #[inline]
     pub(crate) fn insert(&self, key: PlaneCurveKey, pc: HCurve2d) {
