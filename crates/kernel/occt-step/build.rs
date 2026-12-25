@@ -62,7 +62,6 @@ struct Class {
     unsorted: bool,
     custom: Vec<String>,
     share: Option<Vec<String>>,
-    unwritten: bool,
     not_complex: bool,
     write_nothing: bool,
     unless_failed: bool,
@@ -254,7 +253,6 @@ fn parse(text: &str) -> Table {
                             rest.split(',').map(|s| s.trim().to_string()).collect()
                         });
                     }
-                    "unwritten" => c.unwritten = true,
                     "notcomplex" => c.not_complex = true,
                     "write" => c.write_nothing = true,
                     "unless_failed" => c.unless_failed = true,
@@ -785,7 +783,7 @@ impl<'a> Writer<'a> {
                 c.name,
                 c.step.first().map_or("?", String::as_str),
                 !c.complex.is_empty() && !c.parts.is_empty() && !c.not_complex,
-                read && !c.unwritten
+                read || c.write_nothing
             );
         }
         line!(self, "];");

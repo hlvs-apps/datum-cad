@@ -18,7 +18,7 @@
 #     share A, B         the entities this one uses, in the order in which OCCT names them, if not all in order
 #     custom read|write|share  is in special.rs
 #     unless_failed      left empty if a parameter could not be read
-#     unwritten, notcomplex, write nothing    gaps of OCCT, kept
+#     notcomplex, write nothing    gaps of OCCT, kept: without a name, the type in the file is `?`
 #   HOW, and what follows a name in PARAMS: `?` may be undefined (`?r`: only when read, `?w`: only when written), then
 #   ="NAME"/"ITEM" the names in messages, then |FLAGS. `name!`: none of what the field says. `*name` is derived. `-name` is
 #   written but not read. The flags:

@@ -14,7 +14,7 @@ mod styles;
 mod unit_context;
 mod validation_props;
 
-pub use assembly::Assembly;
+pub use assembly::{Assembly, Placing};
 pub use context_tool::ContextTool;
 pub use extern_refs::ExternRefs;
 pub use part::Part;
