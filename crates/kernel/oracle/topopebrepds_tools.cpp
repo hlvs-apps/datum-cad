@@ -666,7 +666,8 @@ int main(int argc, char **argv) {
   for (size_t k = 0; k < total; ++k) {
     // 245 and 17 have no common factor: each pair meets each tool
     size_t i = k % cs.size();
-    if (small && i % 37 != 5) continue;
+    // small ones on which every tool but one has something to do
+    if (small && i != 60 && i != 114 && i != 127 && i != 133 && i != 149 && i != 202) continue;
     int fd[2];
     if (pipe(fd)) return 1;
     pid_t p = fork();
