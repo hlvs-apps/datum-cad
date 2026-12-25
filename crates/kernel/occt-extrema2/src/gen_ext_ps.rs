@@ -75,6 +75,8 @@ impl Arr2 {
 pub struct GenExtPS {
     done: bool,
     init: bool,
+    /// How many samples were asked for, before the knots of the surface had their say.
+    asked: [i32; 2],
     umin: f64,
     usup: f64,
     vmin: f64,
@@ -166,6 +168,23 @@ impl GenExtPS {
         Ok(())
     }
 
+    /// Not in OCCT: how many bytes the grid of samples takes.
+    pub fn size(&self) -> usize {
+        let grids = [&self.points, &self.face_params, &self.uedge_params, &self.vedge_params];
+        grids.iter().map(|g| g.d.capacity()).sum::<usize>() * size_of::<POnSurfParams>()
+    }
+
+    /// Not in OCCT: gives the memory of the grid back. The next point builds it anew, the same.
+    pub fn forget(&mut self) {
+        if self.init {
+            [self.usample, self.vsample] = self.asked;
+            (self.uparams, self.vparams, self.init) = (None, None, false);
+            for grid in [&mut self.points, &mut self.face_params, &mut self.uedge_params, &mut self.vedge_params] {
+                *grid = Arr2::default();
+            }
+        }
+    }
+
     pub fn set_flag(&mut self, f: ExtFlag) {
         self.flag = f;
     }
@@ -229,6 +248,7 @@ impl GenExtPS {
     /// BuildGrid
     fn build_grid(&mut self, s: &SurfaceAdaptor, point: &Pnt) -> Result<()> {
         if !self.init {
+            self.asked = [self.usample, self.vsample];
             self.get_grid_points(s)?;
             if self.uparams.is_none() {
                 self.uparams = Some(uniform(self.umin, self.usup, self.usample));

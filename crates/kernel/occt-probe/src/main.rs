@@ -13,6 +13,7 @@
 //!
 //! `refused <why>` stands for an error of the kernel, exit code 101 for a panic. `bench/run.py` runs many cases.
 
+mod agree;
 mod commands;
 mod drawing;
 mod ds;

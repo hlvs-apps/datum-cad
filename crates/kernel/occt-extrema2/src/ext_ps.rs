@@ -718,6 +718,16 @@ pub struct ExtPS {
 }
 
 impl ExtPS {
+    /// Not in OCCT: how many bytes the grid of samples takes.
+    pub fn size(&self) -> usize {
+        self.ext_ps.size()
+    }
+
+    /// Not in OCCT: gives the memory of the grid back. The next point builds it anew, the same.
+    pub fn forget(&mut self) {
+        self.ext_ps.forget();
+    }
+
     /// Extrema_ExtPS(P, S, TolU, TolV, F, A)
     pub fn new(p: &Pnt, s: &SurfaceAdaptor, tolu: f64, tolv: f64, f: ExtFlag, a: ExtAlgo) -> Result<Self> {
         let (u1, u2, v1, v2) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());

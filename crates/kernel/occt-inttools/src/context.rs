@@ -75,11 +75,16 @@ enum FaceProjCache {
     General(Box<ExtPS>),
 }
 
+/// So many bytes the grids of samples of all faces may take together, but for that of the last one.
+const MOST_OF_GRIDS: usize = 256 << 20;
+
 /// Cached geometric tools and intersection helpers (`IntTools_Context`).
 pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
+    /// Which of these hold a grid of samples, the one asked last at the end, and their bytes together.
+    grids: (Vec<usize>, usize),
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
@@ -104,6 +109,7 @@ impl Context {
             fclass2d_map: IndexedDataMapOfShape::new(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
+            grids: (Vec::new(), 0),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
@@ -124,6 +130,7 @@ impl Context {
         self.my_p_on_s_tolerance = value;
         self.proj_ps_map.clear();
         self.face_proj_map.clear();
+        self.grids = (Vec::new(), 0);
     }
 
     pub fn bnd_box(&mut self, s: &Shape) -> Result<&BndBox> {
@@ -288,6 +295,23 @@ impl Context {
         Ok(self.proj_ps_map.change_from_index(idx))
     }
 
+    /// Not in OCCT, which keeps the grid of every face until the end: 12 MB for the flank of a helical gear, 8 GB for the
+    /// union of two gears. Those that were asked longest ago give theirs back until the one with number `idx` has room.
+    fn make_room(&mut self, idx: usize) {
+        if !matches!(self.face_proj_map.change_from_index(idx), FaceProjCache::General(_)) || self.grids.0.last() == Some(&idx) {
+            return;
+        }
+        self.grids.0.retain(|i| *i != idx);
+        while self.grids.1 > MOST_OF_GRIDS && !self.grids.0.is_empty() {
+            let oldest = self.grids.0.remove(0);
+            if let FaceProjCache::General(ext) = self.face_proj_map.change_from_index(oldest) {
+                self.grids.1 -= ext.size();
+                ext.forget();
+            }
+        }
+        self.grids.0.push(idx);
+    }
+
     /// Perform cached world-space point-on-surface projection matching
     /// `IntTools_Context::ProjPS` (`Extrema_ExtFlag_MIN`).
     ///
@@ -386,6 +410,7 @@ impl Context {
             idx
         };
 
+        self.make_room(idx);
         let conf = precision::confusion();
         let cache = self.face_proj_map.change_from_index(idx);
         match cache {
@@ -450,7 +475,9 @@ impl Context {
                 select_best_pels(&ext, *uinf, *usup, *vinf, *vsup, *tol, true, true)
             }
             FaceProjCache::General(ext) => {
+                let had = ext.size();
                 ext.perform(p)?;
+                self.grids.1 += ext.size() - had;
                 if !ext.is_done() {
                     return Ok(None);
                 }

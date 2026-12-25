@@ -56,6 +56,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             measure(&boolean(operation, vec![a, b])?, "", points.ok().as_deref());
         }
         "ds" => crate::ds::run(arguments)?,
+        "agree" => crate::agree::run(text(1)?, text(2)?, number(3)? as usize, number(4)? as u64, arguments.len() > 5)?,
         "crosses" => {
             // Whether faces of one body cross each other.
             let mut check = occt_bop::ArgumentAnalyzer::new();
@@ -151,7 +152,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
     Ok(())
 }
 
-fn read_step(file: &str) -> Outcome<Shape> {
+pub fn read_step(file: &str) -> Outcome<Shape> {
     Ok(occt_step::for_datum::import_step(file, std::fs::read(file)?, &mut |s, _| Ok(s.clone()))?)
 }
 
