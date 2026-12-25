@@ -880,23 +880,32 @@ impl OffsetWire {
                 continue;
             }
             let counted = self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)?;
-            for (v, p) in verts.iter().zip(&params) {
-                if verts.len() != params.len() || counted.iter().filter(|x| x.is_same(v)).count() != 2 {
+            // Crossings between which the bisector does not leave the parallels are one place. At an end of the bisector it
+            // is no touch.
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for i in 0..params.len().min(verts.len()) {
+                match groups.last_mut() {
+                    Some(g) if !trim.is_apart(&params[i - 1], &params[i])? => g.push(i),
+                    _ => groups.push(vec![i]),
+                }
+            }
+            for g in groups {
+                if vs.is_some() && g.contains(&0) || ve.is_some() && g.contains(&(verts.len() - 1)) {
                     continue;
                 }
-                let place = pnt(&topods::vertex(v)?)?;
-                // Crossings that were found with a wide tolerance may be apart.
-                let mut is_touch = true;
-                for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
-                    let q = pcurve(e)?.0.d0(u)?;
-                    is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
-                }
-                // Curves that touch may give two crossings beside each other.
-                if let Some(t) = touches.last() {
-                    is_touch = is_touch && pnt(&topods::vertex(&t.vertex)?)?.distance(&place) > 10. * CONF;
-                }
-                if is_touch {
-                    touches.push(Touch { vertex: v.clone(), sides: vec![(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                for i in g {
+                    let (v, p) = (&verts[i], &params[i]);
+                    let place = pnt(&topods::vertex(v)?)?;
+                    // Crossings that were found with a wide tolerance may be apart.
+                    let mut is_touch = counted.iter().filter(|x| x.is_same(v)).count() == 2;
+                    for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
+                        let q = pcurve(e)?.0.d0(u)?;
+                        is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
+                    }
+                    if is_touch {
+                        touches.push(Touch { vertex: v.clone(), sides: vec![(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                        break;
+                    }
                 }
             }
             for v in counted {

@@ -249,6 +249,18 @@ impl TrimEdgeTool {
                 }
                 *list = near;
             }
+            // On large parts a touch is missed on one of the parallels or on both.
+            let (from, to) = (self.bis.first_parameter(), self.bis.last_parameter());
+            let is_finite = !precision::is_infinite(from) && !precision::is_infinite(to);
+            if is_finite && (params.len() != points2.len() || params.is_empty()) {
+                if let Some(on_bisector) = self.touch_between(from, to)? {
+                    let place = self.bis.value(on_bisector)?;
+                    for (list, ac) in [(&mut params, &ac1), (&mut points2, &ac2)] {
+                        let at = param_at(&place, ac, ac.first_parameter())?;
+                        *list = at.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }).into_iter().collect();
+                    }
+                }
+            }
         }
 
         if params.is_empty() && points2.len() == 1 {
@@ -308,24 +320,29 @@ impl TrimEdgeTool {
         Ok(params)
     }
 
-    /// The place near a crossing where the bisector is nearest to the elements, if it lies on the parallel: there the two
-    /// touch, and the places that were found with a large tolerance may be far beside it.
-    fn touch_near(&self, ac: &Geom2dAdaptorCurve, p: &Crossing) -> Result<Option<Crossing>> {
-        const N: i32 = 20;
-        let half = 0.25 * self.offset.abs() / self.bis.d1(p.on_bisector)?.d1.magnitude();
-        let mut from = (p.on_bisector - half).max(self.bis.first_parameter());
-        let mut to = (p.on_bisector + half).min(self.bis.last_parameter());
+    /// Where between two parameters the bisector touches the parallels: the place nearest to the elements, if it has the
+    /// offset for its distance.
+    fn touch_between(&self, from: f64, to: f64) -> Result<Option<f64>> {
+        const N: i32 = 16;
         let distance = |u: f64| self.distance(&self.bis.value(u)?);
         let step = (to - from) / f64::from(N);
-        let mut best = (f64::MAX, from);
+        let (mut best, mut gap) = ((f64::MAX, from), 0f64);
+        let mut last: Option<Pnt2d> = None;
         for i in 0..=N {
             let u = from + step * f64::from(i);
-            let d = distance(u)?;
+            let p = self.bis.value(u)?;
+            let d = self.distance(&p)?;
             if d < best.0 {
                 best = (d, u);
             }
+            gap = last.map_or(gap, |q| gap.max(q.distance(&p)));
+            last = Some(p);
         }
-        (from, to) = (from.max(best.1 - step), to.min(best.1 + step));
+        // The distance changes by no more than the way that the point goes.
+        if best.0 - gap > self.offset.abs() {
+            return Ok(None);
+        }
+        let (mut from, mut to) = (from.max(best.1 - step), to.min(best.1 + step));
         for _ in 0..60 {
             let (a, b) = (from + (to - from) / 3., to - (to - from) / 3.);
             if distance(a)? < distance(b)? {
@@ -334,7 +351,16 @@ impl TrimEdgeTool {
                 from = a;
             }
         }
-        let on_bisector = (from + to) / 2.;
+        let u = (from + to) / 2.;
+        Ok(((distance(u)? - self.offset.abs()).abs() < precision::confusion()).then_some(u))
+    }
+
+    /// The touch near a crossing that was found with a large tolerance: its places may be far beside it.
+    fn touch_near(&self, ac: &Geom2dAdaptorCurve, p: &Crossing) -> Result<Option<Crossing>> {
+        let half = 0.25 * self.offset.abs() / self.bis.d1(p.on_bisector)?.d1.magnitude();
+        let from = (p.on_bisector - half).max(self.bis.first_parameter());
+        let to = (p.on_bisector + half).min(self.bis.last_parameter());
+        let Some(on_bisector) = self.touch_between(from, to)? else { return Ok(None) };
         let on_first = param_at(&self.bis.value(on_bisector)?, ac, p.on_first)?;
         Ok(on_first.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }))
     }
@@ -460,6 +486,12 @@ impl TrimEdgeTool {
             from = to;
         }
         Ok(true)
+    }
+
+    /// Whether the bisector leaves the parallels between two crossings. If it does not, they are one touch.
+    pub fn is_apart(&self, a: &Crossing, b: &Crossing) -> Result<bool> {
+        let middle = self.bis.value((a.on_bisector + b.on_bisector) * 0.5)?;
+        Ok(self.distance(&middle)? >= self.offset.abs() + precision::confusion())
     }
 
     /// The distance of a point of the bisector from the elements.
