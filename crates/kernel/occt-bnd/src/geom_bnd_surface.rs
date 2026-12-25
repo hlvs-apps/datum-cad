@@ -8,7 +8,7 @@
 use crate::bndlib::{self, open_max, open_min, open_min_max};
 use crate::error::{Error, Result};
 use crate::geom_bnd_lib::{box_of, circle_arc_box, handle_box as curve_handle_box};
-use crate::optimal::{nb_samples, surface_box_optimal as extreme_points, SplineSize, SurfaceSource};
+use crate::optimal::{nb_samples, surface_box_optimal as extreme_points, surface_local_extrema, SplineSize, SurfaceSource};
 use crate::BndBox;
 use occt_brepadaptor::grid_eval::{surface_grid, surface_grid_geom};
 use occt_brepadaptor::SurfaceAdaptor;
@@ -344,7 +344,7 @@ fn through_trims(h: &HSurface) -> &HSurface {
 }
 
 /// UMin, UMax, VMin, VMax.
-type Part = [f64; 4];
+pub type Part = [f64; 4];
 
 /// Box, or BoxOptimal, of GeomBndLib_Surface(Handle(Geom_Surface)). A trimmed surface is taken for the one it trims,
 /// and a trimmed one of that for one of no known kind.
@@ -391,15 +391,31 @@ fn other_box(h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<Bnd
         return sampled_box(h, nu, nv, u1, u2, v1, v2, tol);
     }
     let a = GeomAdaptorSurface::new(h)?;
-    let source = SurfaceSource {
+    let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid_geom(h, us, vs)?.pts.iter().map(coordinates).collect());
+    let source = source_of(&a, nu, nv);
+    Ok(box_of(extreme_points(&source, grid, part, tol)?))
+}
+
+fn source_of(a: &GeomAdaptorSurface, nb_u: i32, nb_v: i32) -> SurfaceSource<impl Fn(f64, f64) -> Result<[f64; 3]> + '_> {
+    SurfaceSource {
         value: |u: f64, v: f64| Ok(coordinates(&a.d0(u, v)?)),
         range_u: a.last_u_parameter() - a.first_u_parameter(),
         range_v: a.last_v_parameter() - a.first_v_parameter(),
-        nb_u: nu,
-        nb_v: nv,
-    };
+        nb_u,
+        nb_v,
+    }
+}
+
+/// The places on a part of the surface where a coordinate (0, 1, 2) is greatest, or least, among the points around:
+/// parameters and value of each. OCCT has no such function; `occt-brepbnd` needs it for the outlines of faces.
+pub fn local_extrema<S: Adaptor3dSurface + ?Sized>(s: &S, part: Part, tol: f64, coordinate: usize, is_min: bool) -> Result<Vec<([f64; 2], f64)>> {
+    let h = through_trims(s.geom_surface()?.ok_or(Error::Failure("local_extrema: an adaptor without a surface"))?);
+    let [u1, u2, v1, v2] = part;
+    let (nu, nv) = nb_samples_of_part(h, u1, u2, v1, v2);
+    let a = GeomAdaptorSurface::new(h)?;
     let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid_geom(h, us, vs)?.pts.iter().map(coordinates).collect());
-    Ok(box_of(extreme_points(&source, grid, part, tol)?))
+    let source = source_of(&a, nu, nv);
+    surface_local_extrema(&source, grid, part, tol, coordinate, is_min)
 }
 
 /// GeomBndLib_OtherSurface on a swept adaptor, which holds no Geom surface.

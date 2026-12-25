@@ -41,6 +41,7 @@
 #include <Geom2dAPI_Interpolate.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSplineSurface.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -143,6 +144,14 @@ static std::vector<Body> bodies(bool few) {
   add("box", [](R) { return box(4, 5, 6); });
   add("box, turned", [](R r) { return put(box(4, 5, 6), anywhere(r), true); });
   add("box in a location", [](R r) { return put(box(4, 5, 6), anywhere(r), false); });
+  add("ball in a cylinder", [](R) { gp_Trsf t; t.SetTranslation(gp_Vec(0, 2.9762, 5)); return BRepAlgoAPI_Common(put(put(BRepPrimAPI_MakeSphere(5).Shape(), turn(gp_Dir(0, 1, 1), PI / 2, 0, 0, 0), true), t, true), put(cyl(4.75, 11.5), turn(gp_Dir(0, 0, 1), 0, -3, 1.5, -6.5), true)).Shape(); });
+  add("offset of a twisted sleeve", [](R) {
+    // Straight lines between two circles that are turned against each other: a hyperboloid.
+    occ::handle<Geom_BSplineCurve> low = GeomConvert::CurveToBSplineCurve(new Geom_Circle(gp_Ax2(gp_Pnt(0, 0, -1), gp_Dir(0, 0, 1), gp_Dir(std::cos(0.6), -std::sin(0.6), 0)), 10)), high = GeomConvert::CurveToBSplineCurve(new Geom_Circle(gp_Ax2(gp_Pnt(0, 0, 1), gp_Dir(0, 0, 1), gp_Dir(std::cos(0.6), std::sin(0.6), 0)), 10));
+    low->SetNotPeriodic(); high->SetNotPeriodic(); int n = low->NbPoles(); Points p(1, n, 1, 2); NCollection_Array2<double> w(1, n, 1, 2);
+    for (int i = 1; i <= n; ++i) { p(i, 1) = low->Pole(i); p(i, 2) = high->Pole(i); w(i, 1) = low->Weight(i); w(i, 2) = high->Weight(i); }
+    NCollection_Array1<double> vk(1, 2); vk(1) = 0; vk(2) = 1; NCollection_Array1<int> vm(1, 2); vm(1) = vm(2) = 2;
+    return whole(new Geom_OffsetSurface(new Geom_BSplineSurface(p, w, low->Knots(), vk, low->Multiplicities(), vm, low->Degree(), 1), 3)); });
   add("nothing", [](R) { TopoDS_Compound c; B.MakeCompound(c); return TopoDS_Shape(c); });
   add("vertex", [](R) { return BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape(); });
   add("two vertices", [](R) { return all({BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape(), BRepBuilderAPI_MakeVertex(gp_Pnt(4, 2, 1)).Shape()}); });
@@ -199,7 +208,7 @@ static std::vector<Body> bodies(bool few) {
     return r.next() % 2 ? put(s, anywhere(r), true) : s; }, k % 7 == 3 ? 0.2 : 0);
   add("compound of many", [](R r) { return all({primitive(r), put(primitive(r), anywhere(r), false), edge(new Geom_Circle(gp_Ax2(gp_Pnt(1, 9, 1), gp_Dir(1, 2, 3)), 4), 0.4, 2.5), BRepBuilderAPI_MakeVertex(gp_Pnt(30, 2, 3)).Shape()}); }, 0.3);
   // The small golden leaves out what is long.
-  if (few) v.erase(std::remove_if(v.begin(), v.end(), [](auto &x) { return x.name.rfind("offset sheet", 0) == 0 || x.name.rfind("pipe", 0) == 0 || x.name == "filleted box"; }), v.end());
+  if (few) v.erase(std::remove_if(v.begin(), v.end(), [](auto &x) { return x.name.rfind("offset sheet", 0) == 0 || x.name.rfind("pipe", 0) == 0 || x.name == "filleted box" || x.name == "torus, turned" || x.name == "smooth loft 0" || x.name == "boolean 2" || x.name == "cone, turned" || x.name == "ruled loft 0" || x.name == "boolean 1" || x.name == "primitive 3" || x.name == "compound of many"; }), v.end());
   return v;
 }
 

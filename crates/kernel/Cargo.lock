@@ -177,7 +177,6 @@ dependencies = [
  "occt-bnd",
  "occt-brepadaptor",
  "occt-classify",
- "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-gprop",

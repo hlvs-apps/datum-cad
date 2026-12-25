@@ -7,17 +7,15 @@ use crate::error::Result;
 use occt_bnd::brep_bnd_lib::{min_max, polygon_of_edge};
 use occt_bnd::geom_bnd_lib::add_curve_optimal;
 use occt_bnd::geom_bnd_lib2d::add_curve2d_optimal_range;
-use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range};
+use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, local_extrema, Part};
 use occt_bnd::{BndBox, BndBox2d};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
-use occt_extrema2::ext_ss::ExtSS;
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomSurface, Plane, Surface, SurfaceType};
-use occt_gp::{elclib, elslib, gp, precision, Ax3, Dir, Pln, Pnt, Pnt2d};
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomSurface, SurfaceType};
+use occt_gp::{elclib, gp, precision, Pnt2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, State, Vertex};
-use std::sync::Arc;
 
 /// std::max
 fn max(a: f64, b: f64) -> f64 {
@@ -35,9 +33,6 @@ fn min(a: f64, b: f64) -> f64 {
         a
     }
 }
-
-/// UMin, UMax, VMin, VMax.
-type Part = [f64; 4];
 
 fn each<'a>(s: &'a Shape, find: ShapeEnum, avoid: ShapeEnum) -> impl Iterator<Item = Shape> + 'a {
     let mut ex = Explorer::new(s, find, avoid);
@@ -139,12 +134,14 @@ fn add_edges(f: &Face, given: &impl Fn(f64) -> f64, b: &mut BndBox) -> Result<()
     Ok(())
 }
 
-/// CanUseEdges: whether a face on this surface sticks out no farther than its edges.
+/// CanUseEdges: whether a face on this surface sticks out no farther than its edges. It does not where a straight line in
+/// the surface goes through every point. OCCT takes an offset surface for one if its basis is one; but only the offset of
+/// a plane, a cylinder, a cone or a drawn curve has such lines again.
 fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
     Ok(match s.get_type()? {
         SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::SurfaceOfExtrusion => true,
         SurfaceType::SurfaceOfRevolution => s.basis_curve()?.get_type() == CurveType::Line,
-        SurfaceType::OffsetSurface => can_use_edges(&s.basis_surface()?)?,
+        SurfaceType::OffsetSurface => has_straight_offsets(&s.basis_surface()?)?,
         SurfaceType::BSplineSurface => {
             let b = s.bspline()?;
             (b.u_degree() == 1 && b.nb_u_knots() == 2) || (b.v_degree() == 1 && b.nb_v_knots() == 2)
@@ -153,6 +150,14 @@ fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
             let b = s.bezier()?;
             b.u_degree() == 1 || b.v_degree() == 1
         }
+        _ => false,
+    })
+}
+
+fn has_straight_offsets(s: &SurfaceAdaptor) -> Result<bool> {
+    Ok(match s.get_type()? {
+        SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::SurfaceOfExtrusion => true,
+        SurfaceType::OffsetSurface => has_straight_offsets(&s.basis_surface()?)?,
         _ => false,
     })
 }
@@ -239,37 +244,12 @@ fn is_bounded_by_isolines(f: &Face, s: &SurfaceAdaptor, [umin, umax, vmin, vmax]
     Ok(nu == 2 && nv == 2)
 }
 
-/// IsModifySize: whether the point of the face nearest to a side of its box lies outside the outline.
-fn is_modify_size(s: &SurfaceAdaptor, side: &Pln, corner: &Pnt, part: Part, classifier: &FClass2d, tol_u: f64, tol_v: f64) -> Result<bool> {
-    let (u, v) = elslib::plane_parameters(side.position(), corner);
-    let range = |x: f64| if 0. > x { (x, 0.) } else { (0., x) };
-    let ((u1, u2), (v1, v2)) = (range(u), range(v));
-    let plane = Arc::new(Surface::Plane(Plane::from_pln(side)));
-    let plane = SurfaceAdaptor::Geom(GeomAdaptorSurface::with_bounds(&plane, u1, u2, v1, v2, 0., 0.)?);
-    let extrema = ExtSS::with_ranges(&plane, s, [u1, u2, v1, v2], part, tol_u, tol_v)?;
-    if !extrema.is_done() {
-        return Ok(false);
-    }
-    let nb = extrema.nb_ext()?;
-    if nb == 0 {
-        return Ok(true);
-    }
-    let mut nearest = None;
-    let mut d_min = f64::MAX;
-    for i in 1..=nb {
-        let d = extrema.square_distance(i)?;
-        if d < d_min {
-            nearest = Some(i);
-            d_min = d;
-        }
-    }
-    let Some(i) = nearest else { return Ok(false) };
-    let (u, v) = extrema.points(i)?.1.parameter();
-    Ok(classifier.perform(&Pnt2d::new(u, v), true)? != State::In)
-}
-
-/// AdjustFaceBox: a side of the box of the surface goes back to the edges where the surface sticks out beyond them only
-/// outside the outline.
+/// AdjustFaceBox: where the surface sticks out beyond the edges, but outside the outline, a side of its box goes back to
+/// the edges, or to the farthest place inside the outline that sticks out.
+///
+/// OCCT looks for the point of the surface nearest to the side (Extrema_ExtSS) and asks where that one lies. Where there
+/// is none near the side it gets the one at the other end and leaves the side where it is; and where the nearest one is
+/// outside, it goes back to the edges though another may be inside.
 fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndBox, edge_box: &BndBox, tol: f64) -> Result<()> {
     if edge_box.is_void() {
         return Ok(());
@@ -278,32 +258,40 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndB
         *face_box = *edge_box;
         return Ok(());
     }
-    let (x0, y0, z0, x1, y1, z1) = face_box.get()?;
-    let (mut lo, mut hi) = ([x0, y0, z0], [x1, y1, z1]);
-    let (x0, y0, z0, x1, y1, z1) = edge_box.get()?;
-    let (edge_lo, edge_hi) = ([x0, y0, z0], [x1, y1, z1]);
-    let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
-    let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
-    let classifier = FClass2d::new(f, max(tol_u, tol_v))?;
-    let point = |c: [f64; 3]| Pnt::new(c[0], c[1], c[2]);
+    let corners = |b: &BndBox| b.get().map(|(x0, y0, z0, x1, y1, z1)| [[x0, y0, z0], [x1, y1, z1]]);
+    let (mut sides, edges) = (corners(face_box)?, corners(edge_box)?);
+    let gap = max(tol, precision::confusion());
+    let mut classifier = None;
     let mut is_modified = false;
     for k in 0..3 {
-        let axis = [Dir::DX, Dir::DY, Dir::DZ][k];
-        let look = |from: [f64; 3], mut corner: [f64; 3]| {
-            corner[k] = from[k];
-            let side = Pln::new(Ax3::from_pnt_dir(point(from), axis));
-            is_modify_size(s, &side, &point(corner), part, &classifier, tol_u, tol_v)
-        };
-        if edge_lo[k] > lo[k] && look(lo, hi)? {
-            lo[k] = edge_lo[k];
-            is_modified = true;
-        }
-        if edge_hi[k] < hi[k] && look(hi, lo)? {
-            hi[k] = edge_hi[k];
-            is_modified = true;
+        for (end, sign) in [(0, -1.), (1, 1.)] {
+            // Heights over the middle: the side is at the top.
+            let (top, edge) = (sign * sides[end][k], sign * edges[end][k]);
+            if edge >= top {
+                continue;
+            }
+            if classifier.is_none() {
+                let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
+                let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
+                classifier = Some(FClass2d::new(f, max(tol_u, tol_v))?);
+            }
+            let Some(classifier) = &classifier else { continue };
+            let mut reached = edge;
+            for ([u, v], value) in local_extrema(s, part, tol, k, end == 0)? {
+                let height = sign * value + gap;
+                if height > reached && classifier.perform(&Pnt2d::new(u, v), true)? == State::In {
+                    reached = height;
+                }
+            }
+            // The place that made the side, found a second time, gives other last digits.
+            if reached == edge || top - reached > gap {
+                sides[end][k] = sign * reached;
+                is_modified = true;
+            }
         }
     }
     if is_modified {
+        let [lo, hi] = sides;
         face_box.set_void();
         face_box.update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     }
