@@ -231,7 +231,7 @@ class Faults:
         if right.get("solids", 1) not in (None, solids):
             self.add(before + "solids", f"{before}{solids:.0f} solids")
         area = self.number(prefix + "area")
-        if not area >= (1 - 1e-6) * (36 * math.pi * measured**2) ** (1 / 3):
+        if solids > 0 and not area >= (1 - 1e-6) * (36 * math.pi * measured**2) ** (1 / 3):
             self.add(before + "area", f"{before}area {area:.7g} is less than a ball of this volume has")
         elif prefix and not abs(area - self.number("area")) <= 1e-4 + 1e-5 * area:
             self.add(before + "area", f"{before}area {area:.7g} for {self.number('area'):.7g}", abs(area - self.number("area")))
