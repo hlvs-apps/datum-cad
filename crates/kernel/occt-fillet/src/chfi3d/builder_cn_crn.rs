@@ -99,9 +99,8 @@ fn edge_curve(e: &Edge) -> Result<(HCurve, f64, f64)> {
 
 /// The curve of an edge on a face, which must be there, and its range.
 fn edge_curve2d(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
-    let c = pcurve(e, f)?;
-    let (_, u1, u2, _) = brep_tool::curve_on_surface(e, f);
-    Ok((c, u1, u2))
+    let (c, u1, u2) = occt_projapprox::brep_tool::curve_on_surface(e, f)?;
+    Ok((c.ok_or(Error::Construction("Failed to get p-curve of edge"))?, u1, u2))
 }
 
 /// `BRep_Tool::Surface(F)`, which must be there.

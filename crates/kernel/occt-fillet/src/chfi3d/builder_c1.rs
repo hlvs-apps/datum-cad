@@ -45,6 +45,7 @@ use occt_gp::{elclib, precision, Pnt, Pnt2d};
 use occt_int2d::intres2d::IntersectionPoint;
 use occt_int2d::GInter;
 use occt_math::function_all_roots::FunctionSample;
+use occt_projapprox::brep_tool::curve_on_surface;
 use occt_projapprox::geom_proj_lib;
 use occt_topo::brep::{tool as brep_tool, Continuity};
 use occt_topo::{
@@ -1313,7 +1314,7 @@ impl End<'_> {
         let der_hc = hc.d1(par_on_arc)?.d1;
         // Does the rest go from the start of the edge to the point?
         let first_to_par = !(der_hc.dot(&der_pc) > 0.0);
-        let (_, first, last, _) = brep_tool::curve_on_surface(arc, fv);
+        let (_, first, last) = curve_on_surface(arc, fv)?;
         let (prm1, prm2) = if first_to_par { (first, par_on_arc) } else { (par_on_arc, last) };
         let ct = trimmed(&there(brep_tool::curve_transformed(arc)?.0, "BRep_Tool::Curve")?, prm1, prm2)?;
         let indcurv = dstr.add_curve(&mut DSCurve::new(Some(ct), brep_tool::tolerance_edge(arc), false));
@@ -1328,7 +1329,7 @@ impl End<'_> {
         let indface = dstr.add_shape(fv);
         add_to_shape(dstr, indface, fil_curve_in_ds(indcurv, indface, Some(&hc), arc.orientation())?)?;
         let a_local_edge = arc.reversed();
-        let (hc_r, first, last, _) = brep_tool::curve_on_surface(&a_local_edge, fv);
+        let (hc_r, first, last) = curve_on_surface(&a_local_edge, fv)?;
         let hc_r = hc_r.ok_or(Error::Construction("Failed to get p-curve of edge"))?;
         add_to_shape(dstr, indface, fil_curve_in_ds(indcurv, indface, Some(&hc_r), a_local_edge.orientation())?)?;
 
@@ -1342,7 +1343,7 @@ impl End<'_> {
             }
             let (vf, vl) = top_exp::vertices(&ecur, false);
             if vf.is_same(&self.vtx) || vl.is_same(&self.vtx) {
-                let (cd, fd, _, _) = brep_tool::curve_on_surface(&ecur, fv);
+                let (cd, fd, _) = curve_on_surface(&ecur, fv)?;
                 let cd = basis2d(cd.ok_or(Error::Construction("Failed to get p-curve of edge"))?);
                 let p2d = hc.value(if first_to_par { first } else { last })?;
                 let par = ProjectPointOnCurve2d::new(&p2d, &cd)?.lower_distance_parameter()?;
