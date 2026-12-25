@@ -662,6 +662,17 @@ impl Builder {
                         is_closed = (is_u_closed && is_u_iso) || (is_v_closed && is_v_iso);
                     }
                 }
+                // Not in OCCT: a face that ends at the seam has it on one side only.
+                let mut is_one_sided = false;
+                if is_closed && matches!(ori_e, Orientation::Forward | Orientation::Reversed) {
+                    let mut others = Explorer::find(aff.as_shape(), ShapeEnum::Edge);
+                    is_one_sided = true;
+                    while is_one_sided && others.more() {
+                        let other = others.current();
+                        is_one_sided = other.orientation() == ori_e || !other.is_same(&es);
+                        others.next();
+                    }
+                }
                 let is_degen = brep_tool::degenerated(&e);
 
                 for sp_ref in &lie {
@@ -695,10 +706,14 @@ impl Builder {
                                     }
                                 }
                             }
-                            le.push(sp_s.oriented_shape(Orientation::Forward));
-                            le.push(sp_s.oriented_shape(Orientation::Reversed));
+                            if !is_one_sided {
+                                le.push(sp_s.oriented_shape(Orientation::Forward));
+                                le.push(sp_s.oriented_shape(Orientation::Reversed));
+                            }
                         }
-                        continue;
+                        if !is_one_sided {
+                            continue;
+                        }
                     }
                     let mut sp_oriented = sp_s.oriented_shape(ori_e);
                     if tools::is_split_to_reverse_with_warn(

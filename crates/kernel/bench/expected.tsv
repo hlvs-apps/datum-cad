@@ -33,6 +33,15 @@ issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 3 solids, 54 of 300
 issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 solids, 3 of 300 points on the wrong side	{"volume": 127.0, "solids": 1.0, "points": 3.0}
 issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{"volume": 2.0, "points": 5.0}
 calls	chamfer-spline	WRONG	volume 7866.504 for 7866.717	{"volume": 0.213}
+issues	mirrored-ering-1	refused	boolean: [WrongPieces] a face is not divided where another one crosses it, at 0.0000 7.4833 0.0001	{}
+issues	mirrored-ering-2	refused	boolean: [WrongPieces] a face that crosses a solid is inside it on both sides of the line, at 0.0002	{}
+issues	mirrored-ering-3	inexact	plain area 2200.375 for 2200.346	{"plain area": 0.0293}
+issues	mirrored-ering-4	refused	boolean: [WrongPieces] the pieces of a face do not fill it, at 0.0000 9.7121 -3.5000	{}
+issues	mirrored-torus-1	inexact	plain volume 1631.151 for 1630.862, plain area 1577.356 for 1576.921	{"plain volume": 0.289, "plain area": 0.435}
+issues	mirrored-torus-2	refused	boolean: [WrongPieces] a face that crosses a solid is inside it on both sides of the line, at 0.0000	{}
+issues	mirrored-torus-3	inexact	plain area 1585.846 for 1585.901	{"plain area": 0.0553}
+issues	mirrored-torus-4	inexact	plain volume 1535.16 for 1535.122, plain area 1422.555 for 1422.493	{"plain volume": 0.0377, "plain area": 0.0621}
+issues	seam-half-ring	inexact	plain area 3442.047 for 3442.28	{"plain area": 0.233}
 calls	path-in-space	refused	pipe: not done	{}
 calls	read-offset_spline_wall	inexact	plain volume -6654.217 for -6652.29, plain area 1291.919 for 1291.078	{"plain volume": 1.93, "plain area": 0.841}
 calls	read-periodic_bspline_cylinder	inexact	plain volume 634.068 for 628.3185, plain area 409.0815 for 408.407	{"plain volume": 5.75, "plain area": 0.674}
