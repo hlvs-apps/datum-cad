@@ -1,0 +1,149 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name;
+//! `OFFSET_RUN` the place of one run in its list.
+
+mod offset3d;
+
+use occt_brepadaptor::BRepAdaptorSurface;
+use occt_offset::{JoinType, MakeOffset, OffsetMode, Result};
+use occt_testkit::golden;
+use occt_topo::{topods, Explorer, Shape, ShapeEnum};
+use offset3d::{dump, map, read, text, Index, Tally};
+use serde_json::{json, Value};
+
+fn measure(s: &Shape) -> Vec<f64> {
+    use ShapeEnum::{Edge, Face, Shell, Solid, Vertex};
+    let mut o: Vec<f64> = [Solid, Shell, Face, Edge, Vertex].iter().map(|&t| map(s, t).extent() as f64).collect();
+    o.push(Explorer::find(s, Shell).filter(|x| x.closed()).count() as f64);
+    let valid = occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid_shape()).unwrap_or(false);
+    o.push(f64::from(u8::from(valid)));
+    o.push(occt_gprop::volume_properties(s, false, false).unwrap().mass());
+    o.push(occt_gprop::surface_properties(s, false).unwrap().mass());
+    let mut fs: Vec<[f64; 5]> = Explorer::find(s, Face)
+        .map(|f| {
+            let p = occt_gprop::surface_properties(&f, false).unwrap();
+            let c = p.centre_of_mass();
+            let ty = BRepAdaptorSurface::new(&topods::face(&f).unwrap(), false).unwrap().get_type();
+            [f64::from(ty as i32), p.mass(), c.x(), c.y(), c.z()]
+        })
+        .collect();
+    fs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    o.extend(fs.concat());
+    o
+}
+
+/// Equal up to the last digits, faces in any order where sorting by the last digits differs.
+fn close(a: &[f64], b: &[f64]) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()));
+    if a.len() != b.len() || !a[..9].iter().zip(&b[..9]).all(|(x, y)| near(*x, *y)) {
+        return false;
+    }
+    let mut rest: Vec<&[f64]> = b[9..].chunks(5).collect();
+    a[9..].chunks(5).all(|f| {
+        let i = rest.iter().position(|g| f.iter().zip(*g).all(|(x, y)| near(*x, *y)));
+        i.map(|i| rest.remove(i)).is_some()
+    })
+}
+
+fn numbers(v: &Value) -> Vec<f64> {
+    v.as_array().unwrap().iter().flat_map(|x| x.as_array().map_or(vec![x.as_f64().unwrap_or(f64::NAN)], |_| numbers(x))).collect()
+}
+
+fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
+    let fs = map(s, ShapeEnum::Face);
+    let face = |v: &Value| topods::face(&fs[v.as_u64().unwrap() as usize]).unwrap();
+    let join = [JoinType::Arc, JoinType::Tangent, JoinType::Intersection][r["j"].as_u64().unwrap() as usize];
+    let off = r["o"].as_f64().unwrap();
+    let mut m = MakeOffset::new();
+    m.initialize(s, off, 1e-3, OffsetMode::Skin, r["i"] == 1, false, join, r["t"] == 1, r["r"] == 1);
+    let closing = r["c"].as_array().unwrap();
+    for c in closing {
+        m.add_face(&face(c));
+    }
+    for f in r["f"].as_array().unwrap() {
+        m.set_offset_on_face(&face(&f[0]), f[1].as_f64().unwrap());
+    }
+    if closing.is_empty() {
+        m.make_offset_shape()?;
+    } else {
+        m.make_thick_solid()?;
+    }
+    Ok(m)
+}
+
+fn history(from: &Index, to: &Index, mut f: impl FnMut(&Shape) -> Vec<Shape>) -> Value {
+    let lists = from.0.iter().map(|x| {
+        let mut v: Vec<i64> = f(x).iter().map(|y| to.of(y)).collect();
+        v.sort_unstable();
+        v
+    });
+    json!(lists.collect::<Vec<_>>())
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn offsets_as_occt() {
+    let only = std::env::var("OFFSET_ONLY").unwrap_or_default();
+    let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
+    let mut t = Tally::default();
+    let mut bytes = 0;
+    let (mut done, mut crashes) = (0, [0; 2]);
+    let mut errors = std::collections::BTreeMap::<String, usize>::new();
+    for c in golden("offset3d_make") {
+        let name = c["name"].as_str().unwrap();
+        if !name.contains(&only) {
+            continue;
+        }
+        for (k, r) in c["runs"].as_array().unwrap().iter().enumerate() {
+            if one.is_some_and(|o| o != k) {
+                continue;
+            }
+            let what = format!("{name} #{k} o{} j{} i{} t{} r{} c{} f{}", r["o"], r["j"], r["i"], r["t"], r["r"], r["c"], r["f"]);
+            let s = read(&c["in"]);
+            let port = run(&s, r);
+            if r["e"] == "crash" {
+                crashes[usize::from(port.is_ok())] += 1;
+                continue;
+            }
+            let mut m = match port {
+                Ok(m) => m,
+                Err(e) => {
+                    if r["e"] != "x" {
+                        *errors.entry(e.to_string()).or_default() += 1;
+                    }
+                    t.check(format!("{what}: {e}"), &json!("x"), &r["e"]);
+                    continue;
+                }
+            };
+            t.check(format!("{what} error"), &json!([m.error() as i32, i32::from(m.is_done())]), &json!([r["e"], r["n"]]));
+            if !m.is_done() || r["n"] != 1 {
+                continue;
+            }
+            done += 1;
+            let shape = m.shape().clone();
+            let port = text(&shape);
+            let same_text = r["s"] == port;
+            bytes += usize::from(same_text);
+            let me = measure(&shape);
+            let same = same_text || close(&me, &numbers(&r["m"]));
+            if !same_text {
+                let kind = if same { "order" } else { "wrong" };
+                dump(&format!("{name}_{k}_{kind}"), &port, r["s"].as_str().unwrap());
+            }
+            t.check(format!("{what} shape"), &json!(if same { r["m"].clone() } else { json!(me) }), &r["m"]);
+            if same_text {
+                let (from, to) = (Index::new(&s), Index::new(&shape));
+                t.check(format!("{what} generated"), &history(&from, &to, |x| m.generated(x).unwrap().to_vec()), &r["g"]);
+                t.check(format!("{what} modified"), &history(&from, &to, |x| m.modified(x).to_vec()), &r["h"]);
+                let d: Vec<_> = from.0.iter().map(|x| i32::from(m.is_deleted(x).unwrap())).collect();
+                t.check(format!("{what} deleted"), &json!(d), &r["d"]);
+            }
+        }
+    }
+    println!("{done} results, {bytes} equal to the last byte");
+    println!("where OCCT crashes the port has {} errors and {} results", crashes[0], crashes[1]);
+    for (e, n) in errors {
+        println!("  {n} x {e}");
+    }
+    t.finish("offsets");
+}
