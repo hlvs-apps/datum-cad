@@ -168,8 +168,8 @@ fn shape(s: &Shape) -> R<()> {
             _ => {}
         }
     }
-    println!("== result\ncount compsolid {} solid {} shell {} face {} wire {} edge {} vertex {}\n{}", n[1], n[2], n[3], n[4], n[5], n[6], n[7], o.trim_end());
-    println!("volume {:?}\narea {:?}", t(occt_gprop::brep_gprop::volume_properties(s, false, false))?.mass(), t(occt_gprop::surface_properties(s, false))?.mass());
+    println!("== result\ncount compsolid {} solid {} shell {} face {} wire {} edge {} vertex {}\n{o}volume {:?}\narea {:?}", n[1], n[2], n[3], n[4], n[5], n[6], n[7],
+        t(occt_gprop::brep_gprop::volume_properties(s, false, false))?.mass(), t(occt_gprop::surface_properties(s, false))?.mass());
     println!("valid {}", occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid(s)).map_or("unknown".into(), |v| (v as i32).to_string()));
     Ok(())
 }
