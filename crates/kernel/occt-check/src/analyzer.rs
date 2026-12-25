@@ -15,7 +15,7 @@ use crate::face::FaceCheck;
 use crate::result::ResultBase;
 use crate::shell::ShellCheck;
 use crate::solid::SolidCheck;
-use crate::status::Status;
+use crate::status::{add, Status};
 use crate::vertex::VertexCheck;
 use crate::wire::WireCheck;
 use occt_topo::top_tools::MapOfShape;
@@ -237,7 +237,16 @@ impl Analyzer {
     }
 
     fn perform_edge(&mut self, n: usize, s: &Shape) -> Result<()> {
-        // CheckPolygonOnTriangulation: always NoError without triangulations (occt-topo keeps none).
+        if let CheckResult::Edge(r) = self.res(n)? {
+            match r.check_polygon_on_triangulation(&Edge::from_shape_unchecked(s.clone())) {
+                Ok(Status::NoError) => {}
+                Ok(status) => add(r.base.own_mut(), status),
+                Err(e) => {
+                    catch(Err(e))?;
+                    r.base.set_fail_status(s);
+                }
+            }
+        }
         let mut maps = MapOfShape::new();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
