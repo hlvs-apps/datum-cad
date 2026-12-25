@@ -694,7 +694,9 @@ fn faces_by_centres(solid: &Shape, keys: &[f64]) -> Answer<Vec<Face>> {
         let centre = area_properties(&face)?.centre;
         centres.push((Face::from_shape_unchecked(face), centre));
     }
-    keys.chunks_exact(6)
+    keys.as_chunks::<6>()
+        .0
+        .iter()
         .map(|key| {
             let away = |c: &XYZ| Pnt::from_xyz(*c).distance(&Pnt::new(key[0], key[1], key[2]));
             let Some((face, centre)) = centres
