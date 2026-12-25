@@ -12,6 +12,7 @@ use occt_convert::geom2d_convert::curve_to_bspline_curve;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{CurveType, Shape as Continuity};
 use occt_gp::{precision, Pnt2d};
+use occt_projapprox::geom2d_convert_approx::ApproxCurve2dConvert;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{first_vertex, last_vertex};
 use occt_topo::top_tools::IndexedDataMapOfShape;
@@ -53,7 +54,14 @@ fn adjust_curve_end(c: &TrimmedCurve2d, p: &Pnt2d, is_first: bool) -> Result<Tri
             make_segment2d(&c.d0(c.first_parameter())?, p)
         };
     }
-    let mut b = curve_to_bspline_curve(&Curve2d::Trimmed(c.clone()), ParameterisationType::QuasiAngular)?;
+    let trimmed = Curve2d::Trimmed(c.clone());
+    let mut b = if curve_type(c.basis_curve()) == CurveType::OffsetCurve {
+        // Geom2dConvert::CurveToBSplineCurve for an offset curve. occt-convert cannot call the approximation.
+        let approx = ApproxCurve2dConvert::from_geom(&Arc::new(trimmed), 1.0e-4, Continuity::C2, 16, 14)?;
+        approx.curve().ok_or(Error::Construction("Geom2dConvert::CurveToBSplineCurve"))?.clone()
+    } else {
+        curve_to_bspline_curve(&trimmed, ParameterisationType::QuasiAngular)?
+    };
     let index = if is_first { 1 } else { b.nb_poles() };
     b.set_pole(index, *p)?;
     let (f, l) = (b.first_parameter(), b.last_parameter());

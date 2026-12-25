@@ -5,8 +5,6 @@ use occt_brepbuilder::make_face::plane;
 use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeVertex};
 use occt_gp::{Ax2, Circ, Dir, Pln, Pnt};
-use occt_offset::api::MakeWireOffset;
-use occt_offset::JoinType;
 use occt_testkit::golden;
 use occt_topo::{brep_tools, topods, Edge, Face, Vertex, Wire};
 
@@ -251,8 +249,8 @@ fn random_plates() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The faces of the goldens. An edge that bends more than the distance allows is taken as a chain of segments that
-/// keeps to a hundredth of the distance (BRepFill_OffsetWire), so curves are right to about that.
+/// The faces of the goldens. An edge that bends more than the distance allows may become a chain of segments that keeps
+/// to about a hundredth of the distance (BRepFill_OffsetWire).
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn parallels_have_their_distance() {
@@ -278,10 +276,8 @@ fn parallels_have_their_distance() {
                 n += 1;
                 let f = topods::face(&brep_tools::read(c[brep].as_str().unwrap()).unwrap().shape).unwrap();
                 // Here a wire does not close, in OCCT too: an error, no wrong wire.
-                if name == "spline4" && d <= -5.0 {
-                    let mut m = MakeWireOffset::from_face(&f, JoinType::Arc, false);
-                    m.perform(d, 0.0).unwrap();
-                    assert!(!m.is_done() && m.error().is_some());
+                if name == "spline4" && d < -6.0 {
+                    assert!(fault(&f, d, 1e-3).is_some_and(|e| e.contains("not closed")));
                     continue;
                 }
                 if let Some(e) = fault(&f, d, 1e-3 + if curved { 0.025 * d.abs() } else { 0.0 }) {

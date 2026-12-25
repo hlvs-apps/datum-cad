@@ -83,11 +83,14 @@ fn check(c: &mut Count, label: &str, want: &Value, got: Result<(bool, Option<(St
     }
 }
 
-/// Whether the port may differ from OCCT (DEPARTURES.md): faces with holes, with sharp corners or on their outside,
+/// Whether the port may differ from OCCT (DEPARTURES.md): curves that bend more than the offset allows, which are
+/// segments in OCCT; faces with holes, with sharp corners or on their outside,
 /// which falls apart into several regions, and those that OCCT has wrong. Their parallels are checked by the definition
 /// in occt-offset/tests/offset2d_true.rs.
 fn may_differ(name: &str, holes: bool, join: JoinType) -> bool {
-    holes && (join == JoinType::Intersection || name.ends_with("-turned"))
+    let curved = ["ellipse", "ell", "spline", "open-spline"].iter().any(|n| name.starts_with(n));
+    curved && join == JoinType::Arc
+        || holes && (join == JoinType::Intersection || name.ends_with("-turned"))
         || ["ring-off", "hole0", "circle-in-square"].contains(&name)
 }
 
@@ -137,7 +140,7 @@ fn run(name: &str) {
     }
     let Count { n, equal, close, bad } = count;
     println!(
-        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different, {other} with holes differ",
+        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different, {other} that may differ",
         close.len(),
         bad.len()
     );

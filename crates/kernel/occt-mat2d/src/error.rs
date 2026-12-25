@@ -27,6 +27,7 @@ pub enum Error {
     Adaptor(occt_brepadaptor::Error),
     Builder(occt_brepbuilder::Error),
     Builder2(occt_brepbuilder2::Error),
+    ProjApprox(occt_projapprox::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -54,6 +55,7 @@ from!(occt_topo::Error, Topo);
 from!(occt_brepadaptor::Error, Adaptor);
 from!(occt_brepbuilder::Error, Builder);
 from!(occt_brepbuilder2::Error, Builder2);
+from!(occt_projapprox::Error, ProjApprox);
 
 /// An error inside the evaluation of a bisector, which is a Geom2d curve and reports occt-geom's errors.
 pub(crate) fn to_geom(e: Error) -> occt_geom::Error {

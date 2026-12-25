@@ -92,6 +92,25 @@ fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool
         return true;
     }
     let face = topods::face(&brep_tools::read(face).unwrap().shape).unwrap();
+    // Curves that bend more than the distance allows: segments in OCCT, the parallel itself here.
+    let curved = ["ellipse", "ell", "spline", "bezier", "open-spline"].iter().any(|o| name.starts_with(o));
+    if curved && join == JoinType::Arc && matches!(kind, 0 | 1 | 4) {
+        let mut spine = face.as_shape().clone();
+        let mut sides = if name.starts_with("open") { vec![d, -d] } else { vec![d] };
+        let mut m = MakeWireOffset::from_face(&face, join, false);
+        m.perform(d, 0.0).unwrap();
+        if kind != 4 {
+            return common::fault_shape(m.shape(), &spine, &sides, 1e-3).is_none();
+        }
+        spine = Explorer::find(m.shape(), ShapeEnum::Wire).current().clone();
+        let mut m = MakeWireOffset::from_wire(&topods::wire(&spine).unwrap(), join, false);
+        m.perform(d / 2.0, 0.0).unwrap();
+        sides = vec![d / 2.0];
+        let turned = [-d / 2.0];
+        let tol = 1e-3 + 0.01 * d.abs();
+        return common::fault_shape(m.shape(), &spine, &sides, tol).is_none()
+            || common::fault_shape(m.shape(), &spine, &turned, tol).is_none();
+    }
     OCCT_WRONG.contains(&name)
         && (join == JoinType::Intersection || kind > 1 || common::fault(&face, d, 1e-3 + 0.01 * d.abs()).is_none())
 }
@@ -132,6 +151,7 @@ fn run(name: &str) {
                 }
                 (_, Err(e)) => bad.push(format!("{label}: error {e}, OCCT {}", &want.to_string()[..20.min(want.to_string().len())])),
                 (Value::String(_), Ok(Answer::None)) => equal += 1,
+                (Value::String(_), Ok(_)) if may_differ(name, c["face"].as_str().unwrap(), kind, join, d) => repaired += 1,
                 (w, Ok(Answer::None)) => bad.push(format!("{label}: the first is not done, OCCT done {}", w["done"])),
                 (w, Ok(Answer::NotDone(_))) if w["done"] == 0 => equal += 1,
                 (w, Ok(Answer::NotDone(e))) => bad.push(format!("{label}: not done, OCCT done {}: {e}", w["done"])),
