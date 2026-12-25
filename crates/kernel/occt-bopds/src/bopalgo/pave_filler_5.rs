@@ -17,7 +17,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::Builder;
 use occt_topo::{Edge, Face, Location, ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::{EdgeRangeDistance, GlueEnum, PaveFiller};
 use crate::bopalgo::pave_filler_3::get_pb_box;
 use crate::bopalgo::tools::{AlgoToolsBOP, OrderedPbMap};
@@ -182,7 +182,7 @@ impl PaveFiller {
         );
         for ((task, pb), result) in tasks.into_iter().zip(blocks).zip(results) {
             let Ok((cprts, min_d)) = result else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.e.as_shape(), task.f.as_shape());
                 continue;
             };
             let tol_e = bt::tolerance_edge(&task.e);
@@ -405,7 +405,7 @@ impl PaveFiller {
 
             let rv = self.ds().rank(nv);
             if rv >= 0 && rv == self.ds().rank(nf) {
-                self.options.add_warning(AlertKind::SelfInterferingShape);
+                self.warn_of_pair(AlertKind::SelfInterferingShape, self.ds().get_same_domain_index(nv), nf);
             }
             return true;
         }
@@ -719,7 +719,7 @@ impl PaveFiller {
         let mut mpbli: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
         for ((task, pb), made) in tasks.into_iter().zip(blocks).zip(made) {
             let Ok((cparts, _)) = made else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.e.as_shape(), task.f.as_shape());
                 continue;
             };
             if cparts.len() != 1 || cparts[0].shape_type() != ShapeEnum::Edge {

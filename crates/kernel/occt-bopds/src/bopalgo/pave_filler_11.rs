@@ -6,9 +6,9 @@
 use occt_topo::nc_map::{IntMap, IntSet};
 use std::collections::HashSet;
 
-use occt_topo::ShapeEnum;
+use occt_topo::{Shape, ShapeEnum};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 
 impl PaveFiller {
@@ -17,13 +17,25 @@ impl PaveFiller {
         if self.arguments.len() == 1 {
             return;
         }
-        let mut acquired_warnings = 0usize;
+        // The shapes that meet though they belong to one argument, warning by warning.
+        let mut acquired: Vec<Vec<Shape>> = Vec::new();
         {
             let ds = self.ds();
             let nb_r = ds.nb_ranges();
             for i in 0..nb_r {
                 let r = *ds.range(i);
-                let mut mcsi: IntMap<IntSet> = IntMap::new();
+                // By vertex or edge the shapes that hold it, both in the order in which they come.
+                let mut order: Vec<i32> = Vec::new();
+                let mut mcsi: IntMap<Vec<i32>> = IntMap::new();
+                let mut add = |n: i32, j: i32| {
+                    if !mcsi.contains_key(&n) {
+                        order.push(n);
+                    }
+                    let holders = mcsi.or_default(n);
+                    if !holders.contains(&j) {
+                        holders.push(j);
+                    }
+                };
                 let mut cb_fence: HashSet<u64> = HashSet::new();
 
                 for j in r.first()..=r.last() {
@@ -47,21 +59,22 @@ impl PaveFiller {
                                     let (v0, v1) = pb.borrow().indices();
                                     for nv in [v0, v1] {
                                         if !r.contains(nv) && !sub_s.contains(&nv) {
-                                            mcsi.or_default(nv).insert(j);
+                                            add(nv, j);
                                         }
                                     }
                                 }
                                 if let Some(cb) = ds.common_block(pb) {
                                     if cb_fence.insert(cb.id()) {
-                                        let mut cnt = 0usize;
-                                        for pbcb in cb.borrow().pave_blocks() {
-                                            let orig = pbcb.borrow().original_edge();
-                                            if r.contains(orig) {
-                                                cnt += 1;
-                                            }
-                                        }
-                                        if cnt > 1 {
-                                            acquired_warnings += 1;
+                                        let edges: Vec<Shape> = cb
+                                            .borrow()
+                                            .pave_blocks()
+                                            .iter()
+                                            .map(|p| p.borrow().original_edge())
+                                            .filter(|&ne| r.contains(ne))
+                                            .map(|ne| ds.shape(ne).clone())
+                                            .collect();
+                                        if edges.len() > 1 {
+                                            acquired.push(edges);
                                         }
                                     }
                                 }
@@ -71,14 +84,14 @@ impl PaveFiller {
                             if let Some(fi) = ds.face_info(j) {
                                 for vset in [fi.vertices_in(), fi.vertices_sc()] {
                                     for &nv in vset {
-                                        mcsi.or_default(nv).insert(j);
+                                        add(nv, j);
                                     }
                                 }
                                 for pbs in [fi.pave_blocks_in(), fi.pave_blocks_sc()] {
                                     for pb in pbs.iter() {
                                         let ne = pb.borrow().edge();
                                         if ne >= 0 {
-                                            mcsi.or_default(ne).insert(j);
+                                            add(ne, j);
                                         }
                                     }
                                 }
@@ -88,17 +101,18 @@ impl PaveFiller {
                     }
                 }
 
-                for set in mcsi.values() {
-                    if set.len() > 1 {
-                        acquired_warnings += 1;
+                for n in &order {
+                    let holders = mcsi.get(n).map_or(&[][..], |h| &h[..]);
+                    if holders.len() > 1 {
+                        acquired.push(holders.iter().map(|&n| ds.shape(n).clone()).collect());
                     }
                 }
             }
         }
 
-        for _ in 0..acquired_warnings {
-            self.options
-                .add_warning(AlertKind::AcquiredSelfIntersection);
+        for shapes in &acquired {
+            let shapes: Vec<&Shape> = shapes.iter().collect();
+            self.options.report_mut().add_warning_with_shapes(AlertKind::AcquiredSelfIntersection, &shapes);
         }
     }
 }

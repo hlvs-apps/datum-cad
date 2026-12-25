@@ -31,7 +31,7 @@ pub use bopalgo::{
     WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
-    AlgoState, BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
+    BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
     SplitterApi,
 };
 pub use error::{BopAlert, BopAlertKind, BopReport, Error, Result};

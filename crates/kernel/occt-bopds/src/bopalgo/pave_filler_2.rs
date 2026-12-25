@@ -114,7 +114,7 @@ impl PaveFiller {
         for task in tasks {
             let res = self.context.compute_ve(&task.v, &task.e, fuzz);
             let Ok((flag, a_t, tol_v_new)) = res else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.v.as_shape(), task.e.as_shape());
                 continue;
             };
             if flag != 0 {

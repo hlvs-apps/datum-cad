@@ -11,7 +11,8 @@ use occt_inttools::Context;
 use occt_topo::{Shape, ShapeEnum};
 
 use crate::bopalgo::algo::{Algo, PISteps};
-use crate::bopalgo::options::{AlertKind, Options};
+use crate::bopalgo::alerts::{AlertKind, Report};
+use crate::bopalgo::options::Options;
 use crate::error::Result;
 use crate::bopds::{Iterator as BOPDSIterator, Pair, DS};
 
@@ -207,6 +208,10 @@ impl PaveFiller {
         self.ds.as_mut().expect("PaveFiller DS not initialized")
     }
 
+    pub fn report(&self) -> &Report {
+        self.options.report()
+    }
+
     pub fn context(&self) -> &Context {
         &self.context
     }
@@ -399,9 +404,16 @@ impl PaveFiller {
         self.update_interfs_with_sd_vertices();
     }
 
-    pub(crate) fn add_intersection_failed_warning(&mut self) {
-        self.options
-            .add_warning(AlertKind::IntersectionOfPairOfShapesFailed);
+    /// `AddIntersectionFailedWarning`.
+    pub(crate) fn add_intersection_failed_warning(&mut self, s1: &Shape, s2: &Shape) {
+        self.options.report_mut().add_warning_with_shapes(AlertKind::IntersectionOfPairOfShapesFailed, &[s1, s2]);
+    }
+
+    /// A warning about two shapes of the DS.
+    pub(crate) fn warn_of_pair(&mut self, kind: AlertKind, n1: i32, n2: i32) {
+        if let Some(ds) = &self.ds {
+            self.options.report_mut().add_warning_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)]);
+        }
     }
 }
 
