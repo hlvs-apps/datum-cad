@@ -22,6 +22,8 @@ occt-projapprox = { path = "../occt-projapprox" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 
 [dev-dependencies]
+occt-check = { path = "../occt-check" }
+occt-gprop = { path = "../occt-gprop" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
