@@ -22,8 +22,10 @@
 //!     it (no static rejection: a `require(...)` that now fails, a dimension error,
 //!     a composition error all make the point infeasible), AND
 //!  2. every deferred obligation DISCHARGES to [`Status::Pass`] against the built
-//!     geometry, AND
-//!  3. everything the design emits can be BUILT, also what no obligation asks for.
+//!     geometry, by the function `datum verify` calls on the same deliverables, AND
+//!  3. everything the design emits can be BUILT, also what no obligation asks for, AND
+//!  4. whatever else `datum verify` proves (joints, springs, laser-cut plates) holds
+//!     ([`optimize_verified`]).
 //!
 //! The result lattice of the oracle is [`Feasibility`]:
 //!  - [`Feasibility::Feasible`] — compiled and every obligation PASSED.
@@ -81,10 +83,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::discharge::is_alike;
+use crate::discharge::{is_alike, Status};
 use crate::geom::GeometryBackend;
 use crate::material::Material;
-use crate::pipeline::CompileInput;
+use crate::pipeline::{CompileInput, CompileResult};
 use crate::units::{Dimension, Quantity};
 
 mod emitted;
@@ -267,6 +269,13 @@ impl<'a> OptimizeConfig<'a> {
         }
     }
 
+    /// The source with the variable set to `value`.
+    pub fn compile_at(&self, value: f64) -> CompileResult {
+        let value = Quantity::new(value, self.dimension);
+        let overrides = BTreeMap::from([(self.variable.clone(), value)]);
+        self.input.compile_with_overrides(&overrides)
+    }
+
     /// Override the dimension the range/override values are interpreted as.
     pub fn with_dimension(mut self, dimension: Dimension) -> Self {
         self.dimension = dimension;
@@ -287,6 +296,9 @@ pub enum NoFeasibleReason {
         /// "unknown", not "violated".
         any_indeterminate: bool,
     },
+    /// The compiler rejects the design at every probed value, the lower bound among them. Carries its
+    /// first error there.
+    NoneCompiles(String),
     /// The configuration itself was invalid (e.g. `lo > hi`, a non-finite bound,
     /// the objective needs a measurement the backend cannot supply). Carries a
     /// message.
@@ -303,13 +315,17 @@ impl NoFeasibleReason {
             NoFeasibleReason::NoneInRange { any_indeterminate } => {
                 if *any_indeterminate {
                     "no FEASIBLE value found in the range (some candidates were INDETERMINATE — \
-                     e.g. they could not be built, or were measured without a real geometry \
+                     e.g. they could not be asked, or were measured without a real geometry \
                      kernel; the answer is unknown, not a confident violation)"
                         .to_string()
                 } else {
-                    "no feasible value found in the range (every candidate FAILED an obligation)"
+                    "no feasible value found in the range (every candidate FAILED an obligation, a \
+                     `require` or another check of `datum verify`)"
                         .to_string()
                 }
+            }
+            NoFeasibleReason::NoneCompiles(why) => {
+                format!("the design does not compile at any value of the range: {why}")
             }
             NoFeasibleReason::InvalidConfig(msg) => {
                 format!("the optimizer configuration is invalid: {msg}")
@@ -349,6 +365,9 @@ pub struct OptimumPoint {
     pub weighed: Option<String>,
     /// For a mass: among how many values this is the best one.
     pub searched: Option<Searched>,
+    /// A better value of which it is not known whether it is feasible, or whether it is better.
+    /// The answer is then the best one that is known, not the best one there is.
+    pub open: Option<f64>,
     /// The feasibility verdict at `value` — always [`Feasibility::Feasible`] for a
     /// `Found` outcome (carried for an explicit, auditable report).
     pub feasibility: Feasibility,
@@ -404,53 +423,75 @@ where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    feasibility(config, value, true, make_backend)
+    feasibility(config, value, Asked::All(None), make_backend)
 }
 
-/// [`feasibility_at`]; without `built`, a design is built only to discharge its obligations.
+/// What `datum verify` says of a compiled design, obligations included: more is proven there than this
+/// crate can call for.
+pub type Verify<'a> = &'a dyn Fn(&CompileResult) -> Status;
+
+/// What a value has to pass to be feasible.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    /// The obligations. A design is built only to discharge them.
+    Obligations,
+    /// Everything: it can be asked, and passes `datum verify` where the caller has that, else its
+    /// obligations.
+    All(Option<Verify<'a>>),
+}
+
+/// [`feasibility_at`], where this much is `asked`.
 fn feasibility<B, F>(
     config: &OptimizeConfig,
     value: f64,
-    built: bool,
+    asked: Asked<'_>,
     make_backend: &mut F,
 ) -> Feasibility
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
+    probe(config, value, asked, make_backend).unwrap_or(Feasibility::Infeasible)
+}
+
+/// [`feasibility`]; `None` where the compiler rejects the design: a `require` that fails for this
+/// value, a dimension or a composition error.
+fn probe<B, F>(
+    config: &OptimizeConfig,
+    value: f64,
+    asked: Asked<'_>,
+    make_backend: &mut F,
+) -> Option<Feasibility>
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
     if !value.is_finite() {
-        return Feasibility::Infeasible;
+        return Some(Feasibility::Infeasible);
     }
-    let mut overrides: BTreeMap<String, Quantity> = BTreeMap::new();
-    overrides.insert(
-        config.variable.clone(),
-        Quantity::new(value, config.dimension),
-    );
-    let result = config.input.compile_with_overrides(&overrides);
+    let result = config.compile_at(value);
     if !result.accepted() {
-        // A static rejection (a require() that now fails, a dimension/composition
-        // error) makes this value infeasible — a confident "no", never a panic.
-        return Feasibility::Infeasible;
+        return None;
     }
     let Some(emitted) = Emitted::of(&result) else {
         // Compiled clean but produced no IR: nothing to build/measure. Treat as
         // indeterminate (we cannot confirm feasibility), never a silent feasible.
-        return Feasibility::Indeterminate;
+        return Some(Feasibility::Indeterminate);
     };
-    if !built && !emitted.has_obligations() {
-        return Feasibility::Feasible;
+    let all = matches!(asked, Asked::All(_));
+    if !all && !emitted.has_obligations() {
+        return Some(Feasibility::Feasible);
     }
     let mut backend = make_backend();
-    let report = emitted.discharge(&mut backend);
-    if report.has_hard_failure() {
-        Feasibility::Infeasible
-    } else if report.indeterminate() > 0 || built && emitted.build(&mut backend).is_err() {
-        Feasibility::Indeterminate
-    } else {
-        // Every obligation passed confidently.
-        debug_assert!(report.is_all_pass());
-        Feasibility::Feasible
-    }
+    let verdict = match asked {
+        Asked::All(Some(verify)) => verify(&result),
+        Asked::All(None) | Asked::Obligations => emitted.discharge(&mut backend).status(),
+    };
+    Some(match verdict {
+        Status::Fail => Feasibility::Infeasible,
+        Status::Pass if !all || emitted.build(&mut backend).is_ok() => Feasibility::Feasible,
+        Status::Pass | Status::Indeterminate => Feasibility::Indeterminate,
+    })
 }
 
 /// If `config.variable` does NOT name an overridable argument of `main`'s emitted
@@ -465,12 +506,7 @@ where
 fn unknown_variable_reason(config: &OptimizeConfig) -> Option<String> {
     /// The eval diagnostic code for "override does not name any argument".
     const UNMATCHED_OVERRIDE: &str = "E0360";
-    let mut overrides: BTreeMap<String, Quantity> = BTreeMap::new();
-    overrides.insert(
-        config.variable.clone(),
-        Quantity::new(config.lo, config.dimension),
-    );
-    let result = config.input.compile_with_overrides(&overrides);
+    let result = config.compile_at(config.lo);
     let names_no_arg = result
         .diagnostics
         .iter()
@@ -616,17 +652,43 @@ where
 /// infeasible point.
 ///
 /// Building a design that no obligation asks for can take most of the time, so that is done for the
-/// answer alone. Where it cannot be built, the search starts again and builds at every value.
+/// answer alone. Where it cannot be asked, the search starts again and builds at every value.
 pub fn optimize<B, F>(config: &OptimizeConfig, make_backend: &mut F) -> OptimizeOutcome
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
+    optimize_asking(config, Asked::All(None), make_backend)
+}
+
+/// [`optimize`], where only a value is feasible that `verify` passes. That is asked for the answer, and
+/// where it does not pass at every value of a second search, as building is.
+pub fn optimize_verified<B, F>(
+    config: &OptimizeConfig,
+    verify: Verify<'_>,
+    make_backend: &mut F,
+) -> OptimizeOutcome
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
+    optimize_asking(config, Asked::All(Some(verify)), make_backend)
+}
+
+fn optimize_asking<B, F>(
+    config: &OptimizeConfig,
+    all: Asked<'_>,
+    make_backend: &mut F,
+) -> OptimizeOutcome
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
     let mut masses = Masses::new();
-    let quick = search(config, false, &mut masses, make_backend);
+    let quick = search(config, Asked::Obligations, &mut masses, make_backend);
     let stands = match &quick {
         OptimizeOutcome::Found(p) => {
-            feasibility_at(config, p.value, make_backend).is_feasible_for_search()
+            feasibility(config, p.value, all, make_backend).is_feasible_for_search()
         }
         // (Also where there is no mass because there is no part.)
         OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(_)) => false,
@@ -635,14 +697,14 @@ where
     if stands {
         quick
     } else {
-        search(config, true, &mut masses, make_backend)
+        search(config, all, &mut masses, make_backend)
     }
 }
 
-/// The search of [`optimize`], over the values of which [`feasibility`] says so, `built` or not.
+/// The search of [`optimize`], over the values that pass what is `asked`.
 fn search<B, F>(
     config: &OptimizeConfig,
-    built: bool,
+    asked: Asked<'_>,
     masses: &mut Masses,
     make_backend: &mut F,
 ) -> OptimizeOutcome
@@ -680,21 +742,27 @@ where
     // the feasible ones, and (b) report whether any probe was indeterminate (the
     // "unknown, not violated" distinction the stub backend needs).
     let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
-    let mut any_indeterminate = false;
+    let mut unknown: Vec<f64> = Vec::new();
     let mut feasible: Vec<usize> = Vec::new();
+    let mut compiled = false;
     for (i, &v) in samples.iter().enumerate() {
-        let f = feasibility(config, v, built, make_backend);
-        if f == Feasibility::Indeterminate {
-            any_indeterminate = true;
-        }
-        if f.is_feasible_for_search() {
-            feasible.push(i);
+        let f = probe(config, v, asked, make_backend);
+        compiled |= f.is_some();
+        match f {
+            Some(Feasibility::Feasible) => feasible.push(i),
+            Some(Feasibility::Indeterminate) => unknown.push(v),
+            Some(Feasibility::Infeasible) | None => {}
         }
     }
 
     let (Some(&first_idx), Some(&last_idx)) = (feasible.first(), feasible.last()) else {
         // No feasible probe at all.
-        return OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate });
+        return OptimizeOutcome::NoFeasible(match first_error(&config.compile_at(config.lo)) {
+            Some(why) if !compiled => NoFeasibleReason::NoneCompiles(why),
+            _ => NoFeasibleReason::NoneInRange {
+                any_indeterminate: !unknown.is_empty(),
+            },
+        });
     };
 
     // -- (2) Locate the feasibility boundary by bisection -----------------
@@ -709,27 +777,81 @@ where
         // i.e. push the lower boundary down toward the largest infeasible value
         // just below `first_idx`.
         (Direction::Minimize, ObjectiveKind::ParamValue) => {
-            refine_lower_boundary(config, built, &samples, first_idx, make_backend)
+            refine_lower_boundary(config, asked, &samples, first_idx, make_backend)
         }
         // Maximizing the param value: the optimum is the LARGEST feasible value,
         // refining the upper boundary up from `last_idx`.
         (Direction::Maximize, ObjectiveKind::ParamValue) => {
-            refine_upper_boundary(config, built, &samples, last_idx, make_backend)
+            refine_upper_boundary(config, asked, &samples, last_idx, make_backend)
         }
         (_, ObjectiveKind::Mass(material)) => {
             let mut search = MassSearch {
                 config,
                 material,
-                built,
+                asked,
                 masses,
                 make_backend,
             };
-            return search.best(&samples, &feasible);
+            return search.best(&samples, &feasible, unknown);
         }
     };
 
     // -- (3) Confirm the refined optimum is feasible (never ship infeasible) --
-    finalize(config, built, optimum_value, make_backend)
+    let mut outcome = finalize(config, asked, optimum_value, make_backend);
+    if let OptimizeOutcome::Found(point) = &mut outcome {
+        let better = match config.objective.direction {
+            Direction::Minimize => config.lo,
+            Direction::Maximize => config.hi,
+        };
+        unknown.extend(unknown_beside(
+            config,
+            asked,
+            point.value,
+            better,
+            make_backend,
+        ));
+        let side = (better - point.value).signum();
+        let beyond = |at: f64| (at - point.value) * side;
+        let better = unknown.into_iter().filter(|&at| beyond(at) > 0.0);
+        point.open = better.min_by(|&a, &b| beyond(a).total_cmp(&beyond(b)));
+    }
+    outcome
+}
+
+/// The first error of a design that the compiler rejects, with its code.
+fn first_error(result: &CompileResult) -> Option<String> {
+    let error = |d: &&crate::diag::Diagnostic| d.severity == crate::diag::Severity::Error;
+    let first = result.diagnostics.iter().find(error)?;
+    Some(match &first.code {
+        Some(code) => format!("[{code}] {}", first.message),
+        None => first.message.clone(),
+    })
+}
+
+/// How far beside the end of the feasible values it is asked whether what comes next is feasible or not
+/// known. (Right beside it an obligation is near its threshold, which is never decided.)
+const BESIDE_THE_ANSWER: f64 = 100.0 * DEFAULT_TOLERANCE;
+
+/// The value a little further than the feasible one `from`, on the way to the end `to` of the range, if
+/// it is INDETERMINATE there.
+fn unknown_beside<B, F>(
+    config: &OptimizeConfig,
+    asked: Asked<'_>,
+    from: f64,
+    to: f64,
+    make_backend: &mut F,
+) -> Option<f64>
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
+    let way = to - from;
+    let at = from + way.signum() * BESIDE_THE_ANSWER;
+    if way.abs() <= BESIDE_THE_ANSWER {
+        return None;
+    }
+    let f = feasibility(config, at, asked, make_backend);
+    (f == Feasibility::Indeterminate).then_some(at)
 }
 
 /// The optimum `value` with its measured `objective`.
@@ -742,6 +864,7 @@ fn optimum(value: f64, objective: Option<Score>, feasibility: Feasibility) -> Op
         objective_between,
         weighed: objective.and_then(|o| o.weighed),
         searched: None,
+        open: None,
         feasibility,
     }
 }
@@ -757,7 +880,7 @@ fn also(weighed: &Option<String>) -> String {
 /// feasible sample so the answer is NEVER infeasible.
 fn finalize<B, F>(
     config: &OptimizeConfig,
-    built: bool,
+    asked: Asked<'_>,
     value: f64,
     make_backend: &mut F,
 ) -> OptimizeOutcome
@@ -765,7 +888,7 @@ where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    let f = feasibility(config, value, built, make_backend);
+    let f = feasibility(config, value, asked, make_backend);
     if f.is_feasible_for_search() {
         let objective = objective_at(config, value, make_backend);
         return OptimizeOutcome::Found(optimum(value, objective.ok(), f));
@@ -777,7 +900,7 @@ where
     let mut best: Option<f64> = None;
     let mut any_indeterminate = f == Feasibility::Indeterminate;
     for &v in &samples {
-        let f = feasibility(config, v, built, make_backend);
+        let f = feasibility(config, v, asked, make_backend);
         any_indeterminate |= f == Feasibility::Indeterminate;
         if f.is_feasible_for_search() {
             best = Some(match (best, config.objective.direction) {
@@ -790,7 +913,7 @@ where
     match best {
         Some(v) => {
             let objective = objective_at(config, v, make_backend);
-            let f = feasibility(config, v, built, make_backend);
+            let f = feasibility(config, v, asked, make_backend);
             OptimizeOutcome::Found(optimum(v, objective.ok(), f))
         }
         None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate }),
@@ -803,7 +926,7 @@ where
 /// [`DEFAULT_TOLERANCE`]. Returns the smallest CONFIRMED-feasible value found.
 fn refine_lower_boundary<B, F>(
     config: &OptimizeConfig,
-    built: bool,
+    asked: Asked<'_>,
     samples: &[f64],
     first_idx: usize,
     make_backend: &mut F,
@@ -821,7 +944,7 @@ where
     };
     // Bisect: `infeasible` is below (or at) the boundary, `feasible` above it. We
     // converge the two toward the boundary and return the feasible side.
-    bisect_boundary(config, built, infeasible, feasible, make_backend)
+    bisect_boundary(config, asked, infeasible, feasible, make_backend)
 }
 
 /// Refine the UPPER feasibility boundary: symmetric to [`refine_lower_boundary`]
@@ -830,7 +953,7 @@ where
 /// feasible value.
 fn refine_upper_boundary<B, F>(
     config: &OptimizeConfig,
-    built: bool,
+    asked: Asked<'_>,
     samples: &[f64],
     last_idx: usize,
     make_backend: &mut F,
@@ -843,7 +966,7 @@ where
     let Some(infeasible) = samples.get(last_idx + 1).copied() else {
         return feasible;
     };
-    bisect_boundary(config, built, infeasible, feasible, make_backend)
+    bisect_boundary(config, asked, infeasible, feasible, make_backend)
 }
 
 /// Bisect the feasibility boundary between an `infeasible` value and a `feasible`
@@ -854,7 +977,7 @@ where
 /// feasible value — the search never returns an infeasible point.
 fn bisect_boundary<B, F>(
     config: &OptimizeConfig,
-    built: bool,
+    asked: Asked<'_>,
     mut infeasible: f64,
     mut feasible: f64,
     make_backend: &mut F,
@@ -872,7 +995,7 @@ where
         if mid == feasible || mid == infeasible {
             break;
         }
-        if feasibility(config, mid, built, make_backend).is_feasible_for_search() {
+        if feasibility(config, mid, asked, make_backend).is_feasible_for_search() {
             feasible = mid;
         } else {
             infeasible = mid;

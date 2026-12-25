@@ -4,15 +4,14 @@
 use std::collections::BTreeSet;
 
 use super::{DesignVolume, Figure, NoVolume};
-use crate::assembly::{build_graph_for, member_display_names};
 use crate::discharge::{
-    body_volume, discharge_with, first_message, part_volume, DischargeOptions, DischargeReport,
-    PartVolume,
+    body_volume, discharge_with_check_view, first_message, not_made, part_volume, references_in,
+    DischargeOptions, DischargeReport, PartVolume,
 };
 use crate::eval::EmittedDeliverable;
 use crate::geom::{GeometryBackend, Handle};
 use crate::ir::{Design, ShapeId};
-use crate::part_plan::{base_name, plan_parts, reference_only};
+use crate::part_plan::plan_parts;
 use crate::pipeline::CompileResult;
 
 /// Why a design that emits `reference(…)` geometry alone has no volume.
@@ -46,17 +45,15 @@ impl<'a> Emitted<'a> {
         !self.design.obligations.is_empty()
     }
 
-    /// The obligations of the design, measured on what it emits. (Of several deliverables the one made
-    /// last is the root, as `datum verify` has it: an assembly comes after its parts, whichever of them
-    /// is emitted first.)
+    /// The obligations of the design, measured as `datum verify` measures them: by the same function,
+    /// on the same deliverables. (Those that no obligation asks for are not built here: [`Self::build`].)
     pub fn discharge(&self, backend: &mut impl GeometryBackend) -> DischargeReport {
-        let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
-        let scoped = roots.iter().max().map(|&last| self.design.scoped_to(last));
+        let roots = self.emits.iter().filter_map(|e| e.shape).collect();
         let opts = DischargeOptions {
-            roots,
-            ..DischargeOptions::default()
+            asked_only: true,
+            ..DischargeOptions::on_emitted(roots)
         };
-        discharge_with(scoped.as_ref().unwrap_or(self.design), backend, &opts)
+        discharge_with_check_view(self.design, backend, &opts)
     }
 
     /// Build every deliverable, as an export does. `Err` says what cannot be built, and why.
@@ -122,7 +119,7 @@ impl<'a> Emitted<'a> {
             _ => plan_parts(self.design, self.emits),
         };
         let roots = self.emits.iter().filter_map(|emit| emit.shape);
-        let references = reference_only(self.design, roots, |s| self.design.is_environment(s));
+        let references = not_made(self.design, roots);
         let (mut parts, mut names) = (Vec::new(), Vec::new());
         let (mut bought, mut left) = (Vec::new(), Vec::new());
         for (i, emit) in self.emits.iter().enumerate() {
@@ -134,7 +131,7 @@ impl<'a> Emitted<'a> {
                     left.push(name);
                 }
                 (Some(root), None) => {
-                    let (inside, all) = self.references_in(root, &references);
+                    let (inside, all) = references_in(self.design, root, &references);
                     if all {
                         left.push(format!("{name} (reference geometry)"));
                         continue;
@@ -176,27 +173,6 @@ impl<'a> Emitted<'a> {
             references,
             said,
         }
-    }
-
-    /// The names of those of the `references` that the deliverable `root` holds, copies of one part under
-    /// one name, and whether it holds nothing else.
-    fn references_in(
-        &self,
-        root: ShapeId,
-        references: &BTreeSet<ShapeId>,
-    ) -> (BTreeSet<String>, bool) {
-        if references.is_empty() {
-            return (BTreeSet::new(), false);
-        }
-        let graph = build_graph_for(self.design, root);
-        let names = member_display_names(self.design, &graph);
-        let is_reference = |shape: ShapeId| references.contains(&shape);
-        let inside = graph.parts.iter().zip(names);
-        let inside = inside.filter(|(part, _)| is_reference(part.shape));
-        (
-            inside.map(|(_, name)| base_name(&name)).collect(),
-            graph.parts.iter().all(|part| is_reference(part.shape)),
-        )
     }
 }
 
