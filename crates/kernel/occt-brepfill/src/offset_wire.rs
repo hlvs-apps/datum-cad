@@ -634,7 +634,7 @@ impl OffsetWire {
                     return Ok(false);
                 }
             }
-            if whole && is_flat(&spine, &c, offset)? {
+            if whole && is_flat(&spine, &c)? {
                 return Ok(false);
             }
         }
@@ -806,6 +806,7 @@ impl OffsetWire {
         let mut detromp: OrientedMap<Vec<Shape>> = OrientedMap::default();
         let mut touches: Vec<Touch> = Vec::new();
         let graph = locus.graph();
+        let repaired = self.rules == Rules::Repaired && self.join_type == JoinType::Arc;
         for i in 1..=graph.number_of_arcs() {
             let arc_id = graph.arc(i)?;
             let arc = &graph[arc_id];
@@ -842,7 +843,8 @@ impl OffsetWire {
             let (g1, g2) = (locus.geom_elt(arc.first_element)?, locus.geom_elt(arc.second_element)?);
             let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?
                 .only_nearest(self.beyond_bend)
-                .only_met(self.rules == Rules::Repaired && self.join_type == JoinType::Arc);
+                .only_met(repaired)
+                .exact(self.beyond_bend || repaired);
             let mut params = trim.intersect_with(&e[0], &e[1], s[0], s[1], &ends, self.join_type, open)?;
             let mut verts: Vec<Shape> = Vec::new();
             for p in &params {
@@ -1527,7 +1529,7 @@ impl OffsetWire {
 /// Whether a piece of a parallel lies on another one, so that nothing is left on either side of it. At its ends a piece may
 /// leave another one without an angle: they are apart when they have gone on by about the root of the tolerance. Of a
 /// piece that is not longer nothing can be told.
-fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Result<bool> {
+fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve) -> Result<bool> {
     const N: i32 = 8;
     let (f, l) = (piece.first_parameter(), piece.last_parameter());
     let quarter = (l - f) / 4.;
@@ -1538,7 +1540,7 @@ fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Re
     let mut nb = 0;
     for i in 0..N {
         let d = piece.d1(f + (l - f) * (f64::from(i) + 0.5) / f64::from(N))?;
-        nb = if spine.is_on_two(&d.p, &Dir2d::new(-d.d1.y(), d.d1.x())?, offset)? { nb + 1 } else { 0 };
+        nb = if spine.is_on_two(&d.p, &Dir2d::new(-d.d1.y(), d.d1.x())?)? { nb + 1 } else { 0 };
         if nb == 2 {
             return Ok(true);
         }

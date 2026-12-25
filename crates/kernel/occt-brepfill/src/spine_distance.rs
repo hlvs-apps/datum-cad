@@ -29,6 +29,13 @@ pub(crate) struct SpineEdge {
     high: [f64; 2],
 }
 
+impl SpineEdge {
+    /// Whether the box of the edge alone tells that the point is farther than the distance.
+    fn is_farther(&self, p: &Pnt2d, d: f64) -> bool {
+        p.x() < self.low[0] - d || p.x() > self.high[0] + d || p.y() < self.low[1] - d || p.y() > self.high[1] + d
+    }
+}
+
 /// The edges of a planar face.
 pub(crate) struct SpineDistance {
     pub edges: Vec<SpineEdge>,
@@ -125,28 +132,39 @@ impl SpineDistance {
     }
 
     /// Whether the point at the distance `d` from the point `p` of the spine along `n` surely belongs to the parallel: no
-    /// other point of the spine is nearer to it, also not one behind a thin wall, and a step farther all are farther.
+    /// other point of the spine is nearer to it, also not one behind a thin wall, and a step farther all are farther. The
+    /// two ends of a bisector count as on the parallels when they are nearer to them than CONF: what is no wider than
+    /// twice that is not asked for.
     pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
         let q = Pnt2d::new(p.x() + d * n.x(), p.y() + d * n.y());
-        Ok(!self.is_nearer(&q, d - 2. * CONF)? && !self.is_nearer(&step(&q, n), d + 0.5 * CONF)?)
+        Ok(!self.is_nearer(&q, d - 2. * CONF)? && !self.is_nearer(&step(&q, n), d + 1.1 * CONF)?)
     }
 
-    /// Whether a point of a parallel at the distance `d`, with the normal `n`, surely lies on another parallel as well: a
-    /// step to either side is nearer to the spine. The two ends of a bisector count as on the parallels when they are
-    /// nearer to them than CONF, so parallels lie on each other when they are nearer than twice that.
-    pub fn is_on_two(&self, q: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
-        Ok(self.is_nearer(&step(q, n), d - 0.1 * CONF)? && self.is_nearer(&step(q, &n.reversed()), d - 0.1 * CONF)?)
+    /// Whether a point of a parallel with the normal `n` surely lies on another parallel as well: a step to either side is
+    /// nearer to the spine.
+    pub fn is_on_two(&self, q: &Pnt2d, n: &Dir2d) -> Result<bool> {
+        let d = self.distance(q)? - 0.1 * CONF;
+        Ok(self.is_nearer(&step(q, n), d)? && self.is_nearer(&step(q, &n.reversed()), d)?)
     }
 
     /// Whether a point of an edge is nearer than the distance.
     pub fn is_nearer(&self, p: &Pnt2d, d: f64) -> Result<bool> {
-        let (x, y) = p.coord();
         for e in &self.edges {
-            let is_out = x < e.low[0] - d || x > e.high[0] + d || y < e.low[1] - d || y > e.high[1] + d;
-            if !is_out && distance_to(p, &e.curve)? < d {
+            if !e.is_farther(p, d) && distance_to(p, &e.curve)? < d {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The distance of the nearest edge.
+    fn distance(&self, p: &Pnt2d) -> Result<f64> {
+        let mut d = f64::MAX;
+        for e in &self.edges {
+            if !e.is_farther(p, d) {
+                d = d.min(distance_to(p, &e.curve)?);
+            }
+        }
+        Ok(d)
     }
 }

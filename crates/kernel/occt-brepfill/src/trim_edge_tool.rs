@@ -36,6 +36,7 @@ pub struct TrimEdgeTool {
     bis: Geom2dAdaptorCurve,
     only_nearest: bool,
     only_met: bool,
+    exact: bool,
 }
 
 /// The distance of a point from a curve or point.
@@ -120,7 +121,7 @@ impl TrimEdgeTool {
     /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
     pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
         let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
-        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false, only_met: false })
+        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false, only_met: false, exact: false })
     }
 
     /// The parallel of a curve that bends more than the offset allows turns back on itself. From now on only those of
@@ -133,6 +134,13 @@ impl TrimEdgeTool {
     /// From now on parallels that pass each other closely do not cross.
     pub fn only_met(mut self, yes: bool) -> TrimEdgeTool {
         self.only_met = yes;
+        self
+    }
+
+    /// From now on the crossings are where the parallels themselves cross, not only where a bisector does that is known to
+    /// about 1e-3.
+    pub fn exact(mut self, yes: bool) -> TrimEdgeTool {
+        self.exact = yes;
         self
     }
 
@@ -280,10 +288,11 @@ impl TrimEdgeTool {
         Ok(params)
     }
 
-    /// The crossings lie on a bisector that is computed to about 1e-3 only. Beyond the bend radius, where the parallels
-    /// themselves cross there, Newton's method finds the exact place.
+    /// The crossings lie on a bisector that is computed to about 1e-3 only, unless both elements are lines, circles or
+    /// points. Newton's method finds the exact place.
     fn refine(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
-        if !self.only_nearest {
+        let simple = |a: &Geom2dAdaptorCurve| matches!(a.get_type(), CurveType::Circle | CurveType::Line);
+        if !self.exact || (simple(ac1) && simple(ac2)) {
             return Ok(());
         }
         for p in params {
