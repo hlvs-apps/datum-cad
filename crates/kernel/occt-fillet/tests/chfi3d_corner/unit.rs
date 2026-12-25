@@ -316,6 +316,10 @@ fn nearly(port: &Value, occt: &Value) -> bool {
     }
 }
 
+/// Runs in which `ProjLib_CompProjectedCurve` of OCCT fails on a curve along the border of a face that is cut out of a
+/// periodic surface, and the port projects it: `has_seam` in DEPARTURES.md.
+const PROJECTED: [(&str, i64); 2] = [("round_100", 121), ("round_210", 95)];
+
 fn run(name: &str) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<i64>().unwrap());
@@ -364,6 +368,8 @@ fn run(name: &str) {
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
             if difference(&head(&port), &head(&r[3]), "").is_some() {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
+            } else if PROJECTED.iter().any(|&(b, n)| b == body && r[0] == n) {
+                println!("{what}: OCCT fails to project a curve");
             } else if r[4] == 1 && difference(&port, &r[3], "").is_some() && nearly(&port, &r[3]) {
                 // OCCT has raised the degree of the surface of a given face in place, which moves its points by
                 // roundings and gives curves on it another degree: `extend_surface` in DEPARTURES.md.
