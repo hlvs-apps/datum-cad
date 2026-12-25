@@ -290,7 +290,13 @@ impl<'a> Search<'a> {
                 let Some(over) = self.two.over_seam(&x, &beside) else { continue };
                 let ends = self.tracks.iter().flat_map(|t| t.0.first().into_iter().chain(t.0.last()));
                 // (A curve on a surface may be off by as much as mend_curves lets pass.)
-                if ends.into_iter().any(|e| (0..4).all(|i| (e[i] - over[i]).abs() <= 1e-4 * self.two.width(i))) {
+                let same = |e: &Uv, i: usize| {
+                    let (off, room) = (e[i] - over[i], 1e-4 * self.two.width(i));
+                    // (A line that runs along a seam may be on either side of it.)
+                    let along = (beside[i] - x[i]).abs() < 1e-7 * self.two.width(i);
+                    off.abs() <= room || along && self.period[i].is_some_and(|p| (off.abs() - p).abs() <= room)
+                };
+                if ends.into_iter().any(|e| (0..4).all(|i| same(e, i))) {
                     continue;
                 }
                 let Some(i) = (0..4).find(|&i| over[i] != x[i]) else { continue };

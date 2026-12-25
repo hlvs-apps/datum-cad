@@ -171,7 +171,8 @@ impl<'a> Two<'a> {
         cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
         for &(part, i, value) in &cuts {
             let guess: Uv = std::array::from_fn(|c| now.x[c] + (next.x[c] - now.x[c]) * part);
-            let Some(mut x) = self.solve(guess, &Fix::Param(i, value)) else { continue };
+            let on = self.solve(guess, &Fix::Param(i, value)).or_else(|| self.at_pole(guess, i, value));
+            let Some(mut x) = on else { continue };
             x[i] = value;
             let slack = |c: usize| 1e-9 * self.width(c);
             if (0..4).any(|c| x[c] < self.lo[c] - slack(c) || x[c] > self.hi[c] + slack(c)) {
@@ -194,6 +195,34 @@ impl<'a> Two<'a> {
         }
         let far = norm(sub(next.p, now.p));
         self.end_at_touch(out, now, 2.0 * far)
+    }
+
+    /// Where the line goes through the pole of a surface, at which the parameter `i` has this value and the other one may
+    /// be any: it stays what it is in `x`.
+    fn at_pole(&self, mut x: Uv, i: usize, value: f64) -> Option<Uv> {
+        x[i] = value;
+        let (free, other) = (i ^ 1, if i < 2 { 2 } else { 0 });
+        let g = self.ders(&x)?;
+        if norm(g.d[free]) * self.width(free) > self.tol {
+            return None;
+        }
+        let pole = if i < 2 { g.p } else { g.q };
+        for _ in 0..20 {
+            let g = self.ders(&x)?;
+            let (a, b, at) = (g.d[other], g.d[other + 1], if other == 0 { g.p } else { g.q });
+            let miss = sub(pole, at);
+            let (aa, bb, ab) = (dot(a, a), dot(b, b), dot(a, b));
+            let det = aa * bb - ab * ab;
+            let step = [(dot(miss, a) * bb - dot(miss, b) * ab) / det, (dot(miss, b) * aa - dot(miss, a) * ab) / det];
+            for k in 0..2 {
+                if !step[k].is_finite() || step[k].abs() > 0.1 * self.width(other + k) {
+                    return None;
+                }
+                x[other + k] += step[k];
+            }
+        }
+        let g = self.ders(&x)?;
+        (norm(sub(g.p, g.q)) < self.tol).then_some(x)
     }
 
     /// The point where the surfaces touch, no farther than `reach` from here.
