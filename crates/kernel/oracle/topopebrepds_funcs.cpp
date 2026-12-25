@@ -454,9 +454,9 @@ static void build(Out &out, const std::string &name, const std::string &text, ui
     if (fs.empty()) continue;
     // new curves in the data structure
     int f1 = fs[0], f2 = fs.back();
-    for (int mode = 0; mode < 4; ++mode) {
-      int cc = mode != 1, c1 = mode != 2, c2 = mode != 3;
-      step("recompute", I(e) + "," + I(f1) + "," + I(f2) + "," + I(cc) + "," + I(c1) + "," + I(c2), [&](Shapes &S, TopoDS_Compound &c) {
+    for (int mode = 0; mode < 5; ++mode) {
+      int cc = mode != 1, c1 = mode != 2, c2 = mode != 3, walk = mode == 4;
+      step("recompute", I(e) + "," + I(f1) + "," + I(f2) + "," + I(cc) + "," + I(c1) + "," + I(c2) + "," + I(walk), [&](Shapes &S, TopoDS_Compound &c) {
         double p, q;
         TopoDS_Edge E = TopoDS::Edge(S.m(e));
         occ::handle<TopOpeBRepDS_HDataStructure> H = new TopOpeBRepDS_HDataStructure();
@@ -468,6 +468,13 @@ static void build(Out &out, const std::string &name, const std::string &text, ui
         TopOpeBRepDS_Transition t(TopAbs_FORWARD);
         C.SetSCI(new TopOpeBRepDS_SurfaceCurveInterference(t, TopOpeBRepDS_FACE, 1, TopOpeBRepDS_CURVE, 1, nullptr),
                  new TopOpeBRepDS_SurfaceCurveInterference(t, TopOpeBRepDS_FACE, 2, TopOpeBRepDS_CURVE, 1, nullptr));
+        C.ChangeIsWalk(walk);
+        if (walk) {
+          // the curves are there and only go on to the edge
+          double r, s;
+          C.Curve1(BRep_Tool::CurveOnSurface(E, TopoDS::Face(S.m(f1)), r, s));
+          C.Curve2(BRep_Tool::CurveOnSurface(E, TopoDS::Face(S.m(f2)), r, s));
+        }
         D.AddCurve(C);
         TopoDS_Shape n;
         T.CopyEdge(E, n);

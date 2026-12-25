@@ -321,6 +321,11 @@ fn step(s: &Value, sh: &Shapes) -> Result<(Shape, Value)> {
             let tr = Transition::from_orientation(Orientation::Forward);
             let sci = |i: i32| Some(SurfaceCurveInterference::new(tr, Kind::Face, i, Kind::Curve, 1, None));
             curve.set_sci(sci(1), sci(2));
+            curve.change_is_walk(flag(&args[6]));
+            if curve.is_walk() {
+                curve.set_curve1(brep_tool::curve_on_surface(&e, &topods::face(&f1)?).0);
+                curve.set_curve2(brep_tool::curve_on_surface(&e, &topods::face(&f2)?).0);
+            }
             d.add_curve(&mut curve);
             t.copy_edge(&e, &mut n)?;
             for v in vertices(&e) {

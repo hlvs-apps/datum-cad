@@ -15,6 +15,7 @@
 // The old booleans crash or hang on some pairs: each case runs in a process of its own, and a pair that fails is left
 // out.
 #include "oracle.hxx"
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -335,6 +336,20 @@ static std::vector<Case> cases() {
     r.push_back({"box-torus", box, BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(5, 5, x), gp_Dir(0, 0, 1)), 4, 1).Shape()});
     r.push_back({"cylinder-sphere", cyl, BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, x), 4).Shape()});
   }
+  // edges and faces that lie along two others: each part of a fused box keeps its own
+  auto two = [&](double w, double x, double y, double z) {
+    TopoDS_Shape a = BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), w, 10, 10).Shape(),
+                 b = BRepPrimAPI_MakeBox(gp_Pnt(x + w, y, z), 10 - w, 10, 10).Shape();
+    TopExp_Explorer e(BRepAlgoAPI_Fuse(a, b).Shape(), TopAbs_SOLID);
+    return e.Current();
+  };
+  for (double w : {5., 3.})
+    for (double x : {0., -5., 5.})
+      for (double z : {0., 10., -4.}) {
+        r.push_back({"box-two", box, two(w, x, 0, z)});
+        r.push_back({"two-box", two(w, x, 0, z), moved(box, rot(0, 0, 1, M_PI))});
+        r.push_back({"two-two", two(w, x, 0, z), moved(two(w, 0, 0, 0), rot(0, 1, 0, M_PI))});
+      }
   // boxes and cylinders anywhere
   Rng g(20261225);
   for (int i = 0; i < 40; ++i) {
@@ -451,11 +466,19 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
           for (int skip = (int)(g.next() % sd.Extent()); skip > 0; --skip) x.Next();
           e = D.Shape(x.Value());
           TopExp_Explorer v(x.Value(), TopAbs_VERTEX);
+          if (g.next() % 2) v.Next();
           if (v.More() && D.Shape(v.Current()) && g.next() % 3) G = D.Shape(v.Current());
         }
         t = TopOpeBRepDS_Transition(st(), st(), TopAbs_EDGE, TopAbs_EDGE);
         t.Index(e);
         l.Append(new TopOpeBRepDS_EdgeVertexInterference(t, e, G, g.next() % 3 == 0, c, p));
+        if (g.next() % 2) {
+          // the other way round, or on another edge there
+          TopOpeBRepDS_Transition o(t.After(), t.Before(), TopAbs_EDGE, TopAbs_EDGE);
+          int k = sd.IsEmpty() || g.next() % 2 ? e : D.Shape(g.next() % 2 ? sd.First() : sd.Last());
+          o.Index(k);
+          l.Append(new TopOpeBRepDS_EdgeVertexInterference(o, k, G, g.next() % 3 == 0, c, p));
+        }
       } else if (kind == 1 && D.NbPoints() > 0) {
         bool onf = g.next() % 2 || ef.empty();
         l.Append(new TopOpeBRepDS_CurvePointInterference(t, onf ? TopOpeBRepDS_FACE : TopOpeBRepDS_EDGE,
@@ -641,7 +664,7 @@ int main(int argc, char **argv) {
   int failed = 0;
   std::fflush(stdout);
   for (size_t k = 0; k < total; ++k) {
-    // 191 and 17 have no common factor: each pair meets each tool
+    // 245 and 17 have no common factor: each pair meets each tool
     size_t i = k % cs.size();
     if (small && i % 37 != 5) continue;
     int fd[2];
