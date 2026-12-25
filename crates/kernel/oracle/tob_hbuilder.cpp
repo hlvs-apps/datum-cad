@@ -6,7 +6,9 @@
 // With `pairs` it is the data structure that TopOpeBRep_DSFiller makes of two bodies: it has edges of the section and
 // shapes with the same domain, which ChFi3d never makes, and goes to the same functions.
 //
-// Arguments: [pairs] the first and the number of the cases.
+// With `approx` it does the same and approximates the curves of the section.
+//
+// Arguments: [pairs|approx] the first and the number of the cases.
 #include "oracle.hxx"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -480,7 +482,7 @@ static void make(const std::string& name, const TopoDS_Shape& s, uint64_t seed) 
 }
 
 // Two bodies whose faces and edges often lie on each other.
-static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed) {
+static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed, bool approx) {
   oracle::Rng r(seed);
   auto pick = [&]() -> const std::pair<std::string, TopoDS_Shape>& { return l[size_t(r.next() % l.size())]; };
   auto& [na, a] = pick();
@@ -497,7 +499,7 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
   int i1 = 0, i2 = 0;
   try {
     filler.Insert(a, c, HDS);
-    TopOpeBRepDS_BuildTool BT(TopOpeBRepTool_GeomTool(TopOpeBRepTool_BSPLINE1, true, true, true));
+    TopOpeBRepDS_BuildTool BT(TopOpeBRepTool_GeomTool(approx ? TopOpeBRepTool_APPROX : TopOpeBRepTool_BSPLINE1, true, true, true));
     TopOpeBRepBuild_HBuilder* hb = new TopOpeBRepBuild_HBuilder(BT);
     copied = new Copy(HDS);
     record = copied->json;
@@ -514,11 +516,12 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
   } catch (const Standard_Failure&) {
   }
   if (!record.empty())
-    std::printf("{\"name\":%s,\"s1\":%s,\"s2\":%s,%s]}", esc(name + " " + na + " " + nb).c_str(), n(i1).c_str(), n(i2).c_str(), record.c_str());
+    std::printf("{\"name\":%s,\"approx\":%s,\"s1\":%s,\"s2\":%s,%s]}", esc(name + " " + na + " " + nb).c_str(), b(approx).c_str(), n(i1).c_str(), n(i2).c_str(), record.c_str());
 }
 
 int main(int argc, char** argv) {
-  bool pairs = argc > 1 && std::string(argv[1]) == "pairs";
+  bool approx = argc > 1 && std::string(argv[1]) == "approx";
+  bool pairs = approx || (argc > 1 && std::string(argv[1]) == "pairs");
   if (pairs) argc--, argv++;
   std::vector<int> cases;
   for (int i = 0; argc > 2 && i < std::atoi(argv[2]); i++) cases.push_back(std::atoi(argv[1]) + i);
@@ -535,7 +538,7 @@ int main(int argc, char** argv) {
       close(fd[0]);
       dup2(fd[1], 1);
       alarm(20);
-      if (pairs) pair(n(c), l, 5000 + uint64_t(c));
+      if (pairs) pair(n(c), l, 5000 + uint64_t(c), approx);
       else make(n(c) + " " + l[size_t(c) % l.size()].first, l[size_t(c) % l.size()].second, 1000 + uint64_t(c));
       std::fflush(stdout);
       _exit(0);

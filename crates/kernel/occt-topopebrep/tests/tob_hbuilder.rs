@@ -183,7 +183,9 @@ fn run(case: &Value) -> Option<String> {
     // Two bodies: with their pcurves remembered, and all three made.
     let bodies = case.get("s1").map(|s1| (ds.shape(int(s1), false), ds.shape(int(&case["s2"]), false)));
     let pcurves = bodies.is_some();
-    let mut bt = BuildTool::new(&GeomTool::new(OutCurveType::BSpline1, true, pcurves, pcurves));
+    let approx = case.get("approx").is_some_and(|a| a.as_bool().unwrap());
+    let curves = if approx { OutCurveType::Approx } else { OutCurveType::BSpline1 };
+    let mut bt = BuildTool::new(&GeomTool::new(curves, true, pcurves, pcurves));
     if let Some((s1, s2)) = &bodies {
         fc2d_prepare(s1, s2);
     } else {
@@ -285,6 +287,12 @@ fn builds_what_occt_builds_of_two_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn builds_what_occt_builds_of_many_two_bodies() {
     run_all("tob_hbuilder_pairs_many");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn builds_what_occt_builds_with_approximated_curves() {
+    run_all("tob_hbuilder_approx");
 }
 
 #[test]
