@@ -9,5 +9,6 @@
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
+| `occt-topopebrep`, `tool_functions.rs`, `trsl_uv_modif_e` | Moves the curve of the one edge into the period of the face. | OCCT moves the curve itself, and with it every other edge that shares it. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-topopebrep`, `ds/process_interferences_tool.rs`, `fun_select3d_i` | An interference that another one stands for leaves the list it is in. | OCCT removes it from another list, with an iterator of this one. That breaks both lists, and other interferences get lost. Fillets do not reach it. |
