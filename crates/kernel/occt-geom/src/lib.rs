@@ -35,6 +35,7 @@ pub mod geom2d;
 pub mod adaptor;
 pub mod adaptor2d;
 pub mod adaptor_surface;
+pub mod grid_eval;
 
 pub use conic::{Circle, Ellipse, Hyperbola, Parabola};
 pub use curve::{Curve, GeomCurve, HCurve};

@@ -3,7 +3,6 @@
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use occt_bnd::brep_bnd_lib::add as bnd_add_shape;
@@ -19,25 +18,25 @@ use occt_extrema2::brep_extrema::{DistShapeShape, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::{CurveType, GeomAdaptorCurve, Shape as GeomShape, Surface};
 use occt_gp::precision::{confusion, infinite, p_confusion, REAL_SMALL};
-use occt_gp::{Ax1, Ax3, Dir, Lin, Pln, Pnt, Vec3, XYZ};
+use occt_gp::{Ax1, Ax3, Dir, Lin, Pln, Pnt, Vec3};
 use occt_gprop::brep_gprop::linear_properties;
+use occt_gprop::gprops::GProps;
 use occt_topo::brep::tool;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::{self, Explorer};
-use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape};
 use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Vertex, Wire};
 
 use crate::brep_fill::{compute_acr, insert_acr};
 use crate::enums::ThruSectionErrorStatus;
-use crate::helpers::{brep_lprop_continuity, tshape_key};
+use crate::helpers::{bind, bound, brep_lprop_continuity, wire_edges_and_vertices};
 use crate::{Error, Result};
 
-fn add_new_edge(
-    the_edge: &Shape,
-    edge_new_edges: &HashMap<usize, Vec<Shape>>,
-    out: &mut Vec<Shape>,
-) {
-    if let Some(new_edges) = edge_new_edges.get(&tshape_key(the_edge)) {
+type ListMap = IndexedDataMapOfShape<Vec<Shape>>;
+
+/// `AddNewEdge`: the pieces that an edge was cut into in the end.
+fn add_new_edge(the_edge: &Shape, edge_new_edges: &ListMap, out: &mut Vec<Shape>) {
+    if let Some(new_edges) = edge_new_edges.seek(the_edge) {
         for e in new_edges {
             add_new_edge(e, edge_new_edges, out);
         }
@@ -83,7 +82,7 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
             it.next();
         }
         if nb_edges == 1 {
-            let (co, _lo, _f, _l) = tool::curve(&first_edge);
+            let (co, _f, _l) = tool::curve_transformed(&first_edge)?;
             if let Some(c) = co {
                 let adc = GeomAdaptorCurve::new(&c)?;
                 match adc.get_type() {
@@ -101,9 +100,10 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
         }
     }
 
-    let gp = linear_properties(w.as_shape(), false)
-        .map_err(|_| Error::Failure("BRepGProp::LinearProperties failed"))?;
+    // (OCCT leaves these empty when the centre is known already; such a wire is flat.)
+    let mut gp = GProps::default();
     if !is_bary_defined {
+        gp = linear_properties(w.as_shape(), false)?;
         bary = gp.centre_of_mass();
     }
 
@@ -122,9 +122,7 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
     }
 
     // Wire not strictly planar: use principal properties of inertia
-    let pp = gp
-        .principal_properties()
-        .map_err(|_| Error::Failure("GProps::PrincipalProperties failed"))?;
+    let pp = gp.principal_properties()?;
     let (r1, r2, r3) = pp.radius_of_gyration();
     let tol = confusion();
     let rmax = r1.max(r2).max(r3);
@@ -188,7 +186,7 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
                 true
             };
             if test_conti {
-                let cont = brep_lprop_continuity(&c1, &c2, u1, u2, eps, occt_gp::precision::angular())?;
+                let cont = brep_lprop_continuity(e1, e2, u1, u2, eps, occt_gp::precision::angular())?;
                 if (cont as i32) <= (cont_w as i32) {
                     cont_w = cont;
                 }
@@ -198,7 +196,8 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
     Ok(cont_w)
 }
 
-fn trim_edge_compat(
+/// `TrimEdge`: cuts an edge at the values; what is there so far when a piece would be too short.
+fn trim_edge(
     current_edge: &Edge,
     cut_values: &[f64],
     t0: f64,
@@ -207,7 +206,7 @@ fn trim_edge_compat(
 ) -> Result<Vec<Edge>> {
     let mut s = Vec::new();
     let ndec = cut_values.len();
-    let (c_opt, _loc, first, last) = tool::curve(current_edge);
+    let (c_opt, first, last) = tool::curve_transformed(current_edge)?;
     let c = c_opt.ok_or(Error::NullObject("CompatibleWires TrimEdge: null curve"))?;
     let (vf, vl) = top_exp::vertices(current_edge, false);
     let current_orient = current_edge.orientation();
@@ -219,7 +218,7 @@ fn trim_edge_compat(
         for (j, &cv) in cut_values.iter().enumerate() {
             let m1 = (cv - t0) * (last - first) / (t1 - t0) + first;
             if (m0 - m1).abs() < confusion() {
-                return Ok(Vec::new());
+                return Ok(s);
             }
             let cut_e = MakeEdge::curve_vertices_params(&c, &v0, &vbid, m0, m1)?
                 .edge()?
@@ -228,6 +227,9 @@ fn trim_edge_compat(
             m0 = m1;
             v0 = top_exp::last_vertex(&cut_e, false);
             if j + 1 == ndec {
+                if (m0 - last).abs() < confusion() {
+                    return Ok(s);
+                }
                 let last_e = MakeEdge::curve_vertices_params(&c, &v0, &vl, m0, last)?
                     .edge()?
                     .oriented(current_orient);
@@ -240,7 +242,7 @@ fn trim_edge_compat(
         for (idx, &cv) in cut_values.iter().rev().enumerate() {
             let m0 = (cv - t0) * (last - first) / (t1 - t0) + first;
             if (m0 - m1).abs() < confusion() {
-                return Ok(Vec::new());
+                return Ok(s);
             }
             let cut_e = MakeEdge::curve_vertices_params(&c, &vbid, &v1, m0, m1)?
                 .edge()?
@@ -249,6 +251,9 @@ fn trim_edge_compat(
             m1 = m0;
             v1 = top_exp::first_vertex(&cut_e, false);
             if idx + 1 == ndec {
+                if (first - m1).abs() < confusion() {
+                    return Ok(s);
+                }
                 let last_e = MakeEdge::curve_vertices_params(&c, &vf, &v1, first, m1)?
                     .edge()?
                     .oriented(current_orient);
@@ -259,25 +264,22 @@ fn trim_edge_compat(
     Ok(s)
 }
 
-fn search_root(v: &Vertex, map: &HashMap<usize, (Vertex, Vec<Vertex>)>) -> Option<Vertex> {
-    for (root, list) in map.values() {
-        if list.iter().any(|vc| vc.is_same(v)) {
-            return Some(root.clone());
-        }
-    }
-    None
+/// `SearchRoot`: the key whose list has the vertex. OCCT goes through the map in the order of addresses in memory, this
+/// in the order in which the keys came.
+fn search_root(v: &Shape, map: &ListMap) -> Option<Shape> {
+    map.iter().find(|(_, list)| list.iter().any(|c| c.is_same(v))).map(|(root, _)| root.clone())
 }
 
-fn search_vertex(list: &[Vertex], w: &Wire) -> Result<Option<Vertex>> {
-    let seq_v = seq_of_vertices(w)?;
-    for vi in seq_v {
-        if list.iter().any(|vc| vc.is_same(&vi)) {
-            return Ok(Some(vi));
-        }
-    }
-    Ok(None)
+/// `SearchVertex`: whether a vertex of the wire is in the list.
+fn has_vertex_of(list: &[Shape], w: &Wire) -> Result<bool> {
+    Ok(seq_of_vertices(w)?.iter().any(|v| list.iter().any(|c| c.is_same(v))))
 }
 
+fn missing_key() -> Error {
+    Error::NoSuchObject("NCollection_DataMap::Find")
+}
+
+/// `Transform`: takes a point from the plane of one wire to the plane of another.
 fn transform_pnt_plane(
     with_rotation: bool,
     p: &Pnt,
@@ -286,7 +288,7 @@ fn transform_pnt_plane(
     pos2: &Pnt,
     ax2: &Vec3,
 ) -> Result<Pnt> {
-    let mut pnew = p.translated(&Vec3::from_points(pos1, pos2));
+    let mut pnew = p.translated_2p(pos1, pos2);
     let mut axe1 = *ax1;
     let mut axe2 = *ax2;
     if !axe1.is_parallel(&axe2, 1.0e-4)? {
@@ -324,19 +326,20 @@ fn transform_pnt_plane(
     Ok(pnew)
 }
 
+/// `EdgeIntersectOnWire`: where the half line from `p1` through `p2` meets the wire. The answer: whether the wire was
+/// cut there, the vertex, and the wire.
 fn edge_intersect_on_wire(
     p1: &Pnt,
     p2: &Pnt,
     percent: f64,
-    map: &HashMap<usize, (Vertex, Vec<Vertex>)>,
+    map: &ListMap,
     w: &Wire,
-    edge_new_edges: Option<&mut HashMap<usize, Vec<Shape>>>,
+    mut edge_new_edges: Option<&mut ListMap>,
 ) -> Result<(bool, Vertex, Wire)> {
     let dir = Dir::from_xyz(Vec3::from_points(p1, p2).xyz())?;
     let droite = Lin::new(Ax1::new(*p1, dir));
     let mut b = BndBox::new();
-    bnd_add_shape(w.as_shape(), &mut b, false)
-        .map_err(|_| Error::Failure("BRepBndLib::Add failed"))?;
+    bnd_add_shape(w.as_shape(), &mut b, true)?;
     let (x1, y1, z1, x2, y2, z2) = b
         .get()
         .map_err(|_| Error::Failure("BndBox::Get void box"))?;
@@ -345,7 +348,7 @@ fn edge_intersect_on_wire(
         *droite.position(),
     )));
     let me = MakeEdge::curve_params(&lin_c, 0.0, diag)?;
-    let dss = DistShapeShape::new(me.edge()?.as_shape(), w.as_shape(), ExtFlag::Min, ExtAlgo::Grad, 1)?;
+    let dss = DistShapeShape::new(me.edge()?.as_shape(), w.as_shape(), ExtFlag::MinMax, ExtAlgo::Grad, 1)?;
 
     let mut new_vertex = false;
     let mut vsol = Vertex::default();
@@ -387,20 +390,16 @@ fn edge_intersect_on_wire(
             let (first, last) = tool::range(&e);
             let mut mw = MakeWire::new();
             let mut exp = WireExplorer::new(w)?;
-            let mut edge_new_edges = edge_new_edges;
             while exp.more() {
                 let cur_e = exp.current().clone();
                 if e.is_same(&cur_e) {
                     let so = exp.current_vertex().is_same(&top_exp::first_vertex(&e, false));
-                    let se = trim_edge_compat(&e, &[param], first, last, so)?;
+                    let se = trim_edge(&e, &[param], first, last, so)?;
                     if se.is_empty() {
                         return Ok((false, vsol, new_w));
                     }
-                    if let Some(ref mut map_ne) = edge_new_edges {
-                        map_ne.insert(
-                            tshape_key(e.as_shape()),
-                            se.iter().map(|ed| ed.as_shape().clone()).collect(),
-                        );
+                    if let Some(m) = edge_new_edges.as_deref_mut() {
+                        bind(m, e.as_shape(), se.iter().map(|ed| ed.as_shape().clone()).collect());
                     }
                     let (vv1, vv2) = top_exp::vertices(&se[0], false);
                     let ef = top_exp::first_vertex(&e, false);
@@ -425,6 +424,7 @@ fn edge_intersect_on_wire(
     Ok((new_vertex, vsol, new_w))
 }
 
+/// `BuildConnectedEdges`: the edges of a closed wire that follow an edge.
 fn build_connected_edges(a_wire: &Wire, start_edge: &Edge, start_vertex: &Vertex) -> Result<Vec<Edge>> {
     let mut map_ve = IndexedDataMapOfShapeListOfShape::new();
     top_exp::map_shapes_and_ancestors(a_wire.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge, &mut map_ve);
@@ -433,35 +433,27 @@ fn build_connected_edges(a_wire: &Wire, start_edge: &Edge, start_vertex: &Vertex
     let (v1, v2) = top_exp::vertices(start_edge, false);
     let origin = if v1.is_same(start_vertex) { v2 } else { v1 };
     let mut out = Vec::new();
-    for _ in 0..10_000 {
-        let idx = map_ve.find_index(cur_vertex.as_shape());
-        if idx == 0 {
-            break;
+    // (At most once along the wire; OCCT would run for ever on a wire that does not lead back.)
+    for _ in 0..=map_ve.extent() {
+        let list = map_ve.seek(cur_vertex.as_shape()).ok_or_else(missing_key)?;
+        if let Some(next) = list.iter().find(|e| !e.is_same(&cur_edge)) {
+            let edge = occt_topo::topods::edge(next)?;
+            let (v1, v2) = top_exp::vertices(&edge, false);
+            cur_vertex = if v1.is_same(&cur_vertex) { v2 } else { v1 };
+            out.push(edge.clone());
+            cur_edge = edge;
         }
-        let list = map_ve.find_from_index(idx);
-        let mut stepped = false;
-        for sh in list {
-            let an_edge = occt_topo::topods::edge(sh)?;
-            if !an_edge.is_same(&cur_edge) {
-                out.push(an_edge.clone());
-                let (ev1, ev2) = top_exp::vertices(&an_edge, false);
-                cur_vertex = if ev1.is_same(&cur_vertex) { ev2 } else { ev1 };
-                cur_edge = an_edge;
-                stepped = true;
-                break;
-            }
-        }
-        if !stepped || cur_vertex.is_same(&origin) {
-            break;
+        if cur_vertex.is_same(&origin) {
+            return Ok(out);
         }
     }
-    Ok(out)
+    Err(Error::Failure("BuildConnectedEdges: the wire does not lead back"))
 }
 
 /// Port of `BRepFill_CompatibleWires`.
 pub struct CompatibleWires {
     my_work: Vec<Wire>,
-    my_map: HashMap<usize, (Shape, Vec<Shape>)>,
+    my_map: ListMap,
     my_d1: bool,
     my_d2: bool,
     my_percent: f64,
@@ -478,7 +470,7 @@ impl CompatibleWires {
     pub fn new() -> Self {
         Self {
             my_work: Vec::new(),
-            my_map: HashMap::new(),
+            my_map: ListMap::new(),
             my_d1: false,
             my_d2: false,
             my_percent: 0.1,
@@ -526,10 +518,7 @@ impl CompatibleWires {
     }
 
     pub fn generated_shapes(&self, sub_section: &Edge) -> &[Shape] {
-        self.my_map
-            .get(&tshape_key(sub_section.as_shape()))
-            .map(|(_, list)| list.as_slice())
-            .unwrap_or(&[])
+        self.my_map.seek(sub_section.as_shape()).map_or(&[], Vec::as_slice)
     }
 
     /// Port of `BRepFill_CompatibleWires::Perform(WithRotation)`.
@@ -571,7 +560,7 @@ impl CompatibleWires {
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
                 let e = exp.current().as_shape().clone();
-                self.my_map.insert(tshape_key(&e), (e.clone(), vec![e]));
+                bind(&mut self.my_map, &e, vec![e.clone()]);
                 exp.next()?;
             }
         }
@@ -637,7 +626,7 @@ impl CompatibleWires {
 
     fn same_number_by_polar_method(&mut self, with_rotation: bool) -> Result<()> {
         let nb_sects = self.my_work.len();
-        let mut edge_new_edges: HashMap<usize, Vec<Shape>> = HashMap::new();
+        let mut edge_new_edges = ListMap::new();
 
         let mut all_closed = true;
         for w in &self.my_work {
@@ -696,8 +685,8 @@ impl CompatibleWires {
             }
         }
 
-        let mut pos = vec![Pnt::new(0.0, 0.0, 0.0); nb_sects];
-        let mut axe = vec![Vec3(XYZ::new(0.0, 0.0, 1.0)); nb_sects];
+        let mut pos = vec![Pnt::default(); nb_sects];
+        let mut axe = vec![Vec3::default(); nb_sects];
         for i in ideb..=ifin {
             if let Some(pln) = plane_of_wire(&self.my_work[i])? {
                 pos[i] = *pln.location();
@@ -715,7 +704,8 @@ impl CompatibleWires {
             axe[nb_sects - 1] = axe[ifin];
         }
 
-        let mut r_map: HashMap<usize, (Vertex, Vec<Vertex>)> = HashMap::new();
+        // Which vertex of the wire before belongs to a vertex.
+        let mut r_map = ListMap::new();
         for i in ((ideb + 1)..=ifin).rev() {
             let seq_v = seq_of_vertices(&self.my_work[i])?;
             if seq_v.len() > nb_max_v {
@@ -723,8 +713,7 @@ impl CompatibleWires {
                 return Ok(());
             }
             for vi in seq_v {
-                let vk = tshape_key(vi.as_shape());
-                r_map.insert(vk, (vi.clone(), Vec::new()));
+                bound(&mut r_map, vi.as_shape());
                 let pi = tool::pnt(&vi);
                 let pnew = transform_pnt_plane(
                     with_rotation,
@@ -746,28 +735,25 @@ impl CompatibleWires {
                     if new_v {
                         self.my_work[i - 1] = newwire;
                     }
-                    if let Some((_, list)) = r_map.get_mut(&vk) {
-                        list.push(vsol);
-                    }
+                    r_map.change_seek(vi.as_shape()).ok_or_else(missing_key)?.push(vsol.into_shape());
                 }
             }
         }
 
         let seq_first = seq_of_vertices(&self.my_work[ideb])?;
         let size_map = seq_first.len();
-        let mut map_vlv: HashMap<usize, (Vertex, Vec<Vertex>)> = HashMap::new();
+        // For every vertex of the first wire its counterparts on the others.
+        let mut map_vlv = ListMap::new();
         for vi in &seq_first {
-            let vk = tshape_key(vi.as_shape());
-            let mut chain = vec![vi.clone()];
-            let mut v0 = vi.clone();
-            while let Some(v1) = search_root(&v0, &r_map) {
-                chain.push(v1.clone());
-                if v1.is_same(vi) || chain.len() >= nb_sects {
+            let mut chain = vec![vi.as_shape().clone()];
+            while let Some(v) = search_root(&chain[chain.len() - 1], &r_map) {
+                chain.push(v);
+                // (Sections may loop.)
+                if chain[chain.len() - 1].is_same(vi) || chain.len() >= nb_sects {
                     break;
                 }
-                v0 = v1;
             }
-            map_vlv.insert(vk, (vi.clone(), chain));
+            bind(&mut map_vlv, vi.as_shape(), chain);
         }
 
         for i in ideb..ifin {
@@ -777,13 +763,10 @@ impl CompatibleWires {
                 return Ok(());
             }
             for vi in seq_v {
+                let root = search_root(&vi, &map_vlv);
                 let mut intersect = true;
-                let mut v_root = Vertex::default();
-                if let Some(vr) = search_root(&vi, &map_vlv) {
-                    let vk_r = tshape_key(vr.as_shape());
-                    let list = &map_vlv[&vk_r].1;
-                    intersect = search_vertex(list, &self.my_work[i + 1])?.is_none();
-                    v_root = vr;
+                if let Some(list) = root.as_ref().and_then(|r| map_vlv.seek(r)) {
+                    intersect = !has_vertex_of(list, &self.my_work[i + 1])?;
                 }
                 if intersect {
                     let pi = tool::pnt(&vi);
@@ -809,10 +792,8 @@ impl CompatibleWires {
                             &self.my_work[i + 1],
                             ene,
                         )?;
-                        let vr_k = tshape_key(v_root.as_shape());
-                        if let Some((_, list)) = map_vlv.get_mut(&vr_k) {
-                            list.push(vsol);
-                        }
+                        let list = root.as_ref().and_then(|r| map_vlv.change_seek(r)).ok_or_else(missing_key)?;
+                        list.push(vsol.into_shape());
                         if new_v {
                             self.my_work[i + 1] = newwire;
                         }
@@ -833,15 +814,15 @@ impl CompatibleWires {
             let c_cur = BRepAdaptorCurve::new(&e_cur)?;
             let mut pps = c_cur.d0(0.1 * (u1 + 9.0 * u2))?;
 
-            let l_f = &map_vlv.get(&tshape_key(vf.as_shape())).ok_or(Error::Failure("MapVLV missing VF"))?.1;
-            let l_l = &map_vlv.get(&tshape_key(vl.as_shape())).ok_or(Error::Failure("MapVLV missing VL"))?.1;
+            let l_f = map_vlv.seek(vf.as_shape()).ok_or_else(missing_key)?;
+            let l_l = map_vlv.seek(vl.as_shape()).ok_or_else(missing_key)?;
             let step = i - ideb;
             if step >= l_f.len() || step >= l_l.len() {
                 self.my_status = ThruSectionErrorStatus::Failed;
                 return Ok(());
             }
-            let v1 = &l_f[step];
-            let v2 = &l_l[step];
+            let v1 = &occt_topo::topods::vertex(&l_f[step])?;
+            let v2 = &occt_topo::topods::vertex(&l_l[step])?;
             let mut e_sol = Edge::default();
             let mut scal_max = 0.0_f64;
             let mut it_w = TIterator::new(self.my_work[i].as_shape(), true, true);
@@ -937,13 +918,10 @@ impl CompatibleWires {
             return Ok(());
         }
 
-        // Update my_map recursively
-        let keys: Vec<usize> = self.my_map.keys().copied().collect();
-        for k in keys {
-            let orig = self.my_map[&k].0.clone();
-            let mut list_new = Vec::new();
-            add_new_edge(&orig, &edge_new_edges, &mut list_new);
-            self.my_map.get_mut(&k).unwrap().1 = list_new;
+        for i in 1..=self.my_map.extent() {
+            let mut pieces = Vec::new();
+            add_new_edge(self.my_map.find_key(i), &edge_new_edges, &mut pieces);
+            *self.my_map.change_from_index(i) = pieces;
         }
         Ok(())
     }
@@ -1001,7 +979,7 @@ impl CompatibleWires {
                 nbdec += 1;
             }
             let dec2: Vec<f64> = dec[..nbdec].to_vec();
-            let mut cuts_to_remove = HashSet::new();
+            let mut cuts_to_remove = vec![false; nbdec];
             for k in 0..nbdec {
                 let k1 = dec2[k];
                 let k2 = if k + 1 == nbdec { 1.0 } else { dec2[k + 1] };
@@ -1012,14 +990,12 @@ impl CompatibleWires {
                         break;
                     }
                 }
-                if all_null {
-                    cuts_to_remove.insert(k);
-                }
+                cuts_to_remove[k] = all_null;
             }
             let dec3: Vec<f64> = dec2
                 .into_iter()
                 .enumerate()
-                .filter(|(k, _)| !cuts_to_remove.contains(k))
+                .filter(|(k, _)| !cuts_to_remove[*k])
                 .map(|(_, v)| v)
                 .collect();
 
@@ -1030,6 +1006,7 @@ impl CompatibleWires {
                     tol /= wire_len[i];
                 }
                 let newwire = insert_acr(&oldwire, &dec3, tol)?;
+                self.note_pieces(&oldwire, &newwire)?;
                 self.my_work[i] = newwire;
             }
         }
@@ -1052,6 +1029,53 @@ impl CompatibleWires {
         }
         if max_e != min_e {
             self.my_status = ThruSectionErrorStatus::Failed;
+        }
+        Ok(())
+    }
+
+    /// Which edges of the wire with more cuts an edge of the old one became.
+    fn note_pieces(&mut self, oldwire: &Wire, newwire: &Wire) -> Result<()> {
+        let (old, new) = (wire_edges_and_vertices(oldwire)?, wire_edges_and_vertices(newwire)?);
+        // The end that is not the current vertex.
+        let far_end = |(e, v): &(Edge, Vertex)| {
+            let (f, l) = top_exp::vertices(e, true);
+            let mut p = Pnt::default();
+            if v.is_same(&f) {
+                p = tool::pnt(&l);
+            }
+            if v.is_same(&l) {
+                p = tool::pnt(&f);
+            }
+            p
+        };
+        let past_end = || Error::NoSuchObject("BRepTools_WireExplorer::Current");
+        let mut k = 0;
+        for step in &old {
+            if step.0.is_same(&new.get(k).ok_or_else(past_end)?.0) {
+                k += 1;
+                continue;
+            }
+            let p1 = far_end(step);
+            let mut pieces = Vec::new();
+            // (OCCT notes nothing when the first piece ends where the edge does.)
+            if p1.distance(&far_end(&new[k])) > 1.0e-3 {
+                loop {
+                    pieces.push(new[k].0.as_shape().clone());
+                    k += 1;
+                    if p1.distance(&far_end(new.get(k).ok_or_else(past_end)?)) <= 1.0e-3 {
+                        pieces.push(new[k].0.as_shape().clone());
+                        k += 1;
+                        break;
+                    }
+                }
+            }
+            for i in 1..=self.my_map.extent() {
+                let list = self.my_map.change_from_index(i);
+                if let Some(at) = list.iter().position(|e| e.is_same(&step.0)) {
+                    list.splice(at..=at, pieces);
+                    break;
+                }
+            }
         }
         Ok(())
     }

@@ -3,7 +3,8 @@
 
 use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_extrema::ext_pc::ExtPC;
-use occt_geom::{CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Shape};
 use occt_gp::precision::{angular, confusion, p_confusion, REAL_SMALL};
 use occt_gp::{Ax2, Pnt, Vec3};
 
@@ -19,8 +20,8 @@ const MAX_DERIV_ORDER: i32 = 3;
 /// Port of `GeomFill_Frenet`.
 #[derive(Clone, Debug, Default)]
 pub struct Frenet {
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     is_sngl: bool,
     my_sngl: Vec<f64>,
     my_sngl_len: Vec<f64>,
@@ -284,7 +285,7 @@ impl Frenet {
 }
 
 impl TrihedronLaw for Frenet {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         match c.get_type() {

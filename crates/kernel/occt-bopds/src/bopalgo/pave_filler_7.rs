@@ -18,7 +18,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::Builder;
 use occt_topo::{Edge, Explorer, Face, Orientation, ShapeEnum};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::AlgoToolsBOP;
 use crate::bopds::{CommonBlockHandle, Pair, PaveBlockHandle, ShapeInfo};
@@ -381,7 +381,10 @@ impl PaveFiller {
         }
         for (task, made) in tasks.into_iter().zip(made) {
             match made {
-                Err(_) => self.options.add_warning(AlertKind::BuildingPCurveFailed),
+                Err(_) => self
+                    .options
+                    .report_mut()
+                    .add_warning_with_shapes(AlertKind::BuildingPCurveFailed, &[task.e.as_shape(), task.f.as_shape()]),
                 Ok((_, None)) => {}
                 Ok((_, Some((c2d, tol)))) => {
                     let _ = Builder.update_edge_pcurve_face(&task.e, Some(c2d), &task.f, tol);

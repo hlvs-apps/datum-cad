@@ -2,7 +2,8 @@
 //! Port of `GeomFill_Fixed.cxx`, `GeomFill_ConstantBiNormal.cxx`,
 //! `GeomFill_DraftTrihedron.cxx`, and `GeomFill_DiscreteTrihedron.cxx`.
 
-use occt_geom::{CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Shape};
 use occt_gp::precision::{angular, confusion, infinite, p_confusion, REAL_SMALL};
 use occt_gp::{Ax1, Ax2, Dir, Pnt, Vec3};
 
@@ -20,8 +21,8 @@ pub struct Fixed {
     t: Vec3,
     n: Vec3,
     b: Vec3,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl Fixed {
@@ -43,7 +44,7 @@ impl Fixed {
 }
 
 impl TrihedronLaw for Fixed {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         Ok(true)
@@ -130,8 +131,8 @@ impl TrihedronLaw for Fixed {
 pub struct ConstantBiNormal {
     bn: Vec3,
     frenet: Frenet,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl ConstantBiNormal {
@@ -146,7 +147,7 @@ impl ConstantBiNormal {
 }
 
 impl TrihedronLaw for ConstantBiNormal {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         self.frenet.set_curve(c)
@@ -319,8 +320,8 @@ pub struct DraftTrihedron {
     b: Vec3,
     my_angle: f64,
     my_cos: f64,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl DraftTrihedron {
@@ -353,7 +354,7 @@ impl DraftTrihedron {
 }
 
 impl TrihedronLaw for DraftTrihedron {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         Ok(true)
@@ -569,8 +570,8 @@ pub struct DiscreteTrihedron {
     my_knots: Vec<f64>,
     my_trihedrons: Vec<Ax2>,
     my_use_frenet: bool,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl DiscreteTrihedron {
@@ -645,7 +646,7 @@ impl DiscreteTrihedron {
 }
 
 impl TrihedronLaw for DiscreteTrihedron {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         match c.get_type() {

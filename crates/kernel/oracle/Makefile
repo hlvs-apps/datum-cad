@@ -7,7 +7,7 @@ CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -fno-fast-math -I$(OCCT)/include/op
 LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKMath -lTKG2d -lTKG3d -lTKGeomBase -lTKBRep -lTKGeomAlgo -lTKTopAlgo -lTKPrim -lTKBO -lTKBool -lTKShHealing -lTKMesh -lTKFillet -lTKOffset -lTKHLR
 # Oracles that compile a .cxx of OCCT in, to call its static functions.
 OCCT_SOURCE ?= $(OCCT)/../../src/OCCT
-bin/offset3d_tool bin/offset3d_offset: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKOffset/BRepOffset
+bin/offset3d_tool bin/offset3d_offset bin/offset3d_steps: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKOffset/BRepOffset
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)

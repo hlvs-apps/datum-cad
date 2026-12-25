@@ -17,7 +17,9 @@ pub mod comp_bezier;
 pub mod comp_polynomial;
 pub mod grid_polynomial;
 pub mod geom_convert;
+pub mod geom2d_concat;
 pub mod geom2d_convert;
+pub mod hermit;
 pub mod comp_bezier_surfaces;
 mod trig;
 

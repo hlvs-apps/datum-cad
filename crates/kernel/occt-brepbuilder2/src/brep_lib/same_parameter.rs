@@ -1,15 +1,17 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::SameParameter (TKTopAlgo/BRepLib/BRepLib.cxx): the edge form (EvalTol, ComputeTol, GetCurve3d,
-//! UpdateVTol, SameParameter(E, Tol, NewTol, IsUseOldEdge)) and the shape form on the input shape
-//! (InternalSameParameter with IsMutableInput, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).
+//! UpdateVTol, SameParameter(E, Tol, NewTol, IsUseOldEdge)) and the shape form, on the input shape or on copies that
+//! a ReShape keeps (InternalSameParameter, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).
 //!
 //! The pcurve branch for C0 B-spline pcurves (Geom2dConvert::C0BSplineToC1BSplineCurve and
 //! Approx_CurvilinearParameter) is not ported: it returns `NotImplemented` (see docs/occt-brepbuilder2.md).
 
 use crate::error::{Error, Result};
 use crate::gcpnts::tangential::cmax;
+use crate::reshape::ReShape;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
+use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};
 use occt_brepadaptor::{BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{
@@ -435,30 +437,54 @@ impl ShToTol {
     }
 }
 
-/// UpdShTol on the input shape (IsMutableInput, VForceUpdate false): faces and edges through the builder,
-/// vertices raised.
-fn upd_sh_tol_mutable(m: &ShToTol) -> Result<()> {
-    let b = Builder;
-    for k in &m.keys {
-        let t = m.seek(k).expect("bound");
-        match k.shape_type() {
-            ShapeEnum::Face => b.update_face_tol(&Face::from_shape_unchecked(k.clone()), t)?,
-            ShapeEnum::Edge => b.update_edge_tol(&Edge::from_shape_unchecked(k.clone()), t)?,
-            ShapeEnum::Vertex => {
-                let ts = k.tshape().expect("vertex");
-                ts.vertex_data_mut().expect("BRep_TVertex").update_tolerance(t);
-                ts.set_modified(true);
-            }
-            _ => {}
+/// UpdShTol: the new tolerances go to the shapes themselves or, with a reshaper, to copies of those that are not new.
+fn upd_sh_tol<'a>(updates: impl Iterator<Item = (&'a Shape, f64)>, mut reshaper: Option<&mut ReShape>, force_vertex: bool) -> Result<()> {
+    for (k, t) in updates {
+        let Some(r) = reshaper.as_deref_mut() else {
+            set_tolerance(k, t, force_vertex)?;
+            continue;
+        };
+        let new = r.value(k);
+        if r.is_new_shape(k) || !new.is_same(k) {
+            set_tolerance(&new, t, force_vertex)?;
+            continue;
         }
+        let copy = copy_with_children(k)?;
+        copy.set_free(k.free());
+        copy.set_checked(k.checked());
+        copy.set_orientable(k.orientable());
+        copy.set_closed(k.closed());
+        copy.set_infinite(k.infinite());
+        copy.set_convex(k.convex());
+        set_tolerance(&copy, t, force_vertex)?;
+        r.replace(k, &copy);
     }
     Ok(())
+}
+
+fn copy_with_children(s: &Shape) -> Result<Shape> {
+    let copy = s.empty_copied();
+    let mut it = TIter::of(s);
+    while it.more() {
+        Builder.add(&copy, it.value())?;
+        it.next();
+    }
+    Ok(copy)
 }
 
 /// BRepLib::SameParameter(S, Tolerance, forced): every edge of the shape made same parameter in place
 /// (with `forced`, also those already flagged SameParameter or SameRange), vertex tolerances raised, edges on
 /// planes without pcurves checked against the plane, then BRepLib::UpdateTolerances(S).
 pub fn same_parameter_shape(s: &Shape, tolerance: f64, forced: bool) -> Result<()> {
+    internal_same_parameter(s, None, tolerance, forced)
+}
+
+/// BRepLib::SameParameter(S, theReshaper, Tolerance, forced): the shape stays as it is, `reshaper` replaces what changes.
+pub fn same_parameter_shape_reshaped(s: &Shape, reshaper: &mut ReShape, tolerance: f64, forced: bool) -> Result<()> {
+    internal_same_parameter(s, Some(reshaper), tolerance, forced)
+}
+
+fn internal_same_parameter(s: &Shape, mut reshaper: Option<&mut ReShape>, tolerance: f64, forced: bool) -> Result<()> {
     let b = Builder;
     let mut sh = ShToTol::default();
     let mut done = MapOfShape::new();
@@ -469,12 +495,24 @@ pub fn same_parameter_shape(s: &Shape, tolerance: f64, forced: bool) -> Result<(
         if !done.add(ce.as_shape()) {
             continue;
         }
-        let ne = ce.clone();
+        let (mut ne, mut use_old) = (ce.clone(), true);
+        if let Some(r) = reshaper.as_deref_mut() {
+            ne = Edge::from_shape_unchecked(r.value(&ce));
+            use_old = r.is_new_shape(&ce) || !ne.is_same(&ce);
+        }
         if forced && (bt::same_range(&ce) || bt::same_parameter(&ce)) {
+            if let (false, Some(r)) = (use_old, reshaper.as_deref_mut()) {
+                ne = Edge::from_shape_unchecked(copy_with_children(&ce)?);
+                r.replace(&ce, &ne);
+                use_old = true;
+            }
             b.same_range(&ne, false)?;
             b.same_parameter(&ne, false)?;
         }
-        let (_, new_tol) = same_parameter_edge_ext(&ne, tolerance, true)?;
+        let (made, new_tol) = same_parameter_edge_ext(&ne, tolerance, use_old)?;
+        if let (false, Some(made), Some(r)) = (use_old, made, reshaper.as_deref_mut()) {
+            r.replace(&ne, &made);
+        }
         if new_tol > 0. {
             let (v1, v2) = top_exp::vertices(&ce, false);
             if !v1.is_null() {
@@ -504,14 +542,15 @@ pub fn same_parameter_shape(s: &Shape, tolerance: f64, forced: bool) -> Result<(
             if bt::degenerated(&e) {
                 continue;
             }
-            if let Some(t) = get_edge_tol(&e, &curface)? {
+            let new = reshaper.as_deref().map_or_else(|| e.clone(), |r| Edge::from_shape_unchecked(r.value(&e)));
+            if let Some(t) = get_edge_tol(&new, &curface)? {
                 if t >= 0. {
                     sh.upd_tol_map(e.as_shape(), t);
                 }
             }
         }
     }
-    upd_sh_tol_mutable(&sh)?;
-    occt_brepbuilder::brep_lib::update_tolerances(s, false)?;
-    Ok(())
+    upd_sh_tol(sh.keys.iter().map(|k| (k, sh.seek(k).expect("bound"))), reshaper.as_deref_mut(), false)?;
+    let updates = tolerance_updates(s, false)?;
+    upd_sh_tol(updates.iter().map(|(k, t)| (k, *t)), reshaper, true)
 }

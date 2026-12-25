@@ -10,7 +10,7 @@ use occt_gp::precision;
 use occt_topo::brep::tool as bt;
 use occt_topo::{ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::AlgoToolsBOP;
 use crate::bopds::{InterfVV, ShapeInfo};
@@ -123,7 +123,7 @@ impl PaveFiller {
             let r1 = self.ds().rank(n1);
             for &n2 in &vert_indices[i + 1..] {
                 if r1 >= 0 && r1 == self.ds().rank(n2) {
-                    self.options.add_warning(AlertKind::SelfInterferingShape);
+                    self.warn_of_pair(AlertKind::SelfInterferingShape, n1, n2);
                 }
                 if add_interfs && self.ds_mut().add_interf(n1, n2) {
                     let mut vv = InterfVV::default();

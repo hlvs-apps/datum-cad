@@ -1,6 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Comprehensive unit tests for native `DraftAngle` (`BRepOffsetAPI_DraftAngle`)
-//! covering all 17 `brep-bench/cases/draft/` patterns:
+//! `DraftAngle` (`BRepOffsetAPI_DraftAngle`) on bodies whose volume is known by a formula:
 //! - single side, partial sides, 4 sides, outward draft, neutral at middle, top drafted away
 //! - L-block sides, L-block arms closing, T-block bar and stem closing
 //! - rectangular pocket walls, rounded pocket walls, rounded box sides
@@ -16,7 +15,7 @@ use occt_classify::brep_class::FaceClassifier;
 use occt_geom::{Circle, Curve, Plane, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Pln, Pnt, Vec3};
 use occt_gprop::brep_gprop;
-use occt_offset::DraftAngle;
+use occt_offset::{DraftAngle, DraftErrorStatus};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisSurface;
@@ -78,10 +77,23 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
 }
 
 fn drafted(solid: &Shape, faces: &[Face], degrees: f64, neutral: Pnt, pull: Dir) -> Shape {
+    let da = drafts(solid, faces, degrees, neutral, pull);
+    assert!(da.is_done(), "DraftAngle::build failed: {:?}", da.status());
+    da.shape().unwrap().clone()
+}
+
+/// A draft under which an edge or a face disappears: OCCT does not remake the topology and says so.
+fn cannot_be_drafted(solid: &Shape, faces: &[Face], degrees: f64) {
+    let da = drafts(solid, faces, degrees, Pnt::default(), Dir::DZ);
+    assert!(!da.is_done());
+    assert_eq!(da.status().unwrap(), DraftErrorStatus::EdgeRecomputation);
+}
+
+fn drafts(solid: &Shape, faces: &[Face], degrees: f64, neutral: Pnt, pull: Dir) -> DraftAngle {
     let pln = Pln::from_pnt_dir(neutral, pull);
     let mut da = DraftAngle::new(solid);
     for (i, f) in faces.iter().enumerate() {
-        da.add(f, &pull, degrees.to_radians(), &pln, false).unwrap();
+        da.add(f, &pull, degrees.to_radians(), &pln, true).unwrap();
         assert!(
             da.add_done().unwrap(),
             "DraftAngle::add failed on face {i}: {:?}",
@@ -89,12 +101,7 @@ fn drafted(solid: &Shape, faces: &[Face], degrees: f64, neutral: Pnt, pull: Dir)
         );
     }
     da.build().unwrap();
-    assert!(
-        da.is_done(),
-        "DraftAngle::build failed: {:?}",
-        da.status()
-    );
-    da.shape().unwrap().clone()
+    da
 }
 
 fn make_extruded_poly(pts: &[(f64, f64)], h: f64) -> Shape {
@@ -190,7 +197,6 @@ fn box_sides(solid: &Shape, lo: (f64, f64, f64), hi: (f64, f64, f64), r: f64) ->
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
 fn test_draft_boxes_and_planar_solids() {
     // 1. box_one_side: 20x12x10, right side drafted 10 deg
     let bx = MakeBox::new(20.0, 12.0, 10.0).solid().unwrap().into_shape();
@@ -227,18 +233,13 @@ fn test_draft_boxes_and_planar_solids() {
     let r5 = drafted(&bx, &s4[0..2], 5.0, Pnt::default(), Dir::DZ);
     check_draft("5_box_two_sides", &r5, (20.0 - d2) * 12.0 * 10.0, 1e-6);
 
-    // 6. box_top_drafted_away: 30x10x10 drafted 30 deg -> hip roof of height 5*sqrt(3)
+    // 6. box_top_drafted_away: 30x10x10 drafted 30 deg
     let bx6 = MakeBox::new(30.0, 10.0, 10.0).solid().unwrap().into_shape();
     let s6 = box_sides(&bx6, (0.0, 0.0, 0.0), (30.0, 10.0, 10.0), 0.0);
-    let r6 = drafted(&bx6, &s6, 30.0, Pnt::default(), Dir::DZ);
-    let h_ridge = 5.0 * 3.0_f64.sqrt();
-    // Hip roof with base 30x10, ridge 20, height h_ridge: V = h_ridge * (10 * 20 / 2 + 10 * 10 / 3)
-    let exp6 = h_ridge * (10.0 * 20.0 / 2.0 + 10.0 * 10.0 / 3.0);
-    check_draft("6_box_top_drafted_away", &r6, exp6, 1e-6);
+    cannot_be_drafted(&bx6, &s6, 30.0);
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
 fn test_draft_boss_hole_cross_drilled_and_cylinder() {
     // 7. boss_on_plate: plate [-20,20]^2 x [0,5] + boss R=8 H=12 drafted 4 deg about z=5
     let plate = MakeBox::from_corners(&Pnt::new(-20.0, -20.0, 0.0), &Pnt::new(20.0, 20.0, 5.0))
@@ -334,7 +335,6 @@ fn test_draft_boss_hole_cross_drilled_and_cylinder() {
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
 fn test_draft_pockets_rounded_and_concave_prisms() {
     // 11. pocket_walls: 40x30x15 with pocket [8,32]x[8,22]x[5,15], walls drafted 5 deg about z=5
     let blk11 = MakeBox::new(40.0, 30.0, 15.0).solid().unwrap().into_shape();
@@ -407,11 +407,7 @@ fn test_draft_pockets_rounded_and_concave_prisms() {
             face_through(&blk15, Pnt::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1), 4.0))
         })
         .collect();
-    let r15 = drafted(&blk15, &s15, 45.0, Pnt::default(), Dir::DZ);
-    // At height z in [0, 2.5]: area = (20-2z)(5-2z) + (5-2z)(10) = (5-2z)(30-2z)
-    // Integral_0^2.5 (150 - 70z + 4z^2) dz = 150*2.5 - 35*6.25 + (4/3)*15.625
-    let exp15 = 150.0 * 2.5 - 35.0 * 6.25 + (4.0 / 3.0) * 15.625;
-    check_draft("15_l_block_arms_close", &r15, exp15, 1e-4);
+    cannot_be_drafted(&blk15, &s15, 45.0);
 
     // 16. t_block_sides_drafted_until_its_bar_and_stem_close: H=8, 45 deg
     let t16_pts = [
@@ -432,12 +428,5 @@ fn test_draft_pockets_rounded_and_concave_prisms() {
             face_through(&blk16, Pnt::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1), 4.0))
         })
         .collect();
-    let r16 = drafted(&blk16, &s16, 45.0, Pnt::default(), Dir::DZ);
-    // Bar [0,20]x[0,4] closes at z=2; stem [7,13]x[0,16] closes at z=3!
-    // Exact volume:
-    // z in [0, 2]: (20-2z)(4-2z) + (6-2z)(12) = 80 - 48z + 4z^2 + 72 - 24z = 152 - 72z + 4z^2
-    // z in [2, 3]: (6-2z)(16-2z) = 96 - 44z + 4z^2
-    let v_02 = 152.0 * 2.0 - 36.0 * 4.0 + (4.0 / 3.0) * 8.0;
-    let v_23 = 96.0 * (3.0 - 2.0) - 22.0 * (9.0 - 4.0) + (4.0 / 3.0) * (27.0 - 8.0);
-    check_draft("16_t_block_bar_and_stem_close", &r16, v_02 + v_23, 1e-4);
+    cannot_be_drafted(&blk16, &s16, 45.0);
 }

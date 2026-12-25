@@ -111,6 +111,7 @@ pub enum Error {
     Approx2(occt_approx2::Error),
     ProjApprox(occt_projapprox::Error),
     Extrema2(occt_extrema2::Error),
+    IntAna(occt_intana::Error),
 }
 
 impl fmt::Display for Error {
@@ -149,6 +150,7 @@ impl fmt::Display for Error {
             Error::Approx2(e) => write!(f, "approx2: {e}"),
             Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
             Error::Extrema2(e) => write!(f, "extrema2: {e}"),
+            Error::IntAna(e) => write!(f, "intana: {e}"),
         }
     }
 }
@@ -190,6 +192,7 @@ from!(
     Approx2(occt_approx2::Error),
     ProjApprox(occt_projapprox::Error),
     Extrema2(occt_extrema2::Error),
+    IntAna(occt_intana::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;

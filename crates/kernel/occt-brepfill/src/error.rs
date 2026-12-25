@@ -59,6 +59,9 @@ pub enum Error {
     Check(occt_check::Error),
     /// `BRepClass3d` error
     Classify(occt_classify::Error),
+    GProp(occt_gprop::Error),
+    Bnd(occt_bnd::Error),
+    Sewing(occt_sewing::Error),
 }
 
 impl fmt::Display for Error {
@@ -89,6 +92,9 @@ impl fmt::Display for Error {
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
             Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::GProp(e) => write!(f, "gprop: {e}"),
+            Error::Bnd(e) => write!(f, "bnd: {e}"),
+            Error::Sewing(e) => write!(f, "sewing: {e}"),
         }
     }
 }
@@ -121,5 +127,8 @@ impl_from_err!(occt_projapprox::Error, ProjApprox);
 impl_from_err!(occt_geomfill::Error, GeomFill);
 impl_from_err!(occt_check::Error, Check);
 impl_from_err!(occt_classify::Error, Classify);
+impl_from_err!(occt_gprop::Error, GProp);
+impl_from_err!(occt_bnd::Error, Bnd);
+impl_from_err!(occt_sewing::Error, Sewing);
 
 pub type Result<T> = std::result::Result<T, Error>;

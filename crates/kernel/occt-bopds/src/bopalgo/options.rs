@@ -7,104 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use occt_gp::precision;
 
+use crate::bopalgo::alerts::{AlertKind, Report};
+
 /// On by default, unlike in OCCT: the result is the same either way. `occt_parallel::set_threads` sets the thread count.
 static GLOBAL_RUN_PARALLEL: AtomicBool = AtomicBool::new(true);
-
-/// Error and warning alert kinds emitted by `BOPAlgo_PaveFiller` (`BOPAlgo_Alerts.hxx`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AlertKind {
-    UserBreak,
-    TooFewArguments,
-    NullInputShapes,
-    IntersectionFailed,
-    IntersectionOfPairOfShapesFailed,
-    BuildingPCurveFailed,
-    TooSmallEdge,
-    NotSplittableEdge,
-    BadPositioning,
-    PostTreatFF,
-    SelfInterferingShape,
-    AcquiredSelfIntersection,
-}
-
-impl AlertKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AlertKind::UserBreak => "BOPAlgo_AlertUserBreak",
-            AlertKind::TooFewArguments => "BOPAlgo_AlertTooFewArguments",
-            AlertKind::NullInputShapes => "BOPAlgo_AlertNullInputShapes",
-            AlertKind::IntersectionFailed => "BOPAlgo_AlertIntersectionFailed",
-            AlertKind::IntersectionOfPairOfShapesFailed => {
-                "BOPAlgo_AlertIntersectionOfPairOfShapesFailed"
-            }
-            AlertKind::BuildingPCurveFailed => "BOPAlgo_AlertBuildingPCurveFailed",
-            AlertKind::TooSmallEdge => "BOPAlgo_AlertTooSmallEdge",
-            AlertKind::NotSplittableEdge => "BOPAlgo_AlertNotSplittableEdge",
-            AlertKind::BadPositioning => "BOPAlgo_AlertBadPositioning",
-            AlertKind::PostTreatFF => "BOPAlgo_AlertPostTreatFF",
-            AlertKind::SelfInterferingShape => "BOPAlgo_AlertSelfInterferingShape",
-            AlertKind::AcquiredSelfIntersection => "BOPAlgo_AlertAcquiredSelfIntersection",
-        }
-    }
-}
-
-/// Collected fail/warning alerts (`Message_Report` subset).
-#[derive(Debug, Clone, Default)]
-pub struct Report {
-    errors: Vec<AlertKind>,
-    warnings: Vec<AlertKind>,
-}
-
-impl Report {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn clear(&mut self) {
-        self.errors.clear();
-        self.warnings.clear();
-    }
-
-    pub fn clear_errors(&mut self) {
-        self.errors.clear();
-    }
-
-    pub fn clear_warnings(&mut self) {
-        self.warnings.clear();
-    }
-
-    pub fn add_error(&mut self, alert: AlertKind) {
-        self.errors.push(alert);
-    }
-
-    pub fn add_warning(&mut self, alert: AlertKind) {
-        self.warnings.push(alert);
-    }
-
-    pub fn has_errors(&self) -> bool {
-        !self.errors.is_empty()
-    }
-
-    pub fn has_error(&self, alert: AlertKind) -> bool {
-        self.errors.contains(&alert)
-    }
-
-    pub fn has_warnings(&self) -> bool {
-        !self.warnings.is_empty()
-    }
-
-    pub fn has_warning(&self, alert: AlertKind) -> bool {
-        self.warnings.contains(&alert)
-    }
-
-    pub fn errors(&self) -> &[AlertKind] {
-        &self.errors
-    }
-
-    pub fn warnings(&self) -> &[AlertKind] {
-        &self.warnings
-    }
-}
 
 /// Common options for Boolean component algorithms (`BOPAlgo_Options`).
 #[derive(Debug, Clone)]
