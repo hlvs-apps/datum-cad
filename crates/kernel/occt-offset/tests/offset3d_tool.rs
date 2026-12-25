@@ -195,12 +195,12 @@ fn sides() {
     run("offset3d_sides_tool", call);
 }
 
-/// Pairs of random faces. In pair 395 the line ends at a seam, and the port follows it on the other side
-/// (`close_seam_gaps` in DEPARTURES.md).
+/// Pairs of random faces. In the pairs 220 and 395 a line ends at a seam, and the port follows it on the other side
+/// (`close_seam_gaps` in DEPARTURES.md): one more piece, between the ends of two that OCCT has.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_pairs() {
-    run_but("offset3d_random_pairs", call, &["395"]);
+    run_but("offset3d_random_pairs", call, &["220", "395"]);
 }
 
 #[test]
