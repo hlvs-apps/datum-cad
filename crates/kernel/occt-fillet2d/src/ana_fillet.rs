@@ -9,7 +9,7 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::make_edge::MakeEdgeP;
 use occt_extrema2::ext_cc::ExtremaCurveCurve;
 use occt_geom::{CurveType, GeomCurve};
-use occt_gp::{elslib, precision, Ax2, Ax2d, Circ, Circ2d, Dir2d, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_gp::{elslib, precision, Ax2, Ax22d, Ax2d, Circ, Circ2d, Dir2d, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_intana::ana2d::AnaIntersection;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisWire;
 use occt_topo::brep::tool;
@@ -166,7 +166,8 @@ impl AnaFilletAlgo {
             };
             // As in OCCT the circle keeps the side it was turned to before.
             circ.set_location(elslib::value_pln(smaller.center.x(), smaller.center.y(), &self.plane));
-            circ.set_radius(radius - little)?;
+            // The radius may be below zero now, which OCCT does not check: such a circle misses the edges.
+            circ = Circ::from_parts_unchecked(*circ.position(), radius - little);
             arc = smaller;
         }
 
@@ -342,8 +343,8 @@ impl AnaFilletAlgo {
             return Ok(None);
         }
         let checkp = p12.translated(&(radius * bisec));
-        let c1 = parallel_circle(&pc1, self.side1.radius, radius, &checkp)?;
-        let c2 = parallel_circle(&pc2, self.side2.radius, radius, &checkp)?;
+        let c1 = parallel_circle(&pc1, self.side1.radius, radius, &checkp);
+        let c2 = parallel_circle(&pc2, self.side2.radius, radius, &checkp);
         let intersector = AnaIntersection::circ_circ(&c1, &c2);
         // The crossing nearest to the point beside the corner.
         let Some(pc) = nearest(&intersector, |p| checkp.square_distance(p)) else {
@@ -447,7 +448,7 @@ fn mixed(
     if line.distance(&nearp) > radius {
         line.translate(&(-2.0 * radius * d));
     }
-    let circ = parallel_circle(pc, arc_radius, radius, &nearp)?;
+    let circ = parallel_circle(pc, arc_radius, radius, &nearp);
 
     // The centre is the crossing nearest to the bisecting line.
     let Some(center) = nearest(&AnaIntersection::lin_circ(&line, &circ), |p| nearl.distance(p)) else {
@@ -480,13 +481,15 @@ fn mixed(
     }))
 }
 
-/// The circle at the distance of the fillet radius from an arc, on the side of the point.
-fn parallel_circle(center: &Pnt2d, arc_radius: f64, radius: f64, near: &Pnt2d) -> Result<Circ2d> {
-    let mut circ = Circ2d::new(&Ax2d::new(*center, Dir2d::DX), arc_radius + radius, true)?;
+/// The circle at the distance of the fillet radius from an arc, on the side of the point. The radius is not checked, as
+/// in OCCT.
+fn parallel_circle(center: &Pnt2d, arc_radius: f64, radius: f64, near: &Pnt2d) -> Circ2d {
+    let position = Ax22d::from_ax2d(&Ax2d::new(*center, Dir2d::DX), true);
+    let circ = Circ2d::from_parts_unchecked(position, arc_radius + radius);
     if arc_radius > radius && circ.distance(near) > radius {
-        circ.set_radius(arc_radius - radius)?;
+        return Circ2d::from_parts_unchecked(position, arc_radius - radius);
     }
-    Ok(circ)
+    circ
 }
 
 /// The first of the points with the smallest distance.

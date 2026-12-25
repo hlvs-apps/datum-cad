@@ -20,9 +20,10 @@ fn apply(m: &mut Builder, verts: &IndexedMapOfShape, op: &[f64]) -> Result<Optio
                 m.add_fillet(&v, op[2])?;
                 return Ok(Some(()));
             }
-            let Some((e1, e2)) = find_connected_edges(&m.result(), &v) else {
+            let (status, e1, e2) = find_connected_edges(&m.result(), &v);
+            if status != ConstructionError::IsDone {
                 return Ok(None);
-            };
+            }
             if k == 1 {
                 m.add_chamfer(&e1, &e2, op[2], op[3])?;
             } else {
@@ -49,8 +50,8 @@ fn apply(m: &mut Builder, verts: &IndexedMapOfShape, op: &[f64]) -> Result<Optio
             let chamfer = m.chamfer_edges()[i % n].clone();
             let (_, last) = top_exp::vertices(&chamfer, false);
             let next: Edge = match find_connected_edges(&m.result(), &last) {
-                Some((e1, e2)) => m.basis_edge(if e1.is_same(&chamfer) { &e2 } else { &e1 }),
-                None => Edge::default(),
+                (ConstructionError::IsDone, e1, e2) => m.basis_edge(if e1.is_same(&chamfer) { &e2 } else { &e1 }),
+                _ => Edge::default(),
             };
             match k {
                 5 => drop(m.modify_chamfer(&chamfer, &next, &next, op[2], op[3])?),
@@ -185,9 +186,11 @@ fn vertex_of_two_edges() {
     top_exp::map_shapes(&face, ShapeEnum::Vertex, &mut verts);
     for v in verts.iter() {
         let v = topods::vertex(v).unwrap();
-        if let Some((e1, e2)) = find_connected_edges(&face, &v) {
+        let (status, e1, e2) = find_connected_edges(&face, &v);
+        if status == ConstructionError::IsDone {
             assert!(common_vertex(&e1, &e2).is_some_and(|c| c.is_same(&v)) || verts.extent() == 2);
         }
     }
-    assert!(find_connected_edges(&face, &Vertex::default()).is_none());
+    let (status, e1, e2) = find_connected_edges(&face, &Vertex::default());
+    assert!(status == ConstructionError::ConnexionError && e1.is_null() && e2.is_null());
 }

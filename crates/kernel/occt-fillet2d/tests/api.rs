@@ -112,15 +112,15 @@ fn limited(case: &Value) -> std::result::Result<bool, String> {
 }
 
 fn compare(golden: &str) {
-    compare_with(golden, None);
+    compare_only(golden, None);
 }
 
-/// Compares the cases of a golden that show this fault, or those that show none.
-fn compare_with(golden: &str, fault: Option<&str>) {
+/// Compares the cases of a golden, or only those of one kind.
+fn compare_only(golden: &str, only: Option<&str>) {
     let (mut fillets, mut bad) = (0, Vec::new());
     let cases: Vec<Value> = occt_testkit::golden(golden)
         .into_iter()
-        .filter(|c| c.get("fault").and_then(Value::as_str) == fault)
+        .filter(|c| only.is_none_or(|o| c.get("fault").and_then(Value::as_str) == Some(o)))
         .collect();
     assert!(!cases.is_empty());
     for (n, case) in cases.iter().enumerate() {
@@ -162,7 +162,6 @@ fn like_occt_other_curves_many() {
 
 /// A radius below 1e-5 that all but uses up an edge: the second try has a negative radius.
 #[test]
-#[ignore = "fault: AnaFilletAlgo::perform returns gp's error where OCCT returns false"]
 fn hair_that_uses_up_an_edge() {
-    compare_with("check_fillet2d_api", Some("radius"));
+    compare_only("check_fillet2d_api", Some("radius"));
 }

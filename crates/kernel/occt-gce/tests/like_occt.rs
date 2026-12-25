@@ -473,7 +473,6 @@ fn like_occt_other_sizes() {
 
 /// Two parameters a bit apart whose counterparts on the reversed circle are the same number: OCCT throws.
 #[test]
-#[ignore = "fault: occt-geom TrimmedCurve2d::reverse drops the error of set_trim; the circle is reversed, the ends are not"]
 fn arc_of_nothing() {
     let c = Circ2d::new(&Ax2d::new(Pnt2d::new(0.0, 0.0), Dir2d::DX), 2.0, true).unwrap();
     let arc = MakeArcOfCircle2d::between_parameters(&c, 2.219237056766959, 2.2192370567669593, false);

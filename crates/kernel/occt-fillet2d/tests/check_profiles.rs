@@ -2,7 +2,7 @@
 //! Builder against oracle/check_fillet2d_profiles.cpp: profiles like those datum makes. The same status after every
 //! operation, the same descendants and basis edges, and a face that is written as the same text.
 
-use occt_fillet2d::{find_connected_edges, Builder, Result};
+use occt_fillet2d::{find_connected_edges, Builder, ConstructionError, Result};
 use occt_shapediff::{brep_write::write, read_text};
 use occt_testkit::fs;
 use occt_topo::top_exp;
@@ -148,7 +148,16 @@ fn check(case: &Value) -> std::result::Result<Verdict, String> {
         .iter()
         .map(|e| place(&edges, &m.basis_edge(&topods::edge(e).unwrap())))
         .collect();
-    if basis != fs(&case["basis"]) {
+    // Two edges with the same descendant: OCCT answers with one of them, on another run with the other, for its map is
+    // in the order of addresses.
+    let as_good = |i: usize, k: f64| {
+        let other = topods::edge(edges.find_key(k as usize)).unwrap();
+        m.descendant_edge(&other)
+            .is_ok_and(|d| d.is_same(after.find_key(i + 1)))
+    };
+    let want = fs(&case["basis"]);
+    let differs = |i: usize| basis[i] != want[i] && !(basis[i] > 0.0 && want[i] > 0.0 && as_good(i, want[i]));
+    if basis.len() != want.len() || (0..basis.len()).any(differs) {
         return Err(format!("basis edges {basis:?}, OCCT {}", case["basis"]));
     }
     let descendant: Vec<f64> = edges
@@ -164,12 +173,12 @@ fn check(case: &Value) -> std::result::Result<Verdict, String> {
     Ok(Verdict::Same)
 }
 
-/// Compares the cases of a golden that show this fault, or those that show none.
-fn compare(golden: &str, fault: Option<&str>) {
+/// Compares the cases of a golden, or only those of one kind.
+fn compare(golden: &str, only: Option<&str>) {
     let (mut points, mut bad) = (0, Vec::new());
     let cases: Vec<Value> = occt_testkit::golden(golden)
         .into_iter()
-        .filter(|c| c.get("fault").and_then(Value::as_str) == fault)
+        .filter(|c| only.is_none_or(|o| c.get("fault").and_then(Value::as_str) == Some(o)))
         .collect();
     for (n, case) in cases.iter().enumerate() {
         let r = catch_unwind(AssertUnwindSafe(|| check(case))).unwrap_or_else(|_| Err("panics".into()));
@@ -201,22 +210,20 @@ fn like_occt_many() {
 /// AddChamfer(E1, E2, ..) at a vertex that joins more than two edges: OCCT does not look at what FindConnectedEdges
 /// says and cuts the corner between the first two.
 #[test]
-#[ignore = "fault: add_chamfer returns ConnexionError where OCCT returns IsDone and a chamfer"]
 fn chamfer_where_more_than_two_edges_meet() {
     compare("check_fillet2d_profiles", Some("loops"));
 }
 
 /// RemoveFillet and RemoveChamfer on an outline of two edges: OCCT takes the wrong common vertex and answers with two
-/// full circles, the port with an error.
+/// full circles.
 #[test]
-#[ignore = "fault: remove_fillet returns NotDone where OCCT returns IsDone and a wrong outline"]
 fn remove_from_an_outline_of_two_edges() {
     compare("check_fillet2d_profiles", Some("edges"));
 }
 
-/// AddChamfer(E, V, D, Ang) whose line runs away from the other edge.
+/// AddChamfer(E, V, D, Ang) whose line runs away from the other edge: the range of an edge runs backwards. The
+/// classifier of the face throws only when it comes to that edge.
 #[test]
-#[ignore = "fault: occt-classify loads all edges of a face at once and stops at one whose range runs backwards"]
 fn chamfer_that_runs_backwards() {
     compare("check_fillet2d_profiles", Some("range"));
 }
@@ -224,5 +231,6 @@ fn chamfer_that_runs_backwards() {
 #[test]
 fn find_connected_edges_of_a_null_face_and_vertex() {
     let v = topods::Vertex::default();
-    assert!(find_connected_edges(&Face::default(), &v).is_none());
+    let (status, e1, e2) = find_connected_edges(&Face::default(), &v);
+    assert!(status == ConstructionError::ConnexionError && e1.is_null() && e2.is_null());
 }

@@ -10,7 +10,7 @@
 // 6 chamfer: RemoveChamfer | 8: Init(first face, result so far).
 // Arguments: number of cases (default 64), seed. Run it with MALLOC_PERTURB_=255: OCCT reads numbers that it never wrote
 // (GccAna_Circ2d2TanRad's TheSame1), and zero is what the port takes for them.
-// In the goldens "fault" marks cases that show a known fault, which has a test of its own.
+// In the goldens "fault" marks cases of a kind that has a test of its own.
 #include "check_fillet2d.hxx"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
