@@ -24,6 +24,7 @@ occt-convert = { path = "../occt-convert" }
 occt-classify = { path = "../occt-classify" }
 occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }
+occt-geomfill = { path = "../occt-geomfill" }
 occt-projapprox = { path = "../occt-projapprox" }
 occt-sewing = { path = "../occt-sewing" }
 
