@@ -390,8 +390,9 @@ fn border_at_pole(before: &Edge, after: &Edge, face: &Face, turning: Turning) ->
 /// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. OCCT does
 /// not look at this. It takes the wire as it finds it, and the face becomes what is on the other side, or lies over itself.
 ///
-/// `is_given`: the edge had its curve on the surface before the healing. Between two such edges `u` stays as it is.
-fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, turning: Turning, prec: f64, is_given: impl Fn(&Edge) -> bool, long: &mut Vec<(Edge, Edge)>) -> Result<bool> {
+/// `given`: how far it is in the file from the end of the edge before to the beginning of an edge ([`given_jumps`]). There it
+/// is not asked where the face is, if one can be there.
+fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, turning: Turning, prec: f64, given: &[Option<f64>], long: &mut Vec<(Edge, Edge)>) -> Result<bool> {
     let turn = turning.turn;
     let sae = ShapeAnalysisEdge::new();
     let nb = edges.len();
@@ -438,7 +439,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
 
     // As it has to be, if the face is on the left (`side` 1) or on the right (-1) of the wire. `None`: no face there has this
     // border.
-    let jumps = |side: f64| -> Option<(Vec<f64>, Vec<bool>)> {
+    let jumps = |side: f64, uses_given: bool| -> Option<(Vec<f64>, Vec<bool>)> {
         let poles: Vec<f64> = poles.iter().map(|p| side * p).collect();
         let mut touching = vec![false; nb];
         let mut must: Vec<f64> = Vec::with_capacity(nb);
@@ -446,8 +447,8 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
             let nearest = is[i] - turn * (is[i] / turn).round();
             must.push(if poles[i] == 0. {
                 nearest
-            } else if is_given(&edges[i]) && is_given(&edges[before(i)]) {
-                is[i]
+            } else if let Some(jump) = given[i].filter(|_| uses_given) {
+                jump
             } else if nearest.abs() > SAME_DIRECTION * turn {
                 -poles[i] * (-poles[i] * is[i]).rem_euclid(turn)
             } else if edges[i].is_partner(&edges[before(i)]) {
@@ -482,8 +483,10 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
         let is_possible = lap == 0. || (lap.abs() == 1. && goes_on[usize::from(side * lap < 0.)]);
         (is_possible && has_room).then_some((must, touching))
     };
-    // If the face cannot be where the file says, it is on the other side, and the wire is turned round later.
-    let Some((must, touching)) = jumps(1.).or_else(|| jumps(-1.)) else { return Ok(false) };
+    // What the file has may lie whole turns away. If the face cannot be where the file says, it is on the other side, and the
+    // wire is turned round later.
+    let found = [true, false].into_iter().find_map(|uses_given| jumps(1., uses_given).or_else(|| jumps(-1., uses_given)));
+    let Some((must, touching)) = found else { return Ok(false) };
     let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 0.1 * turn;
     if !(0..nb).any(wrong) {
         return Ok(false);
@@ -510,6 +513,21 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
     let stays = |&i: &usize| poles[i] != 0. && (must[i] - is[i] - turned[i] + turned[before(i)]).abs() > 0.1 * turn;
     long.extend((0..nb).filter(stays).map(|i| (edges[before(i)].clone(), edges[i].clone())));
     Ok(any)
+}
+
+/// How far round it is from the end of the edge before to the beginning of each edge, if both had their curve on the surface
+/// before the healing.
+fn given_jumps(edges: &[Edge], face: &Face, turning: Turning, is_given: impl Fn(&Edge) -> bool) -> Result<Vec<Option<f64>>> {
+    let sae = ShapeAnalysisEdge::new();
+    let mut ends = Vec::with_capacity(edges.len());
+    for e in edges {
+        ends.push(match sae.pcurve_face(e, face, true) {
+            (Some(c), a, b) if is_given(e) => Some((turning.at(&c.value(a)?).0, turning.at(&c.value(b)?).0)),
+            _ => None,
+        });
+    }
+    let before = ends.iter().cycle().skip(edges.len().saturating_sub(1));
+    Ok(ends.iter().zip(before).map(|(e, b)| Some(e.as_ref()?.0 - b.as_ref()?.1)).collect())
 }
 
 impl ShapeFixWire {
@@ -548,6 +566,10 @@ impl ShapeFixWire {
         // Without the degenerated edges that have no pcurve. Indices from 1.
         let edges: Vec<Edge> = all.iter().filter(|e| !(bt::degenerated(e) && !sae.has_pcurve_face(e, &face))).cloned().collect();
         let nb = edges.len();
+        let turning = match Turning::of(&mut surf, prec) {
+            Some(turning) => Some((turning, given_jumps(&edges, &face, turning, |e| self.has_own_pcurve(e, &face))?)),
+            None => None,
+        };
         let edge = |i: usize| &edges[i - 1];
         let shift = |e: &Edge, du: f64, dv: f64| -> Result<bool> {
             let (Some(c), _, _) = sae.pcurve_face(e, &face, true) else { return Ok(false) };
@@ -714,8 +736,8 @@ impl ShapeFixWire {
             update_edge_uv_points(e2, &face)?;
         }
         let mut long = Vec::new();
-        if let Some(turning) = Turning::of(&mut surf, prec) {
-            if turn_at_poles(&edges, &face, &mut surf, turning, prec, |e| self.has_own_pcurve(e, &face), &mut long)? {
+        if let Some((turning, given)) = turning {
+            if turn_at_poles(&edges, &face, &mut surf, turning, prec, &given, &mut long)? {
                 self.statuses.last_fix |= enc(Status::Done1);
             }
         }

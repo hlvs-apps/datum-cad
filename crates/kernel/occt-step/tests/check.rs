@@ -131,6 +131,49 @@ fn one_wrong_flag_of_many_is_found() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Two balls, of which one goes through a pole of the other. The curves on the surfaces are in the files; some of them lie whole
+/// turns away from their neighbours.
+#[test]
+fn a_ball_through_the_pole_of_another_one() {
+    let ball = |r: f64, at: [f64; 3]| {
+        let made = MakeOneAxis::sphere(r).solid().unwrap().into_shape();
+        made.moved(&Location::new(&Trsf::translation(&Vec3::new(at[0], at[1], at[2]))))
+    };
+    let whole = |r: f64| 4. / 3. * PI * r.powi(3);
+    let (big, small) = (9_f64, 7_f64);
+    let (mut wrong, mut nb) = (Vec::new(), 0);
+    for i in 0..16 {
+        // From the pole of the big one to the middle of the small one.
+        let (round, up) = (f64::from(i) * 0.7854, 0.3 * f64::from(i % 5));
+        let at = [small * round.cos() * up.cos(), small * round.sin() * up.cos(), -big - small * up.sin()];
+        let d = at.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let both = PI * (big + small - d).powi(2) * (d * d + 2. * d * (big + small) - 3. * (big - small).powi(2)) / (12. * d);
+        for (operation, truth) in [
+            (Operation::Fuse, whole(big) + whole(small) - both),
+            (Operation::Cut, whole(big) - both),
+            (Operation::Common, both),
+        ] {
+            let mut m = BooleanOperation::with_shapes(ball(big, [0.; 3]), ball(small, at), operation);
+            m.build();
+            let body = m.shape().clone();
+            if (volume(&body) - truth).abs() > 1e-2 {
+                // What the boolean operation has wrong says nothing about reading.
+                continue;
+            }
+            nb += 1;
+            let text = text_of(&body);
+            for (what, file) in [("", text.clone()), (", without curves on the surfaces", without_pcurves(&text))] {
+                let back = read(&file).unwrap();
+                if (volume(&back) - truth).abs() > 1e-1 {
+                    wrong.push(format!("{operation:?} {i}{what}: {} for {truth}", volume(&back)));
+                }
+            }
+        }
+    }
+    assert!(nb >= 40, "{nb}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The top of a ball, a cone and half of a turned ellipse, in files that know no seam: the border of the round face is one
 /// circle, and the pole is somewhere inside.
 #[test]

@@ -854,8 +854,8 @@ impl ActorRead {
         }
         tp.sides = Sides::default();
         let mut result = self.healed_item(model, item, tp, &local, is_manifold);
-        if let Ok((Some(body), nb)) = &result {
-            let turned = self.other_side(model, item, tp, &local, body, *nb);
+        if let Ok((Some(body), told)) = &result {
+            let turned = self.other_side(model, item, tp, &local, body, told);
             if !turned.is_empty() {
                 tp.process.forget_after(first);
                 tp.sides = Sides { turned, unsure: Vec::new() };
@@ -870,8 +870,7 @@ impl ActorRead {
         keep(tp, item, result?.0.filter(|s| !s.is_null()))
     }
 
-    /// Translates an item and heals it. With the shape: how many faces were turned against what the file says, if there are
-    /// any of which that is not sure.
+    /// Translates an item and heals it. With the shape: what it was before, if there are faces whose side is not sure.
     fn healed_item(
         &mut self,
         model: &StepModel,
@@ -879,23 +878,21 @@ impl ActorRead {
         tp: &mut TransientProcess,
         factors: &StepFactors,
         is_manifold: bool,
-    ) -> Result<(Option<Shape>, usize)> {
+    ) -> Result<(Option<Shape>, Vec<other_side::Told>)> {
         let first = tp.process.nb_mapped();
         let made = self.within(item, tp, None, |actor, tp| {
             caught_exception(actor.geometric_item(model, item, tp, factors, is_manifold), item, tp)
         })?;
         let shape = match made {
             Some((shape, has_geom)) if is_manifold && has_geom => shape,
-            made => return Ok((made.map(|m| m.0), 0)),
+            made => return Ok((made.map(|m| m.0), Vec::new())),
         };
-        let told = if tp.sides.unsure.is_empty() { Vec::new() } else { other_side::sides_of(&shape) };
-        let healed = self.heal(&shape, item, tp, first)?;
-        let nb = other_side::nb_turned(&told, &healed);
-        Ok((Some(healed), nb))
+        let told = if tp.sides.unsure.is_empty() { Vec::new() } else { other_side::shells_of(&shape) };
+        Ok((Some(self.heal(&shape, item, tp, first)?), told))
     }
 
     /// The faces and bounds whose flag has to be wrong for the body that needs the fewest wrong flags. None, if that is `body`,
-    /// of which `nb_turned` faces are turned.
+    /// which was made of `told`.
     fn other_side(
         &mut self,
         model: &StepModel,
@@ -903,26 +900,28 @@ impl ActorRead {
         tp: &TransientProcess,
         factors: &StepFactors,
         body: &Shape,
-        nb_turned: usize,
+        told: &[other_side::Told],
     ) -> BTreeSet<Ref<Any>> {
         let mut best = BTreeSet::new();
         let all = other_side::hypotheses(model, &tp.sides, self.precision);
         if all.is_empty() {
             return best;
         }
-        let mut least = other_side::cost(Some(body), nb_turned);
-        if least == 0 {
+        let cost = |is_first_look| other_side::cost(Some(body), told, &tp.sides, self.precision, 0, is_first_look);
+        if cost(true) == 0 {
             return best;
         }
+        let mut least = cost(false);
         for (turned, nb_flags) in all {
+            if nb_flags >= least {
+                continue;
+            }
             let mut trial = TransientProcess { graph: tp.graph.clone(), ..TransientProcess::default() };
             trial.sides.turned = turned;
-            let Ok((body, nb)) = self.healed_item(model, item, &mut trial, factors, true) else { continue };
-            if nb_flags + nb < least {
-                let cost = other_side::cost(body.as_ref(), nb_flags + nb);
-                if cost < least {
-                    (least, best) = (cost, trial.sides.turned);
-                }
+            let Ok((body, told)) = self.healed_item(model, item, &mut trial, factors, true) else { continue };
+            let cost = other_side::cost(body.as_ref(), &told, &trial.sides, self.precision, nb_flags, false);
+            if cost < least {
+                (least, best) = (cost, trial.sides.turned);
             }
         }
         best
