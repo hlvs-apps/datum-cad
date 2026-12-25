@@ -96,16 +96,14 @@ fn section_edge(edge: &Edge, face: f64, out: &mut Vec<f64>) -> Answer<()> {
     if c.get_type() == CurveType::Line {
         points.extend([c.d0(first)?, c.d0(last)?]);
     } else {
-        let q =
-            QuasiUniformDeflection::new(&c, SECTION_DEFLECTION, first, last, Continuity::C1)?;
+        let q = QuasiUniformDeflection::new(&c, SECTION_DEFLECTION, first, last, Continuity::C1)?;
         let n = if q.is_done() { q.nb_points()? } else { 0 };
         if (2..=SECTION_MAX_POINTS).contains(&n) {
             for i in 1..=n {
                 points.push(q.value(i)?);
             }
         } else {
-            let even =
-                UniformAbscissa::with_nb_points(&c, SECTION_MAX_POINTS, first, last, -1.0)?;
+            let even = UniformAbscissa::with_nb_points(&c, SECTION_MAX_POINTS, first, last, -1.0)?;
             if !even.is_done() || even.nb_points()? < 2 {
                 fail!("a cut-face boundary edge could not be tessellated");
             }
@@ -244,7 +242,11 @@ fn plate_outline(shape: &Shape) -> Answer<Vec<f64>> {
     let mut index = 0;
     for wire in Explorer::find(&top, ShapeEnum::Wire) {
         if !wire.is_same(outer.as_shape()) {
-            laser_wire(&Wire::from_shape_unchecked(wire), f64::from(index), &mut data)?;
+            laser_wire(
+                &Wire::from_shape_unchecked(wire),
+                f64::from(index),
+                &mut data,
+            )?;
             index += 1;
         }
     }
