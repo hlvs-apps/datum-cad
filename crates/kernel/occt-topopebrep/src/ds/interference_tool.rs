@@ -19,7 +19,7 @@ pub fn make_curve_interference(t: &Transition, sk: Kind, si: i32, gk: Kind, gi: 
     CurvePointInterference::new(*t, sk, si, gk, gi, p)
 }
 
-/// `TopOpeBRepDS_InterferenceTool::DuplicateCurvePointInterference`, TopOpeBRepDS_InterferenceTool.cxx line 55: with
+/// `TopOpeBRepDS_InterferenceTool::DuplicateCurvePointInterference`, TopOpeBRepDS_InterferenceTool.cxx line 56: with
 /// the complement of the transition.
 pub fn duplicate_curve_point_interference(i: &HInterference) -> Result<HInterference> {
     let p = parameter(i)?;
@@ -56,7 +56,7 @@ pub fn make_edge_vertex_interference(
     EdgeVertexInterference::new(t, edge_i, vertex_i, vertex_is_bound, c, param)
 }
 
-/// `TopOpeBRepDS_InterferenceTool::MakeFaceEdgeInterference`, TopOpeBRepDS_InterferenceTool.cxx line 119.
+/// `TopOpeBRepDS_InterferenceTool::MakeFaceEdgeInterference`, TopOpeBRepDS_InterferenceTool.cxx line 118.
 pub fn make_face_edge_interference(
     t: Transition,
     face_i: i32,
@@ -67,7 +67,7 @@ pub fn make_face_edge_interference(
     FaceEdgeInterference::new(t, face_i, edge_i, edge_is_bound, c)
 }
 
-/// `TopOpeBRepDS_InterferenceTool::Parameter(I)`, TopOpeBRepDS_InterferenceTool.cxx line 133: only for a
+/// `TopOpeBRepDS_InterferenceTool::Parameter(I)`, TopOpeBRepDS_InterferenceTool.cxx line 132: only for a
 /// `CurvePointInterference`.
 pub fn parameter(i: &HInterference) -> Result<f64> {
     i.get()
@@ -76,7 +76,7 @@ pub fn parameter(i: &HInterference) -> Result<f64> {
         .ok_or(Error::NullObject("TopOpeBRepDS_InterferenceTool::Parameter"))
 }
 
-/// `TopOpeBRepDS_InterferenceTool::Parameter(I, Par)`, TopOpeBRepDS_InterferenceTool.cxx line 142: only for a
+/// `TopOpeBRepDS_InterferenceTool::Parameter(I, Par)`, TopOpeBRepDS_InterferenceTool.cxx line 141: only for a
 /// `CurvePointInterference`.
 pub fn set_parameter(i: &HInterference, par: f64) -> Result<()> {
     i.change(|i| i.as_curve_point_mut().map(|c| c.set_parameter(par)))

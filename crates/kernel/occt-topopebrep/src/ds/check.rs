@@ -54,7 +54,7 @@ impl Check {
         }
     }
 
-    /// `ChkIntg`, TopOpeBRepDS_Check.cxx line 64: are the interferences whole? Of the shapes only the last one counts, and
+    /// `ChkIntg`, TopOpeBRepDS_Check.cxx line 65: are the interferences whole? Of the shapes only the last one counts, and
     /// a list is not looked at any more after one that is not whole.
     pub fn chk_intg(&mut self) -> Result<bool> {
         let hds = Rc::clone(&self.hds);
@@ -86,7 +86,7 @@ impl Check {
         is_ok
     }
 
-    /// `CheckDS`, TopOpeBRepDS_Check.cxx line 128: is there an element `i`, and is a shape of the kind `k`?
+    /// `CheckDS`, TopOpeBRepDS_Check.cxx line 127: is there an element `i`, and is a shape of the kind `k`?
     pub fn check_ds(&mut self, i: i32, k: Kind) -> bool {
         match k {
             Kind::Surface => return note(&mut self.map_surface_status, i, self.hds.nb_surfaces() >= i),
@@ -104,7 +104,7 @@ impl Check {
         note(&mut self.map_shape_status, i, ok)
     }
 
-    /// `ChkIntgSamDom`, TopOpeBRepDS_Check.cxx line 247: are the shapes with the same domain whole?
+    /// `ChkIntgSamDom`, TopOpeBRepDS_Check.cxx line 240: are the shapes with the same domain whole?
     pub fn chk_intg_sam_dom(&self) -> bool {
         let mut b = true;
         // The C++ does not set this back for the next shape.
@@ -145,12 +145,12 @@ impl Check {
         b
     }
 
-    /// `CheckShapes`, TopOpeBRepDS_Check.cxx line 313: are the shapes in the data structure?
+    /// `CheckShapes`, TopOpeBRepDS_Check.cxx line 302: are the shapes in the data structure?
     pub fn check_shapes(&self, ls: &[Shape]) -> bool {
         ls.iter().all(|s| self.hds.shape_index(s, true) != 0)
     }
 
-    /// `OneVertexOnPnt`, TopOpeBRepDS_Check.cxx line 337: vertices that are at the same place have the same domain, the
+    /// `OneVertexOnPnt`, TopOpeBRepDS_Check.cxx line 321: vertices that are at the same place have the same domain, the
     /// others have not, and no new point is where a vertex is. The C++ also compares the points with each other, but does
     /// nothing with it.
     pub fn one_vertex_on_pnt(&self) -> Result<bool> {
@@ -185,7 +185,7 @@ impl Check {
         Ok(b)
     }
 
-    /// `PrintIntg`, TopOpeBRepDS_Check.cxx line 478: what was checked, as text.
+    /// `PrintIntg`, TopOpeBRepDS_Check.cxx line 460: what was checked, as text.
     pub fn print_intg(&self) -> String {
         let mut os = String::from("\n\n************************************************\n");
         os += "state of the DS : (only the tested elements)\n\n";
@@ -216,7 +216,7 @@ impl Check {
         os
     }
 
-    /// `PrintShape(index)`, TopOpeBRepDS_Check.cxx line 664.
+    /// `PrintShape(index)`, TopOpeBRepDS_Check.cxx line 627.
     pub fn print_shape(&self, index: i32) -> &'static str {
         if self.hds.nb_shapes() < index {
             "**PB**IN**TopOpeBRepDS_Check::PrintShape** "
@@ -233,7 +233,7 @@ impl Check {
     }
 }
 
-/// `PrintMap`, TopOpeBRepDS_Check.cxx line 540.
+/// `PrintMap`, TopOpeBRepDS_Check.cxx line 514.
 fn print_map(m: &DataMapOfInteger<CheckStatus>, eltstr: &str, os: &mut String) {
     if m.extent() == 0 {
         return;
@@ -250,7 +250,7 @@ fn print_map(m: &DataMapOfInteger<CheckStatus>, eltstr: &str, os: &mut String) {
     }
 }
 
-/// `PrintElts`, TopOpeBRepDS_Check.cxx line 572: the elements with one status. `b` is set to `false` when there is one.
+/// `PrintElts`, TopOpeBRepDS_Check.cxx line 544: the elements with one status. `b` is set to `false` when there is one.
 fn print_elts(m: &DataMapOfInteger<CheckStatus>, stat: CheckStatus, b: &mut bool, os: &mut String) {
     let mut bb = !*b;
     *b = true;
@@ -264,7 +264,7 @@ fn print_elts(m: &DataMapOfInteger<CheckStatus>, stat: CheckStatus, b: &mut bool
     }
 }
 
-/// `Print(stat)`, TopOpeBRepDS_Check.cxx line 607.
+/// `Print(stat)`, TopOpeBRepDS_Check.cxx line 578.
 pub fn print_status(stat: CheckStatus) -> &'static str {
     match stat {
         CheckStatus::Ok => "OK",
@@ -272,7 +272,7 @@ pub fn print_status(stat: CheckStatus) -> &'static str {
     }
 }
 
-/// `PrintShape(SE)`, TopOpeBRepDS_Check.cxx line 626.
+/// `PrintShape(SE)`, TopOpeBRepDS_Check.cxx line 597.
 pub fn print_shape_enum(se: ShapeEnum) -> &'static str {
     match se {
         ShapeEnum::Solid => "Solid ",

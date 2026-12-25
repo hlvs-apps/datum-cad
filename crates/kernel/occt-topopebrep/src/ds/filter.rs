@@ -53,7 +53,7 @@ impl Filter<'_> {
         Ok(())
     }
 
-    /// `TopOpeBRepDS_Filter::ProcessCurveInterferences`, TopOpeBRepDS_Filter.cxx line 85.
+    /// `TopOpeBRepDS_Filter::ProcessCurveInterferences`, TopOpeBRepDS_Filter.cxx line 84.
     pub fn process_curve_interferences(&mut self) {
         for i in 1..=self.hds.ds().nb_curves() {
             self.process_curve_interferences_of(i);

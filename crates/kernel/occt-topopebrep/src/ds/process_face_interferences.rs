@@ -70,7 +70,7 @@ pub fn fun_mk_ton_f(f: &Face, fs: &Face, e: &Edge, t: &mut Transition) -> Result
     Ok(true)
 }
 
-/// `FUN_edgeofface`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 157: is `e` an edge of `f`?
+/// `FUN_edgeofface`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 146: is `e` an edge of `f`?
 pub fn fun_edgeofface(e: &Shape, f: &Shape) -> bool {
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
@@ -82,14 +82,14 @@ pub fn fun_edgeofface(e: &Shape, f: &Shape) -> bool {
     false
 }
 
-/// `FUN_keepFinterference`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 177: not when its edge is an edge of the face
+/// `FUN_keepFinterference`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 165: not when its edge is an edge of the face
 /// that holds the interference.
 pub fn fun_keep_f_interference(ds: &DataStructure, i: &HInterference, f: &Shape) -> bool {
     let i = i.get();
     i.as_face_edge().is_none() || !fun_edgeofface(&ds.shape(i.geometry(), true), f)
 }
 
-/// `FUN_unkeepFdoubleGBoundinterferences`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 202: interferences at one edge
+/// `FUN_unkeepFdoubleGBoundinterferences`, TopOpeBRepDS_ProcessFaceInterferences.cxx line 189: interferences at one edge
 /// with two faces, bound in both, go.
 pub fn fun_unkeep_f_double_g_bound_interferences(li: &mut Vec<HInterference>, bds: &DataStructure, six: i32) {
     let _ = (bds, six);

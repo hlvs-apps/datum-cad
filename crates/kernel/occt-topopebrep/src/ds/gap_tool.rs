@@ -30,7 +30,7 @@ impl GapTool {
         self.g_to_i.entry(i.get().geometry()).or_default().push(i.clone());
     }
 
-    /// `Init`, TopOpeBRepDS_GapTool.cxx line 53: adds the interferences at points. What is there stays, as in the C++.
+    /// `Init`, TopOpeBRepDS_GapTool.cxx line 52: adds the interferences at points. What is there stays, as in the C++.
     pub fn init(&mut self, hds: &Rc<HDataStructure>) {
         self.hds = Rc::clone(hds);
         let at_point = |i: &HInterference| i.get().geometry_type() == Kind::Point;
@@ -48,7 +48,7 @@ impl GapTool {
         }
     }
 
-    /// `Curve(I, C)`, TopOpeBRepDS_GapTool.cxx line 95: the curve whose point this is.
+    /// `Curve(I, C)`, TopOpeBRepDS_GapTool.cxx line 89: the curve whose point this is.
     pub fn curve(&self, i: &HInterference) -> Result<Option<Curve>> {
         let (gk, g, sk, s) = i.get().gkgsks();
         if gk != Kind::Point {
@@ -83,7 +83,7 @@ impl GapTool {
         self.inter_to_shape.get(&i.id()).map(|(_, s)| s)
     }
 
-    /// `EdgeSupport(I, E)`, TopOpeBRepDS_GapTool.cxx line 152: the edge the point is on.
+    /// `EdgeSupport(I, E)`, TopOpeBRepDS_GapTool.cxx line 144: the edge the point is on.
     pub fn edge_support(&self, i: &HInterference) -> Result<Option<Shape>> {
         if i.get().geometry_type() != Kind::Point {
             return Ok(None);
@@ -95,7 +95,7 @@ impl GapTool {
         Ok(self.same_interferences(i)?.iter().find_map(edge_of))
     }
 
-    /// `FacesSupport(I, F1, F2)`, TopOpeBRepDS_GapTool.cxx line 192: the faces whose section the point comes from.
+    /// `FacesSupport(I, F1, F2)`, TopOpeBRepDS_GapTool.cxx line 179: the faces whose section the point comes from.
     pub fn faces_support(&self, i: &HInterference) -> Result<Option<(Shape, Shape)>> {
         Ok(self.curve(i)?.map(|c| c.get_shapes()))
     }
@@ -110,7 +110,7 @@ impl GapTool {
         Ok(Some(c.parameter()))
     }
 
-    /// `ParameterOnEdge(I, E, U)`, TopOpeBRepDS_GapTool.cxx line 208.
+    /// `ParameterOnEdge(I, E, U)`, TopOpeBRepDS_GapTool.cxx line 194.
     pub fn parameter_on_edge(&self, i: &HInterference, e: &Shape) -> Result<Option<f64>> {
         if i.get().geometry_type() != Kind::Point {
             return Ok(None);
@@ -126,7 +126,7 @@ impl GapTool {
         Ok(None)
     }
 
-    /// `SetParameterOnEdge(I, E, U)`, TopOpeBRepDS_GapTool.cxx line 246: for all interferences at the point on the edge.
+    /// `SetParameterOnEdge(I, E, U)`, TopOpeBRepDS_GapTool.cxx line 230: for all interferences at the point on the edge.
     pub fn set_parameter_on_edge(&self, i: &HInterference, e: &Shape, u: f64) -> Result<()> {
         if i.get().geometry_type() != Kind::Point {
             return Ok(());
@@ -140,7 +140,7 @@ impl GapTool {
         Ok(())
     }
 
-    /// `SetPoint(I, IP)`, TopOpeBRepDS_GapTool.cxx line 285: all interferences at the point of `i` go to the point `ip`.
+    /// `SetPoint(I, IP)`, TopOpeBRepDS_GapTool.cxx line 263: all interferences at the point of `i` go to the point `ip`.
     pub fn set_point(&mut self, i: &HInterference, ip: i32) -> Result<()> {
         if ip != i.get().geometry() {
             for ii in self.same_interferences(i)?.to_vec() {

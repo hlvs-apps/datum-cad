@@ -5,7 +5,7 @@ use occt_topo::State;
 use crate::ds::{Filter, HInterference, Kind};
 
 impl Filter<'_> {
-    /// `TopOpeBRepDS_Filter::ProcessCurveInterferences`, TopOpeBRepDS_FilterCurveInterferences.cxx line 25: of the
+    /// `TopOpeBRepDS_Filter::ProcessCurveInterferences`, TopOpeBRepDS_FilterCurveInterferences.cxx line 22: of the
     /// interferences at one vertex, one of each orientation stays.
     pub fn process_curve_interferences_of(&mut self, cix: i32) {
         self.hds.ds().change_curve_interferences(cix, |li| {
