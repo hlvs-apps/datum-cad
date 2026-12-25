@@ -94,6 +94,9 @@ struct OffsetData {
     /// Geom_OffsetSurface holds an evaluation representation (its equivalent surface): evaluation then goes to
     /// Geom at the unsnapped parameters, as OCCT's hasEvalRep branch does.
     eval_rep: bool,
+    /// An adaptor of the surface without an offset that is the same, where Geom_OffsetSurface holds no evaluation
+    /// representation: a transformation takes that away.
+    equivalent: Option<Box<GeomAdaptorSurface>>,
     offset: f64,
     /// The osculating surface that Geom_OffsetSurface holds.
     osculating: Option<Arc<OsculatingSurface>>,
@@ -169,6 +172,7 @@ impl Clone for GeomAdaptorSurface {
             SurfaceData::Offset(o) => SurfaceData::Offset(Box::new(OffsetData {
                 basis: o.basis.clone(),
                 eval_rep: o.eval_rep,
+                equivalent: o.equivalent.clone(),
                 offset: o.offset,
                 osculating: o.osculating.clone(),
             })),
@@ -482,12 +486,16 @@ impl GeomAdaptorSurface {
                 let (uf, ul, vf, vl, tu, tv) =
                     (self.u_first, self.u_last, self.v_first, self.v_last, self.tol_u, self.tol_v);
                 let basis = GeomAdaptorSurface::with_bounds(o.basis_surface(), uf, ul, vf, vl, tu, tv)?;
-                // OCCT also builds an adaptor of Surface() (the equivalent) here, but Geom_OffsetSurface always
-                // holds that surface as its EvalRepresentation, so the hasEvalRep branch runs first and the
-                // equivalent adaptor is never evaluated: it is not built.
+                let eval_rep = o.eval_representation().is_some();
+                // OCCT makes the adaptor of Surface() always, and never reads it when there is a representation.
+                let equivalent = match if eval_rep { None } else { o.surface()? } {
+                    Some(s) => Some(Box::new(GeomAdaptorSurface::with_bounds(&Arc::new(s), uf, ul, vf, vl, tu, tv)?)),
+                    None => None,
+                };
                 self.data = SurfaceData::Offset(Box::new(OffsetData {
                     basis,
-                    eval_rep: o.eval_representation().is_some(),
+                    eval_rep,
+                    equivalent,
                     offset: o.offset(),
                     osculating: o.osculating_surface().cloned(),
                 }));
@@ -1077,6 +1085,8 @@ impl GeomAdaptorSurface {
             SurfaceData::Offset(o) => {
                 if o.eval_rep {
                     self.geom()?.d0(u, v)
+                } else if let Some(e) = &o.equivalent {
+                    e.d0(u, v)
                 } else {
                     eval::evaluate_d0(u, v, &o.basis, o.offset, o.osculating.as_deref())?.ok_or(Error::UndefinedValue)
                 }
@@ -1131,6 +1141,8 @@ impl GeomAdaptorSurface {
             SurfaceData::Offset(o) => {
                 return if o.eval_rep {
                     self.geom()?.d1(uu, vv)
+                } else if let Some(e) = &o.equivalent {
+                    e.d1(u, v)
                 } else {
                     eval::evaluate_d1(u, v, &o.basis, o.offset, o.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
                 }
@@ -1207,6 +1219,8 @@ impl GeomAdaptorSurface {
             SurfaceData::Offset(o) => {
                 if o.eval_rep {
                     self.geom()?.d2(uu, vv)
+                } else if let Some(e) = &o.equivalent {
+                    e.d2(u, v)
                 } else {
                     eval::evaluate_d2(u, v, &o.basis, o.offset, o.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
                 }
@@ -1291,6 +1305,8 @@ impl GeomAdaptorSurface {
             SurfaceData::Offset(o) => {
                 if o.eval_rep {
                     self.geom()?.d3(uu, vv)
+                } else if let Some(e) = &o.equivalent {
+                    e.d3(u, v)
                 } else {
                     eval::evaluate_d3(u, v, &o.basis, o.offset, o.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
                 }
@@ -1349,6 +1365,8 @@ impl GeomAdaptorSurface {
             SurfaceData::Offset(o) => {
                 if o.eval_rep {
                     self.geom()?.dn(uu, vv, nu, nv)
+                } else if let Some(e) = &o.equivalent {
+                    e.dn(u, v, nu, nv)
                 } else {
                     eval::evaluate_dn(u, v, nu, nv, &o.basis, o.offset, o.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
                 }

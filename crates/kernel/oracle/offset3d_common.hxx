@@ -178,6 +178,31 @@ inline std::vector<Body> bodies() {
   return r;
 }
 
+/// More bodies with a free border.
+inline std::vector<Body> openBodies() {
+  std::vector<std::pair<const char *, TopoDS_Shape>> l = {
+      {"open_fillet", withoutFaces(fillet(box(0, 0, 0, 10, 20, 30), 2, {1, 2}), {3, 4})},
+      {"open_loft", loft({circle(0, 5), circle(6, 8), circle(12, 4, 1)}, false, false)},
+      {"open_loft_square", loft({square(0, 5), square(6, 8, 0.3), square(12, 4)}, false, false)},
+      {"cylinder_side", withoutFaces(cyl(0, 0, 0, 5, 12), {2, 3})},
+      {"half_cylinder_side", withoutFaces(BRepPrimAPI_MakeCylinder(5, 12, M_PI).Shape(), {2, 3, 4, 5})},
+      {"cone_side", withoutFaces(BRepPrimAPI_MakeCone(6, 2, 9).Shape(), {2, 3})},
+      {"sphere_cap", withoutFaces(BRepPrimAPI_MakeSphere(7, 0.3, M_PI / 2).Shape(), {2})},
+      {"sphere_patch", BRepBuilderAPI_MakeFace(gp_Sphere(gp_Ax3(), 7), 0.2, 1.4, -0.5, 0.8).Face()},
+      {"torus_patch", moved(BRepBuilderAPI_MakeFace(gp_Torus(gp_Ax3(), 10, 3), 0.2, 1.4, -0.5, 0.8).Face(), 1, 2, 3, 0.4)},
+      {"nurbs_patch", nurbs(BRepBuilderAPI_MakeFace(gp_Torus(gp_Ax3(), 10, 3), 0.2, 1.4, -0.5, 0.8).Face())},
+      {"ring", BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeFace(circle(0, 8), true).Face(), TopoDS::Wire(circle(0, 3).Reversed())).Shape()},
+  };
+  std::vector<Body> r;
+  for (auto &m : l) {
+    Body b;
+    b.name = m.first;
+    b.s = roundTrip(m.second, b.text);
+    r.push_back(b);
+  }
+  return r;
+}
+
 /// Shapes by their place in the list of all shapes of a body: 4 * index + orientation; -1 for a null shape, -2 for one
 /// that is not there.
 struct Index {
@@ -216,10 +241,11 @@ inline TopoDS_Shape compound(const List &l) {
 }
 }  // namespace o3
 
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 namespace o3 {
-/// The text f gives, made in a process of its own: "crash" where OCCT ends it.
+/// The text f gives, made in a process of its own: "crash" where OCCT ends it, does not come to an end or takes all memory.
 inline std::string apart(const std::function<std::string()> &f) {
   int p[2];
   if (pipe(p) != 0) return "\"crash\"";
@@ -227,6 +253,9 @@ inline std::string apart(const std::function<std::string()> &f) {
   pid_t pid = fork();
   if (pid == 0) {
     close(p[0]);
+    rlimit seconds{4, 4}, bytes{rlim_t(6) << 30, rlim_t(6) << 30};
+    setrlimit(RLIMIT_CPU, &seconds);
+    setrlimit(RLIMIT_AS, &bytes);
     std::string s = f();
     size_t at = 0;
     while (at < s.size()) {

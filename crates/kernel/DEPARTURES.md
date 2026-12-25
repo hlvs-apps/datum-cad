@@ -9,6 +9,7 @@
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-brepalgo`, `image.rs`, `image` | A shape without an image gives a list with that shape alone. | OCCT keeps one list for all such questions of the process and appends to it. |
+| `occt-brepalgo`, `loop_.rs`, `perform` | When no edge starts at the vertex where a wire goes on, there is an error. | OCCT starts the same wire again for ever. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
 | `occt-geomfill`, `sweep.rs`, `build_kpart` | A straight profile whose line begins on the axis of the turn is an error. | OCCT makes a cone whose directions are no numbers; an evolved solid became an empty compound without a word. |
@@ -28,3 +29,5 @@
 | `occt-brepfill`, `offset_wire.rs`, `perform_all` with `is_whole_parallel`; `trim_edge_tool.rs`, `refine` | Where a curve bends more than the offset allows, the parallel itself is cut where it meets the next one, by Newton's method. Points on every edge are checked; if one is wrong, the curve becomes segments as in OCCT. | OCCT always takes segments, up to a hundredth of the offset away (#122). |
 | `occt-brepfill`, `offset_wire.rs`, `check_bad_edges` | The bend of an edge is looked at along the edge. | OCCT looks at its ends. A bend that is strongest at a knot of a spline is missed, and the parallel folds over. |
 | `occt-brepfill`, `offset_wire.rs`, `k_part_circle` | An ellipse with equal axes is offset as the circle it is. | OCCT follows a null pointer (#117). |
+| `occt-approx2`, `extend.rs`, `extend_surf_by_length`; `occt-offset`, `tool.rs`, `enlarge_face` | A larger surface is made from a copy. | OCCT raises the degree of a B-spline surface of degree 1 in place, and changes the face the surface was taken from. |
+| `occt-offset`, `tool.rs`, `edges_in_order` | When no edge of a closed wire of section edges goes on from the last one, there is an error. | OCCT looks for one for ever. |
