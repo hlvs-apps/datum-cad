@@ -149,16 +149,16 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 
 | function | kind | state | |
 |---|---|---|---|
-| `volume`, `surface_area` | call | done | The variant with a tolerance (1e-9 of each face). The gaps between faces are not closed. |
+| `volume`, `surface_area` | bound | done | `integral.rs`: from knot to knot, with the gaps between faces closed. The kernel's own integral is told only where a face lacks an edge, with an infinite error. |
 | `volume_bounds` | own | done | Only what was measured already. |
-| `volume_error` | bound | - | `measure.cpp` |
-| `volume_adds_up` | own | part | Done for a shape without faces outside its solids; a mesh needs `nested.cpp`. |
+| `volume_error` | bound | done | What a Kronrod rule and the Gauss rule inside it differ by, added up over all pieces, and what is open. |
+| `volume_adds_up` | own | done | `operands.rs` finds the bodies of a mesh. |
 | `open_surface` | own | done | |
-| `centroid` | bound | - | The centre comes with the volume; it is refused when it is off by more than 1e-4 mm, which needs `measure.cpp`. |
-| `survey` | bound | - | Moments with their errors; `nested.cpp` for a mesh that runs through itself. |
+| `centroid` | bound | done | From the same integral as the volume; refused when it may be off by more than 1e-4 mm. |
+| `survey` | bound | done | Moments with their errors; `skins.rs` for a mesh that runs through itself. |
 | `measure_bbox`, `measure_bbox_tight`, `bounding_extent` | call | done | `brep_bnd_lib::add`, `add_optimal` |
 | `loose_geometry` | bound | - | Boxes that are proven to hold an edge or a face (`bounds.cpp`). |
-| `measure_mate` | own | - | The largest cylinder or plane, and which of equal ones. |
+| `measure_mate` | own | done | The largest cylinder or plane, and which of equal ones. |
 
 ### Pairs: `pairs.rs`
 
@@ -191,22 +191,22 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | `mesh_triangles`, `all_solid` | own | - | `mesh_part.cpp` |
 | `missing_without_small_faces` | hook | - | For `meshed.cpp`: stays with it. |
 
-### Exact bytes and descriptions: `brep.rs`
+### Exact bytes and descriptions: `brep.rs`, `describe.rs`
 
 | function | kind | state | |
 |---|---|---|---|
 | `brep_check_valid`, `has_mesh`, `pairs_share` | call | done | |
-| `brep_write`, `brep_bytes`, `brep_load` | own | - | `bin_tools`. The format makes the matrix of a location orthogonal again when it is read. So the exact ones go before it (`Reader::change_locations`), and the frames of elementary curves and surfaces behind them. |
-| `shape_contents`, `mesh_keys` | own | - | On top of `brep_write`. Until then nothing is kept in the geometry cache, and meshes are not shared. |
-| `describe_brep`, `brep_rebuild` | own | - | The record is documented in `shim.cpp` 13250-13290. |
+| `brep_write`, `brep_bytes`, `brep_load` | call | done | `occt_topo::exact`. The formats of OpenCASCADE compute locations, directions and frames again when they are read; this one keeps every number. `brep_bytes` reads the bytes back and compares them all the same. |
+| `shape_contents`, `mesh_keys` | own | done | On top of these bytes. |
+| `describe_brep`, `brep_rebuild` | own | done | `describe.rs`, with the form of the record. |
 
-### Files: `step.rs`, `import.rs`
+### Files: `step.rs`, `import.rs`, `facets.rs`, `stl.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `write_step`, `write_step_named`, `write_step_assembly`, `step_contents` | call | - | `occt_step::for_datum` has them under the same names. |
-| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | - | The same. The bodies of triangles in a file need `facets.cpp`, which is datum's. |
-| `import_stl` | own | - | `occt_io::stl` reads the triangles; the C++ side makes one face for each, not sewn. |
+| `write_step`, `write_step_named`, `write_step_assembly`, `step_contents` | call | done | `occt_step::for_datum` has them under the same names. |
+| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | done | The same. `facets.rs` makes surfaces for bodies of triangles, with `nested.rs`. A product or all bodies are read together with the files that the file names; a whole file or its members are not, and a product that is in another file is an error there. |
+| `import_stl` | own | done | `stl.rs` reads the triangles, `make_shape_on_mesh` makes a face of each. The reader of `occt-io` passes over what it cannot read; here that is an error. |
 | `xcaf_open_documents` | hook | done | Always 0. |
 
 ### Drawings and sections: `drawings.rs`
@@ -259,7 +259,8 @@ One question is open, for it is no fault of the kernel:
 - **Tests that watch the C++ side** (counters, `overlap`, `check_boolean_volume`) cannot pass. They go with the hooks, or keep to the
   other build.
 
-A panic of the kernel is an error, but Rust's own message about it still goes to stderr.
+A panic of the kernel is an error, and Rust's own message about it does not reach stderr: a hook in `error.rs` keeps quiet while
+the thread is in a call of the bridge or runs items of a loop of the kernel. Every other panic goes to the hook that was there before.
 
 ## Parts for several people at once
 

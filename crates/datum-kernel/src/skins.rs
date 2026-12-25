@@ -45,6 +45,19 @@ struct Skin {
     triangles: Option<Vec<Triangle>>,
 }
 
+/// Whether the faces of `group`, a mesh that is closed, run through one another. Only triangles are asked.
+pub(crate) fn runs_through_itself(group: &Shape) -> Answer<bool> {
+    let (mut places, mut triangles) = (Vec::new(), Vec::new());
+    for face in Explorer::find(group, ShapeEnum::Face) {
+        let Some(corners) = corners_of(&face)? else {
+            return Ok(false);
+        };
+        triangles.push([0, 1, 2].map(|k| places.len() + k));
+        places.extend(corners.map(|v| xyz(&pnt(&v))));
+    }
+    Ok(!triangles.is_empty() && ClosedMesh::new(&places, &triangles).runs_through_itself())
+}
+
 /// The bodies that the faces of `group` bound, each a solid with its cavities, in the order of their first faces. None when
 /// it has no face. `overlap`: whether bodies may overlap one another.
 pub(crate) fn bodies_of(group: &Shape, overlap: bool) -> Answer<Result<Vec<Shape>, Why>> {

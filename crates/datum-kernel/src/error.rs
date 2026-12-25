@@ -158,4 +158,49 @@ mod tests {
         let e = called::<()>("cut", || panic!("index {}", 7)).unwrap_err();
         assert_eq!(e.what(), "the kernel, cut: a panic: index 7");
     }
+
+    /// Panics inside a call of the bridge, on this thread and on those of the kernel, and outside of one.
+    #[test]
+    #[ignore = "started by nobody_hears_of_a_caught_panic, which reads what it writes to stderr"]
+    fn panics_here_and_there() {
+        let in_a_loop = || {
+            let one = |_: &mut (), i: usize, _: &mut u8| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(i != 60, "inside, in a loop");
+            };
+            occt_parallel::map_mut(true, true, &mut [0u8; 64], &mut (), || (), one);
+            Ok(())
+        };
+        let what = |e: Exception| e.what().to_string();
+        assert!(called("cut", in_a_loop)
+            .map_err(what)
+            .unwrap_err()
+            .contains("in a loop"));
+        assert!(called::<()>("cut", || panic!("inside, alone")).is_err());
+        // A call within a call does not end the silence of the outer one.
+        let nested = called::<()>("cut", || {
+            called::<()>("fuse", || panic!("inside, twice")).unwrap_err();
+            panic!("inside, afterwards")
+        });
+        assert!(nested.is_err());
+        assert!(catch_unwind(|| panic!("outside, here")).is_err());
+        let there = std::thread::spawn(|| panic!("outside, there")).join();
+        assert!(there.is_err());
+    }
+
+    #[test]
+    fn nobody_hears_of_a_caught_panic() {
+        let test = std::env::current_exe().expect("this test");
+        let name = "error::tests::panics_here_and_there";
+        let child = std::process::Command::new(test)
+            .args(["--ignored", "--exact", name, "--nocapture"])
+            .output()
+            .expect("another process");
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{said}");
+        assert!(!said.contains("inside"), "{said}");
+        for heard in ["outside, here", "outside, there"] {
+            assert_eq!(said.matches(heard).count(), 1, "{said}");
+        }
+    }
 }

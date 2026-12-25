@@ -285,6 +285,9 @@ impl Reader {
         reader.reading.pop();
         self.files = std::mem::take(&mut reader.files);
         self.reading = std::mem::take(&mut reader.reading);
+        self.note_extern_file(path, |file| {
+            file.ws = std::mem::take(&mut reader.reader.ws);
+        });
         self.note_extern_file(path, |file| match read {
             Ok(labels) => {
                 file.load_status = ReturnStatus::Done;
