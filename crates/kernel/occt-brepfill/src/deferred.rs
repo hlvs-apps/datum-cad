@@ -1,11 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Deferred BOP-dependent and secondary `BRepFill` classes.
+//! Classes of `BRepFill` that are not ported: every call says so.
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
-//!
-//! These classes are intentionally deferred pending `occt-bop` / `occt-bopds`
-//! and documented in `docs/occt-brepfill.md`. Each entry point returns
-//! `Err(Error::NotImplemented(...))`.
 
 use occt_topo::Shape;
 

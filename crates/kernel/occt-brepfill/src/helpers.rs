@@ -4,12 +4,10 @@
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //!
 //! - `remove_locations_compound`: port of `ShapeUpgrade_RemoveLocations.cxx`
-//! - `GeomConvertApproxCurve`: port of `GeomConvert_ApproxCurve.cxx` (follow-up: move to `occt-convert`/`occt-projapprox`)
 //! - `edge_to_bspline`: shared helper from `BRepFill_NSections.cxx` / `BRepOffsetAPI_ThruSections.cxx`
 //! - `brep_lprop_continuity`: port of `BRepLProp::Continuity` for two `BRepAdaptorCurve`s
 //! - `GcBRepCurve`: `GcCurve` adapter wrapping `BRepAdaptorCurve` (follow-up: move to `occt-brepbuilder2`)
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_brepadaptor::brep::BRepAdaptorCurve;
@@ -33,18 +31,6 @@ use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Iterator as TIterator, Shape, Vertex, Wire};
 
 use crate::{Error, Result};
-
-// ---------------------------------------------------------------------------
-// Shape identity key (for HashMaps / deduplication)
-// ---------------------------------------------------------------------------
-
-#[inline]
-pub(crate) fn tshape_key(s: &Shape) -> usize {
-    match s.tshape() {
-        Some(t) => Arc::as_ptr(t) as usize,
-        None => 0,
-    }
-}
 
 /// `NCollection_DataMap::Bound`: an empty list for `key`, whatever was there.
 pub(crate) fn bound<'a>(map: &'a mut IndexedDataMapOfShape<Vec<Shape>>, key: &Shape) -> &'a mut Vec<Shape> {
@@ -203,7 +189,7 @@ pub(crate) fn remove_locations_compound(shape: &Shape) -> Result<Shape> {
     if shape.is_null() {
         return Ok(shape.clone());
     }
-    let mut map: HashMap<usize, Shape> = HashMap::new();
+    let mut map = IndexedDataMapOfShape::new();
     let st = shape.shape_type();
     let is_remove_loc = ShapeEnum::Compound as i32 <= st as i32;
     let (_, res) = make_new_shape_no_loc(shape, None, is_remove_loc, &mut map)?;
@@ -214,7 +200,7 @@ fn make_new_shape_no_loc(
     shape: &Shape,
     anc_shape: Option<&Face>,
     the_remove_loc: bool,
-    map: &mut HashMap<usize, Shape>,
+    map: &mut IndexedDataMapOfShape<Shape>,
 ) -> Result<(bool, Shape)> {
     if shape.is_null() {
         return Ok((false, shape.clone()));
@@ -225,11 +211,10 @@ fn make_new_shape_no_loc(
     if !the_remove_loc && !shape.location().is_identity() {
         a_shape = shape.located(Location::default());
     }
-    let key = tshape_key(&a_shape);
-    let is_bound = map.contains_key(&key);
-    let mut a_new_shape = if is_bound {
-        let mut s = map[&key].clone();
-        s = s.oriented(shape.orientation());
+    let known = map.seek(&a_shape).cloned();
+    let is_bound = known.is_some();
+    let mut a_new_shape = if let Some(s) = known {
+        let mut s = s.oriented(shape.orientation());
         if !the_remove_loc && !shape.location().is_identity() {
             s = s.located(shape.location().clone());
         }
@@ -268,7 +253,7 @@ fn make_new_shape_no_loc(
                     let new_surf = surf.transformed(loc.transformation())?;
                     let nf = b.make_face(Some(Arc::new(new_surf)), tool::tolerance_face(&old_face));
                     a_new_shape = nf.into_shape();
-                    map.insert(key, a_new_shape.clone());
+                    bind(map, &a_shape, a_new_shape.clone());
                     a_rebuild = true;
                 }
             }
@@ -301,11 +286,7 @@ fn make_new_shape_no_loc(
                 ne
             };
             if let Some(f) = anc_for_children {
-                let fk = tshape_key(f.as_shape());
-                let new_face = map
-                    .get(&fk)
-                    .and_then(|s| occt_topo::topods::face(s).ok())
-                    .unwrap_or_else(|| f.clone());
+                let new_face = map.seek(f.as_shape()).and_then(|s| occt_topo::topods::face(s).ok()).unwrap_or_else(|| f.clone());
                 let (surf_opt, _) = tool::surface(f);
                 let is_plane = matches!(surf_opt.as_deref(), Some(Surface::Plane(_)));
                 if !is_plane {
@@ -379,7 +360,7 @@ fn make_new_shape_no_loc(
         } else {
             a_new_shape = a_shape.clone();
         }
-        map.insert(key, a_new_shape.clone());
+        bind(map, &a_shape, a_new_shape.clone());
         if !the_remove_loc && !old_loc.is_identity() {
             a_new_shape = a_new_shape.located(old_loc);
         }
