@@ -21,12 +21,10 @@
 //! assert_eq!(r.verdict, occt_shapediff::Verdict::Identical, "{}", r.text());
 //! ```
 //!
-//! [`brep_write::write`] writes a shape as OCCT's `BRepTools::Write` does, so a port result can be saved and
-//! compared with the CLI (`shapediff a.brep b.brep [--json]`). See docs/occt-shapediff.md.
+//! A port result written with `occt_topo::brep_tools::write` can be compared with the CLI
+//! (`shapediff a.brep b.brep [--json]`).
 
-pub mod brep_write;
 pub mod compare;
-pub mod fmt;
 pub mod geo;
 pub mod graph;
 pub mod params;

@@ -48,7 +48,7 @@ pub trait Curve2dTool {
 
 impl Curve2dTool for Geom2dAdaptorCurve {
     fn tangential_parameters(&self, ang: f64, defl: f64, min_pts: i32, utol: f64, min_len: f64) -> Result<Vec<f64>> {
-        let g = crate::gcpnts_td::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
+        let g = occt_extrema::gcpnts::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
         Ok(g.parameters().to_vec())
     }
     #[inline]
@@ -410,6 +410,10 @@ impl ProjectPointOnCurve2d {
             return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::NearestPoint"));
         }
         Ok(self.points[self.index as usize - 1].value())
+    }
+    /// LowerDistanceParameter: none without a point.
+    pub fn lower_distance_parameter(&self) -> Option<f64> {
+        (self.nb_points() > 0).then(|| self.points[self.index as usize - 1].parameter())
     }
     pub fn lower_distance(&self) -> Result<f64> {
         if self.index < 1 {

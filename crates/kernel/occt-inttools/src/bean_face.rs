@@ -21,7 +21,7 @@ use occt_topo::{Edge, Face};
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::context::Context;
 use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 use crate::marked_range_set::MarkedRangeSet;
 use crate::range::Range;
 use crate::range_sample::{

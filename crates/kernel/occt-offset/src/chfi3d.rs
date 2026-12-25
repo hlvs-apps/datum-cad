@@ -6,7 +6,7 @@
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder2::local_analysis::{Limits, StatusErrorType, SurfaceContinuity};
 use occt_bopds::AlgoTools2D;
-use occt_extrema2::int_cs::curves_face::topol_nb_samples;
+use occt_classify::curves_face::topol_nb_samples;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{GeomSurface, HSurface, Shape as Cont, SurfaceType};
 use occt_gp::{precision, Dir, Pnt2d, Vec3};

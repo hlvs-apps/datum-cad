@@ -30,7 +30,7 @@ use crate::curve::Curve3d;
 use occt_extrema::proj_lib::{project_plane, Elementary};
 
 use crate::error::{Error, Result};
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 use crate::pnt_on_face::{PntOn2Faces, PntOnFace};
 use crate::tools::Tools;
 use crate::wline_tool::WLineTool;

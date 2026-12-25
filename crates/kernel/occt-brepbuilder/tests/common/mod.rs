@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-brepbuilder tests: the case format of oracle/brepb_common.hxx. Each op's result is written
-//! with occt_shapediff::brep_write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.
+//! with occt_topo::brep_tools::write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.
 #![allow(dead_code)]
 
 use occt_brepbuilder::Result;
@@ -160,5 +160,5 @@ pub fn only_vertex_tolerances_differ(want: &str, got: &str) -> bool {
 }
 
 pub fn written(s: Option<&Shape>) -> String {
-    s.map(occt_shapediff::brep_write::write).unwrap_or_default()
+    s.map(occt_topo::brep_tools::write).unwrap_or_default()
 }

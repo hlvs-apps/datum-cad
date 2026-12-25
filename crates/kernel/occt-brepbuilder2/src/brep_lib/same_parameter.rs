@@ -4,9 +4,9 @@
 //! a ReShape keeps (InternalSameParameter, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).
 
 use crate::error::{Error, Result};
-use crate::curvlin::CurvilinearParameter;
-use crate::gcpnts::tangential::cmax;
 use crate::reshape::ReShape;
+use occt_gp::cmax;
+use occt_projapprox::curvlin::CurvilinearParameter;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};

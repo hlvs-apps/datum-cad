@@ -21,7 +21,7 @@ use crate::common_prt::CommonPrt;
 use crate::curve::Curve3d;
 use crate::error::Result;
 use crate::fclass2d::FClass2d;
-use crate::helpers::cmax;
+use occt_gp::cmax;
 use crate::range::Range;
 
 /// Port of `IntTools_Tools`.

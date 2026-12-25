@@ -22,7 +22,7 @@ use occt_convert::geom2d_convert::CompCurveToBSplineCurve2d;
 use occt_convert::geom_convert::CompCurveToBSplineCurve;
 use occt_convert::ParameterisationType;
 use occt_extrema::ExtPC;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_pc2d::ExtPC2d;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};

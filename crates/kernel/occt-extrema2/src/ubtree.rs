@@ -94,8 +94,9 @@ impl<B> Default for UBTree<B> {
 
 /// NCollection_UBTree::Selector
 pub trait Selector<B> {
+    type Error;
     fn reject(&mut self, b: &B) -> bool;
-    fn accept(&mut self, obj: i32) -> bool;
+    fn accept(&mut self, obj: i32) -> Result<bool, Self::Error>;
     fn stop(&self) -> bool {
         false
     }
@@ -151,9 +152,9 @@ impl<B: UBBnd> UBTree<B> {
     }
 
     /// Select(Selector): the number of accepted objects (depth first, child 0 before child 1).
-    pub fn select<S: Selector<B>>(&self, sel: &mut S) -> i32 {
+    pub fn select<S: Selector<B>>(&self, sel: &mut S) -> Result<i32, S::Error> {
         if self.nodes.is_empty() {
-            return 0;
+            return Ok(0);
         }
         let mut stack = vec![0usize];
         let mut n = 0;
@@ -164,7 +165,7 @@ impl<B: UBBnd> UBTree<B> {
             }
             match node.children {
                 None => {
-                    if sel.accept(node.obj) {
+                    if sel.accept(node.obj)? {
                         n += 1;
                     }
                     if sel.stop() {
@@ -177,7 +178,7 @@ impl<B: UBBnd> UBTree<B> {
                 }
             }
         }
-        n
+        Ok(n)
     }
 }
 

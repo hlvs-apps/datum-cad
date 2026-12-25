@@ -25,6 +25,8 @@ pub enum Error {
     NotImplemented(&'static str),
     /// Standard_Failure.
     Failure(&'static str),
+    /// LProp_NotDefined.
+    LPropNotDefined,
     /// An exception from gp.
     Gp(occt_gp::Error),
     /// An exception from PLib/BSplCLib/BSplSLib.
@@ -44,6 +46,7 @@ impl std::fmt::Display for Error {
             Error::Dimension(m) => write!(f, "Standard_DimensionError: {m}"),
             Error::NotImplemented(m) => write!(f, "Standard_NotImplemented: {m}"),
             Error::Failure(m) => write!(f, "Standard_Failure: {m}"),
+            Error::LPropNotDefined => write!(f, "LProp_NotDefined"),
             Error::Gp(e) => write!(f, "{e}"),
             Error::Bspl(e) => write!(f, "{e}"),
         }

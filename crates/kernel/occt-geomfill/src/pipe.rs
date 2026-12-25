@@ -26,8 +26,8 @@ use crate::trihedron::{CorrectedFrenet, PipeError};
 enum Law {
     /// myType 1: a section moved along the path.
     Section { loc: Box<CurveAndTrihedron>, sec: Box<UniformSection> },
-    /// myType 4: arcs round the path between two curves.
-    Between { path: CurveAdaptor, first: CurveAdaptor, last: CurveAdaptor },
+    /// myType 4: arcs round the path between two curves: the path, the first and the last curve.
+    Between(Box<[CurveAdaptor; 3]>),
 }
 
 /// `GeomFill_Pipe`.
@@ -61,7 +61,7 @@ impl Pipe {
     /// `GeomFill_Pipe(Path, Curve1, Curve2, Radius)`: the arcs of radius `radius` round the path that go from the first
     /// curve to the second.
     pub fn between(path: &CurveAdaptor, curve1: &CurveAdaptor, curve2: &CurveAdaptor, radius: f64) -> Pipe {
-        Self::of(Law::Between { path: path.clone(), first: curve1.clone(), last: curve2.clone() }, radius)
+        Self::of(Law::Between(Box::new([path.clone(), curve1.clone(), curve2.clone()])), radius)
     }
 
     /// `Perform(Tol, Polynomial, Conti, MaxDegree, NbMaxSegment)`. C++ defaults: C1, 11, 30. `Perform()` without
@@ -73,7 +73,8 @@ impl Pipe {
             _ => Shape::C2,
         };
         match &mut self.law {
-            Law::Between { path, first, last } => {
+            Law::Between(curves) => {
+                let [path, first, last] = &**curves;
                 if let Some((surface, exch_uv)) = k_part_t4(path, first, last, self.radius)? {
                     self.surface = Some(Arc::new(surface));
                     self.exch_uv = exch_uv;

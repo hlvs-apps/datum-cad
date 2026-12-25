@@ -6,6 +6,7 @@
 //! Matrices are dense row-major copies (1-based indices mapped to 0-based); every sum is accumulated in OCCT's
 //! order.
 
+pub use occt_gp::{cmax, cmin};
 use occt_approx::app_par_curves::{Constraint, MultiCurve, MultiPoint};
 use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{integration, Matrix, Vector};
@@ -611,22 +612,3 @@ impl LeastSquare {
     }
 }
 
-/// std::max(a, b): `a < b ? b : a`.
-#[inline]
-pub fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-
-/// std::min(a, b): `b < a ? b : a`.
-#[inline]
-pub fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
