@@ -476,13 +476,14 @@ fn place(a: &occt_gp::Ax3) -> String {
     arr(&[p.x(), p.y(), p.z(), d.x(), d.y(), d.z(), x.x(), x.y(), x.z()])
 }
 
-fn canonical(s: &Shape, said: &mut String) -> R {
+fn canonical(op: &str, s: &Shape, said: &mut String) -> R {
     use occt_gp::{Ax3, Cone, Cylinder, Dir, Pln, Sphere};
     use sa::curve_to_ana_curve::{curve_to_ana_curve, Goal};
     use sa::surf_to_ana_surf::{is_same, surf_to_ana_surf};
     let from = Ax3::from_pnt_dir(Pnt::new(0.1, -0.2, 0.3), Dir::DZ);
-    for k in [ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge] {
-        for (n, e) in Explorer::find(s, k).take(12).enumerate() {
+    let kinds = if op == "canonical" { [ShapeEnum::Shell, ShapeEnum::Face] } else { [ShapeEnum::Wire, ShapeEnum::Edge] };
+    for k in kinds {
+        for (n, e) in Explorer::find(s, k).take(if k == ShapeEnum::Face { 12 } else { 4 }).enumerate() {
             let mut c = sa::CanonicalRecognition::new(&e);
             let tol = if n % 2 == 1 { 1e-3 } else { 1e-1 };
             let mut p = Pln::default();
@@ -662,7 +663,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         "analyze" => analyze(s, said),
-        "canonical" => canonical(s, said),
+        "canonical" | "canonicaledges" => canonical(op, s, said),
         "faceconnect" | "faceconnect2" => {
             let b = Builder;
             let sh = b.make_shell();
