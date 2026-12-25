@@ -710,30 +710,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
-### The insertion order ignores bought parts on straight steps
-
-**What:** Treat reference geometry that is rigidly fixed to a part as part of it in every step of the insertion search.
-
-**Why:** A false ORDERED: a sled with a bought servo on top is pushed under a portal too low for it. Runs along a path, and the steps that put a threaded unit together, do look at it.
-
-**Context:** Case by case it opened a new gap in each of three review rounds, so it should be one rule. The spring search has it (`reference_specs`).
-
-**Effort:** M
-**Issue:** #67
-**Priority:** P1
-**Depends on:** None
-
-### A part supplied as STL under a bolt
-
-**What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`annulus_seat` in `assembly_export.rs`).
-
-**Why:** A washer on an STL part is refused (E0504, no assembled STEP), and a bare head sits on the part's highest point, also over a counterbore. (And `volume` is INDETERMINATE where a round STL of many thousand long triangles meets a curved face.)
-
-**Effort:** S
-**Issue:** #71
-**Priority:** P2
-**Depends on:** None
-
 ### Smaller limits found on the way
 
 **What:** (1) A carriage on a `rest` is run out from under a rider that then has to be held by hand; try the parts that leave nothing without a hold first (`threading.rs`, `thread_out`). (2) The pruned and the exhaustive search give different steps for a key under a roof: an L-shaped way against a path with turns. (3) `region_overlap` can lose a piece of a FEM region in the kernel's common (7 of 9802 mm² on the printed coil spring). (4) The order of `import_assembly`'s members hangs on the last digits where their centres stand level (`solid_before` in `shim.cpp`). (5) A loading pocket or an open top of a guide is not searched as a way in. (6) The step of a part that turns on the shaft of a bought part of its unit does not name that part (`mounting.rs`).
@@ -868,9 +844,12 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
-#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #180 to #186. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #180), builds that never end (#118, #158, #159), crashes (#115, #117).
+#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #180 to #222. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #180, #187 to #190, #215), builds that never end (#118, #158, #159), crashes (#115, #117).
 
 ## Completed
+
+- **[P1] The insertion order ignores bought parts on straight steps (#67)** — **Completed:** v0.43.2.0 (2026-12-24). What is bought and fixed to a part goes along with it in every step (`insertion/aboard.rs`).
+- **[P2] A part supplied as STL under a bolt (#71)** — **Completed:** v0.43.2.0 (2026-12-24). Heads and washers sit on the triangles (`bearing.rs`, `mesh_part.cpp`), and a volume with a large round mesh has close bounds (`shared_bounds`).
 
 - **[P1] `datum build` writes a STEP file without a solid and says OK (#64)** — **Completed:** v0.43.1.0 (2026-12-24). Offset curves and surfaces are written as splines (`step_file.cpp`), and every written file is counted against its shape (`step_count.rs`, `written.rs`).
 - **[P2] `move` does nothing to a STEP import that has only triangles (#70, #135, #136)** — **Completed:** v0.43.1.0 (2026-12-24). Such a body gets a plane face for each triangle (`facets.cpp`); what is no solid is named.

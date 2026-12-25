@@ -62,24 +62,21 @@ impl<'a, 'g> Workbench<'a, 'g> {
 
     /// The members still on the base.
     pub(super) fn left(&self) -> Vec<usize> {
-        let members = self.geom.graph.parts.len();
-        remaining(&self.present[..members], &[self.base]).collect()
+        let mut left = self.geom.steps(&self.present);
+        left.retain(|&m| m != self.base);
+        left
     }
 
     pub(super) fn take(&mut self, piece: Piece) {
         let (Piece::Member(x, _) | Piece::Hardware(x, _)) = piece;
-        self.present[x] = false;
+        self.present = self.geom.without(x, &self.present);
         self.off.push(piece);
     }
 
     /// Take everything off the base that comes off along its ways.
     pub(super) fn take_apart(&mut self, backend: &mut impl GeometryBackend) -> bool {
         while self.member_off(backend) || self.hardware_off(backend) {}
-        !self
-            .present
-            .iter()
-            .enumerate()
-            .any(|(x, on)| *on && x != self.base)
+        !self.geom.without(self.base, &self.present).contains(&true)
     }
 
     /// Take the next member off, the hardware first that holds it, or else is in its way.
@@ -127,9 +124,10 @@ impl<'a, 'g> Workbench<'a, 'g> {
     ) -> Option<Vec<Piece>> {
         let geom = self.geom;
         let parents = crate::assembly::parent_edges(geom.graph);
-        let members = &present[..geom.graph.parts.len()];
-        let mut left: Vec<usize> = remaining(members, &[self.base]).collect();
-        left.sort_by_key(|&m| super::has_dependents(geom.graph, &parents, members, m));
+        let all = geom.steps(present);
+        let mut left = all.clone();
+        left.retain(|&m| m != self.base);
+        left.sort_by_key(|&m| geom.has_dependents(&parents, &all, m));
         left.into_iter().find_map(|m| {
             let mut ways: Vec<(usize, usize)> = Vec::new();
             let leave = geom.leave(
@@ -167,36 +165,37 @@ impl<'a, 'g> Workbench<'a, 'g> {
         let held = |b: &&Bought, by: &dyn Fn(usize) -> bool| {
             b.holders.iter().any(|&p| present[p] && by(p))
         };
-        // (Round a corner what goes along is not followed.)
         let on_others = |b: &&Bought| held(b, &|p| p != x);
         let on_it = |b: &&Bought| held(b, &|p| p == x) && !on_others(b);
-        let standing: Vec<usize> = self
-            .bought
-            .iter()
-            .filter(on_others)
-            .map(|b| b.body)
-            .collect();
-        let along: Vec<usize> = self.bought.iter().filter(on_it).map(|b| b.body).collect();
+        let standing = self.bought.iter().filter(on_others).map(|b| b.body);
         let mover = geom.mover(backend, x);
         if geom.item(x).is_some() {
             let mut there = geom.with_own_reference(x, present);
-            standing.iter().for_each(|&b| there[b] = true);
+            standing.for_each(|b| there[b] = true);
             return (0..geom.cands[x].len()).find(|&k| {
                 !geom.on_its_thread(x, k, &there)
                     && remaining(&there, &[x])
                         .all(|o| geom.pair_pruned(backend, &mover, x, k, o) == Status::Pass)
             });
         }
-        if !plain(geom, x) {
+        if !plain(geom, x) || geom.aboard.turns(x, present) {
             return None;
         }
-        let own: Solid = (geom.handles[x], geom.sboxes[x]?);
-        let others: Vec<usize> = remaining(present, &[x])
+        // It moves with what goes along with it, past the others with what is on them.
+        let along = self.bought.iter().filter(on_it).map(|b| b.body);
+        let load = geom.along(x, present).into_iter().chain(along);
+        let moving: Vec<usize> = std::iter::once(x).chain(load).collect();
+        let there = geom.without(x, present);
+        let others: Vec<usize> = remaining(&there, &[])
             .filter(|&o| !geom.unjudged(x, o))
             .collect();
-        let theirs = solids(geom, others.iter().copied())?;
-        let standing = solids(geom, standing)?;
-        let along = solids(geom, along)?;
+        let obstacles: Vec<usize> = others.iter().copied().chain(standing).collect();
+        let ours: Vec<Solid> = solids(geom, moving.iter().copied())?;
+        let theirs: Vec<Solid> = solids(geom, obstacles.iter().copied())?;
+        let pairs = || {
+            let moving = moving.iter().zip(&ours);
+            moving.flat_map(|m| obstacles.iter().zip(&theirs).map(move |o| (m, o)))
+        };
         // Clear on the samples and, like a group's own way in, continuously between them.
         (0..geom.cands[x].len()).find(|&k| {
             let way = geom.cands[x][k];
@@ -212,30 +211,24 @@ impl<'a, 'g> Workbench<'a, 'g> {
             others
                 .iter()
                 .all(|&o| geom.pair_pruned(backend, &mover, x, k, o) == Status::Pass)
-                && others.iter().zip(&theirs).all(|(&o, &its)| {
-                    let cut = geom.threaded(o, x).or_else(|| geom.hole_cut(o, x, leg.0));
+                && pairs().all(|((&m, &own), (&o, &its))| {
+                    let cut = geom.threaded(o, m).or_else(|| geom.hole_cut(o, m, leg.0));
                     whole(cut, its)
-                        .zip(whole(geom.hole_cut(x, o, back), own))
+                        .zip(whole(geom.hole_cut(m, o, back), own))
                         .is_some_and(|(its, own)| {
-                            slides_clear(backend, own, its, leg, geom.coax.contains(x, o))
+                            slides_clear(backend, own, its, leg, geom.coax.contains(m, o))
                         })
                 })
-                && standing
-                    .iter()
-                    .all(|&b| slides_clear(backend, own, b, leg, false))
-                && (along.is_empty() || way.pre.is_none())
-                && along.iter().all(|&body| {
-                    let mut there = theirs.iter().chain(&standing);
-                    there.all(|&s| slides_clear(backend, body, s, leg, false))
-                })
                 && way.pre.is_none_or(|(axis, travel)| {
-                    let Ok(h) = super::translate_sample(backend, own.0, axis, travel) else {
-                        return false;
-                    };
-                    let at_corner = (h, super::shifted_box(&own.1, axis, travel));
                     let on = (way.axis, way.retraction);
-                    let mut there = theirs.iter().chain(&standing);
-                    there.all(|&s| slides_clear(backend, at_corner, s, on, false))
+                    ours.iter().all(|&(body, bounds)| {
+                        let corner = super::translate_sample(backend, body, axis, travel);
+                        corner.is_ok_and(|h| {
+                            let at_corner = (h, super::shifted_box(&bounds, axis, travel));
+                            let mut there = theirs.iter();
+                            there.all(|&s| slides_clear(backend, at_corner, s, on, false))
+                        })
+                    })
                 })
         })
     }

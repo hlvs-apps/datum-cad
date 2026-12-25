@@ -84,6 +84,8 @@ pub(super) struct Motions<'a> {
     pub order: &'a InsertionOrder,
     /// Every member's place in the order.
     pub position: Vec<Option<usize>>,
+    /// The bought parts every way in was checked with, by the part they are on.
+    pub on: Vec<Vec<usize>>,
     pub springs: PoseSet,
 }
 
@@ -97,13 +99,18 @@ impl Motions<'_> {
         self.position.get(m).copied().flatten()
     }
 
-    /// The members a piece of hardware is fixed to (what stands about is none).
-    fn holds(&self, h: &HardwareStep) -> Vec<usize> {
-        let mounted = |m: &usize| {
-            let part = self.graph.parts.get(*m);
-            *m == 0 || part.is_some_and(|p| !self.design.is_environment(p.shape))
+    /// The parts a piece of hardware is fixed to: for what is bought the one that is on (what only
+    /// stands there is none).
+    pub fn holds(&self, h: &HardwareStep) -> Vec<usize> {
+        let part = |m: usize| {
+            let own = self.graph.parts.get(m);
+            let mounted = own.is_some_and(|p| !self.design.is_environment(p.shape));
+            if self.at(m).is_some() || mounted {
+                return Some(m);
+            }
+            self.on.iter().position(|on| on.contains(&m))
         };
-        h.members.into_iter().filter(mounted).collect()
+        h.members.into_iter().filter_map(part).collect()
     }
 
     /// `members` with the hardware between them alone, as far as it `is_in`.
@@ -512,12 +519,12 @@ impl Motions<'_> {
             }
             false => [0.0; 3],
         };
-        (h.engaged > 1e-9 && pitch.value > 1e-9).then_some(Helix {
+        (h.turning > 1e-9 && pitch.value > 1e-9).then_some(Helix {
             by: usize::MAX,
             pivot,
             out,
             pitch: pitch.value,
-            engaged: h.engaged,
+            engaged: h.turning,
         })
     }
 

@@ -10336,6 +10336,18 @@ struct CommonAt {
   std::array<double, 6> box{-HUGE_VAL, -HUGE_VAL, -HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL};
 };
 
+// The part (`CommonAt::box`) that both boxes hold.
+static std::array<double, 6> where_both(const Bnd_Box& a, const Bnd_Box& b) {
+  std::array<double, 6> p, q;
+  a.Get(p[0], p[1], p[2], p[3], p[4], p[5]);
+  b.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
+  for (int k = 0; k < 3; ++k) {
+    p[k] = std::max(p[k], q[k]);
+    p[k + 3] = std::min(p[k + 3], q[k + 3]);
+  }
+  return p;
+}
+
 // How much material (mm³) the tolerances of the edges and corners of `s` can hide. Where the kernel
 // cannot end a face at an edge, it raises the tolerance of the edge until it holds the gap: two
 // cylinders nearly in one place leave walls that end 1 mm from their edge.
@@ -10857,6 +10869,15 @@ static double solid_common(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
     return 0.0;
   }
   if (skins != nullptr && boolean_work(a, b, MOST_BOOLEAN_WORK) >= MOST_BOOLEAN_WORK) {
+    if (const std::optional<Bounds> bounds = shared_bounds(a, b, *skins)) {
+      about.error = 0.5 * (bounds->most - bounds->least);
+      Bnd_Box box_a, box_b;
+      add_box(a, box_a);
+      add_box(b, box_b);
+      about.box = where_both(box_a, box_b);
+      centre = gp_Pnt(bounds->centre);
+      return bounds->least + about.error;
+    }
     throw std::runtime_error(
         "common_volume: too many faces (or long triangles of a mesh) lie where the two meet to "
         "intersect them");
@@ -11956,13 +11977,12 @@ static std::optional<double> flat_common(const PathSolid& a, const PathSolid& b,
   const double volume = seen.measured().value;
   at.error = seen.measured().error;
   at.thin = volume <= 0.5 * seen.surface() * BOOLEAN_SIDE_TOL;
-  std::array<double, 6> p, q;
-  a.box.Get(p[0], p[1], p[2], p[3], p[4], p[5]);
-  b.box.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
-  const std::array<double, 6> box = shared_box(body(a), body(b), skins).value_or(at.box);
-  for (int k = 0; k < 3; ++k) {
-    at.box[k] = std::max({p[k], q[k], box[k]});
-    at.box[k + 3] = std::min({p[k + 3], q[k + 3], box[k + 3]});
+  at.box = where_both(a.box, b.box);
+  if (const auto box = shared_box(body(a), body(b), skins)) {
+    for (int k = 0; k < 3; ++k) {
+      at.box[k] = std::max(at.box[k], (*box)[k]);
+      at.box[k + 3] = std::min(at.box[k + 3], (*box)[k + 3]);
+    }
   }
   centre = gp_Pnt(seen.centre());
   return volume;

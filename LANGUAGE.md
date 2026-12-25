@@ -2283,9 +2283,11 @@ number, except where
 - the kernel gets it wrong, which solids nearly in one place or two rings above each other can make
   it do. Its answer is held against a second measurement, made without a boolean, and what is shared
   is taken to lie between the two;
+- the kernel would take minutes: a round mesh whose end faces are thousands of long triangles, where it
+  meets a body with a curved face. What they share is told by the triangles of both then, give or take
+  what lies between those and the curved faces (some hundredths of a mm³ for a pin of 12 mm);
 - what two share cannot be measured at all: a mesh with a cavity that a body with a curved face touches
-  or enters (one in the cavity, or beside the mesh, shares nothing), or a round mesh whose end faces
-  are thousands of long triangles where it meets such a body. Supply it as STEP then.
+  or enters (one in the cavity, or beside the mesh, shares nothing). Supply it as STEP then.
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
 INDETERMINATE. `interference`, `clearance` and the collision, insertion and motion checks do not measure
@@ -2614,17 +2616,52 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
   exit `1`; not certified: exit `3`).
 - **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon
-  as the parts it holds together are in, and later only where it would be in the way of another
-  part. It has a way of its own, along its axis or, once it is off its thread, sideways, past
-  everything that is in, its own two parts included: it needs its hole, deep enough for its length,
-  and a straight way for the tool over its head. From then on it is in the way of the parts that
-  come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
-  accepted with a warning (`W0369`). Parts that are put together on their own first get the bolts
-  between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes in when
-  the part it holds is where it stays, past the reference as well. The mounting instructions list the
-  bolts with size and count:
-  "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
-  stack's `+Z` axis; only its tool room and its head are checked, never its hole or other bolts.
+  as the parts it holds together are in, and later only where it would be in the way of another part.
+  It has a way of its own, along its axis or, once it is off its thread, sideways, past everything
+  that is in, its own two parts included: it needs its hole, deep enough for its length, and a
+  straight way for the tool over its head. From then on it is in the way of the parts that come later.
+  A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is accepted
+  with a warning (`W0369`). A bolt that ends before the part it is screwed into begins, from where its
+  head comes to rest (in its seat, on a wall beside it, on its washer), is `OBSTRUCTED` as well: the
+  report names its length and the length it needs. Its thread is that part's material within the
+  bolt's own width, all round it at one height: a lip on one side of a recess is none, nor are two
+  ribs that face each other (no gap may be half a turn wide, nor any two together three quarters of
+  one), nor is a stretch where the thread is cut away. A washer lies on the outermost face it meets; where
+  only the head gets through an opening over it and the bolt is too short from there, it lies under
+  that roof. Bolt and washer are tried as one piece: where that does not fit, but the washer alone
+  gets under the roof from the side and the bolt alone after it, the result is INDETERMINATE.
+  A hole wider than the thread may hold a nut or an insert that is not modelled, so there the bolt
+  only has to get into the hole. Where it ends in such a stretch and a hole of its own width begins
+  farther in, the result is INDETERMINATE; also where the hole is wider than its head (a nut trap) and
+  no thread follows. (Where one does, the wide stretch is a recess, and the bolt too short.) A bolt
+  that stands beside that part, all of it on one side, is `OBSTRUCTED`, however near it is, also where
+  its thread touches the wall; and so is one that points away from it (the part with the thread comes
+  first in `bolt`; the `+Z` of the markers points to the head). A lip that reaches into the thread's
+  width in a recess of a part that is round the bolt leaves it INDETERMINATE where nothing else holds
+  it. A reach that is not known hides nothing else that is wrong with a bolt: its hole and the room for its
+  tool are judged all the same. Parts that are put together on their own first get the bolts between
+  them there, and those to what they go onto once they are on it. Not so a bolt into a `reference(…)`,
+  which is not mounted: it goes in when the part it holds is where it stays, past the reference as
+  well. (A bolt between two references that have no step of their own, "Reference geometry in the
+  insertion order", is a piece of them: nobody puts it in, and its length is not asked.) The mounting
+  instructions list the bolts with size and count: "Put in 4 x ISO 4762 M4x12 and tighten". A bolt
+  between un-located interfaces stands on the stack's `+Z` axis; only its tool room, its head and its
+  length are checked, never its hole or other bolts. Its head is on the part that lies over the other
+  one where the bolt is, whichever comes first in `bolt`, and whatever else that part has farther down
+  (a skirt round the other, pins into it). Its length is measured in the round holes along
+  `+Z` that both parts have for it, on that axis or beside it: those of its own width in the lower
+  part, or, where there is none, any that lets it in (so a bore for a cable in the middle is not taken
+  for its hole). One that lets the head through and not its washer is a hole for it too. Where that is
+  the axis alone, the bolt is drawn with its head in its seat there, else on top of the stack. Where
+  the parts have no such hole, it is long enough, or too short, when it is so wherever its hole is:
+  also at the bottom of a recess of the lower part. Else, and where one of several holes would do and
+  another not, the result is INDETERMINATE: a locator says where the hole is. The same where one of
+  the holes that were not looked at may not do: of more than 64 only so many are, and an STL lists
+  none. Under a part that is no STL its round holes are read off its facets, not those with a draft or of
+  few facets (fewer than about 9): under those and under slots the bolt may be left undecided. So
+  two STLs mostly leave it open, and so does one on top of a part that has no thread for the
+  bolt and is open somewhere under it, in a bore wider than its head, a slot or a window. A hole beside
+  the other part is no place for the bolt.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
@@ -3510,7 +3547,11 @@ in its closed pose (there every link sits in two snaps at once). It is snapped t
 one joint at a time, laid onto the track, and shut by ONE snap with the tensioner at the
 slack end of its travel — and `datum assembly` (and every write) proves exactly that:
 
-1. **Open chain** — link 0, then each next link added by the single snap of its joint onto
+1. **Open chain** — what a link carries is put onto it first, part by part and with room for the
+   tool of each bolt, with nothing but that link there (straight on along its mates or where the
+   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
+   two parts fastened together as one); a part that finds no way onto its link is no order.
+   Then link 0, and each next link added by the single snap of its joint onto
    the free end, in the straight layout (every joint at its neutral pose): it approaches along
    the joint's axis and passes the receiver's certified interference region only, clear of the
    links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its
@@ -3820,24 +3861,18 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   bolt put in on the bench only needs its tool there; one the finished machine covers is warned
   about (`W0369`).
 - **Reference geometry on a carriage.** `reference(…)` geometry and imports are never mounted
-  (below), so no step says when they go on. The insertion order looks at them on a run ALONG A PATH
-  only (the steps "in at the start of its path" above). There, what hangs on the carriage, track or
-  unit that is run — by any connector but a `rest`, directly or through other parts — goes along,
-  with the bolts that hold it, and what hangs on a carriage that stands is in the way. One that does
-  not pass is INDETERMINATE and named; one that does has to be on before, and the instructions say so
-  ("The way in was checked with `servo` in place: put it there first"). Ignored is what only RESTS on
-  a carriage (a workpiece: it is put on once the machine stands) and what is RIGIDLY fixed (glue,
-  `attach`, a bolt, a screw) to the track's side or the ground, also where it is in the carriage's
-  way: the field, what stands on it. (A bushing of the carriage on a rod of the track is not: it
-  goes along. On a carriage that is the ground itself, what is fixed to it counts.) What is on a unit
-  is also in the way of the unit's own parts and bolts that go on after it on the bench. The bolts
-  that hold it there are swept with it, and go in when the unit is in its place (a bolt into a
-  reference always does, §9.1). **Not checked
-  against reference geometry**, so to be looked at by eye: every other straight step (but that of a
-  bolt or a panel nut into the reference itself), also that of a carriage its guide lets out straight
-  ("Thread `carriage` …, moving toward −X"); so every part that goes in later, past what is on the
-  carriage (an end stop behind a bought hood). A general rule for reference geometry in the insertion
-  order is not built yet.
+  (below), so no step says when they go on. On a run ALONG A PATH (the steps "in at the start of
+  its path" above) what hangs on the carriage, track or unit that is run — by any connector but a
+  `rest`, directly or through other parts — goes along, with the bolts that hold it. In the way is
+  what hangs on a carriage that stands, and what is RIGIDLY fixed (glue, `attach`, a bolt, a screw)
+  to any other part that is in (not the place the machine stands in, below). One that does
+  not pass is INDETERMINATE and named; one on the carriage or the unit that does pass has to be on
+  before, and the instructions say so ("The way in was checked with `servo` in place: put it there
+  first"). Ignored is what only RESTS on a part (a workpiece: it is put on once the machine
+  stands). (A bushing of the carriage on a rod of the track goes along.) What is on a unit is also
+  in the way of the unit's own parts and bolts that go on after it on the bench. The bolts that
+  hold it there are swept with it, and go in when the unit is in its place (a bolt into a reference
+  always does, §9.1).
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
@@ -3846,11 +3881,36 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   seats, lay on its pin, slide onto its guide, set down), parts held by hand until a later step,
   parts that go in displaced and the step that moves them home.
 - **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
-  a plug's room); in a design with printed screws or mechanism joints, imports are references by
-  default (elsewhere an import is mounted and is an obstacle in the insertion order). References are assembled and checked like
-  every part, shown in the global STEP, never printed, never mounted (one on a `rail_along`
-  carriage counts on a run along its path, above). `attach(part, reference)`
-  fixes one to a part (`E0782` when the second operand is not a reference).
+  a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
+  references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
+  References are assembled and checked like every part, shown in the global STEP, never printed,
+  never mounted. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
+  not a reference).
+- **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
+  bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
+  directly or through other reference geometry) is on that part from the start: it goes where the part
+  goes, on every way the search tries, and is in the way of every part and bolt that comes later — a
+  sled with a servo on it does not go under a portal that is too low for the servo. Fixed to several parts, it
+  is on the one nearest to the ground part, and the others go onto it; between parts that are held
+  without it (a bridge over two walls) it is a part like the others, with a step of its own. How it
+  gets onto its own part is not asked. Where nothing gets in that way, the search takes it for a
+  part like the others: the servo is put on when the sled is through, and the order and the
+  instructions have a step for it. (With what is fixed to it; and where that is not enough, for each
+  body by itself: a part between two bought ones goes in between, and the bolts that hold the two
+  together are put in after it, so they have to reach their thread.) Else the instructions name it in
+  the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
+  may be the room a plug needs). Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
+  workpiece) and the place the machine stands in, with what is drawn there for one pose (the field,
+  a string): what is `attach`ed to the GROUND part (the first one), or what that part goes through
+  like through a panel (`panel_mount(plate, base)`). **A bought part ON the ground part is therefore
+  glued, nested or bolted to it to be counted**, also where the ground part is a reference itself.
+  What the ground part is screwed to (`bolt(motor, base)`: the first one has the thread) or sits in
+  (`nest(table, base)`) counts too: it may be a motor with tapped holes, or a table under the machine.
+  Where the machine goes together
+  only without it, the order is INDETERMINATE and names it: `attach` it if it is the place. A design
+  with springs also leaves out what is fixed between parts that are held without it (a plate the
+  machine's legs stand on). Reference geometry fixed to a part that is screwed in by turning is not
+  followed round: the order is INDETERMINATE, unless it can go on later.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
@@ -4410,6 +4470,9 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
   A screw without a washer bears on the highest cover material under its own head. With none there (a
   hole wider than the head) there is no error: the head is drawn on the cover's highest point.
+  On a cover from an STL both are read off its triangles, so a head sits in its counterbore as on the
+  STEP of that part. (Its round walls are chords: one that stands up to 0.02 mm under the rim of the
+  head or washer carries nothing.)
   Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
   even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
   every assembly member and with the screws and washers at other bolt stations, using the

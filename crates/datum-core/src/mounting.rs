@@ -620,6 +620,7 @@ fn main() {
                 displaced: 0,
                 legs: vec![(up, 40.0)],
                 engaged: 5.0,
+                turning: 5.0,
                 path: None,
             }],
             ..Default::default()
@@ -633,6 +634,73 @@ fn main() {
         };
         assert!(
             at("Put in 1 x ISO 4762 M3x8") < at("the pre-assembled group"),
+            "{steps:#?}"
+        );
+    }
+
+    // Value: protects=a bolt that holds a group to a bought part on what the group goes onto is tightened
+    // when the group is there, and does not come along with it; fails_when=only the members of its connector
+    // count and the bought one is none (the bolt is in before its group goes in, and moves with it);
+    // why_new=the bolts of a group were all its own; seam=an order written by hand; no_claim=that a search
+    // finds this one
+    #[test]
+    fn a_bolt_to_what_a_group_goes_onto_comes_after_the_group() {
+        let d = design_of(
+            r#"
+struct Hole { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let low = move(box(20mm, 20mm, 8mm), 0mm, 0mm, 5mm);
+    let high = move(box(20mm, 20mm, 4mm), 0mm, 0mm, 13mm);
+    let wall = reference(move(box(20mm, 4mm, 20mm), 0mm, 20mm, 5mm));
+    let on = move(m, 5mm, 5mm, 13mm);
+    let under = move(m, 10mm, 22mm, 5mm);
+    let side = move(rotate(m, 1, 0, 0, -90deg), 10mm, 20mm, 9mm);
+    glue(provide(low.b, Seat { d: 1mm }, on), provide(high.b, Seat { d: 1mm }, on));
+    glue(provide(base.w, Seat { d: 1mm }, under), provide(wall.w, Seat { d: 1mm }, under));
+    bolt(provide(low.h, Hole { d: 3mm }, side), provide(wall.h, Hole { d: 3mm }, side), cap_screw(M3, 8));
+    emit assembly(base, low, high, wall);
+}
+"#,
+        );
+        let graph = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        let up = [0.0, 0.0, 1.0];
+        let order = InsertionOrder {
+            order: vec![0, 1, 2],
+            withdrawals: vec![None, Some(up), Some(up), None],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: up,
+            }],
+            hardware: vec![crate::insertion::HardwareStep {
+                connector: 2,
+                kind: crate::insertion::HardwareKind::Bolt {
+                    screw: d.connectors[2].fastener().expect("a screw"),
+                    washer: None,
+                },
+                members: [1, 3],
+                after: 3,
+                bench: true,
+                displaced: 0,
+                legs: vec![([0.0, 1.0, 0.0], 40.0)],
+                engaged: 4.0,
+                turning: 4.0,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let steps = instructions(&d, &graph, &solved, &order).steps;
+        let at = |what: &str| steps.iter().position(|s| s.text.contains(what));
+        let (led, bolted) = (at("the pre-assembled group"), at("Put in 1 x"));
+        assert!(led.is_some() && led < bolted, "{steps:#?}");
+        let mut moved = steps[led.unwrap()].stages.iter().flatten();
+        assert!(
+            moved.all(|m| !m.items.contains(&Item::Hardware(2))),
             "{steps:#?}"
         );
     }
@@ -684,6 +752,7 @@ fn main() {
             displaced: 0,
             legs: vec![(up, 40.0)],
             engaged: 5.0,
+            turning: 5.0,
             path: None,
         };
         let pose = |offset: [f64; 3], open: f64| crate::insertion::RigidWaypoint {
@@ -946,6 +1015,42 @@ fn main() {
         );
     }
 
+    /// The line that begins the unit of parts 1 and 2 of `src`, which is run onto its track with the
+    /// bought part `bought` there, in the hand-made `order`.
+    fn unit_begins(src: &str, order: &[usize], bought: usize) -> String {
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let withdrawals = (0..g.parts.len()).map(|m| up.filter(|_| (2..bought).contains(&m)));
+        let order = InsertionOrder {
+            order: order.to_vec(),
+            withdrawals: withdrawals.collect(),
+            withdrawal_pre: vec![None; g.parts.len()],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: [0.0; 3],
+            }],
+            threadings: std::collections::BTreeMap::from([(
+                1,
+                crate::insertion::threading::Threading {
+                    connector: 0,
+                    entry: 0.0,
+                    seat: 30.0,
+                    clear: 30.0,
+                    samples: 2,
+                    with: vec![bought],
+                    along: vec![2],
+                },
+            )]),
+            ..Default::default()
+        };
+        let text = instructions(&d, &g, &solved, &order).render();
+        let mut lines = text.lines();
+        let first = lines.find(|l| l.contains("Pre-assemble")).map(String::from);
+        first.unwrap_or_else(|| panic!("no unit in {text}"))
+    }
+
     // Value: protects=the line that begins a unit says where a bought part is by what is there: one
     // that hangs on a part outside the unit names that only once it is in; fails_when=the first step
     // of the unit sends the reader to a part that comes later ("`tag` (on `post`)" before the post);
@@ -974,45 +1079,127 @@ fn main() {
     emit assembly(track, carriage, plate, post, tag);
 }
 "#;
-        let d = design_of(src);
-        let g = build_graph(&d);
-        let solved = crate::assembly::solve(&d, &g);
-        let begins = |order: [usize; 4]| {
-            let up = Some([0.0, 0.0, 1.0]);
-            let order = InsertionOrder {
-                order: order.to_vec(),
-                withdrawals: vec![None, None, up, up, None],
-                withdrawal_pre: vec![None; 5],
-                subassemblies: vec![crate::insertion::Subassembly {
-                    members: vec![1, 2],
-                    axis: [0.0; 3],
-                }],
-                threadings: std::collections::BTreeMap::from([(
-                    1,
-                    crate::insertion::threading::Threading {
-                        connector: 0,
-                        entry: 0.0,
-                        seat: 30.0,
-                        clear: 30.0,
-                        samples: 2,
-                        with: vec![4],
-                        along: vec![2],
-                    },
-                )]),
-                ..Default::default()
-            };
-            let text = instructions(&d, &g, &solved, &order).render();
-            let mut lines = text.lines();
-            let first = lines.find(|l| l.contains("Pre-assemble")).map(String::from);
-            first.unwrap_or_else(|| panic!("no unit in {text}"))
-        };
-        let there = begins([0, 3, 1, 2]);
+        let there = unit_begins(src, &[0, 3, 1, 2], 4);
         assert!(
             there.contains("checked with `tag` (on `post`) in place"),
             "{there}"
         );
-        let later = begins([0, 1, 2, 3]);
+        let later = unit_begins(src, &[0, 1, 2, 3], 4);
         assert!(later.contains("checked with `tag` in place"), "{later}");
+    }
+
+    // Value: protects=of two parts outside the unit that a bought one hangs on, the line that begins
+    // the unit names the one that is in by then, whichever the design lists first; fails_when=the first
+    // one listed is taken and its place not asked for ("`tag` (on `mast`)" before the mast); why_new=the
+    // tag above hangs on one part (#75); seam=a hand-made order (kernel-free, the words alone);
+    // no_claim=that a real design reaches it
+    #[test]
+    fn a_bought_part_on_two_others_is_named_on_the_one_that_is_in() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    let a = move(m, 30mm, 0mm, 4mm);
+    glue(provide(carriage.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let mast = move(box(4mm, 4mm, 20mm), 4mm, 8mm, -4mm);
+    let post = move(box(4mm, 4mm, 20mm), 0mm, 8mm, -4mm);
+    let b = move(m, 2mm, 6mm, -3mm);
+    glue(provide(track.b, Seat { d: 1mm }, b), provide(post.b, Seat { d: 1mm }, b));
+    let e = move(m, 6mm, 6mm, -3mm);
+    glue(provide(track.e, Seat { d: 1mm }, e), provide(mast.e, Seat { d: 1mm }, e));
+    let tag = reference(move(box(8mm, 4mm, 2mm), 0mm, 8mm, 16mm));
+    let c = move(m, 2mm, 10mm, 16mm);
+    glue(provide(post.c, Seat { d: 1mm }, c), provide(tag.c, Seat { d: 1mm }, c));
+    let f = move(m, 6mm, 10mm, 16mm);
+    glue(provide(mast.f, Seat { d: 1mm }, f), provide(tag.f, Seat { d: 1mm }, f));
+    emit assembly(track, carriage, plate, mast, post, tag);
+}
+"#;
+        for (order, named) in [
+            ([0, 4, 1, 2, 3], "checked with `tag` (on `post`) in place"),
+            ([0, 3, 1, 2, 4], "checked with `tag` (on `mast`) in place"),
+            ([0, 1, 2, 3, 4], "checked with `tag` in place"),
+        ] {
+            let line = unit_begins(src, &order, 5);
+            assert!(line.contains(named), "{order:?}: {line}");
+        }
+    }
+
+    // Value: protects=a bolt between two bought parts that have steps of their own goes in where these stand:
+    // aside, while a maneuver of the part under them is not undone; fails_when=what holds two references is
+    // taken to be fixed to nothing, and its step puts it 3 mm under the hole it goes into; why_new=such a
+    // bolt had no step; seam=a hand-made order (kernel-free, the motions alone); no_claim=that a search
+    // finds that order
+    #[test]
+    fn a_bolt_between_two_bought_parts_goes_in_where_they_stand_aside() {
+        let d = design_of(
+            r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(40mm, 40mm, 4mm);
+    let board = move(box(30mm, 30mm, 4mm), 5mm, 5mm, 4mm);
+    let low = reference(move(box(20mm, 20mm, 6mm), 10mm, 10mm, 8mm));
+    let high = reference(move(box(20mm, 20mm, 5mm), 10mm, 10mm, 14mm));
+    let a = move(m, 20mm, 20mm, 4mm);
+    rest(provide(base.a, Seat { d: 1mm }, a), provide(board.a, Seat { d: 1mm }, a));
+    let b = move(m, 20mm, 20mm, 8mm);
+    glue(provide(board.b, Seat { d: 1mm }, b), provide(low.b, Seat { d: 1mm }, b));
+    let c = move(m, 20mm, 20mm, 14mm);
+    bolt(provide(low.c, Seat { d: 3mm }, c), provide(high.c, Seat { d: 3mm }, c), cap_screw(M3, 8));
+    emit assembly(base, board, low, high);
+}
+"#,
+        );
+        let g = build_graph(&d);
+        let up = Some([0.0, 0.0, 1.0]);
+        let screw = d.connectors[2].fastener().expect("a screw");
+        let kind = crate::insertion::HardwareKind::Bolt {
+            screw,
+            washer: None,
+        };
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, up, up, up],
+            withdrawal_pre: vec![None; 4],
+            maneuvers: vec![crate::insertion::Maneuver {
+                members: vec![1, 2, 3],
+                axis: [0.0, 0.0, 1.0],
+                distance: 3.0,
+                after_removed: 0,
+                connector: 0,
+            }],
+            hardware: vec![crate::insertion::HardwareStep {
+                connector: 2,
+                kind,
+                members: [2, 3],
+                after: 4,
+                bench: false,
+                displaced: 1,
+                legs: vec![([0.0, 0.0, 1.0], 20.0)],
+                engaged: 3.0,
+                turning: 3.0,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let solved = crate::assembly::solve(&d, &g);
+        let steps = instructions(&d, &g, &solved, &order).steps;
+        let ends = |item: Item| {
+            let mut moves = steps.iter().flat_map(|s| s.stages.iter().flatten());
+            let own = moves.find(|m| m.items.contains(&item)).expect("a move");
+            own.way.last().expect("its way").pose.trans[2]
+        };
+        for item in [Item::Member(3), Item::Hardware(2)] {
+            assert!((ends(item) - 3.0).abs() < 1e-9, "{item:?}: {}", ends(item));
+        }
     }
 
     // Value: protects=a bought part comes with the first step that names it, not before what it is on,

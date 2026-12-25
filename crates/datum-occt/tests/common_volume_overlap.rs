@@ -457,8 +457,73 @@ fn a_mesh_of_long_triangles_does_not_take_forever() {
     let pin = b.translate(pin, 0.0, -1.4, 4.8).expect("on it");
     let both = b.compound(&[disc, pin]).expect("compound");
     let pairs = b.volume_overlaps(both).expect("told");
-    let why = pairs[0].unknown.as_deref().unwrap_or_default();
-    assert!(why.contains("too many faces"), "{pairs:?}");
+    for p in &pairs {
+        let nothing = p.unknown.is_none() && p.volume <= p.error;
+        assert!(nothing && p.error < 0.2, "{pairs:?}");
+    }
+}
+
+// Value: protects=what two solids share lies between the bounds told by their triangles, for solids of
+// every kind: cut, touching, one in the other, nearly in one place; and the bounds are not far apart;
+// fails_when=what lies between a curved face and its triangles is left out of them, or counted from
+// triangles that do not close; why_new=a round mesh of thousands of long triangles in a cylinder shared
+// "between nothing and all of it" (#71); seam=shared_bounds; no_claim=bodies of more than 10,000
+// triangles
+#[test]
+fn triangles_bound_what_curved_solids_share() {
+    let mut b = OcctBackend::new();
+    let holds = |b: &OcctBackend, name: &str, [x, y]: [Handle; 2], want: f64, slack: f64| {
+        let mut wide: f64 = 0.0;
+        for (x, y) in [(x, y), (y, x)] {
+            let [least, most] = b.shared_bounds(x, y).expect(name);
+            assert!(
+                least - slack <= want && want <= most + slack,
+                "{name}: {least} to {most} (want {want})"
+            );
+            wide = wide.max(most - least);
+        }
+        wide
+    };
+    for (name, x, y, want) in crossing_pairs(&mut b) {
+        // (These are known to a hundredth.)
+        let wide = holds(&b, name, [x, y], want, 0.01 * want);
+        let smaller = b.volume(x).unwrap().min(b.volume(y).unwrap());
+        assert!(wide < 0.1 * smaller, "{name}: {wide}");
+    }
+    // A ball and a pin in the end of a round mesh, askew like that, at any depth and anywhere on it.
+    let mesh = fans(&mut b, "end", 300, &[(30.0, 0.0, 12.0, false)]);
+    let turn = 0.28_f64.atan2(0.96);
+    let mut state = 0x71_u64;
+    let mut random = |from: f64, to: f64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        from + (to - from) * (state >> 33) as f64 / (1_u64 << 31) as f64
+    };
+    for case in 0..12 {
+        let radius = random(1.0, 8.0);
+        let deep = random(0.0, 1.0) * 2.0 * radius.min(5.0);
+        let (x, y) = (random(-14.0, 14.0), random(-14.0, 14.0));
+        let (body, foot, want) = if case % 2 == 0 {
+            let cap = std::f64::consts::PI * deep * deep * (3.0 * radius - deep) / 3.0;
+            (b.sphere(2.0 * radius).unwrap(), 12.0 + radius - deep, cap)
+        } else {
+            let disc = std::f64::consts::PI * radius * radius;
+            (
+                b.cylinder(2.0 * radius, 25.0).unwrap(),
+                12.0 - deep,
+                disc * deep,
+            )
+        };
+        let (cos, sin) = (0.96, 0.28);
+        let at = [x, cos * y - sin * foot, sin * y + cos * foot];
+        let body = b.locate(body, [1.0, 0.0, 0.0], turn, at).expect("placed");
+        let name = format!("{case}: radius {radius}, {deep} deep, at {x}, {y}");
+        let wide = holds(&b, &name, [mesh, body], want, 1e-6);
+        // (Of a pin's wall little lies outside its triangles, of a ball more.)
+        let most = if case % 2 == 0 { 5.0 } else { 0.5 };
+        assert!(wide < most, "{name}: {wide}");
+    }
 }
 
 // Value: protects=what two solids share is measured as well far from the origin, where imports in site

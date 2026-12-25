@@ -624,6 +624,9 @@ pub(crate) struct SpringHardware {
     pub owner: Option<usize>,
     /// The two members it fastens: it is there only while both are.
     pub members: [usize; 2],
+    /// Where a fastener stands when its parts are where the assembly was solved
+    /// ([`crate::assembly_export::fastener_pose`]).
+    pub pose: Option<crate::assembly::Transform>,
     pub handle: Result<Handle, String>,
 }
 
@@ -648,12 +651,12 @@ pub(crate) fn spring_hardware(
         let Some(part) = design.standard_parts.get(fastener.part) else {
             continue;
         };
-        let clamped = members.get(edge.b).copied().flatten();
+        let solids = [edge.a, edge.b].map(|m| members.get(m).copied().flatten());
         let located = crate::assembly::connector_is_located(design, connector);
-        let handle = crate::assembly_export::fastener_pose(
-            design, graph, solved, edge, part, clamped, backend,
-        )
-        .and_then(|frame| {
+        let pose = crate::assembly_export::fastener_pose(
+            design, graph, solved, edge, part, solids, backend,
+        );
+        let handle = pose.clone().and_then(|frame| {
             let h = crate::geom::lower_standard_part(part, backend).map_err(|e| e.message)?;
             crate::mechanism::place(backend, h, &frame).map_err(|e| e.message)
         });
@@ -663,6 +666,7 @@ pub(crate) fn spring_hardware(
             span: connector.span,
             owner: located.then_some(edge.a),
             members: [edge.a, edge.b],
+            pose: pose.ok(),
             handle,
         });
     }
@@ -678,6 +682,7 @@ pub(crate) fn spring_hardware(
             span: connector.span,
             owner: Some(nut.site.panel),
             members: [nut.site.panel, nut.site.part],
+            pose: None,
             handle,
         });
     }

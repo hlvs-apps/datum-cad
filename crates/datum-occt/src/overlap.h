@@ -20,6 +20,7 @@ class TopoDS_Face;
 
 namespace datum_occt {
 
+struct OcctCtx;
 struct Skin;
 
 // The corners of a flat face with three straight edges (a facet of an STL), counterclockwise seen from
@@ -104,5 +105,20 @@ class Overlap {
 // Neither may have a curved face (`Skins::flat`). Nothing where that would take long.
 std::optional<std::array<double, 6>> shared_box(const TopoDS_Shape& a, const TopoDS_Shape& b,
                                                 Skins& skins);
+
+// Between which volumes (mm^3) lies what the solids `a` and `b` share, and near which centre: for two
+// that no boolean can take. Their triangles alone bound two bodies that share a volume known as closely
+// as that of any flat ones, and what lies between the triangles and the faces is all that the solids can
+// share more or less. Wider than what an `Overlap` says, but true wherever the two come close.
+struct Bounds {
+  double least = 0.0, most = 0.0;
+  gp_XYZ centre;
+};
+
+// Nothing when that takes too much work.
+std::optional<Bounds> shared_bounds(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins);
+
+// TESTS: the same of two handles: `least`, and `most` (infinite: nothing is known).
+double least_shared(const OcctCtx& ctx, std::size_t a, std::size_t b, double& most);
 
 }  // namespace datum_occt

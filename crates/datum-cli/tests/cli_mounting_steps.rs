@@ -516,6 +516,101 @@ fn a_chain_laid_into_its_track() {
     assert_eq!(hit, Vec::<String>::new());
 }
 
+// Value: protects=two parts that only go onto a link of a chain together, and turned, are shown so: put
+// together apart from the link, led onto it as one along the way that was found, and only then in the
+// track with it, and the bolt that holds the pair to its link goes in once it is there; fails_when=the way
+// of the pair is lost and both are on their link from the start, or it is put together where it ends up,
+// inside the walls round it, or its bolt is tightened before the pair is on the link; why_new=a unit went to
+// the machine alone; seam=none; no_claim=that the chain is snapped together after its links are loaded
+#[test]
+fn a_pair_goes_onto_its_link_as_one() {
+    // The cartridge of `rigid_paths`, its frame on the link `b3`.
+    let frame = "    let m = cylinder(1mm, 1mm, datum_z());
+    let up = j.mover_top + 5.5mm;
+    let floor = move(box(12mm, 12mm, 3mm), -6mm, -6mm, -2mm);
+    let roof = move(box(12mm, 12mm, 2.5mm), -6mm, -6mm, 4.5mm);
+    let left = move(box(1mm, 12mm, 8mm), -6mm, -6mm, -1.5mm);
+    let right = move(box(1mm, 12mm, 8mm), 5mm, -6mm, -1.5mm);
+    let back = move(box(12mm, 1mm, 8mm), -6mm, -6mm, -1.5mm);
+    let face_a = move(box(4.75mm, 1mm, 8mm), -6mm, 5mm, -1.5mm);
+    let face_b = move(box(4.75mm, 1mm, 8mm), 1.25mm, 5mm, -1.5mm);
+    let bolted = move(rotate(m, 1, 0, 0, 90deg), 1.6mm, -1mm, 2.75mm);
+    let through = move(rotate(cylinder(2.2mm, 8mm, datum_z()), 1, 0, 0, 90deg), 1.6mm, -1mm, 2.75mm);
+    let thread = move(rotate(cylinder(1.6mm, 4mm, datum_z()), 1, 0, 0, 90deg), 1.6mm, 2mm, 2.75mm);
+    let walls = fuse(floor, roof, left, right, cut(back, through), face_a, face_b);
+    let b3 = fuse(raw, move(walls, 13mm, 0mm, up));
+    let hole = fuse(cylinder(1.25mm, 8mm, datum_z()), thread);
+    let capsule = move(cut(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), hole), 13mm, 0mm, up);
+    let held = move(bolted, 13mm, 0mm, up);
+    bolt(provide(capsule.bolt, Seat { d: 2mm }, held), provide(b3.bolt, Seat { d: 2mm }, held), cap_screw(M2, 6));
+    let pin = move(cylinder(1.1mm, 3.1mm, datum_z()), 13mm, 0mm, up + 1.2mm);
+    let at = move(m, 13mm, 0mm, up);
+    glue(provide(b3.capsule, Seat { d: 1mm }, at), provide(capsule.b3, Seat { d: 1mm }, at));
+    glue(provide(capsule.pin, Seat { d: 1mm }, at), provide(pin.capsule, Seat { d: 1mm }, at));
+    let track = base(";
+    let edits = [
+        ("let (b3, b3r, b3f) =", "let (raw, b3r, b3f) ="),
+        ("    let track = base(", frame),
+        (
+            "b5, a6, b7);\n    chain.material",
+            "b5, a6, b7, capsule, pin);\n    chain.material",
+        ),
+    ];
+    let chain = std::fs::read_to_string(example("stand_in_chain.datum")).unwrap();
+    let design = edits.iter().fold(chain, |src, (from, to)| {
+        assert!(src.contains(from), "the example changed: {from}");
+        src.replacen(from, to, 1)
+    });
+    let (_folder, design) = source(&design);
+    let shown = shown(&design).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let at = |what: &str| m.steps.iter().position(|s| s.text.contains(what));
+    let step = |what: &str| at(what).unwrap_or_else(|| panic!("no {what}"));
+    let begun = step("Pre-assemble `capsule`, `pin` on their own");
+    let led = step("Guide the pre-assembled group (`capsule` with 1 more part(s)) as one unit");
+    let bolted = step("Put in 1 x ISO 4762 M2x6");
+    let laid = step("the open chain into its track");
+    assert!(
+        begun < led && led < bolted && bolted < laid,
+        "{begun}, {led}, {bolted}, {laid}"
+    );
+    let own = |i: usize| {
+        m.steps[i]
+            .brings
+            .iter()
+            .map(|n| shown.name(*n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [own(begun), own(begun + 1), own(led)],
+        [vec!["capsule"], vec!["pin"], vec![]]
+    );
+    // Apart from the link until then, on it from then on.
+    let node = |name: &str| {
+        let mut all = m.steps.iter().flat_map(|s| &s.brings);
+        *all.find(|n| shown.name(**n) == name).unwrap()
+    };
+    let [link, capsule, pin] = ["b3", "capsule", "pin"].map(node);
+    let pose = |i: usize, n: u32| {
+        let now = pose_at(&shown.scene, m, i, 1.0);
+        now.pose(n).copied().unwrap_or(Pose::STILL)
+    };
+    let off = |i: usize, n: u32| {
+        let [a, b] = [link, n].map(|n| pose(i, n).point([0.0; 3]));
+        (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max)
+    };
+    for n in [capsule, pin] {
+        assert!(off(begun + 1, n) > 5.0, "{}", off(begun + 1, n));
+        for i in led..=laid {
+            assert!(off(i, n) < 1e-6, "step {}: {}", i + 1, off(i, n));
+        }
+    }
+    let mut hit = collisions(&shown, m, 2);
+    hit.retain(|c| !(c.contains("`a0`") && c.contains("`b7`")));
+    assert_eq!(hit, Vec::<String>::new());
+}
+
 /// Until the chain goes in it is where its words say: in a straight line beside the machine, link
 /// after link, each clear of the others and of all that is there.
 #[test]
@@ -930,6 +1025,48 @@ fn main() {
     let standing = shown.scene.assemblies[0].references.iter();
     let standing: Vec<&str> = standing.map(|n| shown.name(*n)).collect();
     assert_eq!(standing, ["table", "rail", "ISO 4762 M3x10"]);
+}
+
+// Value: protects=the viewer shows the step of a bought part that has to go on after the part it is on, as
+// `datum assembly` lists it; fails_when=every reference is taken out of the order there (the sled alone goes
+// in, and nothing says how the servo gets onto it); why_new=a bought part had no step; seam=none
+#[test]
+fn a_bought_part_that_goes_on_later_has_its_step() {
+    let (_folder, design) = source(
+        "\
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let mouth = move(box(41mm, 30mm, 12mm), -1mm, 5mm, 5mm);
+    let room = move(box(35mm, 30mm, 30mm), 40mm, 5mm, 5mm);
+    let tunnel = cut(box(80mm, 40mm, 45mm), fuse(mouth, room, move(box(12mm, 12mm, 30mm), 59mm, 14mm, 30mm)));
+    let sled = move(box(20mm, 20mm, 6mm), 55mm, 10mm, 5mm);
+    let servo = reference(move(box(10mm, 10mm, 12mm), 60mm, 15mm, 11mm));
+    let back = move(rotate(m, 0, 1, 0, 90deg), 75mm, 20mm, 8mm);
+    glue(provide(tunnel.back, Seat { d: 1mm }, back), provide(sled.back, Seat { d: 1mm }, back));
+    let top = move(m, 65mm, 20mm, 11mm);
+    glue(provide(sled.top, Seat { d: 1mm }, top), provide(servo.foot, Seat { d: 1mm }, top));
+    emit assembly(tunnel, sled, servo);
+}
+",
+    );
+    let shown = shown(&design).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let of = |s: &Step| s.brings.iter().map(|n| shown.name(*n)).collect::<Vec<_>>();
+    let brings: Vec<_> = m.steps.iter().map(of).collect();
+    assert_eq!(brings, [vec!["tunnel"], vec!["sled"], vec![]]);
+    let says = "Bond `servo` to `sled` with adhesive, moving down (−Z).";
+    assert_eq!(m.steps[2].text, says);
+    // It comes down onto the sled in its own step.
+    let at = seen(&shown, m, "servo");
+    assert_eq!((at[0], at[1]), ([None; 2], [None; 2]));
+    let [begins, ends] = at[2].map(|p| p.expect("the servo"));
+    assert!(
+        begins.shift[2] > 1.0 && ends.is_still(),
+        "{begins:?}, {ends:?}"
+    );
 }
 
 /// Without located connectors the search stacks a reference like a part, and `datum assembly` says

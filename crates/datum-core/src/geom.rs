@@ -2892,6 +2892,19 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Whether every face of `h` belongs to a solid of it: no loose sheet and no free shell beside
+    /// them. `false` where that is not known, as here.
+    fn all_solid(&mut self, _h: Handle) -> bool {
+        false
+    }
+
+    /// The triangles of a mesh part (an STL), exactly as it has them: the corners of every face
+    /// of `h` that belongs to no solid. None for a part with no mesh in it: all solid, or with a
+    /// sheet that is not made of triangles. The default knows no mesh.
+    fn mesh_triangles(&mut self, _h: Handle) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+        Ok(Vec::new())
+    }
+
     /// For each ray `[ox, oy, oz, dx, dy, dz]` (direction non-zero) the ray parameters
     /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
     /// exact (no mesh), however narrow the opening it leads into; a ray through an edge may
