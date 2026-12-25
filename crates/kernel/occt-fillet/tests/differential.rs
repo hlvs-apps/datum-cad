@@ -273,8 +273,8 @@ fn brep_blend_differential() {
                 func.set(2.0, 1);
                 func.set_bounds(0.0, 10.0).unwrap();
 
-                let domain1 = Domain::from_surface(Arc::new(bs1.clone())).unwrap();
-                let domain2 = Domain::from_surface(Arc::new(bs2.clone())).unwrap();
+                let domain1 = Domain::from_surface(&bs1).unwrap();
+                let domain2 = Domain::from_surface(&bs2).unwrap();
                 let mut walk = Walking::new(bs1, bs2, domain1, domain2, Rc::new(hguide));
                 let mut sol = Vector::new(1, 4);
                 sol[1] = 2.0;

@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use occt_blend::blend::{
     BlendAppFunction, BlendCSFunction, BlendCurvPointFuncInv, BlendFuncInv, BlendFunction, BlendPoint,
@@ -758,7 +757,7 @@ fn by_a_way(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     let len = s.last - s.first;
     let (mut func, mut inv) = functions(s, v);
     #[allow(clippy::arc_with_non_send_sync)]
-    let whole = |f: &SurfaceAdaptor| Domain::from_surface(Arc::new(f.clone()));
+    let whole = Domain::from_surface;
     let (d1, d2) = if way == "natural" {
         (whole(&s.s1)?, whole(&s.s2)?)
     } else {

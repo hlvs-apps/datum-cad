@@ -356,6 +356,40 @@ static void contours(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
   }
 }
 
+/// Whole fillets, for what SetRegul writes on the edges of the result.
+static void regularities(L &l, const Body &b) {
+  IMap es;
+  TopExp::MapShapes(b.s, TopAbs_EDGE, es);
+  for (int i = 1; i <= std::min(es.Extent(), 8); ++i) {
+    if (BRep_Tool::Degenerated(TopoDS::Edge(es(i)))) continue;
+    L c;
+    c.i(i);
+    c.raw(o3::apart([&] {
+      alarm(5);
+      L q;
+      q.t([&](L &o) {
+        Fil f(b.s, ChFi3d_Rational, 1.e-2);
+        f.Add(0.6, TopoDS::Edge(es(i)));
+        f.Compute();
+        o.i(f.IsDone());
+        if (!f.IsDone()) return;
+        o.i(f.myRegul.Extent());
+        for (NCollection_List<ChFiDS_Regul>::Iterator it(f.myRegul); it.More(); it.Next())
+          o.i(it.Value().Curve()).i(it.Value().S1()).i(it.Value().S2()).i(it.Value().IsSurface1()).i(it.Value().IsSurface2());
+        IMap r;
+        TopExp::MapShapes(f.Shape(), TopAbs_EDGE, r);
+        o.i(r.Extent());
+        for (int k = 1; k <= r.Extent(); ++k) o.i(BRep_Tool::MaxContinuity(TopoDS::Edge(r(k)))).n(BRep_Tool::Tolerance(TopoDS::Edge(r(k))));
+        IMap v;
+        TopExp::MapShapes(f.Shape(), TopAbs_VERTEX, v);
+        for (int k = 1; k <= v.Extent(); ++k) o.p(BRep_Tool::Pnt(TopoDS::Vertex(v(k)))).n(BRep_Tool::Tolerance(TopoDS::Vertex(v(k))));
+      });
+      return q.s;
+    }));
+    l.raw(c.str());
+  }
+}
+
 /// Lines of contacts whose ends are moved, and surfaces that shrink to a point.
 static void lines(L &l, oracle::Rng &rng) {
   for (int n = 0; n < 40; ++n) {
@@ -445,7 +479,7 @@ static void parts(L &l, const Body &b, const Index &ix, bool small) {
   oracle::Rng rng(20261225);
   auto part = [&](auto &&f) {
     auto run = [&] {
-      alarm(20);
+      alarm(60);
       L o;
       f(o);
       return o.str();
@@ -461,6 +495,7 @@ static void parts(L &l, const Body &b, const Index &ix, bool small) {
   part([&](L &o) { cuts(o, b, ix); });
   part([&](L &o) { fillings(o, b, ix); });
   part([&](L &o) { contours(o, b, ix, rng); });
+  part([&](L &o) { regularities(o, b); });
   if (b.name != "box") return;
   part([&](L &o) { lines(o, rng); });
   part([&](L &o) { shrunk(o, b, ix, rng); });

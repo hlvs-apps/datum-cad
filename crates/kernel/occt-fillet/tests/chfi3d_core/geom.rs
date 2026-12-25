@@ -14,12 +14,12 @@ use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_fillet::chfi3d::{builder_0 as b0, SearchSing};
 use occt_fillet::geom_fill::HBoundary;
-use occt_geom::geom2d::{GeomCurve2d, HCurve2d, TrimmedCurve2d};
+use occt_geom::geom2d::{BSplineCurve2d, Circle2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
-    Circle, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Line, SurfaceType,
-    TrimmedCurve,
+    Circle, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Line,
+    RectangularTrimmedSurface, SurfaceType, TrimmedCurve,
 };
-use occt_gp::{elclib, Ax2, Circ, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_gp::{elclib, gp2d, Ax2, Ax2d, Circ, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::function::{Function, FunctionWithDerivative};
 use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, topods, Edge, Explorer, Face, Orientation, ShapeEnum};
@@ -35,6 +35,24 @@ fn boundary(o: &mut L, b: &HBoundary) {
         let (p, d1) = b.d1(f + (l - f) * f64::from(k) / 4.0).unwrap();
         o.p(&p).v(&d1);
     }
+}
+
+/// A line that others cross more than once: a circle, a wave along x, a wave along y.
+fn trace(r: &mut Rng, kind: i32) -> HCurve2d {
+    if kind == 0 {
+        let q = r.two(5.0);
+        let at = Ax2d::new(Pnt2d::new(q.x() * 0.2, q.y() * 0.2), gp2d::DX2D);
+        return Arc::new(Circle2d::new(&at, r.uniform(1.0, 3.0), true).unwrap().into());
+    }
+    let x0 = r.uniform(-1.0, 1.0);
+    let y0 = r.uniform(-1.0, 1.0);
+    let h = r.uniform(1.0, 3.0);
+    let pole = |i: i32| {
+        let (x, y) = (x0 + f64::from(i - 4) * 1.3, y0 + if i % 2 != 0 { h } else { -h });
+        if kind == 2 { Pnt2d::new(y, x) } else { Pnt2d::new(x, y) }
+    };
+    let kn = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+    Arc::new(BSplineCurve2d::new((1..=7).map(pole).collect(), kn, vec![4, 1, 1, 1, 4], 3, false).unwrap().into())
 }
 
 fn numbers(t: &mut Tally, c: &Value, small: bool) {
@@ -121,6 +139,31 @@ fn numbers(t: &mut Tally, c: &Value, small: bool) {
                 Ok(())
             });
         }
+        for j in 0..8 {
+            let t1 = trace(&mut r, j % 3);
+            let t2 = trace(&mut r, j / 3);
+            let data = |c: &HCurve2d| {
+                let mut d = ChFiDSSurfData::new();
+                let i = d.change_interference_on_s1();
+                i.set_interference(1, Orientation::Forward, Some(c.clone()), Some(c.clone()));
+                i.set_first_parameter(c.first_parameter());
+                i.set_last_parameter(c.last_parameter());
+                HSurfData::new(d)
+            };
+            let (d1, d2) = (data(&t1), data(&t2));
+            for m in 0..8 {
+                let r1 = r.uniform(0.0, 4.0);
+                let r2 = r.uniform(0.0, 4.0);
+                let at = r.two(5.0);
+                l.t(|o| {
+                    let (mut x, mut y) = (-7.0, -8.0);
+                    let (s1, s2) = (if m & 1 != 0 { 1 } else { -1 }, if m & 2 != 0 { 1 } else { -1 });
+                    let ok = b0::int_traces(&d1, r1, &mut x, 1, s1, &d2, r2, &mut y, 1, s2, &at, m & 4 != 0, false)?;
+                    o.b(ok).n(x).n(y);
+                    Ok(())
+                });
+            }
+        }
         l.t(|o| {
             let (mut d1, mut d2) = (Dir2d::new(c.x(), c.y())?, Dir2d::new(d.x(), d.y())?);
             o.curve2d(b0::build_pcurve_dir(&a, &mut d1, &b, &mut d2, k % 2 != 0)?.as_ref());
@@ -131,9 +174,22 @@ fn numbers(t: &mut Tally, c: &Value, small: bool) {
     t.check_each("numbers", &l.list(), &c["r"]);
 }
 
+fn trimmed(f: &Face) -> GeomAdaptorSurface {
+    let b = BRepAdaptorSurface::new(f, true).unwrap();
+    let (u1, u2) = (b.first_u_parameter().max(-40.0), b.last_u_parameter().min(40.0));
+    let (v1, v2) = (b.first_v_parameter().max(-40.0), b.last_v_parameter().min(40.0));
+    let s = bt::surface_transformed(f).unwrap().unwrap();
+    let s = RectangularTrimmedSurface::with_bounds(s, u1, u2, v1, v2).unwrap();
+    GeomAdaptorSurface::new(&Arc::new(s.into())).unwrap()
+}
+
+/// The surface of a face with a location (kind 0), the same with its bounds (1), the surface alone (2), cut at the
+/// bounds (3).
 fn adaptor(f: &Face, kind: i32) -> SurfaceAdaptor {
     if kind < 2 {
         BRepAdaptorSurface::new(f, kind == 1).unwrap().to_surface()
+    } else if kind == 3 {
+        trimmed(f).into()
     } else {
         GeomAdaptorSurface::new(&bt::surface_transformed(f).unwrap().unwrap()).unwrap().into()
     }
@@ -159,7 +215,7 @@ fn face(t: &mut Tally, name: &str, f: &Face, r: &mut Rng, small: bool, occt: &Va
         x.next();
     }
     let mut l = L::new();
-    for kind in 0..3 {
+    for kind in 0..4 {
         let s = adaptor(f, kind);
         l.t(|o| Ok({ o.n(b0::conv_tol2d_to_tol3d(&s, 1e-5)?); }));
         l.t(|o| {
@@ -183,6 +239,12 @@ fn face(t: &mut Tally, name: &str, f: &Face, r: &mut Rng, small: bool, occt: &Va
         });
         l.t(|o| {
             let mut s = GeomAdaptorSurface::new(&s0)?;
+            b0::bound_srf(&mut s, x0, x1, x2, x3, k % 2 != 0)?;
+            o.n(s.first_u_parameter()).n(s.last_u_parameter()).n(s.first_v_parameter()).n(s.last_v_parameter());
+            Ok(())
+        });
+        l.t(|o| {
+            let mut s = trimmed(f);
             b0::bound_srf(&mut s, x0, x1, x2, x3, k % 2 != 0)?;
             o.n(s.first_u_parameter()).n(s.last_u_parameter()).n(s.first_v_parameter()).n(s.last_v_parameter());
             Ok(())
@@ -437,10 +499,10 @@ fn pair(t: &mut Tally, name: &str, i: usize, e: &Edge, f1: &Face, f2: &Face, occ
         o.n(b0::eval_tol_reached(&adaptor(f1, 0), &p1, &adaptor(f2, 0), &p2, &c)?);
         Ok(())
     });
-    for k in 0..6 {
+    for k in 0..8 {
         let mut x = f + (t0 - f) * if k >= 2 { 0.1 } else { 0.0 };
         let mut y = t0 - (t0 - f) * if k >= 2 { 0.3 } else { 0.0 };
-        if k == 5 {
+        if k == 5 || k == 7 {
             std::mem::swap(&mut x, &mut y);
         }
         l.t(|o| {
@@ -448,7 +510,7 @@ fn pair(t: &mut Tally, name: &str, i: usize, e: &Edge, f1: &Face, f2: &Face, occ
             let (a2, b2) = (p2.value(x)?, p2.value(y)?);
             let mut s1 = BRepAdaptorSurface::new(f1, false)?;
             let mut s2 = BRepAdaptorSurface::new(f2, false)?;
-            if k != 1 {
+            if k != 1 && k < 6 {
                 let (mut q0, mut q1, mut q2, mut q3) = (0.0, 0.0, 0.0, 0.0);
                 b0::boite(&a1, &b1, &mut q0, &mut q1, &mut q2, &mut q3)?;
                 b0::bound_fac(&mut s1, q0, q1, q2, q3, true)?;

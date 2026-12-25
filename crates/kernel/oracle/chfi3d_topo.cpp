@@ -88,6 +88,15 @@ int main(int argc, char **argv) {
       TopoDS_Face F1, F2;
       l.t([&](L &o) { ChFi3d_conexfaces(E, F1, F2, EF); o.i(ix.of(F1)).i(ix.of(F2)); });
       l.t([&](L &o) { TopoDS_Face a, c; ChFi3d_edge_common_faces(EF(E), a, c); o.i(ix.of(a)).i(ix.of(c)); });
+      l.t([&](L &o) {
+        TopoDS_Face a, c;
+        ChFi3d_edge_common_faces(EF(E), a, c);
+        if (BRep_Tool::Degenerated(E) || a.IsSame(c)) return;
+        TopAbs_Orientation o1, o2;
+        int k = ChFi3d::ConcaveSide(BRepAdaptor_Surface(a), BRepAdaptor_Surface(c), E, o1, o2);
+        o.i(k).i(o1).i(o2).i(ChFi3d::DefineConnectType(E, a, c, 1.e-3, true));
+        o.i(ChFi3d::IsTangentFaces(E, a, c, GeomAbs_G1)).i(ChFi3d::IsTangentFaces(E, a, c, GeomAbs_G2));
+      });
       l.t([&](L &o) { TopoDS_Face f; ChFi3d_cherche_face1(EF(E), F1, f); o.i(ix.of(f)); });
       if (!F1.IsNull()) l.t([&](L &o) { o.i(ChFi3d_IsPseudoSeam(E, F1)); });
       if (BRep_Tool::Degenerated(E)) { edges.raw(l.str()); continue; }
