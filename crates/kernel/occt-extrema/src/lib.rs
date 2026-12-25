@@ -10,7 +10,7 @@
 pub mod error;
 pub mod pon;
 pub mod curve_tool;
-mod gcpnts_td;
+pub mod gcpnts;
 pub mod ext_pelc;
 pub mod ext_pc;
 pub mod ext_pels;

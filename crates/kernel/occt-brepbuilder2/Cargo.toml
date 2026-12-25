@@ -18,11 +18,12 @@ occt-convert = { path = "../occt-convert" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
-occt-shapediff = { path = "../occt-shapediff" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-check = { path = "../occt-check" }
+occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

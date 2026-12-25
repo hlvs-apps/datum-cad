@@ -8,7 +8,7 @@ use std::cell::Cell;
 use occt_approx2::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
 use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
-use occt_brepbuilder2::gcpnts::{AbscissaPoint, GcCurve, PolyFacts};
+use occt_extrema::gcpnts::{AbscissaPoint, GcCurve, PolyFacts};
 use occt_geom::geom2d::BSplineCurve2d;
 use occt_geom::{BSplineCurve, CurveType, GeomCurve, Shape};
 use occt_gp::{precision, Pnt, Vec3};
@@ -31,44 +31,44 @@ impl GcCurve for CosGc<'_> {
     fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
-    fn nb_intervals(&self, s: Shape) -> occt_brepbuilder2::Result<i32> {
-        self.0.nb_intervals(s).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn nb_intervals(&self, s: Shape) -> occt_extrema::Result<i32> {
+        self.0.nb_intervals(s).map_err(occt_extrema::Error::from)
     }
-    fn intervals(&self, s: Shape) -> occt_brepbuilder2::Result<Vec<f64>> {
-        self.0.intervals(s).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn intervals(&self, s: Shape) -> occt_extrema::Result<Vec<f64>> {
+        self.0.intervals(s).map_err(occt_extrema::Error::from)
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
-        self.0.resolution(r).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn resolution(&self, r: f64) -> occt_extrema::Result<f64> {
+        self.0.resolution(r).map_err(occt_extrema::Error::from)
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
-        self.0.is_periodic().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn is_periodic(&self) -> occt_extrema::Result<bool> {
+        self.0.is_periodic().map_err(occt_extrema::Error::from)
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
-        self.0.is_rational().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn is_rational(&self) -> occt_extrema::Result<bool> {
+        self.0.is_rational().map_err(occt_extrema::Error::from)
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
-        self.0.degree().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn degree(&self) -> occt_extrema::Result<i32> {
+        self.0.degree().map_err(occt_extrema::Error::from)
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
-        self.0.nb_poles().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn nb_poles(&self) -> occt_extrema::Result<i32> {
+        self.0.nb_poles().map_err(occt_extrema::Error::from)
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
-        self.0.circle().map(|c| c.radius()).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn circle_radius(&self) -> occt_extrema::Result<f64> {
+        self.0.circle().map(|c| c.radius()).map_err(occt_extrema::Error::from)
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
-        self.0.d0(u).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d0(&self, u: f64) -> occt_extrema::Result<Pnt> {
+        self.0.d0(u).map_err(occt_extrema::Error::from)
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
-        self.0.d1(u).map(|r| (r.p, r.d1)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
+        self.0.d1(u).map(|r| (r.p, r.d1)).map_err(occt_extrema::Error::from)
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
-        self.0.d2(u).map(|r| (r.p, r.d1, r.d2)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
+        self.0.d2(u).map(|r| (r.p, r.d1, r.d2)).map_err(occt_extrema::Error::from)
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.dn(u, n).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
+        self.0.dn(u, n).map_err(occt_extrema::Error::from)
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
-        let b = self.0.bezier().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))?;
+    fn bezier_facts(&self) -> occt_extrema::Result<PolyFacts> {
+        let b = self.0.bezier().map_err(occt_extrema::Error::from)?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
             degree: b.degree(),
@@ -76,8 +76,8 @@ impl GcCurve for CosGc<'_> {
             first_parameter: b.first_parameter(),
         })
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
-        let b = self.0.bspline().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))?;
+    fn bspline_facts(&self) -> occt_extrema::Result<PolyFacts> {
+        let b = self.0.bspline().map_err(occt_extrema::Error::from)?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
             degree: b.degree(),
@@ -85,17 +85,14 @@ impl GcCurve for CosGc<'_> {
             first_parameter: b.first_parameter(),
         })
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.bezier().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn bezier_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
+        self.0.bezier().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(occt_extrema::Error::from)
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.bspline().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn bspline_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
+        self.0.bspline().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(occt_extrema::Error::from)
     }
 }
 
-fn leak_static(_e: occt_brepadaptor::Error) -> &'static str {
-    "CurveOnSurface evaluation error"
-}
 
 fn cubic(x: f64, xi: &[f64; 4], yi: &[f64; 4]) -> f64 {
     let i1 = (yi[0] - yi[1]) / (xi[0] - xi[1]);

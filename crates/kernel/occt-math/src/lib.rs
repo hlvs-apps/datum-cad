@@ -30,6 +30,7 @@ pub mod minimum1d;
 pub mod minimum_nd;
 pub mod newton_set;
 pub mod poly;
+pub mod pso;
 pub mod recipes;
 pub mod roots1d;
 mod tables;

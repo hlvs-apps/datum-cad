@@ -8,14 +8,11 @@
 //!
 //! Evaluation can raise (offset curves: Geom_UndefinedDerivative), so everything returns `Result`.
 
-use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor};
-use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomCurve, Shape};
 use occt_gp::{Pnt, Vec3, XYZ};
 
-use std::borrow::Borrow;
-
-use crate::Result;
+use crate::curve_tool::CurveTool;
+use crate::{Error, Result};
 
 /// What GCPnts reads from a curve's Handle(Geom_BezierCurve) / Handle(Geom_BSplineCurve).
 #[derive(Clone, Copy, Debug)]
@@ -61,17 +58,34 @@ pub trait GcCurve {
     fn bspline_dn(&self, u: f64, n: i32) -> Result<Vec3>;
 }
 
+/// What the macros `gc_curve_3d` and `gc_curve_2d` need where they are used.
+#[doc(hidden)]
+pub mod prelude {
+    pub use super::{p2, v2, GcCurve, PolyFacts, ToRes};
+    pub use crate::error::Result;
+    pub use occt_geom::geom2d::GeomCurve2d;
+    pub use occt_geom::{CurveType, GeomCurve, Shape};
+    pub use occt_gp::{Pnt, Vec3};
+    pub use std::borrow::Borrow;
+}
+
+#[doc(hidden)]
 #[inline]
-fn p2(p: occt_gp::Pnt2d) -> Pnt {
+pub fn p2(p: occt_gp::Pnt2d) -> Pnt {
     Pnt(XYZ::new(p.x(), p.y(), 0.0))
 }
+#[doc(hidden)]
 #[inline]
-fn v2(v: occt_gp::Vec2d) -> Vec3 {
+pub fn v2(v: occt_gp::Vec2d) -> Vec3 {
     Vec3(XYZ::new(v.x(), v.y(), 0.0))
 }
 
-macro_rules! impl_3d {
+/// GcCurve for an adaptor of a 3D curve, from its own functions of the same names.
+#[macro_export]
+macro_rules! gc_curve_3d {
     ($t:ty, $res:expr) => {
+        const _: () = {
+        use $crate::gcpnts::curve::prelude::*;
         impl GcCurve for $t {
             const IS_3D: bool = true;
             #[inline]
@@ -160,11 +174,13 @@ macro_rules! impl_3d {
                 Ok(GeomCurve::dn(b, u, n)?)
             }
         }
+        };
     };
 }
 
 /// Lets `is_rational` returning `bool` or `Result<bool>` share one macro.
-trait ToRes<T> {
+#[doc(hidden)]
+pub trait ToRes<T> {
     fn to_res(self) -> Result<T>;
 }
 impl ToRes<bool> for bool {
@@ -172,17 +188,20 @@ impl ToRes<bool> for bool {
         Ok(self)
     }
 }
-impl<E: Into<crate::Error>> ToRes<bool> for std::result::Result<bool, E> {
+impl<E: Into<Error>> ToRes<bool> for std::result::Result<bool, E> {
     fn to_res(self) -> Result<bool> {
         self.map_err(Into::into)
     }
 }
 
-impl_3d!(GeomAdaptorCurve, |c, r| Ok(GeomAdaptorCurve::resolution(c, r)));
-impl_3d!(CurveAdaptor, |c, r| Ok(CurveAdaptor::resolution(c, r)?));
+gc_curve_3d!(GeomAdaptorCurve, |c, r| Ok(GeomAdaptorCurve::resolution(c, r)));
 
-macro_rules! impl_2d {
+/// GcCurve for an adaptor of a 2D curve.
+#[macro_export]
+macro_rules! gc_curve_2d {
     ($t:ty, $bz:expr, $bs:expr) => {
+        const _: () = {
+        use $crate::gcpnts::curve::prelude::*;
         impl GcCurve for $t {
             const IS_3D: bool = false;
             #[inline]
@@ -264,21 +283,96 @@ macro_rules! impl_2d {
                 Ok(v2(GeomCurve2d::dn($bs(self)?, u, n)?))
             }
         }
+        };
     };
 }
 
 fn g2_bz(c: &Geom2dAdaptorCurve) -> Result<&occt_geom::geom2d::BezierCurve2d> {
-    c.bezier().ok_or(crate::Error::NoSuchObject("Geom2dAdaptor_Curve::Bezier"))
+    c.bezier().ok_or(Error::NoSuchObject("Geom2dAdaptor_Curve::Bezier"))
 }
 fn g2_bs(c: &Geom2dAdaptorCurve) -> Result<&occt_geom::geom2d::BSplineCurve2d> {
-    c.bspline().ok_or(crate::Error::NoSuchObject("Geom2dAdaptor_Curve::BSpline"))
+    c.bspline().ok_or(Error::NoSuchObject("Geom2dAdaptor_Curve::BSpline"))
 }
-fn a2_bz(c: &Curve2dAdaptor) -> Result<&occt_geom::geom2d::BezierCurve2d> {
-    Ok(c.bezier()?)
+gc_curve_2d!(Geom2dAdaptorCurve, g2_bz, g2_bs);
+
+/// An Extrema_CurveTool as a GCPnts curve: both are the same Adaptor3d_Curve in OCCT.
+pub struct ToolCurve<'a, C: CurveTool + ?Sized>(pub &'a C);
+
+fn facts_bz(b: &occt_geom::BezierCurve) -> PolyFacts {
+    PolyFacts { nb_poles: b.nb_poles(), degree: b.degree(), rational: b.is_rational(), first_parameter: GeomCurve::first_parameter(b) }
 }
-fn a2_bs(c: &Curve2dAdaptor) -> Result<&occt_geom::geom2d::BSplineCurve2d> {
-    Ok(c.bspline()?)
+fn facts_bs(b: &occt_geom::BSplineCurve) -> PolyFacts {
+    PolyFacts { nb_poles: b.nb_poles(), degree: b.degree(), rational: b.is_rational(), first_parameter: GeomCurve::first_parameter(b) }
 }
 
-impl_2d!(Geom2dAdaptorCurve, g2_bz, g2_bs);
-impl_2d!(Curve2dAdaptor, a2_bz, a2_bs);
+impl<C: CurveTool + ?Sized> GcCurve for ToolCurve<'_, C> {
+    const IS_3D: bool = true;
+    fn first_parameter(&self) -> f64 {
+        self.0.first_parameter()
+    }
+    fn last_parameter(&self) -> f64 {
+        self.0.last_parameter()
+    }
+    fn get_type(&self) -> CurveType {
+        self.0.get_type()
+    }
+    fn nb_intervals(&self, s: Shape) -> Result<i32> {
+        Ok(self.0.nb_intervals(s)?)
+    }
+    fn intervals(&self, s: Shape) -> Result<Vec<f64>> {
+        Ok(self.0.intervals(s)?)
+    }
+    fn resolution(&self, r: f64) -> Result<f64> {
+        Ok(self.0.resolution(r))
+    }
+    fn is_periodic(&self) -> Result<bool> {
+        Ok(self.0.is_periodic()?)
+    }
+    /// Adaptor3d_Curve::IsRational/Degree/NbPoles of a Bezier or B-spline (Standard_NoSuchObject otherwise).
+    fn is_rational(&self) -> Result<bool> {
+        Ok(self.poly()?.rational)
+    }
+    fn degree(&self) -> Result<i32> {
+        Ok(self.poly()?.degree)
+    }
+    fn nb_poles(&self) -> Result<i32> {
+        Ok(self.poly()?.nb_poles)
+    }
+    fn circle_radius(&self) -> Result<f64> {
+        Ok(self.0.circle()?.radius())
+    }
+    fn d0(&self, u: f64) -> Result<Pnt> {
+        Ok(self.0.value(u)?)
+    }
+    fn d1(&self, u: f64) -> Result<(Pnt, Vec3)> {
+        Ok(self.0.d1(u)?)
+    }
+    fn d2(&self, u: f64) -> Result<(Pnt, Vec3, Vec3)> {
+        Ok(self.0.d2(u)?)
+    }
+    fn dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        Ok(self.0.dn(u, n)?)
+    }
+    fn bezier_facts(&self) -> Result<PolyFacts> {
+        Ok(facts_bz(self.0.bezier()?))
+    }
+    fn bspline_facts(&self) -> Result<PolyFacts> {
+        Ok(facts_bs(self.0.bspline()?))
+    }
+    fn bezier_dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        Ok(GeomCurve::dn(self.0.bezier()?, u, n)?)
+    }
+    fn bspline_dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        Ok(GeomCurve::dn(self.0.bspline()?, u, n)?)
+    }
+}
+
+impl<C: CurveTool + ?Sized> ToolCurve<'_, C> {
+    fn poly(&self) -> Result<PolyFacts> {
+        match self.0.get_type() {
+            CurveType::BezierCurve => self.bezier_facts(),
+            CurveType::BSplineCurve => self.bspline_facts(),
+            _ => Err(Error::NoSuchObject("Adaptor3d_Curve: not a Bezier or B-spline curve")),
+        }
+    }
+}

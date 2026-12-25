@@ -7,7 +7,7 @@
 //! Approx_CurvilinearParameter) is not ported: it returns `NotImplemented` (see docs/occt-brepbuilder2.md).
 
 use crate::error::{Error, Result};
-use crate::gcpnts::tangential::cmax;
+use occt_gp::cmax;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepadaptor::{BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};

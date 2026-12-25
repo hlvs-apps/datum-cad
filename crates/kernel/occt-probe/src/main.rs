@@ -338,10 +338,7 @@ fn build(n: &Node) -> R<Shape> {
             &Trsf::mirror_ax2(&Ax2::new(origin(), dir(1.0, 0.0, 0.0), dir(0.0, 1.0, 0.0)).unwrap()),
         )?,
         "nurbs" => {
-            t(occt_brepbuilder2::modifier::nurbs_convert::nurbs_convert(
-                &kid(0)?,
-            ))?
-            .1
+            t(occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&kid(0)?))?.shape().clone()
         }
         "union" => {
             let b = Builder;
@@ -608,7 +605,7 @@ fn measure(s: &Shape, pre: &str) {
     if let (Ok(d), Ok(n)) = (std::env::var("BREPS"), std::env::var("CASE")) {
         let _ = std::fs::write(
             format!("{d}/{n}.{}brep", if pre.is_empty() { "" } else { "back." }),
-            occt_brepbuilder::brep_write::write(s),
+            occt_topo::brep_tools::write(s),
         );
     }
     say!("{pre}solids {}", count(s, ShapeEnum::Solid));
@@ -917,7 +914,7 @@ fn run(a: &[String]) -> R<()> {
             let s = build(&node(&a[2]))?;
             t(std::fs::write(
                 &a[3],
-                occt_brepbuilder::brep_write::write(&s),
+                occt_topo::brep_tools::write(&s),
             ))?;
             measure(&occt_shapediff::read_file(std::path::Path::new(&a[3]))?, "");
         }

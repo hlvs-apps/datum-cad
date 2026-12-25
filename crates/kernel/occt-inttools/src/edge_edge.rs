@@ -17,7 +17,7 @@ use occt_topo::{Edge, ShapeEnum};
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::common_prt::CommonPrt;
 use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 use crate::range::Range;
 use crate::tools::Tools;
 

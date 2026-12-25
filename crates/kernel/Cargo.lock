@@ -148,6 +148,7 @@ name = "occt-brepadaptor"
 version = "0.1.0"
 dependencies = [
  "occt-bnd",
+ "occt-extrema",
  "occt-geom",
  "occt-gp",
  "occt-math",
@@ -189,6 +190,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-projapprox",
  "occt-shapediff",
  "occt-testkit",
  "occt-topo",
@@ -420,7 +422,9 @@ dependencies = [
 name = "occt-gprop"
 version = "0.1.0"
 dependencies = [
- "occt-bspl",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-check",
  "occt-geom",
  "occt-gp",
  "occt-math",
@@ -627,6 +631,7 @@ version = "0.1.0"
 name = "occt-prim"
 version = "0.1.0"
 dependencies = [
+ "occt-bnd",
  "occt-check",
  "occt-extrema",
  "occt-geom",
@@ -676,7 +681,6 @@ dependencies = [
  "occt-approx",
  "occt-approx2",
  "occt-brepadaptor",
- "occt-brepbuilder2",
  "occt-bspl",
  "occt-convert",
  "occt-extrema",

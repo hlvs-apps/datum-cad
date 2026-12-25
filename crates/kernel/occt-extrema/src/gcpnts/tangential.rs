@@ -1,14 +1,14 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts_TangentialDeflection: points such that both the angle between consecutive chords and the chord
-//! deflection stay under bounds; plus GCPnts_DistFunction and its EstimDefl (math_BrentMinimum, math_PSO).
-#![allow(clippy::manual_clamp)]
+//! deflection stay under bounds; plus GCPnts_DistFunction(2d) and its EstimDefl (math_BrentMinimum, math_PSO).
 
+use occt_gp::{cmax, cmin};
 use occt_geom::{CurveType, Shape};
 use occt_gp::{gp, precision, Dir, Lin, Pnt, Vec3, XYZ};
 use occt_math::{BrentMinimum, Function, MultipleVarFunction, Vector};
 
-use super::pso::pso_perform;
-use crate::curve_tool::CurveTool;
+use super::curve::GcCurve;
+use occt_math::pso::pso;
 use crate::{Error, Result};
 
 #[allow(clippy::excessive_precision)]
@@ -38,8 +38,8 @@ fn interval_idx(param: f64, intervs: &[f64], prev: usize) -> usize {
     idx
 }
 
-/// GCPnts_DistFunction: minus the squared distance from C(u) to the chord line.
-struct DistFn<'a, C: CurveTool + ?Sized> {
+/// GCPnts_DistFunction / GCPnts_DistFunction2d: minus the squared distance from C(u) to the chord line.
+struct DistFn<'a, C: GcCurve + ?Sized> {
     c: &'a C,
     u1: f64,
     u2: f64,
@@ -47,24 +47,24 @@ struct DistFn<'a, C: CurveTool + ?Sized> {
     err: Option<Error>,
 }
 
-impl<'a, C: CurveTool + ?Sized> DistFn<'a, C> {
+impl<'a, C: GcCurve + ?Sized> DistFn<'a, C> {
     fn new(c: &'a C, u1: f64, u2: f64) -> Result<Self> {
-        let p1 = c.value(u1)?;
-        let mut p2 = c.value(u2)?;
+        let p1 = c.d0(u1)?;
+        let mut p2 = c.d0(u2)?;
         if !(p1.square_distance(&p2) > gp::resolution()) {
-            p2 = c.value(u1 + 0.01 * (u2 - u1))?;
+            p2 = c.d0(u1 + 0.01 * (u2 - u1))?;
         }
         let d = Dir::from_xyz(p2.0 - p1.0)?;
         Ok(DistFn { c, u1, u2, lin: Lin::from_pnt_dir(p1, d), err: None })
     }
 }
 
-impl<C: CurveTool + ?Sized> Function for DistFn<'_, C> {
+impl<C: GcCurve + ?Sized> Function for DistFn<'_, C> {
     fn value(&mut self, x: f64, f: &mut f64) -> bool {
         if x < self.u1 || x > self.u2 {
             return false;
         }
-        match self.c.value(x) {
+        match self.c.d0(x) {
             Ok(p) => {
                 *f = -self.lin.square_distance(&p);
                 true
@@ -78,7 +78,7 @@ impl<C: CurveTool + ?Sized> Function for DistFn<'_, C> {
         }
     }
 }
-impl<C: CurveTool + ?Sized> MultipleVarFunction for DistFn<'_, C> {
+impl<C: GcCurve + ?Sized> MultipleVarFunction for DistFn<'_, C> {
     fn nb_variables(&self) -> i32 {
         1
     }
@@ -105,8 +105,8 @@ pub struct TangentialDeflection {
 
 impl TangentialDeflection {
     /// GCPnts_TangentialDeflection(C, U1, U2, AngularDeflection, CurvatureDeflection, MinimumOfPoints, UTol,
-    /// MinLen).
-    pub fn new<C: CurveTool + ?Sized>(
+    /// MinLen). OCCT's "Zero Deflection" check is a Raise_if (compiled out in release): not reproduced either.
+    pub fn new<C: GcCurve + ?Sized>(
         c: &C,
         first: f64,
         last: f64,
@@ -133,14 +133,14 @@ impl TangentialDeflection {
             CurveType::Line => s.perform_linear(c)?,
             CurveType::Circle => s.perform_circular(c)?,
             CurveType::BSplineCurve => {
-                if c.bspline()?.nb_poles() == 2 {
+                if c.bspline_facts()?.nb_poles == 2 {
                     s.perform_linear(c)?
                 } else {
                     s.perform_curve(c)?
                 }
             }
             CurveType::BezierCurve => {
-                if c.bezier()?.nb_poles() == 2 {
+                if c.bezier_facts()?.nb_poles == 2 {
                     s.perform_linear(c)?
                 } else {
                     s.perform_curve(c)?
@@ -151,7 +151,7 @@ impl TangentialDeflection {
         Ok(s)
     }
     /// The same on the curve's whole range.
-    pub fn new_all<C: CurveTool + ?Sized>(
+    pub fn new_all<C: GcCurve + ?Sized>(
         c: &C,
         angular_deflection: f64,
         curvature_deflection: f64,
@@ -159,16 +159,7 @@ impl TangentialDeflection {
         u_tol: f64,
         min_len: f64,
     ) -> Result<Self> {
-        Self::new(
-            c,
-            c.first_parameter(),
-            c.last_parameter(),
-            angular_deflection,
-            curvature_deflection,
-            min_points,
-            u_tol,
-            min_len,
-        )
+        Self::new(c, c.first_parameter(), c.last_parameter(), angular_deflection, curvature_deflection, min_points, u_tol, min_len)
     }
 
     pub fn nb_points(&self) -> i32 {
@@ -202,7 +193,36 @@ impl TangentialDeflection {
         cmax(cmin(du, angular_deflection), min_size_ang)
     }
 
-    fn evaluate_du<C: CurveTool + ?Sized>(&self, c: &C, u: f64, p: &mut Pnt, du: &mut f64, not_done: &mut bool) -> Result<()> {
+    /// AddPoint(P, Param, IsReplace): the index of the (inserted or found) point.
+    pub fn add_point(&mut self, p: &Pnt, param: f64, is_replace: bool) -> i32 {
+        let tol = precision::p_confusion();
+        let mut index = -1i32;
+        let nb = self.params.len();
+        let mut i = 1;
+        while index == -1 && i <= nb {
+            let dist = self.params[i - 1] - param;
+            if dist.abs() <= tol {
+                index = i as i32;
+                if is_replace {
+                    self.points[i - 1] = *p;
+                    self.params[i - 1] = param;
+                }
+            } else if dist > tol {
+                self.points.insert(i - 1, *p);
+                self.params.insert(i - 1, param);
+                index = i as i32;
+            }
+            i += 1;
+        }
+        if index == -1 {
+            self.points.push(*p);
+            self.params.push(param);
+            index = self.params.len() as i32;
+        }
+        index
+    }
+
+    fn evaluate_du<C: GcCurve + ?Sized>(&self, c: &C, u: f64, p: &mut Pnt, du: &mut f64, not_done: &mut bool) -> Result<()> {
         let (pp, t, n) = c.d2(u)?;
         *p = pp;
         let lt = t.magnitude();
@@ -218,28 +238,28 @@ impl TangentialDeflection {
         Ok(())
     }
 
-    fn perform_linear<C: CurveTool + ?Sized>(&mut self, c: &C) -> Result<()> {
-        let p = c.value(self.first_u)?;
+    fn perform_linear<C: GcCurve + ?Sized>(&mut self, c: &C) -> Result<()> {
+        let p = c.d0(self.first_u)?;
         self.params.push(self.first_u);
         self.points.push(p);
         if self.min_nb_pnts > 2 {
             let du = (self.last_u - self.first_u) / self.min_nb_pnts as f64;
             let mut u = self.first_u + du;
             for _ in 2..self.min_nb_pnts {
-                let p = c.value(u)?;
+                let p = c.d0(u)?;
                 self.params.push(u);
                 self.points.push(p);
                 u += du;
             }
         }
-        let p = c.value(self.last_u)?;
+        let p = c.d0(self.last_u)?;
         self.params.push(self.last_u);
         self.points.push(p);
         Ok(())
     }
 
-    fn perform_circular<C: CurveTool + ?Sized>(&mut self, c: &C) -> Result<()> {
-        let r = c.circle()?.radius();
+    fn perform_circular<C: GcCurve + ?Sized>(&mut self, c: &C) -> Result<()> {
+        let r = c.circle_radius()?;
         let mut du = Self::arc_angular_step(r, self.curvature_deflection, self.angular_deflection, self.min_len);
         let diff = self.last_u - self.first_u;
         let mut nb = cmin((diff / du).ceil(), 1.0e+6) as i32;
@@ -247,18 +267,18 @@ impl TangentialDeflection {
         du = diff / nb as f64;
         let mut u = self.first_u;
         for _ in 1..=nb {
-            let p = c.value(u)?;
+            let p = c.d0(u)?;
             self.params.push(u);
             self.points.push(p);
             u += du;
         }
-        let p = c.value(self.last_u)?;
+        let p = c.d0(self.last_u)?;
         self.params.push(self.last_u);
         self.points.push(p);
         Ok(())
     }
 
-    fn perform_curve<C: CurveTool + ?Sized>(&mut self, c: &C) -> Result<()> {
+    fn perform_curve<C: GcCurve + ?Sized>(&mut self, c: &C) -> Result<()> {
         let mut u1 = self.first_u;
         let ltol = precision::confusion();
         let mut atol = 1.0e-2 * self.angular_deflection;
@@ -267,7 +287,7 @@ impl TangentialDeflection {
         } else if atol < 1.0e-7 {
             atol = 1.0e-7;
         }
-        let last_point = c.value(self.last_u)?;
+        let last_point = c.d0(self.last_u)?;
         let mut not_done = true;
         let mut dusave = (self.last_u - self.first_u) * US3;
         let mut du = dusave;
@@ -293,8 +313,8 @@ impl TangentialDeflection {
                 let mut is_line = true;
                 let mut nb_points = if self.min_nb_pnts > 3 { self.min_nb_pnts } else { 3 };
                 match c.get_type() {
-                    CurveType::BSplineCurve => nb_points = (c.bspline()?.degree() + 1).max(nb_points),
-                    CurveType::BezierCurve => nb_points = (c.bezier()?.degree() + 1).max(nb_points),
+                    CurveType::BSplineCurve => nb_points = (c.bspline_facts()?.degree + 1).max(nb_points),
+                    CurveType::BezierCurve => nb_points = (c.bezier_facts()?.degree + 1).max(nb_points),
                     _ => {}
                 }
                 let mut param = 0.;
@@ -314,7 +334,7 @@ impl TangentialDeflection {
                     let mut j = 1;
                     while j <= nb_points && is_line {
                         param = intervs[i] + j as f64 * delta;
-                        middle = c.value(param)?;
+                        middle = c.d0(param)?;
                         v2 = middle.0 - current.0;
                         l2 = v2.modulus();
                         if l2 > ltol {
@@ -337,7 +357,7 @@ impl TangentialDeflection {
             } else {
                 du = (self.last_u - self.first_u) / 2.1;
                 middle_u = self.first_u + du;
-                middle = c.value(middle_u)?;
+                middle = c.d0(middle_u)?;
                 v1 = middle.0 - current.0;
                 l1 = v1.modulus();
                 if l1 < ltol {
@@ -378,7 +398,7 @@ impl TangentialDeflection {
                 du = u2 - u1;
                 dusave = du;
             } else {
-                current = c.value(u2)?;
+                current = c.d0(u2)?;
             }
             let mut coef;
             let mut acoef;
@@ -397,12 +417,12 @@ impl TangentialDeflection {
                             if u2 > self.last_u {
                                 u2 = self.last_u;
                             }
-                            current = c.value(u2)?;
+                            current = c.d0(u2)?;
                         }
                     }
                 }
                 middle_u = (u1 + u2) * 0.5;
-                middle = c.value(middle_u)?;
+                middle = c.d0(middle_u)?;
                 v1 = current.0 - prev_point.0;
                 v2 = middle.0 - prev_point.0;
                 l1 = v1.modulus();
@@ -424,7 +444,7 @@ impl TangentialDeflection {
                     if u2 > self.last_u {
                         u2 = self.last_u;
                     }
-                    current = c.value(u2)?;
+                    current = c.d0(u2)?;
                     continue;
                 }
                 if coef <= 1.0 {
@@ -449,7 +469,7 @@ impl TangentialDeflection {
                         if u2 > self.last_u {
                             u2 = self.last_u;
                         }
-                        current = c.value(u2)?;
+                        current = c.d0(u2)?;
                     }
                 } else if coef >= 1.5 {
                     if !prev_point.is_equal(self.points.last().unwrap(), precision::confusion()) {
@@ -462,7 +482,7 @@ impl TangentialDeflection {
                 } else {
                     du *= 0.9;
                     u2 = u1 + du;
-                    current = c.value(u2)?;
+                    current = c.d0(u2)?;
                     too_large = true;
                 }
                 if !correction {
@@ -512,7 +532,7 @@ impl TangentialDeflection {
         if i >= 2 {
             let mu = self.params[(i - 2) as usize];
             let mu = (self.last_u + mu) * 0.5;
-            let mp = c.value(mu)?;
+            let mp = c.d0(mu)?;
             self.params[(i - 1) as usize] = mu;
             self.points[(i - 1) as usize] = mp;
         }
@@ -522,7 +542,7 @@ impl TangentialDeflection {
             let mut i = 2;
             while i <= nbp {
                 let mu = (self.params[(i - 2) as usize] + self.params[(i - 1) as usize]) * 0.5;
-                let mp = c.value(mu)?;
+                let mp = c.d0(mu)?;
                 self.params.insert((i - 1) as usize, mu);
                 self.points.insert((i - 1) as usize, mp);
                 nbp += 1;
@@ -543,7 +563,7 @@ impl TangentialDeflection {
             let (dmax, umax) = self.estim_defl(c, a, b)?;
             let p1 = self.points[(i - 1) as usize];
             let p2 = self.points[i as usize];
-            let mp = c.value(umax)?;
+            let mp = c.d0(umax)?;
             let amax = estim_angl(&p1, &mp, &p2);
             if (dmax > self.curvature_deflection || amax > angle_max)
                 && umax - a > self.u_tol
@@ -565,7 +585,7 @@ impl TangentialDeflection {
     }
 
     /// EstimDefl: the largest distance from the curve to the chord on [u1, u2], and where.
-    fn estim_defl<C: CurveTool + ?Sized>(&mut self, c: &C, u1: f64, u2: f64) -> Result<(f64, f64)> {
+    fn estim_defl<C: GcCurve + ?Sized>(&mut self, c: &C, u1: f64, u2: f64) -> Result<(f64, f64)> {
         let du = self.last_u - self.first_u;
         let mut f = DistFn::new(c, u1, u2)?;
         let nb_iter = 100;
@@ -581,7 +601,7 @@ impl TangentialDeflection {
         self.pso_runs += 1;
         let step = cmax(0.1 * du, 100. * self.u_tol);
         let nb_particles = 8.max(real_to_int(32. * (u2 - u1) / du));
-        let (value, t) = pso_perform(&mut f, &[u1], &[u2], &[step], nb_particles as usize, 100);
+        let (value, t) = pso(&mut f, &[u1], &[u2], &[step], nb_particles as usize, 100);
         if let Some(e) = f.err.take() {
             return Err(e);
         }
@@ -594,25 +614,6 @@ impl TangentialDeflection {
             return Ok(((-opt.minimum()?).sqrt(), opt.location()?));
         }
         Ok(((-value).sqrt(), t1))
-    }
-}
-
-/// std::max(a, b): `a < b ? b : a`.
-#[inline]
-pub(crate) fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-/// std::min(a, b): `b < a ? b : a`.
-#[inline]
-pub(crate) fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
     }
 }
 

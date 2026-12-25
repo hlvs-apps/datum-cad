@@ -607,7 +607,7 @@ fn snapshot_shape(s: &Shape) -> ShapeSnapshot {
     use occt_topo::brep::tool as bt;
     use occt_topo::topods::{edge as to_edge, face as to_face, vertex as to_vertex};
 
-    let brep = occt_shapediff::brep_write::write(s);
+    let brep = occt_topo::brep_tools::write(s);
 
     let mut fm = IndexedMapOfShape::new();
     top_exp::map_shapes(s, ShapeEnum::Face, &mut fm);

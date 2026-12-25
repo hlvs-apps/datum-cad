@@ -78,7 +78,7 @@ fn main() {
     let all: Vec<Shape> = TIter::of(&root).collect();
     const N: usize = 16;
     const TOL: f64 = 1e-4;
-    let texts: Vec<String> = all.iter().map(occt_shapediff::brep_write::write).collect();
+    let texts: Vec<String> = all.iter().map(occt_topo::brep_tools::write).collect();
 
     let bench_sew = |name: &str, group: usize, nonmanifold: bool, reps: usize| {
         let mut best_t = f64::INFINITY;

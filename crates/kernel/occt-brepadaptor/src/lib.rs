@@ -21,6 +21,7 @@ pub mod comp_curve;
 pub mod curve;
 pub mod curve_on_surface;
 pub mod error;
+mod gc_curve;
 pub mod surface;
 pub mod wire_explorer;
 

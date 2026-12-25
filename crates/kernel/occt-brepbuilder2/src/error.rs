@@ -27,6 +27,7 @@ pub enum Error {
     Builder(occt_brepbuilder::Error),
     Approx2(occt_approx2::Error),
     Check(occt_check::Error),
+    ProjApprox(occt_projapprox::Error),
 }
 
 impl fmt::Display for Error {
@@ -56,5 +57,6 @@ from_err!(occt_classify::Error, Classify);
 from_err!(occt_brepbuilder::Error, Builder);
 from_err!(occt_approx2::Error, Approx2);
 from_err!(occt_check::Error, Check);
+from_err!(occt_projapprox::Error, ProjApprox);
 
 pub type Result<T> = std::result::Result<T, Error>;

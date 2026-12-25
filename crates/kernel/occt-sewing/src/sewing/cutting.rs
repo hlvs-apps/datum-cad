@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_bnd::geom_bnd_lib;
 use occt_bnd::BndBox;
-use occt_brepbuilder2::extrema::ExtPC;
+use occt_extrema::ExtPC;
 use occt_classify::ubtree::{Selector, UBTree, UBTreeFiller};
 use occt_geom::{GeomAdaptorCurve, HCurve};
 use occt_gp::{precision, Pnt};

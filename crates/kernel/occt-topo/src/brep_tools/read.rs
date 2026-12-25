@@ -8,21 +8,18 @@
 //! (directions normalised by gp_Dir::SetCoord, gp_Ax2(P, N, Vx), gp_Ax3 with YReverse when indirect, ...) and the
 //! same BRep_Builder calls in the same order, so a file read by both gives bit-identical shapes.
 //!
-//! Supported: format versions 1-3; every curve and surface kind occt-geom has ported (3D: line, conics, Bezier,
-//! B-spline, trimmed, offset; 2D: line, conics, trimmed; surfaces: elementary, extrusion, revolution, Bezier,
-//! B-spline). A kind not ported yet becomes a null geometry, as OCCT does for a curve it fails to build.
+//! Format versions 1 to 3. A curve or a surface that cannot be built becomes a null handle, as in OCCT.
 //! Not supported: polygons and triangulations (a file with any is refused), the V1 `Check` pass on faces
 //! (BRepTools::Update).
 
-use crate::brep::Continuity;
+use crate::brep::{Continuity, PointRepresentation};
 use crate::error::{Error, Result};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
 use crate::topods::{Builder, Edge, Face, Shape};
-use occt_geom::geom2d::{self, Curve2d, HCurve2d};
-use occt_geom::{self as geom, Curve, HCurve, HSurface, Surface};
-use occt_gp::{Ax1, Ax2, Ax22d, Ax3, Dir, Dir2d, Pnt, Pnt2d, Trsf};
-use std::sync::Arc;
+use crate::shape_set::geom_read::{read_curve, read_curve2d, read_surface, Source};
+use crate::shape_set::{get, Geometry, LocationSet};
+use occt_gp::{Pnt2d, Trsf};
 
 /// A C++ istream over the text, with OCCT's failbit semantics reduced to `fail`.
 struct In<'a> {
@@ -48,6 +45,35 @@ impl<'a> In<'a> {
             self.fail = true;
         }
         std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("")
+    }
+    /// `IS.getline(buf, n, '\n')`: the rest of the current line (the newline is consumed).
+    fn getline(&mut self) -> &'a str {
+        let start = self.pos;
+        while self.pos < self.s.len() && self.s[self.pos] != b'\n' {
+            self.pos += 1;
+        }
+        let line = std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("");
+        if self.pos < self.s.len() {
+            self.pos += 1;
+        } else {
+            self.fail = true;
+        }
+        line
+    }
+}
+
+impl Source for In<'_> {
+    fn failed(&self) -> bool {
+        self.fail
+    }
+    fn set_failed(&mut self) {
+        self.fail = true;
+    }
+    fn kind(&mut self) -> i32 {
+        self.int()
+    }
+    fn degree(&mut self) -> i32 {
+        self.int()
     }
     /// `IS >> int`: optional sign and digits, stopping at the first other character.
     fn int(&mut self) -> i32 {
@@ -92,416 +118,10 @@ impl<'a> In<'a> {
         // Strtod semantics on a token with trailing garbage: the longest prefix that parses.
         (1..w.len()).rev().find_map(|n| w[..n].parse::<f64>().ok()).unwrap_or(0.0)
     }
-    /// `IS.getline(buf, n, '\n')`: the rest of the current line (the newline is consumed).
-    fn getline(&mut self) -> &'a str {
-        let start = self.pos;
-        while self.pos < self.s.len() && self.s[self.pos] != b'\n' {
-            self.pos += 1;
-        }
-        let line = std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("");
-        if self.pos < self.s.len() {
-            self.pos += 1;
-        } else {
-            self.fail = true;
-        }
-        line
-    }
-    fn pnt(&mut self) -> Pnt {
-        let (x, y, z) = (self.real(), self.real(), self.real());
-        Pnt::new(x, y, z)
-    }
-    /// `IS >> gp_Dir`: SetCoord normalises (a null vector is a construction failure: the default X is kept,
-    /// which only matters for files OCCT could not read either).
-    fn dir(&mut self) -> Dir {
-        let (x, y, z) = (self.real(), self.real(), self.real());
-        Dir::new(x, y, z).unwrap_or(Dir::new(1., 0., 0.).unwrap())
-    }
-    fn pnt2d(&mut self) -> Pnt2d {
-        let (x, y) = (self.real(), self.real());
-        Pnt2d::new(x, y)
-    }
-    fn dir2d(&mut self) -> Dir2d {
-        let (x, y) = (self.real(), self.real());
-        Dir2d::new(x, y).unwrap_or(Dir2d::new(1., 0.).unwrap())
-    }
-}
-
-// ---- GeomTools_CurveSet::ReadCurve
-
-fn ax2_of(i: &mut In) -> Option<Ax2> {
-    let p = i.pnt();
-    let a = i.dir();
-    let ax = i.dir();
-    let _ay = i.dir();
-    Ax2::new(p, a, ax).ok()
-}
-
-fn read_curve(i: &mut In) -> Option<HCurve> {
-    let ctype = i.int();
-    if i.fail {
-        return None;
-    }
-    let c: Option<Curve> = match ctype {
-        1 => {
-            let p = i.pnt();
-            let d = i.dir();
-            Some(geom::Line::from_pnt_dir(p, d).into())
-        }
-        2 => {
-            let a = ax2_of(i);
-            let r = i.real();
-            a.and_then(|a| geom::Circle::new(a, r).ok()).map(Into::into)
-        }
-        3 => {
-            let a = ax2_of(i);
-            let (r1, r2) = (i.real(), i.real());
-            a.and_then(|a| geom::Ellipse::new(a, r1, r2).ok()).map(Into::into)
-        }
-        4 => {
-            let a = ax2_of(i);
-            let f = i.real();
-            a.and_then(|a| geom::Parabola::new(a, f).ok()).map(Into::into)
-        }
-        5 => {
-            let a = ax2_of(i);
-            let (r1, r2) = (i.real(), i.real());
-            a.and_then(|a| geom::Hyperbola::new(a, r1, r2).ok()).map(Into::into)
-        }
-        6 => {
-            let rational = i.boolean();
-            let degree = i.int();
-            let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
-            for _ in 0..n {
-                poles.push(i.pnt());
-                if rational {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            if rational {
-                geom::BezierCurve::new_rational(poles, weights).ok().map(Into::into)
-            } else {
-                geom::BezierCurve::new(poles).ok().map(Into::into)
-            }
-        }
-        7 => {
-            let rational = i.boolean();
-            let periodic = i.boolean();
-            let (degree, nbpoles, nbknots) = (i.int(), i.int(), i.int());
-            let (mut poles, mut weights) = (Vec::new(), Vec::new());
-            for _ in 0..nbpoles.max(0) {
-                poles.push(i.pnt());
-                if rational {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            let (mut knots, mut mults) = (Vec::new(), Vec::new());
-            for _ in 0..nbknots.max(0) {
-                knots.push(i.real());
-                mults.push(i.int());
-                if i.fail {
-                    return None;
-                }
-            }
-            if rational {
-                geom::BSplineCurve::new_rational(poles, weights, knots, mults, degree, periodic, true).ok().map(Into::into)
-            } else {
-                geom::BSplineCurve::new(poles, knots, mults, degree, periodic).ok().map(Into::into)
-            }
-        }
-        8 => {
-            let (p1, p2) = (i.real(), i.real());
-            let bc = read_curve(i);
-            if i.fail {
-                return None;
-            }
-            bc.and_then(|bc| geom::TrimmedCurve::new(bc, p1, p2, true, false).ok()).map(Into::into)
-        }
-        9 => {
-            let p = i.real();
-            let d = i.dir();
-            let bc = read_curve(i);
-            if i.fail {
-                return None;
-            }
-            bc.and_then(|bc| geom::OffsetCurve::new(bc, p, d, false).ok()).map(Into::into)
-        }
-        _ => {
-            i.fail = true;
-            None
-        }
-    };
-    if i.fail {
-        return None;
-    }
-    c.map(Arc::new)
-}
-
-// ---- GeomTools_Curve2dSet::ReadCurve2d
-
-fn ax22d_of(i: &mut In) -> Ax22d {
-    let p = i.pnt2d();
-    let ax = i.dir2d();
-    let ay = i.dir2d();
-    Ax22d::new(p, ax, ay)
-}
-
-fn read_curve2d(i: &mut In) -> Option<HCurve2d> {
-    let ctype = i.int();
-    if i.fail {
-        return None;
-    }
-    let c: Option<Curve2d> = match ctype {
-        1 => {
-            let p = i.pnt2d();
-            let d = i.dir2d();
-            Some(geom2d::Line2d::from_pnt_dir(p, d).into())
-        }
-        2 => {
-            let a = ax22d_of(i);
-            let r = i.real();
-            geom2d::Circle2d::from_ax22d(a, r).ok().map(Into::into)
-        }
-        3 => {
-            let a = ax22d_of(i);
-            let (r1, r2) = (i.real(), i.real());
-            geom2d::Ellipse2d::from_ax22d(a, r1, r2).ok().map(Into::into)
-        }
-        5 => {
-            let a = ax22d_of(i);
-            let (r1, r2) = (i.real(), i.real());
-            geom2d::Hyperbola2d::from_ax22d(a, r1, r2).ok().map(Into::into)
-        }
-        8 => {
-            let (p1, p2) = (i.real(), i.real());
-            let bc = read_curve2d(i);
-            if i.fail {
-                return None;
-            }
-            bc.and_then(|bc| geom2d::TrimmedCurve2d::new(bc, p1, p2, true, false).ok()).map(Into::into)
-        }
-        9 => {
-            let p = i.real();
-            let bc = read_curve2d(i);
-            if i.fail {
-                return None;
-            }
-            bc.and_then(|bc| geom2d::OffsetCurve2d::new(bc, p, false).ok()).map(Into::into)
-        }
-        4 => {
-            let a = ax22d_of(i);
-            let f = i.real();
-            geom2d::Parabola2d::from_ax22d(a, f).ok().map(Into::into)
-        }
-        6 => {
-            let rational = i.boolean();
-            let degree = i.int();
-            let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
-            for _ in 0..n {
-                poles.push(i.pnt2d());
-                if rational {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            if rational {
-                geom2d::BezierCurve2d::new_rational(poles, &weights).ok().map(Into::into)
-            } else {
-                geom2d::BezierCurve2d::new(poles).ok().map(Into::into)
-            }
-        }
-        7 => {
-            let rational = i.boolean();
-            let periodic = i.boolean();
-            let (degree, nbpoles, nbknots) = (i.int(), i.int(), i.int());
-            let (mut poles, mut weights) = (Vec::new(), Vec::new());
-            for _ in 0..nbpoles.max(0) {
-                poles.push(i.pnt2d());
-                if rational {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            let (mut knots, mut mults) = (Vec::new(), Vec::new());
-            for _ in 0..nbknots.max(0) {
-                knots.push(i.real());
-                mults.push(i.int());
-                if i.fail {
-                    return None;
-                }
-            }
-            if rational {
-                geom2d::BSplineCurve2d::new_rational(poles, weights, knots, mults, degree, periodic).ok().map(Into::into)
-            } else {
-                geom2d::BSplineCurve2d::new(poles, knots, mults, degree, periodic).ok().map(Into::into)
-            }
-        }
-        _ => {
-            i.fail = true;
-            None
-        }
-    };
-    if i.fail {
-        return None;
-    }
-    c.map(Arc::new)
-}
-
-// ---- GeomTools_SurfaceSet::ReadSurface
-
-fn ax3_of(i: &mut In) -> Option<Ax3> {
-    let p = i.pnt();
-    let a = i.dir();
-    let ax = i.dir();
-    let ay = i.dir();
-    let mut ax3 = Ax3::new(p, a, ax).ok()?;
-    if ay.dot_cross(&a, &ax) < 0.0 {
-        ax3.y_reverse();
-    }
-    Some(ax3)
-}
-
-fn read_surface(i: &mut In) -> Option<HSurface> {
-    let stype = i.int();
-    if i.fail {
-        return None;
-    }
-    let s: Option<Surface> = match stype {
-        1 => ax3_of(i).map(|a| geom::Plane::new(a).into()),
-        2 => {
-            let a = ax3_of(i);
-            let r = i.real();
-            a.and_then(|a| geom::CylindricalSurface::new(a, r).ok()).map(Into::into)
-        }
-        3 => {
-            let a = ax3_of(i);
-            let (r, ang) = (i.real(), i.real());
-            a.and_then(|a| geom::ConicalSurface::new(a, ang, r).ok()).map(Into::into)
-        }
-        4 => {
-            let a = ax3_of(i);
-            let r = i.real();
-            a.and_then(|a| geom::SphericalSurface::new(a, r).ok()).map(Into::into)
-        }
-        5 => {
-            let a = ax3_of(i);
-            let (r1, r2) = (i.real(), i.real());
-            a.and_then(|a| geom::ToroidalSurface::new(a, r1, r2).ok()).map(Into::into)
-        }
-        6 => {
-            let d = i.dir();
-            let c = read_curve(i);
-            if i.fail {
-                return None;
-            }
-            c.map(|c| geom::SurfaceOfLinearExtrusion::new(c, d).into())
-        }
-        7 => {
-            let p = i.pnt();
-            let d = i.dir();
-            let c = read_curve(i);
-            if i.fail {
-                return None;
-            }
-            c.map(|c| geom::SurfaceOfRevolution::new(c, &Ax1::new(p, d)).into())
-        }
-        8 => {
-            let (ur, vr) = (i.boolean(), i.boolean());
-            let (ud, vd) = (i.int(), i.int());
-            let (nu, nv) = ((ud + 1).max(0) as usize, (vd + 1).max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nu * nv), Vec::with_capacity(nu * nv));
-            for _ in 0..nu * nv {
-                poles.push(i.pnt());
-                if ur || vr {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            if ur || vr {
-                geom::BezierSurface::new_rational(&poles, &weights, nv).ok().map(Into::into)
-            } else {
-                geom::BezierSurface::new(&poles, nv).ok().map(Into::into)
-            }
-        }
-        9 => {
-            let (ur, vr) = (i.boolean(), i.boolean());
-            let (up, vp) = (i.boolean(), i.boolean());
-            let (ud, vd) = (i.int(), i.int());
-            let (nup, nvp) = (i.int().max(0) as usize, i.int().max(0) as usize);
-            let (nuk, nvk) = (i.int().max(0) as usize, i.int().max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nup * nvp), Vec::with_capacity(nup * nvp));
-            for _ in 0..nup * nvp {
-                poles.push(i.pnt());
-                if ur || vr {
-                    weights.push(i.real());
-                }
-                if i.fail {
-                    return None;
-                }
-            }
-            let knots = |n: usize, i: &mut In| {
-                let (mut k, mut m) = (Vec::with_capacity(n), Vec::with_capacity(n));
-                for _ in 0..n {
-                    k.push(i.real());
-                    m.push(i.int());
-                }
-                (k, m)
-            };
-            let (uk, um) = knots(nuk, i);
-            let (vk, vm) = knots(nvk, i);
-            if i.fail {
-                return None;
-            }
-            if ur || vr {
-                geom::BSplineSurface::new_rational(&poles, &weights, nvp, &uk, &vk, &um, &vm, ud, vd, up, vp)
-                    .ok()
-                    .map(Into::into)
-            } else {
-                geom::BSplineSurface::new(&poles, nvp, &uk, &vk, &um, &vm, ud, vd, up, vp).ok().map(Into::into)
-            }
-        }
-        10 => {
-            let (u1, u2, v1, v2) = (i.real(), i.real(), i.real(), i.real());
-            let bs = read_surface(i);
-            if i.fail {
-                return None;
-            }
-            bs.and_then(|bs| geom::RectangularTrimmedSurface::new(bs, u1, u2, v1, v2, true, true).ok()).map(Into::into)
-        }
-        11 => {
-            let o = i.real();
-            let bs = read_surface(i);
-            if i.fail {
-                return None;
-            }
-            bs.and_then(|bs| geom::OffsetSurface::new(bs, o, true).ok()).map(Into::into)
-        }
-        _ => {
-            i.fail = true;
-            None
-        }
-    };
-    if i.fail {
-        return None;
-    }
-    s.map(Arc::new)
 }
 
 /// GeomTools_*Set::Read: "<Title> n" then n entries.
-fn read_table<T>(i: &mut In, title: &'static str, mut f: impl FnMut(&mut In) -> Option<T>) -> Result<Vec<Option<T>>> {
+fn read_table<'a, T>(i: &mut In<'a>, title: &'static str, mut f: impl FnMut(&mut In<'a>) -> Option<T>) -> Result<Vec<Option<T>>> {
     if i.word() != title {
         return Err(Error::Format(title));
     }
@@ -517,39 +137,13 @@ fn read_table<T>(i: &mut In, title: &'static str, mut f: impl FnMut(&mut In) -> 
     Ok(v)
 }
 
-/// The geometry and location tables (Curve(I), Curve2d(I), Surface(I), Location(I): 1-based, null outside).
-struct Sets {
-    locations: Vec<Location>,
-    curves2d: Vec<Option<HCurve2d>>,
-    curves: Vec<Option<HCurve>>,
-    surfaces: Vec<Option<HSurface>>,
-}
-
-fn get<T: Clone>(v: &[Option<T>], i: i32) -> Option<T> {
-    if i <= 0 || i as usize > v.len() {
-        None
-    } else {
-        v[i as usize - 1].clone()
-    }
-}
-
-impl Sets {
-    fn loc(&self, l: i32) -> Location {
-        if l <= 0 || l as usize > self.locations.len() {
-            Location::default()
-        } else {
-            self.locations[l as usize - 1].clone()
-        }
-    }
-}
-
 /// TopTools_LocationSet::Read
-fn read_locations(i: &mut In) -> Result<Vec<Location>> {
+fn read_locations(i: &mut In) -> Result<LocationSet> {
     if i.word() != "Locations" {
         return Err(Error::Format("Not a location table"));
     }
     let n = i.int();
-    let mut map: Vec<Location> = Vec::new();
+    let mut map = LocationSet::default();
     let mut l = Location::default();
     for _ in 0..n {
         let typ = i.int();
@@ -570,13 +164,12 @@ fn read_locations(i: &mut In) -> Result<Vec<Location>> {
             let mut l1 = i.int();
             while l1 != 0 && !i.fail {
                 let p = i.int();
-                let base = map.get((l1 - 1) as usize).cloned().ok_or(Error::Format("location index"))?;
-                l = base.powered(p).multiplied(&l);
+                l = map.location(l1)?.powered(p).multiplied(&l);
                 l1 = i.int();
             }
         }
-        if !l.is_identity() && !map.contains(&l) {
-            map.push(l.clone());
+        if !l.is_identity() {
+            map.map_add(&l);
         }
     }
     Ok(map)
@@ -613,7 +206,7 @@ fn read_shape_enum(i: &mut In) -> ShapeEnum {
 }
 
 /// BRepTools_ShapeSet::ReadGeometry(T, IS, S)
-fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, format: i32) -> Result<Shape> {
+fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Geometry, format: i32) -> Result<Shape> {
     let fail = || Error::Format("BRepTools_ShapeSet::ReadGeometry");
     Ok(match t {
         ShapeEnum::Vertex => {
@@ -634,7 +227,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                     1 => {
                         let c = i.int();
                         if let Some(c) = get(&sets.curves, c) {
-                            pr = Some(crate::brep::PointRepresentation::OnCurve {
+                            pr = Some(PointRepresentation::OnCurve {
                                 parameter: p1,
                                 curve: Some(c),
                                 location: Location::default(),
@@ -645,7 +238,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                         let pc = i.int();
                         let s = i.int();
                         if let (Some(pc), Some(s)) = (get(&sets.curves2d, pc), get(&sets.surfaces, s)) {
-                            pr = Some(crate::brep::PointRepresentation::OnCurveOnSurface {
+                            pr = Some(PointRepresentation::OnCurveOnSurface {
                                 parameter: p1,
                                 pcurve: Some(pc),
                                 surface: Some(s),
@@ -660,7 +253,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                         }
                         let s = i.int();
                         if let Some(s) = get(&sets.surfaces, s) {
-                            pr = Some(crate::brep::PointRepresentation::OnSurface {
+                            pr = Some(PointRepresentation::OnSurface {
                                 parameter: p1,
                                 parameter2: p2,
                                 surface: Some(s),
@@ -673,11 +266,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                 if val > 0 {
                     let l = i.int();
                     if let Some(mut pr) = pr {
-                        match &mut pr {
-                            crate::brep::PointRepresentation::OnCurve { location, .. }
-                            | crate::brep::PointRepresentation::OnCurveOnSurface { location, .. }
-                            | crate::brep::PointRepresentation::OnSurface { location, .. } => *location = sets.loc(l),
-                        }
+                        pr.set_location(sets.loc(l));
                         v.tshape().unwrap().vertex_data_mut().unwrap().points.push(pr);
                     }
                 } else {
@@ -764,7 +353,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                         }
                         b.continuity(&e, s.as_ref(), s2.as_ref(), &sets.loc(l), &sets.loc(l2), reg)?;
                     }
-                    5..=7 => return Err(Error::Format("polygons are not supported")),
+                    5..=7 => return Err(Error::NotImplemented("a .brep with polygons")),
                     _ => {}
                 }
                 if val <= 0 || i.fail {
@@ -788,12 +377,12 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
                     b.natural_restriction(&f, val == 1)?;
                 }
             } else if val == 2 {
-                return Err(Error::Format("triangulations are not supported"));
+                return Err(Error::NotImplemented("a .brep with triangulations"));
             }
             i.getline();
             let line = i.getline();
             if line.starts_with('2') {
-                return Err(Error::Format("triangulations are not supported"));
+                return Err(Error::NotImplemented("a .brep with triangulations"));
             }
             f.into()
         }
@@ -806,7 +395,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Sets, forma
 
 /// TopTools_ShapeSet::Read(S, IS, nbshapes): a reference "+k l" (k counted from the end of a table of `nb`
 /// shapes, of which `shapes` are read so far), or "*".
-fn read_ref(i: &mut In, shapes: &[Shape], nb: usize, sets: &Sets) -> Result<Option<Shape>> {
+fn read_ref(i: &mut In, shapes: &[Shape], nb: usize, sets: &Geometry) -> Result<Option<Shape>> {
     if nb < 1 {
         return Ok(None);
     }
@@ -866,20 +455,20 @@ pub fn read(text: &str) -> Result<ReadResult> {
     let locations = read_locations(&mut i)?;
     let curves2d = read_table(&mut i, "Curve2ds", read_curve2d)?;
     let curves = read_table(&mut i, "Curves", read_curve)?;
-    for (title, what) in [("Polygon3D", "polygons are not supported"), ("PolygonOnTriangulations", "polygons are not supported")] {
+    for title in ["Polygon3D", "PolygonOnTriangulations"] {
         let w = i.word();
         if !w.contains(title) {
             return Err(Error::Format(title));
         }
         if i.int() != 0 {
-            return Err(Error::Format(what));
+            return Err(Error::NotImplemented("a .brep with polygons"));
         }
     }
     let surfaces = read_table(&mut i, "Surfaces", read_surface)?;
     if !i.word().contains("Triangulations") || i.int() != 0 {
-        return Err(Error::Format("triangulations are not supported"));
+        return Err(Error::NotImplemented("a .brep with triangulations"));
     }
-    let sets = Sets { locations, curves2d, curves, surfaces };
+    let sets = Geometry { locations, curves2d, curves, surfaces };
     if i.word() != "TShapes" {
         return Err(Error::Format("Not a TShape table"));
     }
@@ -908,6 +497,6 @@ pub fn read(text: &str) -> Result<ReadResult> {
         shapes.push(s);
     }
     let shape = read_ref(&mut i, &shapes, shapes.len(), &sets)?.unwrap_or_default();
-    Ok(ReadResult { shape, shapes, locations: sets.locations })
+    Ok(ReadResult { shape, shapes, locations: sets.locations.into_items() })
 }
 

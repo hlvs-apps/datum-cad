@@ -6,7 +6,7 @@
 
 use occt_gp::{precision, Pnt, Vec3};
 
-use super::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
+use crate::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
 use std::sync::Arc;
 
 use crate::{GeomSurface, Result, SurfD1, SurfD2, SurfD3, Surface};

@@ -17,7 +17,7 @@ use occt_offset::brep_offset;
 use occt_offset::{Analyse, JoinType, OffsetMode, TypeOfConcavity};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
-use occt_shapediff::brep_write;
+use occt_topo::brep_tools::write;
 use occt_shapediff::compare::Options;
 use occt_shapediff::compare_texts;
 use occt_testkit::{f, golden};
@@ -380,7 +380,7 @@ fn test_offset_shape() {
         let area_rel = (area - exp_area).abs() / exp_area.max(1.0);
 
         let max_dist = if let Some(exp_brep) = c.get("brep").and_then(|v| v.as_str()) {
-            let port_brep = brep_write::write(res);
+            let port_brep = write(res);
             let opts = Options {
                 tolerance: 1e-4,
                 ..Options::default()
