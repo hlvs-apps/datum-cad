@@ -106,19 +106,19 @@ fn nearest_end(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, offset: f64, t
     Ok(r)
 }
 
+/// SimpleExpression: a bisector that is a line or a conic, as that curve.
+pub(crate) fn simple_expression(bisec: &Bisec) -> Result<TrimmedCurve2d> {
+    let t = bisec.value();
+    Ok(match BisectorCurve::of(t.basis_curve()) {
+        Some(BisectorCurve::Ana(a)) => TrimmedCurve2d::with_defaults(a.geom2d_curve().clone(), t.first_parameter(), t.last_parameter())?,
+        _ => t.clone(),
+    })
+}
+
 impl TrimEdgeTool {
     /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
     pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
-        // SimpleExpression: the line or conic itself.
-        let t = bisec.value();
-        let bis: HCurve2d = match BisectorCurve::of(t.basis_curve()) {
-            Some(BisectorCurve::Ana(a)) => Arc::new(Curve2d::Trimmed(TrimmedCurve2d::with_defaults(
-                a.geom2d_curve().clone(),
-                t.first_parameter(),
-                t.last_parameter(),
-            )?)),
-            _ => bisec.handle(),
-        };
+        let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
         Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false })
     }
 

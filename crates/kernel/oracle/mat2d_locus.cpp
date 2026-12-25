@@ -1,5 +1,6 @@
 // Oracle for occt-mat2d: BRepMAT2d_BisectingLocus of the contours of offset2d_common.hxx: the elements of the ring, the
 // arcs with their bisectors and nodes, and the shapes they come from.
+// goldens/mat2d_locus_small.json is the output for the arguments "3 small".
 #include "offset2d_common.hxx"
 
 #include <BRepMAT2d_BisectingLocus.hxx>

@@ -1,6 +1,7 @@
 // Oracle for BRepOffsetAPI_MakeOffset: parallels of faces, of single wires and of several wires, on both sides, of the
 // contours as they are or turned into arcs and segments, and parallels of parallels. The results are texts of
 // BRepTools::Write.
+// goldens/offset2d_make_small.json is the output for the arguments "4 small".
 #include "offset2d_common.hxx"
 
 #include <BRepOffsetAPI_MakeOffset.hxx>
