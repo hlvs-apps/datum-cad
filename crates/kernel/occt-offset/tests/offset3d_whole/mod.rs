@@ -122,7 +122,8 @@ pub fn compare(golden_name: &str) {
             };
             let theirs = if r["e"] == "x" { json!("x") } else { json!([r["e"], r["n"]]) };
             // A face without an offset beside others: OCCT makes its pipes with directions that are not numbers.
-            if mine != theirs && why.contains("gp_Dir() - input vector has zero norm") {
+            let has_no_direction = why.contains("gp_Dir() - input vector has zero norm") || why.contains("gp_Vec::Normalize() - vector");
+            if mine != theirs && has_no_direction {
                 no_direction += 1;
                 continue;
             }
