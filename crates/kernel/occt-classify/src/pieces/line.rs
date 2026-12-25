@@ -103,6 +103,7 @@ impl Crosser {
         if let Some(tips) = self.tips.get() {
             return Ok(tips);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let mut tips = Vec::new();
         for e in Explorer::find(self.face.as_shape(), ShapeEnum::Edge) {
             let e = Edge::from_shape_unchecked(e);

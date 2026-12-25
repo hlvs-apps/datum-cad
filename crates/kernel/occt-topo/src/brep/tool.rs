@@ -352,6 +352,7 @@ pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::resu
     if let Some(cached) = tedge(e, |te| te.plane_cache.get(&key)) {
         return Ok((Some(cached), first, last));
     }
+    let _aside = occt_parallel::work::Aside::begin();
     let (mut f, mut la) = (f, la);
     if !cloc.is_identity() {
         let t = cloc.transformation();

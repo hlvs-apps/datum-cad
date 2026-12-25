@@ -142,6 +142,7 @@ impl TransformedSurface {
         if let Some(a) = self.transformed.get() {
             return Ok(a);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let a = self.init_transformed_cache()?;
         Ok(self.transformed.get_or_init(|| a))
     }

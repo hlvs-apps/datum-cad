@@ -467,6 +467,7 @@ impl BSplineCurve {
     /// Geom_BSplineCurve::Resolution: the parametric tolerance matching `tolerance3d`.
     pub fn resolution(&self, tolerance3d: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             if self.periodic {
                 let (_nk, np) = bsc::prepare_unperiodize(self.deg, &self.mults);
                 let n = self.poles.len();

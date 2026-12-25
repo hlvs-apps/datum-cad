@@ -773,7 +773,7 @@ fn ref_matrix(kind: Kind, order: i32) -> Result<&'static RefMatrix> {
         }
         Ok(all)
     };
-    match ALL.get_or_init(make) {
+    match ALL.get_or_init(|| occt_parallel::aside(make)) {
         Ok(all) => all.get(kind as usize * 3 + order as usize).ok_or(Error::Construction("FEmTool_ElementaryCriterion")),
         Err(e) => Err(*e),
     }

@@ -152,6 +152,8 @@ impl FaceExplorer {
     /// CheckPoint(P): false when the point was moved (too far from the face's box for the arithmetic).
     pub fn check_point(&mut self, p: &mut Pnt2d) -> Result<bool> {
         if self.umin > self.umax {
+            // Kept for later, see `occt_parallel::work`.
+            let _aside = occt_parallel::work::Aside::begin();
             self.compute_face_bounds()?;
         }
         if precision::is_infinite(self.umin)

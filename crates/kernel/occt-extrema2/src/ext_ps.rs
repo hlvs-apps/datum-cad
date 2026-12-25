@@ -93,7 +93,7 @@ impl ExtPExtS {
             ext_ps: GenExtPS::new(),
         };
         if !analytic {
-            e.ext_ps.initialize(&e.s, 32, 32, umin, usup, vmin, vsup, tolu, tolv)?;
+            occt_parallel::aside(|| e.ext_ps.initialize(&e.s, 32, 32, umin, usup, vmin, vsup, tolu, tolv))?;
         }
         e.perform(p)?;
         Ok(e)
@@ -397,6 +397,8 @@ impl ExtPRevS {
             ext_ps: GenExtPS::new(),
         };
         if !analytic {
+            // Made once, like the grid: see `occt_parallel::work`.
+            let _aside = occt_parallel::work::Aside::begin();
             let nbu = 32;
             let mut nbv = 32;
             if e.has_singularity()? {
@@ -798,6 +800,8 @@ impl ExtPS {
         if self.ext_ps_init {
             return Ok(());
         }
+        // Kept for later, see `occt_parallel::work`.
+        let _aside = occt_parallel::work::Aside::begin();
         let is_b = self.ty == SurfaceType::BSplineSurface || self.ty == SurfaceType::BezierSurface;
         let mut nbu = if is_b { 44 } else { 32 };
         let mut nbv = nbu;

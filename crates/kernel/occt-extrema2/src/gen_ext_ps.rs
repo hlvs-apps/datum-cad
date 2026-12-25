@@ -389,6 +389,7 @@ impl GenExtPS {
         if self.tree.is_some() {
             return Ok(());
         }
+        let _aside = occt_parallel::work::Aside::begin();
         if s.get_type()? == SurfaceType::BSplineSurface {
             let bs = s.bspline()?;
             let uv = bs.u_degree() * bs.nb_u_knots();

@@ -613,6 +613,7 @@ impl BezierSurface {
     /// Geom_BezierSurface::Resolution -> (UTolerance, VTolerance).
     pub fn resolution(&self, tolerance3d: f64) -> (f64, f64) {
         let (mu, mv) = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             let um = self.umults();
             let vm = self.vmults();
             self.with_sl(|s| sl::resolution(s, &um, &vm, 1.))

@@ -271,6 +271,8 @@ impl CurvesFaceIntersector {
         if !self.free || self.polyhedron.is_some() {
             return Ok(());
         }
+        // Kept for later, see `occt_parallel::work`.
+        let _aside = occt_parallel::work::Aside::begin();
         let s = &self.surf;
         let (u0, u1, v0, v1) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
         let (mut nbsu, mut nbsv) = topol_nb_samples(s)?;
@@ -366,6 +368,7 @@ impl CurvesFaceIntersector {
 
     fn grid(&mut self) -> Result<()> {
         if self.bsb.is_none() {
+            let _aside = occt_parallel::work::Aside::begin();
             let ph = self.polyhedron.as_ref().expect("polyhedron");
             self.bsb = Some(BoundSortBox::new(ph.bounding(), ph.components_bounding())?);
         }

@@ -135,6 +135,7 @@ pub fn get_tolerance(
 fn poly_bh_matrix() -> &'static Matrix {
     static BH: OnceLock<Matrix> = OnceLock::new();
     BH.get_or_init(|| {
+        let _aside = occt_parallel::work::Aside::begin();
         const ORDRE: usize = 8;
         let mut coeffs = vec![0.0; ORDRE * ORDRE];
         for ii in 0..ORDRE {
@@ -178,6 +179,7 @@ fn poly_bh_matrix() -> &'static Matrix {
 fn quasi_b_matrix() -> &'static Matrix {
     static B: OnceLock<Matrix> = OnceLock::new();
     B.get_or_init(|| {
+        let _aside = occt_parallel::work::Aside::begin();
         const ORDRE: usize = 7;
         let mut coeffs = vec![0.0; ORDRE * ORDRE];
         for ii in 0..ORDRE {

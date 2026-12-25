@@ -351,6 +351,7 @@ impl Domain {
         if let Some(c) = class.get() {
             return Ok(c);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let c = Box::new(FClass2d::new(face, tol).map_err(ext)?);
         Ok(class.get_or_init(|| c))
     }

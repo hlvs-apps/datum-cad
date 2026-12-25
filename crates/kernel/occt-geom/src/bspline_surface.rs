@@ -687,6 +687,7 @@ impl BSplineSurface {
     /// Geom_BSplineSurface::Resolution -> (UTolerance, VTolerance).
     pub fn resolution(&self, tolerance3d: f64) -> (f64, f64) {
         let (mu, mv) = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             let s = SlSurface {
                 poles: &self.poles,
                 nb_v: self.nb_v,
