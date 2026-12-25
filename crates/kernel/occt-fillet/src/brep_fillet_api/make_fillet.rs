@@ -66,7 +66,7 @@ impl MakeFillet {
     /// `BRepFilletAPI_MakeFillet(S, FShape = ChFi3d_Rational)`.
     pub fn new(s: &Shape, f_shape: FilletShape) -> Self {
         let mut builder = FilBuilder::new(s, f_shape, 1.0e-2);
-        builder.repair();
+        builder.repair(true);
         Self { builder, make_shape: MakeShape::default() }
     }
 

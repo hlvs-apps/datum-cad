@@ -63,7 +63,7 @@ impl MakeChamfer {
     /// `BRepFilletAPI_MakeChamfer(S)`.
     pub fn new(s: &Shape) -> Self {
         let mut builder = ChBuilder::new(s, 1.0e-2);
-        builder.repair();
+        builder.repair(true);
         Self { builder, make_shape: MakeShape::default() }
     }
 

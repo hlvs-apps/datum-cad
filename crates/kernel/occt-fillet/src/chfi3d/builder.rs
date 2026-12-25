@@ -314,9 +314,9 @@ fn adjust_tolerances(hds: &HDataStructure) -> Result<()> {
 }
 
 impl Builder {
-    /// From now on without the faults of OCCT that DEPARTURES.md names.
-    pub fn repair(&mut self) {
-        self.repaired = true;
+    /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     /// `myShape`: the body that gets the fillets.

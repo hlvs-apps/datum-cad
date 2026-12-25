@@ -104,7 +104,7 @@ fn chamfer(brep: &Value, r: &Value, way: Way) -> Result<(Value, Option<Shape>)> 
     if kind == 7 {
         let mut b = FilBuilder::new(s, FilletShape::Rational, 1.0e-2);
         if way == Way::Repaired {
-            b.repair();
+            b.repair(true);
         }
         for e in &es {
             b.add(a[0], e)?;
@@ -118,7 +118,7 @@ fn chamfer(brep: &Value, r: &Value, way: Way) -> Result<(Value, Option<Shape>)> 
     }
     let mut b = ChBuilder::new(s, 1.0e-2);
     if way == Way::Repaired {
-        b.repair();
+        b.repair(true);
     }
     b.set_mode(match kind {
         3 => ChamfMode::ConstThroatChamfer,
@@ -372,58 +372,38 @@ fn chamfers_of_open_bodies() {
     run("chfi3d_chamfer_open", &[(TEXT, 16)]);
 }
 
-/// Chamfers without the faults of OCCT: where OCCT makes a sound body, there is one too, and it differs only a little.
-fn repaired(name: &str) {
+/// Chamfers without the faults of OCCT. Where OCCT makes a sound body there has to be one too, but for `lost` of them, where
+/// a corner fails. `tests/repairs.rs` says how far off OCCT is.
+fn repaired(name: &str, lost: usize) {
     let only = std::env::var("ONLY").unwrap_or_default();
+    // Sound as OCCT makes them, lost, and sound only here.
     let told = side_by_side(&occt_testkit::golden(name), |c| {
         let body = c["name"].as_str().unwrap();
-        let (mut n, mut told) = (0, Vec::new());
+        let mut told = [Vec::new(), Vec::new(), Vec::new()];
         for (i, r) in c["runs"].as_array().unwrap().iter().enumerate() {
             if !only.is_empty() && body != only {
                 break;
             }
-            let made = std::panic::catch_unwind(|| chamfer(&c["brep"], r, Way::AsOcct));
-            if made.is_err() {
-                told.push(format!("{body} {i} k{} {} {}: PANIC", r["k"], r["e"], r["a"]));
-            }
-            let Ok(Ok((o, Some(theirs)))) = made else { continue };
-            if !valid(&theirs) {
-                continue;
-            }
-            n += 1;
             let what = format!("{body} {i} k{} {} {}", r["k"], r["e"], r["a"]);
-            match chamfer(&c["brep"], r, Way::Repaired) {
-                Err(e) => told.push(format!("{what}: LOST {e}")),
-                Ok((_, None)) => told.push(format!("{what}: LOST not done")),
-                Ok((_, Some(s))) if !valid(&s) => told.push(format!("{what}: LOST not sound")),
-                Ok((p, Some(s))) => {
-                    if let Some(d) = occt_testkit_difference(&p, &o) {
-                        let (v, w) = (volume(&s), volume(&theirs));
-                        told.push(format!("{what}: {:e} of {w}, {d}", v - w));
-                    }
-                }
+            let sound = |way| matches!(chamfer(&c["brep"], r, way), Ok((_, Some(s))) if valid(&s));
+            match (sound(Way::AsOcct), sound(Way::Repaired)) {
+                (true, here) => told[usize::from(!here)].push(what),
+                (_, true) => told[2].push(what),
+                _ => {}
             }
         }
-        (n, told)
+        told
     });
-    println!("{name}: {} sound bodies", told.iter().map(|t| t.0).sum::<usize>());
-    for t in told.iter().flat_map(|t| &t.1) {
-        println!("{t}");
-    }
-}
-
-fn occt_testkit_difference(a: &Value, b: &Value) -> Option<String> {
-    super::walk_tests::common::difference(a, b, "")
-}
-
-fn volume(s: &Shape) -> f64 {
-    occt_gprop::brep_gprop::volume_properties(s, false, false).unwrap().mass()
+    let all = |k: usize| told.iter().flat_map(|t| &t[k]).cloned().collect::<Vec<_>>();
+    println!("{name}: {} sound as in OCCT, {} lost, {} gained", all(0).len(), all(1).len(), all(2).len());
+    println!("lost:\n  {}\ngained:\n  {}", all(1).join("\n  "), all(2).join("\n  "));
+    assert!(all(1).len() <= lost, "{} lost, at most {lost} are known", all(1).len());
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
-fn repaired_chamfers() {
-    for name in ["chfi3d_chamfer", "chfi3d_chamfer_more", "chfi3d_chamfer_random"] {
-        repaired(name);
-    }
+fn repaired_chamfers_are_sound() {
+    repaired("chfi3d_chamfer", 4);
+    repaired("chfi3d_chamfer_more", 0);
+    repaired("chfi3d_chamfer_random", 17);
 }
