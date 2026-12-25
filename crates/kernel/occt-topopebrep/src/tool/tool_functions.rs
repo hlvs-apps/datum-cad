@@ -10,16 +10,16 @@ use std::sync::Arc;
 
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
-use occt_geom::SurfaceType;
+use occt_geom::{GeomSurface, SurfaceType};
 use occt_gp::{precision, Dir, Dir2d, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
     top_exp, topods, Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex,
 };
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::tool::curves_2d::fc2d_change_new_curve;
-use crate::tool::{basis_curve2d, fc2d_curve_on_surface, fun_ds_copy_edge, fun_ds_parameter};
+use crate::tool::{basis_curve2d, basis_surface_of_face, fc2d_curve_on_surface, fun_ds_copy_edge, fun_ds_parameter};
 
 /// `CheckEdgeLength`: is an edge with one vertex longer than nothing?
 pub(crate) fn check_edge_length(e: &Edge) -> Result<bool> {
@@ -221,4 +221,97 @@ pub fn min_duv(f: &Face) -> Result<f64> {
     let delta = bs.last_u_parameter() - bs.first_u_parameter();
     let tmp = bs.last_v_parameter() - bs.first_v_parameter();
     Ok(if tmp < delta { tmp } else { delta })
+}
+
+/// How a shape lies in the shape it is part of, as `TopOpeBRepTool_TOOL` numbers it. 0: not at all.
+pub const FORWARD: i32 = 1;
+pub const REVERSED: i32 = 2;
+pub const INTERNAL: i32 = 3;
+pub const EXTERNAL: i32 = 4;
+/// The vertex at both ends of an edge, or the seam of a face.
+pub const CLOSING: i32 = 5;
+
+/// `TopOpeBRepTool_TOOL::ClosedS(F)`: is the surface closed and periodic?
+pub fn closed_s(f: &Face) -> bool {
+    basis_surface_of_face(f)
+        .is_some_and(|s| (s.is_u_closed() && s.is_u_periodic()) || (s.is_v_closed() && s.is_v_periodic()))
+}
+
+/// `TopOpeBRepTool_TOOL::IsClosingE(E, F)`: is the edge a seam that the face has on both sides?
+pub fn is_closing_e(e: &Edge, f: &Face) -> bool {
+    Explorer::find(f, ShapeEnum::Edge).filter(|x| x.is_same(e)).count() == 2 && bt::is_closed_on_face(e, f)
+}
+
+/// `TopOpeBRepTool_TOOL::OriinSor(sub, S, checkclo)`: how a vertex lies in an edge, an edge in a face, or any shape in
+/// another. `CLOSING` only with `checkclo`.
+pub fn oriin_sor(sub: &Shape, s: &Shape, checkclo: bool) -> Result<i32> {
+    if checkclo {
+        match s.shape_type() {
+            ShapeEnum::Edge => {
+                if sub.shape_type() != ShapeEnum::Vertex {
+                    return Ok(0);
+                }
+                if closed_e(&topods::edge(s)?)?.is_some_and(|vclo| sub.is_same(&vclo)) {
+                    return Ok(CLOSING);
+                }
+            }
+            ShapeEnum::Face => {
+                if sub.shape_type() != ShapeEnum::Edge {
+                    return Ok(0);
+                }
+                let f = topods::face(s)?;
+                if closed_s(&f) && is_closing_e(&topods::edge(sub)?, &f) {
+                    return Ok(CLOSING);
+                }
+            }
+            _ => {}
+        }
+    }
+    let found = Explorer::find(s, sub.shape_type()).find(|x| x.is_same(sub));
+    Ok(found.map_or(0, |x| match x.orientation() {
+        Orientation::Forward => FORWARD,
+        Orientation::Reversed => REVERSED,
+        Orientation::Internal => INTERNAL,
+        Orientation::External => EXTERNAL,
+    }))
+}
+
+/// `TopOpeBRepTool_TOOL::Vertices(E, Vces)`: the vertices of the edge, the FORWARD one first if the edge is FORWARD, the
+/// REVERSED one first if it is REVERSED.
+pub fn vertices(e: &Edge) -> Result<[Vertex; 2]> {
+    let (v1, v2) = top_exp::vertices(e, false);
+    if v1.is_null() || v2.is_null() {
+        return Err(Error::NullObject("TopOpeBRepTool_TOOL::Vertices"));
+    }
+    let in_order = bt::parameter(&v1, e)? < bt::parameter(&v2, e)?;
+    Ok(if in_order != (e.orientation() == Orientation::Reversed) { [v1, v2] } else { [v2, v1] })
+}
+
+/// `TopOpeBRepTool_TOOL::ParE(Iv, E)`: the parameter of the first (1) or second (2) of those vertices.
+pub fn par_e(iv: i32, e: &Edge) -> Result<f64> {
+    let [v1, v2] = vertices(e)?;
+    Ok(bt::parameter(if iv == FORWARD { &v1 } else { &v2 }, e)?)
+}
+
+/// `TopOpeBRepTool_TOOL::TgINSIDE(v, E, Tg, OvinE)`: the tangent of the edge at one of its vertices, into the edge.
+/// `ov_in_e` is how the vertex lies in the edge.
+pub fn tg_inside(v: &Vertex, e: &Edge, tg: &mut Vec3, ov_in_e: &mut i32) -> Result<bool> {
+    let efor = e.oriented(Orientation::Forward);
+    let ov_e = oriin_sor(v, &efor, true)?;
+    if ov_e == 0 {
+        return Ok(false);
+    }
+    *ov_in_e = ov_e;
+    let par = match ov_e {
+        CLOSING => par_e(FORWARD, &efor)?,
+        FORWARD | REVERSED => par_e(ov_e, &efor)?,
+        _ => bt::parameter(v, e)?,
+    };
+    if !tggeom_e(par, &efor, tg)? {
+        return Ok(false);
+    }
+    if ov_e == REVERSED {
+        tg.reverse();
+    }
+    Ok(true)
 }

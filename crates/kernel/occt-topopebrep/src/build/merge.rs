@@ -14,7 +14,7 @@ use occt_topo::{
 
 use crate::build::{reverse, top_type, Builder, EdgeBuilder, FaceBuilder, ShellFaceSet, SolidBuilder};
 use crate::ds::ListOfShapeOn1State;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::tool::ShapeExplorer;
 
 impl Builder {
@@ -148,15 +148,9 @@ impl Builder {
         if s1.is_equal(s2) {
             return Ok(());
         }
-        self.state1 = to_build1;
-        self.state2 = to_build2;
         self.shape1 = s1.clone();
         self.shape2 = s2.clone();
-        self.map_shapes(s1, s2);
         self.split_section_edges()?;
-        if self.is_k_part() != 0 {
-            return Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MergeKPart"));
-        }
 
         let mut sfs = ShellFaceSet::new()?;
         let mut compounds = Vec::new();
@@ -176,7 +170,6 @@ impl Builder {
             let l = if ex.more() { self.change_merged(&ex.current().clone(), to_build).clone() } else { continue };
             *self.change_merged(s, to_build) = l;
         }
-        self.clear_maps();
         Ok(())
     }
 

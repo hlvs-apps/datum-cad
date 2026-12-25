@@ -60,15 +60,17 @@ pub fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>>
 }
 
 /// The curvature results of LProp_SurfaceUtils::ComputeSurfCurvatures.
-pub(crate) struct Curvatures {
-    pub(crate) min: f64,
-    pub(crate) max: f64,
-    pub(crate) dir_min: Dir,
-    pub(crate) dir_max: Dir,
+pub struct Curvatures {
+    pub min: f64,
+    pub max: f64,
+    pub dir_min: Dir,
+    pub dir_max: Dir,
+    pub mean: f64,
+    pub gauss: f64,
 }
 
-/// LProp_SurfaceUtils::ComputeSurfCurvatures (the mean and Gaussian curvatures are not needed here).
-pub(crate) fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
+/// LProp_SurfaceUtils::ComputeSurfCurvatures.
+pub fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
     let norm = Vec3(normal.xyz());
     let e = d1u.square_magnitude();
     let f = d1u.dot(d1v);
@@ -85,7 +87,14 @@ pub(crate) fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3,
             return Ok(None);
         }
         let k = n / g;
-        return Ok(Some(Curvatures { min: k, max: k, dir_min: dir(d1u.0)?, dir_max: dir(d1u.crossed(&norm).0)? }));
+        return Ok(Some(Curvatures {
+            min: k,
+            max: k,
+            dir_min: dir(d1u.0)?,
+            dir_max: dir(d1u.crossed(&norm).0)?,
+            mean: k,
+            gauss: k * k,
+        }));
     }
     let a = a0 / max_abc;
     let b = b0 / max_abc;
@@ -119,10 +128,13 @@ pub(crate) fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3,
         v1 = *d1u;
         v2 = *d1v;
     }
+    let eg_ff = (e * g) - (f * f);
+    let mean = ((n * e) - (2.0 * m * f) + (l * g)) / (2.0 * eg_ff);
+    let gauss = ((l * n) - (m * m)) / eg_ff;
     Ok(Some(if curv1 < curv2 {
-        Curvatures { min: curv1, max: curv2, dir_min: dir(v1.0)?, dir_max: dir(v2.0)? }
+        Curvatures { min: curv1, max: curv2, dir_min: dir(v1.0)?, dir_max: dir(v2.0)?, mean, gauss }
     } else {
-        Curvatures { min: curv2, max: curv1, dir_min: dir(v2.0)?, dir_max: dir(v1.0)? }
+        Curvatures { min: curv2, max: curv1, dir_min: dir(v2.0)?, dir_max: dir(v1.0)?, mean, gauss }
     }))
 }
 

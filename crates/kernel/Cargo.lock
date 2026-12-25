@@ -383,6 +383,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-gce"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-geom"
 version = "0.1.0"
 dependencies = [
@@ -859,16 +872,23 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-bspl",
  "occt-check",
  "occt-classify",
  "occt-extrema",
  "occt-extrema2",
+ "occt-gce",
  "occt-geom",
+ "occt-geomint",
  "occt-gp",
+ "occt-intss",
+ "occt-math",
  "occt-prim",
  "occt-projapprox",
+ "occt-shapediff",
  "occt-testkit",
  "occt-topo",
+ "serde_json",
 ]
 
 [[package]]
