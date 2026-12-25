@@ -90,7 +90,7 @@ static std::string run(const std::string &t, const Run &r, int variant) {
   for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
   o += r.kept ? "],\"k\":1" : "]";
   std::string body = apart([&]() -> std::string {
-    alarm(20);
+    alarm(200);
     otherAddresses(variant);
     TopoDS_Shape s = fromText(t);
     try {
@@ -294,13 +294,14 @@ static std::string kind(const std::string &r) {
   return k;
 }
 
-/// All runs of a body. "other": what OCCT gives with other addresses.
+/// All runs of a body. "other": what OCCT gives with other addresses, of which `variants` are tried.
+static int variants = 40;
 static std::string caseOf(const std::string &name, const std::string &t, const std::vector<Run> &rs) {
   std::string runs;
   for (auto &r : rs) {
     std::string first = run(t, r, 0), others;
     std::set<std::string> kinds{kind(first)};
-    for (int variant = 1; variant < 40; ++variant) {
+    for (int variant = 1; variant < variants; ++variant) {
       auto start = std::chrono::steady_clock::now();
       std::string v = run(t, r, variant);
       bool slow = std::chrono::steady_clock::now() - start > std::chrono::seconds(1);
