@@ -434,8 +434,8 @@ impl Builder {
         // Try to not classify on the face for cases of reentering fillets which naturally depass
         // the border.
         let whole = GeomAdaptorSurface::new(there(sides.fac.geom_surface(), "BRepAdaptor_Surface::Surface")?)?;
-        let i_fac: HDomain = Domain::from_surface(Arc::new(whole.into()))?;
-        let i_surf: HDomain = Domain::from_surface(Arc::new(surf.clone()))?;
+        let i_fac: HDomain = Domain::from_surface(&whole.into())?;
+        let i_surf: HDomain = Domain::from_surface(&surf)?;
         let (pfac1, psurf1) = (&sides.pfac[0].p, &sides.psurf[0]);
         let soldep = Vector::from_slice(1, &[pfac1.x(), pfac1.y(), psurf1.x(), psurf1.y()]);
         let (mut gd1, mut gd2, mut gf1, mut gf2) = (false, false, false, false);
