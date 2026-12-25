@@ -10,6 +10,10 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
+    "appdef_variational": {"appdef_variational": [], "appdef_variational_small": ["small"]},
+    "brepfill_evolved": {"brepfill_evolved": [], "brepfill_evolved_volume": ["volume"]},
+    "brepfill_pipeshell": {f"brepfill_pipeshell_{k}": [k] for k in ("datum", "modes", "corners")},
+    "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
