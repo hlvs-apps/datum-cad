@@ -4,7 +4,7 @@
 //! open or an invalid body for one, so every result is checked.
 
 use std::cell::RefCell;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use occt_extrema::gcpnts::AbscissaPoint;
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
@@ -96,6 +96,8 @@ impl Blend {
             Ok(Ok(Some(shape))) => Ok(shape),
             Ok(Ok(None)) => Err("the kernel operation did not converge".into()),
             Ok(Err(e)) => Err(format!("the kernel failed: {e}")),
+            // Too much work is the answer of the whole operation, not a radius that does not fit.
+            Err(panic) if panic.is::<work::TooMuchWork>() => resume_unwind(panic),
             Err(_) => Err("the kernel failed".into()),
         }
     }

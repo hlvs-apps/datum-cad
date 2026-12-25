@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Once, OnceLock};
 
 use occt_parallel::work;
@@ -89,7 +90,7 @@ pub(crate) fn message<T>(
 ) -> std::result::Result<T, String> {
     let mut used = 0;
     let limited = || {
-        work::limited(STEPS, || {
+        work::limited(LIMIT.load(Relaxed), || {
             let done = work();
             used = work::used();
             done
@@ -112,15 +113,23 @@ pub(crate) fn message<T>(
 const STEPS: u64 = 1_000_000_000;
 /// And what it may do more for each face and each edge of a shape it takes.
 const STEPS_PER_PIECE: u64 = 1_000_000;
+static LIMIT: AtomicU64 = AtomicU64::new(STEPS);
+static PER_PIECE: AtomicU64 = AtomicU64::new(STEPS_PER_PIECE);
+
+/// For the tests: every operation of the process may do `steps` of work, and `per_piece` more for each face and edge.
+pub(crate) fn set_limit(steps: u64, per_piece: u64) {
+    LIMIT.store(steps, Relaxed);
+    PER_PIECE.store(per_piece, Relaxed);
+}
 
 /// The operation takes a shape of so many faces and edges, so it may work longer.
 pub(crate) fn allow_for(pieces: usize) {
-    work::allow(pieces as u64 * STEPS_PER_PIECE);
+    work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
 }
 
 /// The operation reads a file of so many bytes. (An edge takes some 500 bytes in a STEP file.)
 pub(crate) fn allow_for_bytes(bytes: usize) {
-    work::allow(bytes as u64 * (STEPS_PER_PIECE / 500));
+    work::allow(bytes as u64 * (PER_PIECE.load(Relaxed) / 500));
 }
 
 fn too_much(stopped: work::TooMuchWork) -> Failure {
