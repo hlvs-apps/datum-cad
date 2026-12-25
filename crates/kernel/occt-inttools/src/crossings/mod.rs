@@ -7,6 +7,7 @@
 //! apart, only touch, or cross in one stretch of a line at most. Each such stretch has to have a point of a line that is
 //! known. Where it has none the line is followed from there to both ends. What cannot be followed is told.
 
+mod edge;
 mod fit;
 mod pair;
 
@@ -23,6 +24,7 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
+pub(crate) use edge::places;
 pub(crate) use fit::{curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
 

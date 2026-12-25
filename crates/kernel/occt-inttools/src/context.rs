@@ -191,6 +191,14 @@ impl Context {
         Ok(self.surf_adaptor_map.find_from_index(idx))
     }
 
+    pub(crate) fn pieces_of_edge(&mut self, e: &Edge) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(e.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(e.as_shape(), Arc::new(Part::of_edge(e)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
+    }
+
     pub(crate) fn pieces(&mut self, f: &Face) -> Result<Arc<Part>> {
         let mut idx = self.pieces_map.find_index(f.as_shape());
         if idx == 0 {

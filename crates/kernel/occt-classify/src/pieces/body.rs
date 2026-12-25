@@ -188,6 +188,10 @@ impl Part {
         Ok(Part { shape, parameters, flat, outlined: true, range: None, inside: OnceLock::new() })
     }
 
+    pub fn of_edge(edge: &Edge) -> Result<Part> {
+        Part::new(edge.as_shape().clone())
+    }
+
     /// The surface of a face, as far as the box of its outline goes.
     pub fn without_outline(face: &Face) -> Result<Part> {
         Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })

@@ -1,10 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_EdgeFace.{hxx,cxx}` (OCCT 8.0.2).
 
+use std::sync::Arc;
+
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::int_cs::HInter;
-use occt_geom::{CurveType, GeomAdaptorCurve, SurfaceType};
+use occt_classify::pieces::Part;
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomAdaptorSurface, SurfaceType};
 use occt_gp::{precision, Lin, Pnt, Pnt2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, ShapeEnum, State};
@@ -12,7 +15,8 @@ use occt_topo::{Edge, Face, ShapeEnum, State};
 use crate::bean_face::BeanFaceIntersector;
 use crate::common_prt::CommonPrt;
 use crate::context::Context;
-use crate::error::Result;
+use crate::crossings;
+use crate::error::{Error, Result};
 use occt_gp::cmax;
 use crate::range::Range;
 use crate::tools::Tools;
@@ -294,13 +298,14 @@ impl EdgeFace {
 
         let mut bfi = BeanFaceIntersector::from_adaptors(bac.clone(), bas.clone(), tol_e, tol_f)?;
         bfi.set_bean_parameters(self.my_range.first(), self.my_range.last());
-        bfi.perform(ctx)?;
+        let done = bfi.perform(ctx);
 
         if bfi.minimal_square_distance() < f64::MAX {
             self.my_min_distance = bfi.minimal_square_distance().sqrt();
         }
-        if !bfi.is_done() {
-            return Ok(());
+        let known = done.is_ok() && bfi.is_done();
+        if !known && is_exact(ct, sa.get_type()?) {
+            return done;
         }
 
         for r in bfi.result() {
@@ -361,7 +366,49 @@ impl EdgeFace {
             }
         }
 
+        if !is_exact(ct, st) {
+            self.find_lost(&cp_tmpl, &ca, ctx)?;
+        }
         self.my_is_done = true;
+        Ok(())
+    }
+
+    /// Not in OCCT: the crossings that were not found (see [`crate::crossings`]).
+    fn find_lost(&mut self, like: &CommonPrt, ca: &CurveAdaptor, ctx: &mut Context) -> Result<()> {
+        let (Some(edge), Some(face), Some(s)) = (self.my_edge.clone(), self.my_face.clone(), &self.my_s) else { return Ok(()) };
+        let range = [self.my_range.first(), self.my_range.last()];
+        let mut known: Vec<[f64; 2]> = self.my_seq_of_common_prts.iter().map(|c| c.range1_bounds()).map(|(a, b)| [a, b]).collect();
+        if known.iter().any(|k| k[0] <= range[0] && k[1] >= range[1]) {
+            return Ok(());
+        }
+        let surface = GeomAdaptorSurface::with_bounds(
+            &bt::surface_transformed(&face)?.ok_or(Error::NotDone("IntTools_EdgeFace"))?,
+            s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), 0.0, 0.0,
+        )?;
+        let part = match crossings::cut_to(&surface, ctx.bnd_box(edge.as_shape())?)? {
+            Some(crossings::Cut::Whole) => ctx.pieces(&face)?,
+            Some(crossings::Cut::Part(h)) => {
+                let (u0, u1, v0, v1) = h.bounds();
+                Arc::new(Part::of_surface(&face, [[u0, u1], [v0, v1]])?)
+            }
+            None => return Err(Error::Undecided("the crossing of an edge and a face without an end".into())),
+        };
+        for x in crossings::places(&*ctx.pieces_of_edge(&edge)?, &part, range, &known, self.my_criteria)? {
+            let (from, to) = (x.t - x.near, x.t + x.near);
+            // (Beside its ends the edge is on the face as far as their vertices are.)
+            let is_told = known.iter().any(|k| k[0] <= to && k[1] >= from) || from <= range[0] || to >= range[1];
+            if is_told || !self.is_projectable(x.t, ctx)? {
+                continue;
+            }
+            let mut c = like.clone();
+            c.set_range1_bounds(from, to);
+            c.set_type(ShapeEnum::Vertex);
+            c.set_vertex_parameter1(x.t);
+            c.set_bounding_points(ca.value(from)?, ca.value(to)?);
+            self.my_seq_of_common_prts.push(c);
+            known.push([from, to]);
+        }
+        self.my_seq_of_common_prts.sort_by(|a, b| a.range1().first().total_cmp(&b.range1().first()));
         Ok(())
     }
 
@@ -557,5 +604,15 @@ fn is_radius(curve: &CurveAdaptor, surface: &SurfaceAdaptor, criteria: f64) -> R
         Ok((d - circ.radius()).abs() < criteria)
     } else {
         Ok(false)
+    }
+}
+
+/// Whether all crossings of the two are known by a formula.
+fn is_exact(c: CurveType, s: SurfaceType) -> bool {
+    use SurfaceType::{Cone, Cylinder, Plane, Sphere};
+    match c {
+        CurveType::Line => matches!(s, Plane | Cylinder | Cone | Sphere),
+        CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => s == Plane,
+        _ => false,
     }
 }

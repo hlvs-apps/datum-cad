@@ -124,6 +124,34 @@ pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict
     }
 }
 
+/// The same for a piece of an edge and one of a face: single is a crossing point.
+pub(super) fn judge_edge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
+    if apart(a.0, b.0) {
+        return Verdict::Apart;
+    }
+    if is_thread(b.0, tol) {
+        return Verdict::Contact;
+    }
+    let along = a.0.axes[0];
+    let (size, turn) = (length(along), a.1.bend.turn(0));
+    if turn >= 0.7 * size {
+        return Verdict::Open(Some((true, 0)));
+    }
+    let Some((n, wide_n)) = normals(b.0, b.1) else { return Verdict::Open(None) };
+    let (sine, wide) = (dot(along, n).abs() / size, turn / size);
+    let cones = wide * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide * wide).sqrt();
+    if wide * wide + wide_n * wide_n < 1.0 && sine > cones {
+        return Verdict::Single;
+    }
+    if sine > 0.7 || wide_n > 0.7 {
+        return Verdict::Open(None);
+    }
+    if a.0.reach > b.0.reach {
+        return Verdict::Open(Some((true, 0)));
+    }
+    side_by_side(a, b, tol)
+}
+
 /// The largest of the parts of `a` and `b` by their parameters: which to cut.
 fn largest(a: [f64; 2], b: [f64; 2]) -> Verdict {
     let all = [(a[0], (true, 0)), (a[1], (true, 1)), (b[0], (false, 0)), (b[1], (false, 1))];
