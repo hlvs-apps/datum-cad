@@ -8,9 +8,9 @@ use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
-use super::geometry::{is_plane, untrimmed, At, Bend, Geometry, Range};
+use super::geometry::{normal_of_plane, plane_of_curve, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
-use super::vec3::{add, dot, length, sub, times, V};
+use super::vec3::{add, dot, length, sub, times, Move, V};
 use crate::{Error, Result};
 
 /// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
@@ -29,6 +29,8 @@ pub struct Part {
     pub parameters: usize,
     /// A corner, a straight edge or a plane face.
     pub flat: bool,
+    /// The direction square to all of it, of a plane face or an edge that lies in a plane.
+    pub square: Option<V>,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
     inside: OnceLock<Inside>,
@@ -183,18 +185,21 @@ fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
 
 impl Part {
     fn new(shape: Shape) -> Result<Part> {
-        let (parameters, flat) = match shape.shape_type() {
-            ShapeEnum::Vertex => (0, true),
+        let turned = |v: Option<V>, place: &occt_topo::Location| v.map(|v| Move::new(place.transformation()).turned(v));
+        let (parameters, flat, square) = match shape.shape_type() {
+            ShapeEnum::Vertex => (0, true, None),
             ShapeEnum::Edge => {
-                let (curve, _, _, _) = bt::curve(&Edge::from_shape_unchecked(shape.clone()));
-                (1, curve.is_some_and(|c| matches!(untrimmed(&c), Curve::Line(_))))
+                let (curve, place, _, _) = bt::curve(&Edge::from_shape_unchecked(shape.clone()));
+                let straight = curve.as_ref().is_some_and(|c| matches!(untrimmed(c), Curve::Line(_)));
+                (1, straight, turned(curve.and_then(|c| plane_of_curve(&c)), &place))
             }
             _ => {
-                let (surface, _) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
-                (2, surface.is_some_and(|s| is_plane(&s)))
+                let (surface, place) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
+                let normal = surface.and_then(|s| normal_of_plane(&s));
+                (2, normal.is_some(), turned(normal, &place))
             }
         };
-        Ok(Part { shape, parameters, flat, outlined: true, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, square, outlined: true, inside: OnceLock::new() })
     }
 
     /// The surface of a face, as far as the box of its outline goes.

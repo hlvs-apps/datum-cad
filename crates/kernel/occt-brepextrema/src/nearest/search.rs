@@ -230,6 +230,14 @@ impl<'a> Search<'a> {
             if p.flat && q.flat && p.parameters + q.parameters == 4 {
                 return Ok(());
             }
+            // An edge as high above a plane face all along is nearest at one of its ends or above an edge of the face.
+            if p.parameters + q.parameters == 3 {
+                if let (Some(n), Some(m)) = (p.square, q.square) {
+                    if length(cross(n, self.place.turned(m))) < 1e-9 {
+                        return Ok(());
+                    }
+                }
+            }
         }
         self.count += 1;
         let between = sub(a.centre, self.place.point(b.centre));
@@ -352,7 +360,11 @@ impl<'a> Search<'a> {
         let wait = if pair.whole { TRY_NOW } else { pair.wait.saturating_sub(1) };
         // The flat pieces are far enough apart, only their bends are not: the one that is bent more is cut. Else the larger.
         let limit = self.limit();
-        let bent = pair.flat >= limit && pair.flat - pair.a.off - pair.b.off < limit;
+        let off = pair.a.off + pair.b.off;
+        // (Beside each other on two round walls the flat pieces lean and meet though the walls do not: then that and the size
+        // take turns.)
+        let lean = pair.flat < limit && off > 0.5 * limit && wait % 2 == 0;
+        let bent = lean || (pair.flat >= limit && pair.flat - off < limit);
         let (a, b) = (pair.a, pair.b);
         let rank = |n: &Node| match n.what {
             What::Piece(_) if bent => n.off,

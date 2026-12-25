@@ -270,6 +270,23 @@ fn within_reach_or_not() {
     }
 }
 
+/// A plate in a hole that is hardly larger, with their faces in one plane: the edge of the hole lies in the plane of the plate,
+/// 0.02 mm beside it all round.
+#[test]
+fn a_plate_in_its_hole() {
+    let up = occt_gp::Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, -2.0), Dir::DZ);
+    let hole = MakeOneAxis::cylinder_axes(up, 150.02, 24.0).solid().unwrap().into_shape();
+    let block = MakeOneAxis::cylinder(170.0, 20.0).solid().unwrap().into_shape();
+    let mut op = occt_bop::BooleanOperation::with_multi(vec![block], vec![hole], occt_bop::Operation::Cut);
+    op.build();
+    let block = Body::new(op.shape()).unwrap();
+    let plate = Body::new(MakeOneAxis::cylinder(150.0, 20.0).solid().unwrap().as_shape()).unwrap();
+    assert!((nearest(&plate, &block, &Trsf::default()).unwrap().unwrap().distance - 0.02).abs() < 1e-9);
+    for (reach, want) in [(1e-6, false), (0.008, false), (0.022, true)] {
+        assert_eq!(within(&plate, &block, &Trsf::default(), reach).unwrap().is_some(), want, "{reach}");
+    }
+}
+
 /// Whether a point is in a solid, also one near its wall or in a corner of its box.
 #[test]
 fn a_point_in_a_solid() {
