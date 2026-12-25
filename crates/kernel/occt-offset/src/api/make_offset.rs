@@ -7,6 +7,7 @@ use occt_brepbuilder2::brep_lib::build_curves3d;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepfill::convert_wire::convert_wire;
 use occt_brepfill::offset_wire::OffsetWire;
+use occt_brepfill::wire_crossings::edges_cross;
 use occt_brepfill::wire_to_face::restrict_faces;
 use occt_classify::fclass2d::FClass2d;
 use occt_extrema2::ext_ps::ExtPS;
@@ -80,6 +81,25 @@ fn leading_wire(wires: &[Shape]) -> Result<Shape> {
     Ok(lead)
 }
 
+/// The parallels of the wires of a face one by one. They are that of the face as long as the parallel of no wire comes near
+/// another wire or crosses its parallel; else None.
+fn wires_alone(face: &Face, join: occt_mat2d::JoinType, offset: f64, alt: f64) -> Result<Option<Vec<OffsetWire>>> {
+    let mut algos = Vec::new();
+    let all = Builder.make_compound();
+    for w in TIterator::of(face.as_shape()) {
+        let f = face.empty_copied();
+        Builder.add(f.as_shape(), &w)?;
+        let mut algo = OffsetWire::new(&f, join, false)?;
+        algo.perform(offset, alt)?;
+        if algo.error().is_some() || !algo.is_done() || !algo.keeps_away_from(face, offset)? {
+            return Ok(None);
+        }
+        Builder.add(all.as_shape(), algo.shape())?;
+        algos.push(algo);
+    }
+    Ok((!edges_cross(all.as_shape())?).then_some(algos))
+}
+
 /// BRepLib::BuildCurves3d(S)
 fn build_curves(s: &Shape) -> Result<()> {
     build_curves3d(s, 1.0e-5, Continuity::C1, 14, 0)?;
@@ -90,6 +110,8 @@ fn build_curves(s: &Shape) -> Result<()> {
 #[derive(Default)]
 struct Side {
     algos: Vec<OffsetWire>,
+    /// For each algorithm that failed in the last call those of its wires alone, if they did not.
+    alone: Vec<Option<Vec<OffsetWire>>>,
     /// The wires were turned round to build the algorithms, so the results have to be turned back.
     was_reversed: bool,
 }
@@ -310,17 +332,29 @@ impl MakeWireOffset {
             let side = self.build_domains(!self.last_is_left)?;
             *self.side() = side;
         }
+        let is_open = self.is_open_result;
         let side = self.side();
         let mut shapes = Vec::new();
+        side.alone.clear();
         for algo in &mut side.algos {
             algo.perform(offset.abs(), alt)?;
+            let mut alone = None;
             // OCCT leaves out the wires of a face whose algorithm failed, and says done if there is another face.
             if let Some(e) = algo.error() {
-                return Err(e.clone().into());
+                // With sharp corners the map of the bisectors has no corners, and most often breaks off when there are holes.
+                if algo.join_type() != occt_mat2d::JoinType::Arc && !is_open {
+                    alone = wires_alone(algo.spine(), algo.join_type(), offset.abs(), alt)?;
+                }
+                if alone.is_none() {
+                    return Err(e.clone().into());
+                }
             }
-            if algo.is_done() && !algo.shape().is_null() {
-                shapes.push(if side.was_reversed { algo.shape().reversed() } else { algo.shape().clone() });
+            for a in alone.as_deref().unwrap_or(std::slice::from_ref(algo)) {
+                if a.is_done() && !a.shape().is_null() {
+                    shapes.push(if side.was_reversed { a.shape().reversed() } else { a.shape().clone() });
+                }
             }
+            side.alone.push(alone);
         }
         // A single result goes into the compound too: that clears its flag Free.
         let res = Builder.make_compound();
@@ -360,9 +394,12 @@ impl MakeWireOffset {
     /// Generated(S): the edges that an edge or a corner of the input gave.
     pub fn generated(&mut self, s: &Shape) -> Vec<Shape> {
         let mut r = Vec::new();
-        for algo in &mut self.side().algos {
-            for o in [Orientation::Forward, Orientation::Reversed] {
-                r.extend(algo.generated_shapes(&s.oriented(o)).iter().cloned());
+        let side = self.side();
+        for (algo, alone) in side.algos.iter_mut().zip(&mut side.alone) {
+            for a in alone.as_deref_mut().unwrap_or(std::slice::from_mut(algo)) {
+                for o in [Orientation::Forward, Orientation::Reversed] {
+                    r.extend(a.generated_shapes(&s.oriented(o)).iter().cloned());
+                }
             }
         }
         r

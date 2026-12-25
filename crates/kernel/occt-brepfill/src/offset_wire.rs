@@ -32,6 +32,7 @@ use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Sh
 
 use crate::spine_distance::SpineDistance;
 use crate::trim_edge_tool::{extends, pcurve, Crossing, Ends, TrimEdgeTool};
+use crate::wire_crossings::edges_cross;
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -439,20 +440,27 @@ impl OffsetWire {
             return self.attempt(Rules::Occt, Way::OCCT, offset, alt);
         }
         const TOL: f64 = 1.0e-5;
+        // How far an answer may be off, as a part of the offset: with OCCT segments may stand in for a curve.
+        const SHARES: [f64; 4] = [1.0e-4, 1.0e-3, 3.0e-3, 0.01];
+        const WRONG: Error = Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel");
+        let mut error = None;
         // Only the parallel with round corners is known without an algorithm: all points at the offset. Of the others it
         // is known that no point is nearer, and as a rule the points at the offset belong to them too.
         if self.join_type != JoinType::Arc || self.is_open_result {
-            let mut answers = Vec::with_capacity(2);
+            let mut near = None;
             for rules in [Rules::Occt, Rules::Repaired] {
                 let r = self.attempt(rules, Way::OCCT, offset, alt);
-                if self.is_right(&r, offset, TOL, true) {
+                let crosses = r.is_ok() && edges_cross(&self.shape)?;
+                if !crosses && self.is_right(&r, offset, TOL, true) {
                     return r;
                 }
-                answers.push((self.is_right(&r, offset, TOL, false), r, self.answer()));
+                let is_near = !crosses && SHARES.iter().any(|s| self.is_right(&r, offset, TOL.max(s * offset), false));
+                if is_near && near.is_none() {
+                    near = Some((r.clone(), self.answer()));
+                }
+                error = error.or(r.err());
             }
-            // That of OCCT, unless only the other one can be right.
-            let i = usize::from(!answers[0].0 && answers[1].0);
-            let (_, r, answer) = answers.swap_remove(i);
+            let (r, answer) = near.ok_or(error.unwrap_or(WRONG))?;
             self.set_answer(answer);
             return r;
         }
@@ -460,9 +468,8 @@ impl OffsetWire {
         // What OCCT does fails here and there. The answer is held against the definition, and other ways are tried.
         let bad_edges = !self.bad_edges(Rules::Occt, offset).is_ok_and(|b| b.is_empty());
         let circles = !whole_circles(&self.work_spine)?.is_empty();
-        // The best of the answers that are off by no more than segments may be that stand in for a curve.
+        // The best of the answers that are not right.
         let mut near: Option<(f64, Result<bool>, Answer)> = None;
-        let mut error = None;
         for (rules, way, is_of_use) in [
             (Rules::Occt, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
             (Rules::Repaired, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
@@ -481,9 +488,9 @@ impl OffsetWire {
             if self.is_right(&r, offset, TOL, true) {
                 return r;
             }
-            for share in [1.0e-4, 1.0e-3, 3.0e-3, 0.01] {
-                let is_better = near.as_ref().is_none_or(|n| share < n.0);
-                if is_better && self.is_right(&r, offset, share * offset, true) {
+            let share = SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true));
+            if let Some(share) = share.filter(|s| near.as_ref().is_none_or(|n| *s < n.0)) {
+                if !edges_cross(&self.shape)? {
                     near = Some((share, r.clone(), self.answer()));
                 }
             }
@@ -493,7 +500,7 @@ impl OffsetWire {
             self.set_answer(answer);
             return r;
         }
-        Err(error.unwrap_or(Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel")))
+        Err(error.unwrap_or(WRONG))
     }
 
     /// The map of the work spine.
@@ -616,6 +623,11 @@ impl OffsetWire {
         let map = self.map_of_bisectors(self.rules)?;
         self.perform_with_bilo(work_spine, offset, &map.bilo, &map.link, self.join_type, alt)?;
         Ok(false)
+    }
+
+    /// Whether no point of the last parallel is nearer to the edges of a face than the offset, as far as points can tell.
+    pub fn keeps_away_from(&self, face: &Face, offset: f64) -> Result<bool> {
+        self.is_parallel(face, offset, 1.0e-5, false)
     }
 
     /// Whether the pieces in the map are the parallel of a spine at the offset, all of it, as far as points on every

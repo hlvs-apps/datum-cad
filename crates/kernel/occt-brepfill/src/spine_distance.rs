@@ -34,6 +34,11 @@ impl SpineEdge {
     fn is_farther(&self, p: &Pnt2d, d: f64) -> bool {
         p.x() < self.low[0] - d || p.x() > self.high[0] + d || p.y() < self.low[1] - d || p.y() > self.high[1] + d
     }
+
+    /// Whether the boxes of two edges have a place in common.
+    pub fn may_meet(&self, other: &SpineEdge) -> bool {
+        (0..2).all(|k| self.low[k] <= other.high[k] && other.low[k] <= self.high[k])
+    }
 }
 
 /// The edges of a planar face.
