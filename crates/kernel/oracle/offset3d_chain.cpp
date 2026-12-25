@@ -544,8 +544,7 @@ int main() {
       }
       std::string name = b.name + "/" + std::to_string(k);
       if (only && name != only) continue;
-      // The port differs there in the last digits of a pcurve, which a hash cannot show.
-      full = only != nullptr || name == "loft_ruled/19";
+      full = only != nullptr;
       out.case_("{\"name\":" + oracle::str(name) + ",\"off\":" + oracle::num(c.off) + ",\"inter\":" + std::to_string(c.inter) + ",\"arc\":" + std::to_string(c.join == GeomAbs_Arc) + ",\"r\":" + apart([&] { return run(c, b.s, caps); }) + "}");
     }
   }

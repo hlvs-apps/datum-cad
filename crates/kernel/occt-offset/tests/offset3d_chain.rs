@@ -24,7 +24,7 @@ use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{
     topods, DataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, Shape, ShapeEnum, State,
 };
-use offset3d::{compound, dump, map, near, text, Tally};
+use offset3d::{compound, dump, map, text, Tally};
 use serde_json::{json, Value};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -313,8 +313,6 @@ impl Check<'_> {
         };
         let o = occt["w"].as_str().unwrap();
         let same = if o.len() == 16 { format!("{:016x}", hash(&w)) == o } else { w == o };
-        // ProjLib_ProjectedCurve on an offset surface, as the pave filler asks for it: poles that are 0 but for 1e-15.
-        let nearly = !same && self.c.name == "loft_ruled/19" && near(&w, o, 1e-14);
         if !same {
             *self.n += 1;
             dump(&format!("{:03}_{}", self.n, what.replace([' ', '/', ':'], "_")), &w, o);
@@ -328,8 +326,6 @@ impl Check<'_> {
                 }
             }
             self.good = false;
-        } else if nearly {
-            t.near += 1;
         } else {
             t.check(format!("{what} shapes"), &json!(same), &json!(true));
             self.good &= same;
@@ -572,12 +568,11 @@ fn run(part: &str, steps: fn(&mut Check) -> Res<()>) {
         }
     }
     for (n, t) in &t {
-        println!("{part} {n}: {} agree, {} up to the last digits, {} differ", t.same, t.near, t.other.len());
+        println!("{part} {n}: {} agree, {} differ", t.same, t.other.len());
     }
     let mut all = Tally::default();
     for (_, t) in t {
         all.same += t.same;
-        all.near += t.near;
         all.other.extend(t.other);
     }
     all.finish(part);

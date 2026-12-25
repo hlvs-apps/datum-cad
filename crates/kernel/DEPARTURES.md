@@ -13,6 +13,7 @@
 | `occt-offset`, `tool.rs`, `put_in_bounds` | On a face without edges a pcurve stays in the period in which it was made. | OCCT takes the bounds of such a face from memory that was never written (thick solids and offsets with the join by arcs and all faces intersected). |
 | `occt-gp`, `Dir` | A direction from a vector without length is an error. | OCCT's release build divides by zero and goes on with numbers that are none: the pipe between a face without an offset and its neighbour becomes a cylinder of NaN. |
 | `occt-offset`, `make_offset.rs`, `fill_contours` | When no edge goes on from the end of a free border, there is an error. | OCCT looks for one for ever. |
+| `occt-brepalgo`, `loop_.rs`, `perform` | When no edge starts at the vertex where a wire goes on, there is an error. | OCCT starts the same wire again for ever. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
 | `occt-approx2`, `extend.rs`, `extend_surf_by_length`; `occt-offset`, `tool.rs`, `enlarge_face` | A larger surface is made from a copy. | OCCT raises the degree of a B-spline surface of degree 1 in place, and changes the face the surface was taken from. |
