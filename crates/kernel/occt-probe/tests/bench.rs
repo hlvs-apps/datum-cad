@@ -140,3 +140,32 @@ fn the_files_of_the_cases_are_in_the_repository() {
     missing.dedup();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+/// datum asks for the volume without a tolerance (`BRepGProp::VolumeProperties(s, props)`). It is not exact, so it cannot
+/// be held to the formula as the other one is; but it may not become anything at all without a word.
+#[test]
+#[ignore = "fault: the bench takes whichever of the two volumes is right; the other may be 0 or an error"]
+fn a_lost_volume_fails_the_bench() {
+    let right = rings(RINGS_VOLUME);
+    let line = |name: &str| right.lines().find(|l| l.starts_with(name)).unwrap().to_string();
+    for (name, wrong) in [("volume_plain", "0"), ("volume_plain", "unknown: failed"), ("volume ", "0"), ("volume ", "unknown: failed")] {
+        assert!(fails(RINGS, &right.replace(&line(name), &format!("{} {wrong}", name.trim()))), "{name} {wrong}");
+    }
+}
+
+#[test]
+#[ignore = "fault: every comparison with NaN is false, and a box with fewer numbers is compared as far as it goes"]
+fn a_box_without_numbers_fails_the_bench() {
+    let tight = "box_tight -11 -11 -7 11 11 7\nend ok";
+    assert!(!fails("box-ring-tilted", &format!("box_plain -11 -11 -7 11 11 7\n{tight}")));
+    for plain in ["NaN NaN NaN NaN NaN NaN", "-11 -11", ""] {
+        assert!(fails("box-ring-tilted", &format!("box_plain {plain}\n{tight}")), "{plain:?}");
+    }
+}
+
+/// A kind that is written wrong, in a script or by hand, is no bench that passed.
+#[test]
+#[ignore = "fault: 0 cases, exit code 0"]
+fn a_bench_without_cases_fails() {
+    assert!(!run_against("", "pears", "exit 0").status.success());
+}
