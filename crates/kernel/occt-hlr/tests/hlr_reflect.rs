@@ -27,7 +27,9 @@ fn reflect_lines() {
                 Ok(s) => s.as_ref().map_or(String::new(), occt_topo::brep_tools::write),
                 Err(e) => e.to_string(),
             };
-            wrong.extend(first_difference(want.as_str().unwrap_or(""), &got).map(|d| format!("{on} {typ:?} visible {visible} 3d {in_3d} {}: {d}", c["axes"])));
+            // The axes of ReflectLines turn a view from the front into (0 1 0).
+            let from = if c["axes"].to_string() == "[0,1,0,0,0,0,0,0,1]" { "front".into() } else { c["axes"].to_string() };
+            wrong.extend(first_difference(want.as_str().unwrap_or(""), &got).map(|d| format!("{on} from {from} {typ:?} visible {visible} 3d {in_3d}: {d}")));
         }
     }
     report("reflected shapes", cases.len(), &wrong);

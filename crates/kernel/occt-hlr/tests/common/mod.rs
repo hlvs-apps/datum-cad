@@ -60,19 +60,26 @@ pub fn first_difference(want: &str, got: &str) -> Option<String> {
     Some(format!("line {i}: OCCT {:?}, here {:?}", line(want), line(got)))
 }
 
-/// Bodies whose seam is an outline when they are seen from the front. OCCT leaves that seam in one piece where other
-/// outlines end on it (DEPARTURES.md, `vertex_along`; `a_ring_from_the_side` says what is right).
-pub const SEAM_IS_OUTLINE: [&str; 2] = ["torus", "dished-box"];
+/// Drawings that OCCT gets wrong: the body and the view. From the front the seam is an outline (DEPARTURES.md,
+/// `vertex_along`; `a_ring_from_the_side` says what is right), from below and above a closed curve behind the face is
+/// drawn as seen (`intersect_edges`; `the_seam_of_a_ball_from_above_and_below`).
+const WRONG_IN_OCCT: [(&str, &str); 4] = [("torus", "front"), ("dished-box", "front"), ("sphere", "bottom"), ("spline-turned", "top")];
 
-/// Fails when something is different, and shows the first of it. Of `SEAM_IS_OUTLINE` it is said only.
+/// Fails when something is different, and shows the first of it. A `wrong` begins with the bodies and the view: "a+b from
+/// top". Of `WRONG_IN_OCCT` it is said only.
 pub fn report(what: &str, cases: usize, wrong: &[String]) {
     let expected = |w: &&String| {
-        let (on, rest) = w.split_once(' ').unwrap_or((w, ""));
-        let front = rest.starts_with("from front") || rest.starts_with("from [0,-1,0]") || rest.contains("[0,1,0,0,0,0,0,0,1]");
-        front && on.split('+').any(|b| SEAM_IS_OUTLINE.contains(&b))
+        let Some((on, rest)) = w.split_once(" from ") else { return false };
+        let view = match rest.split([' ', ':']).next().unwrap_or("") {
+            "[0,-1,0]" => "front",
+            "[0,0,-1]" => "bottom",
+            "[0,0,1]" => "top",
+            v => v,
+        };
+        on.split('+').any(|b| WRONG_IN_OCCT.contains(&(b, view)))
     };
     let (known, wrong): (Vec<_>, Vec<_>) = wrong.iter().partition(expected);
-    println!("{cases} {what}, {} different, and {} where the seam is an outline", wrong.len(), known.len());
+    println!("{cases} {what}, {} different, and {} that OCCT gets wrong", wrong.len(), known.len());
     let shown: Vec<_> = wrong.iter().map(|w| w.chars().take(400).collect::<String>()).take(40).collect();
     assert!(wrong.is_empty(), "{}", shown.join("\n"));
 }

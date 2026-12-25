@@ -202,14 +202,15 @@ fn a_few_random_drawings() {
     golden("hlr_check_few");
 }
 
-/// Outlines end on a border of a face that is an outline itself, and OCCT leaves that border in one piece
-/// (DEPARTURES.md, `vertex_along`).
-const ENDS_ALONG_A_BORDER: [&str; 2] = ["solids-40", "solids-49"];
+/// Drawings that OCCT gets wrong: outlines end on a border of a face that is an outline itself, which stays in one piece
+/// (solids; DEPARTURES.md, `vertex_along`), or a closed curve behind a face is drawn as seen (the others;
+/// `intersect_edges`).
+const WRONG_IN_OCCT: [&str; 5] = ["solids-40", "solids-49", "sheets-29", "offsets-34", "offsets-89"];
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_drawings() {
-    golden_without("hlr_check", &ENDS_ALONG_A_BORDER);
+    golden_without("hlr_check", &WRONG_IN_OCCT);
 }
 
 /// Drawings with iso lines, or with a line exactly behind another one, in which a flat face has a parallel for a border.
@@ -221,7 +222,7 @@ const OTHER_BOUNDS: [&str; 5] = ["offsets-4", "offsets-112", "offsets-114", "off
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_drawings_that_went_wrong() {
-    golden_without("hlr_check_faulty", &OTHER_BOUNDS);
+    golden_without("hlr_check_faulty", &[&OTHER_BOUNDS[..], &WRONG_IN_OCCT[..]].concat());
 }
 
 #[test]

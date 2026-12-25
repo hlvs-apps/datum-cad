@@ -663,6 +663,10 @@ impl HlrData {
                     *(if head2 { &mut h2 } else { &mut e2 }) = true;
                 }
             }
+        } else {
+            // A closed curve meets itself where it begins. OCCT takes that for a crossing with a border, and so never asks
+            // whether the whole curve lies behind the face.
+            self.same_vertex = self.edges[le].v_sta != 0 && self.edges[le].v_sta == self.edges[le].v_end;
         }
         self.nb_points = 0;
         self.nb_segments = 0;

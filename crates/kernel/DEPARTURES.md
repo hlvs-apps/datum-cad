@@ -9,6 +9,8 @@
 | `occt-hlr`, `hlrbrep/edge_data.rs`, `FaceIterator` | A wire without edges, or with degenerated ones only, is passed over. | OCCT stops there and reads an edge that is not there. |
 | `occt-hlr`, `hlrtopobrep/ds_filler.rs`, `vertex_along` | Where an outline ends on a border of the face that is an outline itself, the border is divided there. | OCCT leaves it in one piece: of a whole ring seen from the front half a circle of its border was hidden. |
 | `occt-hlr`, `hlrbrep/shape_to_hlr.rs`, `load` | An edge without vertices ends where its range ends, at a vertex of its own. | OCCT takes it for endless, and goes round a circle for ever to find its crossings. |
+| `occt-hlr`, `hlrbrep/data.rs`, `intersect_edges` | A closed curve that meets itself where it begins crosses nothing there. | OCCT takes that for a crossing with a border, and so draws a closed curve that lies wholly behind the face as seen: the far half of a ball's seam, the foot of a turned body. |
+| `occt-hlr`, `hlrbrep/data.rs`, `is_bad_face` | More than two periods means more by at least 1e-9. | The outline of a whole ball may lie one period beside the face. Then the last digit decided, and the ball hid nothing. |
 | `occt-hlr`, `hlrbrep/hider.rs`, `resolve_on` | An interference before which the state is not known stays where it is. | OCCT asks the same one again for ever. |
 | `occt-hlr`, `hlrbrep/poly_algo.rs`, `ENDLESS` | The walk along the segments around a node of a mesh ends with an error after as many steps as there are segments. | On a mesh whose triangles do not fit together OCCT goes round for ever. |
 | `occt-hlr`, `contap/contour.rs`, `MAX_HALVINGS` | A bisection for a point of an outline ends after 10 000 steps. | OCCT's has no end where the function is not a number. |

@@ -256,12 +256,13 @@ fn check(c: &Value, n: &mut Count) -> Result<(), String> {
 }
 
 /// Drawings that OCCT itself gets wrong at some points, and the port in the same way.
-const WRONG_IN_OCCT: [u32; 27] = [
-    3, 7, 13, 19, 32, 35, 39, 42, 63, 86, 91, 95, 106, 128, 134, 201, 203, 222, 230, 236, 243, 254, 261, 277, 291, 300, 305,
-];
+const WRONG_IN_OCCT: [u32; 22] = [3, 7, 13, 19, 32, 35, 42, 63, 95, 106, 128, 201, 203, 222, 230, 236, 243, 254, 261, 291, 300, 305];
 
-fn drawings(which: impl Fn(u32) -> bool) {
-    let p = std::env::var("HLR_TRUTH").map(Into::into).unwrap_or_else(|_| occt_testkit::golden_path("hlr_known"));
+/// Here the body is broken: the union of a cylinder and a box that touch in one line is a box turned inside out.
+const NO_BODY: u32 = 86;
+
+fn drawings(golden: &str, which: impl Fn(u32) -> bool) {
+    let p = std::env::var("HLR_TRUTH").map(Into::into).unwrap_or_else(|_| occt_testkit::golden_path(golden));
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let cases: Vec<Value> = text.lines().map(|l| l.trim_end_matches(',')).filter(|l| l.starts_with("{\"id\"")).map(|l| serde_json::from_str(l).unwrap()).collect();
     let number = |c: &Value| c["id"].as_str().and_then(|i| i.rsplit('-').next()).and_then(|n| n.parse().ok()).unwrap();
@@ -297,16 +298,42 @@ fn drawings(which: impl Fn(u32) -> bool) {
     assert!(n.notes.is_empty(), "{} of {} drawings are wrong", n.notes.len(), cases.len());
 }
 
+/// Seven that OCCT gets wrong: a seam that is an outline (156, 190, 193), a ball that hides nothing (39), and closed
+/// curves behind a face that are drawn as seen (91, 134, 277).
+#[test]
+fn drawings_that_occt_gets_wrong_and_the_port_does_not() {
+    drawings("hlr_known_few", |_| true);
+}
+
+/// The seam of a ball is seen in one half from above and from below, and hidden in the other.
+#[test]
+fn the_seam_of_a_ball_from_above_and_below() {
+    let ball = MakeOneAxis::sphere(5.0).solid().unwrap().into_shape();
+    for view in [Dir::DZ, Dir::DZ.reversed()] {
+        let mut a = Algo::new();
+        a.add(&ball, 0);
+        a.set_projector(Projector::from_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), view)));
+        a.update().unwrap();
+        a.hide().unwrap();
+        for visible in [true, false] {
+            let s = compound_of_edges(&mut a, None, Kind::RgNLine, visible, true).unwrap().unwrap();
+            let l: Vec<_> = edges(&s).iter().map(|c| (c.d0(0.5 * (c.first_parameter() + c.last_parameter())).unwrap(), c.last_parameter() - c.first_parameter())).collect();
+            assert!(l.iter().all(|(p, _)| (p.z() * view.z() > 0.0) == visible), "{view:?} {visible}: {l:?}");
+            assert!((l.iter().map(|(_, angle)| angle).sum::<f64>() - PI / 2.0).abs() < 1e-6, "{view:?} {visible}: {l:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn seen_and_hidden_by_the_equations_of_the_bodies() {
-    drawings(|n| !WRONG_IN_OCCT.contains(&n));
+    drawings("hlr_known", |n| !WRONG_IN_OCCT.contains(&n) && n != NO_BODY);
 }
 
 #[test]
 #[ignore = "fault of OCCT too: some lines behind a body are drawn as seen; needs OCCT_GOLDENS"]
 fn drawings_that_occt_gets_wrong_too() {
-    drawings(|n| WRONG_IN_OCCT.contains(&n));
+    drawings("hlr_known", |n| WRONG_IN_OCCT.contains(&n));
 }
 
 /// The lengths of the seen and of the hidden sharp lines of one body among others.
