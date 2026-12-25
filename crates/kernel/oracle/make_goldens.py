@@ -31,6 +31,7 @@ PARTS = {
                    "gchk_query_many": ["json", "cflidDvn2pgsxkjaA", *(f"{family}-{seed}" for seed in range(300, 304) for family in range(14) if family != 5)]},
     "gaps_cells": {"gaps_cells": ["30"], "gaps_cells_many": ["300"]},
     "gaps_defeature": {"gaps_defeature": ["14"], "gaps_defeature_many": ["240"]},
+    "gaps_periodic": {"gaps_periodic": ["14"], "gaps_periodic_many": ["200"]},
     "gaps_section": {"gaps_section": ["0-1", "1-2", "4-2", "9-2"],
                      "gaps_section_many": [f"{family}-{seed}" for seed in range(1, 7) for family in (*range(13), 18, 19, 21)]},
     "gaps_simplify": {"gaps_simplify": "0-1 0-2 0-3 2-1 2-2 9-1 12-1 13-1 17-1 17-2".split(),

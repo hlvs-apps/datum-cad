@@ -2,8 +2,10 @@
 //! The tools around the booleans against OCCT, each with its result, its warnings and its history:
 //! BRepAlgoAPI_Defeaturing (`oracle/gaps_defeature.cpp`), BOPAlgo_CellsBuilder (`oracle/gaps_cells.cpp`),
 //! BRepAlgoAPI_BuilderAlgo::SimplifyResult (`oracle/gaps_simplify.cpp`), BRepAlgoAPI_Section with whole planes, cylinders
-//! and spheres (`oracle/gaps_section.cpp`).
-use occt_bop::{BooleanOperation, BopReport, CellsBuilder, Defeaturing, Operation, SectionApi};
+//! and spheres (`oracle/gaps_section.cpp`), BOPAlgo_MakePeriodic and BOPAlgo_MakeConnected (`oracle/gaps_periodic.cpp`).
+use occt_bop::{
+    BooleanOperation, BopReport, CellsBuilder, Defeaturing, MakeConnected, MakePeriodic, Operation, PeriodicityParams, SectionApi,
+};
 use occt_bopds::GlueEnum;
 use occt_geom::{CylindricalSurface, HSurface, SphericalSurface, Surface};
 use occt_gp::{Ax3, Dir, Pln, Pnt};
@@ -144,6 +146,72 @@ fn section(c: &Value) -> Option<String> {
     other_shape(c, b.shape(), b.report())
 }
 
+fn numbers(m: &IndexedMapOfShape, l: &[Shape]) -> String {
+    l.iter().map(|s| format!("{},", m.find_index(s))).collect()
+}
+
+fn periodic(c: &Value) -> Option<String> {
+    let args = arguments(c);
+    let mut params = PeriodicityParams::default();
+    let of = |k: &str, d: usize| c[k][d].as_f64().unwrap();
+    let is_periodic = !c["periodic"].as_array().unwrap().is_empty();
+    for d in (0..3).filter(|_| is_periodic) {
+        params.make_periodic(d as i32, c["periodic"][d].as_bool().unwrap(), of("period", d));
+        params.set_trimmed(d as i32, c["trimmed"][d].as_bool().unwrap(), of("first", d));
+    }
+    let times: Vec<(i32, i32)> =
+        c["repeat"].as_array().unwrap().iter().map(|t| (t[0].as_i64().unwrap() as i32, t[1].as_i64().unwrap() as i32)).collect();
+    let (mut inputs, mut r) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+    args.iter().for_each(|s| top_exp::map_shapes_all(s, &mut inputs, true, true));
+    // The shapes of the arguments once each, as the oracle has them.
+    let once: Vec<Shape> = inputs.iter().cloned().collect();
+    let said = |h: &occt_bop::History, result: &Shape| -> String {
+        let mut r = IndexedMapOfShape::new();
+        top_exp::map_shapes_all(result, &mut r, true, true);
+        let one = |s: &Shape| {
+            let part = |k: &str, l: &[Shape]| if l.is_empty() { String::new() } else { format!("{k}{}", numbers(&r, l)) };
+            format!(";{}{}{}", part("m", h.modified(s)), part("g", h.generated(s)), if h.is_removed(s) { "d" } else { "" })
+        };
+        once.iter().map(one).collect()
+    };
+    let (shape, report, history, twins);
+    if c["connected"].as_bool().unwrap() {
+        let mut b = MakeConnected::new();
+        b.set_arguments(args);
+        b.perform();
+        if is_periodic {
+            b.make_periodic(params);
+            times.iter().for_each(|t| b.repeat_shape(t.0, t.1));
+        }
+        shape = b.periodic_shape().clone();
+        top_exp::map_shapes_all(&shape, &mut r, true, true);
+        let sides = |s: &Shape| [b.origins(s), b.materials_on_positive_side(s), b.materials_on_negative_side(s)].map(|l| numbers(&inputs, l));
+        twins = r.iter().map(|s| { let [o, p, n] = sides(s); format!(";m{o}g{p}d{n}") }).collect::<String>();
+        (report, history) = (b.report().clone(), said(b.history(), &shape));
+    } else {
+        let mut b = MakePeriodic::new();
+        b.set_shape(args[0].clone());
+        b.params = params;
+        b.perform();
+        let mut result = b.shape().clone();
+        if !b.has_errors() {
+            times.iter().for_each(|t| result = b.repeat_shape(t.0, t.1).clone());
+        }
+        shape = result;
+        top_exp::map_shapes_all(&shape, &mut r, true, true);
+        twins = r.iter().map(|s| format!(";m{}", numbers(&r, b.twins(s)))).collect::<String>();
+        (report, history) = (b.report().clone(), said(b.history(), &shape));
+    }
+    // After a repetition of a shape that is periodic in two directions, OCCT's twins change from run to run.
+    let is = |d: usize| is_periodic && c["periodic"][d].as_bool().unwrap();
+    let by_chance = (0..3).filter(|&d| is(d)).count() > 1 && times.iter().any(|&(d, n)| n != 0 && is(d as usize));
+    difference(c, &shape, &report, &history).or_else(|| {
+        let theirs = c["twins"].as_str().unwrap();
+        let by_chance = by_chance && !c["connected"].as_bool().unwrap();
+        (!report.has_errors() && !by_chance && sorted(&twins) != sorted(theirs)).then(|| format!("twins or sides\n    {twins}\n    {theirs}"))
+    })
+}
+
 fn cells(c: &Value) -> Option<String> {
     let args = arguments(c);
     let mut b = CellsBuilder::new();
@@ -204,4 +272,15 @@ fn whole_planes_and_surfaces_cut_as_in_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn many_whole_planes_and_surfaces_cut_as_in_occt() {
     check("gaps_section_many", section);
+}
+
+#[test]
+fn shapes_are_connected_and_periodic_as_in_occt() {
+    check("gaps_periodic", periodic);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_shapes_are_connected_and_periodic_as_in_occt() {
+    check("gaps_periodic_many", periodic);
 }
