@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Port of OCCT 8.0.2 TKOffset/{BRepOffset, BRepOffsetAPI} (shell/offset/thick-solid/2D wire offset)"
+description = "Port of OCCT 8.0.2 TKOffset/{BRepOffset, BRepOffsetAPI, Draft} (offset of shells and wires, thick solids, drafts)"
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
@@ -36,6 +36,9 @@ occt-shapefix = { path = "../occt-shapefix" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }
+occt-brepalgo = { path = "../occt-brepalgo" }
+occt-brepfill = { path = "../occt-brepfill" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 occt-blend = { path = "../occt-blend" }
 
 [dev-dependencies]

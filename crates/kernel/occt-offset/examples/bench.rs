@@ -142,7 +142,7 @@ fn main() {
             false,
             JoinType::Intersection,
             false,
-        );
+        ).unwrap();
         brep_gprop::volume_properties(mk.shape(), false, false)
             .unwrap()
             .mass()
@@ -159,7 +159,7 @@ fn main() {
             false,
             JoinType::Arc,
             false,
-        );
+        ).unwrap();
         brep_gprop::volume_properties(mk.shape(), false, false)
             .unwrap()
             .mass()
@@ -177,7 +177,7 @@ fn main() {
             false,
             JoinType::Intersection,
             false,
-        );
+        ).unwrap();
         brep_gprop::volume_properties(mk.shape(), false, false)
             .unwrap()
             .mass()
@@ -195,7 +195,7 @@ fn main() {
             false,
             JoinType::Intersection,
             false,
-        );
+        ).unwrap();
         brep_gprop::volume_properties(mk.shape(), false, false)
             .unwrap()
             .mass()
