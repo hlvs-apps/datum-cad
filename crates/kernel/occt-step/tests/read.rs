@@ -294,6 +294,12 @@ fn rings_and_chains_come_to_an_end() {
     }
 }
 
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn same_shapes_as_occt_for_many_files() {
+    read_golden("step_read_many", 0);
+}
+
 /// The files that the names in a golden lead to, for a look at a folder of files:
 /// `STEP_READ_GOLDEN=file.json cargo test ... --ignored files_of_a_folder`.
 #[test]
