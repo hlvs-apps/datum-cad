@@ -37,6 +37,8 @@ pub enum Error {
     IntSs(occt_intss::Error),
     /// Propagated error from `occt-extrema`.
     Extrema(occt_extrema::Error),
+    /// Propagated error from `occt-extrema2`.
+    Extrema2(occt_extrema2::Error),
     /// Propagated error from `occt-brepbuilder`.
     BRepBuilder(occt_brepbuilder::Error),
     /// Propagated error from `occt-classify`.
@@ -62,6 +64,7 @@ impl fmt::Display for Error {
             Error::IntAna(e) => write!(f, "IntAna: {e}"),
             Error::IntSs(e) => write!(f, "IntSs: {e}"),
             Error::Extrema(e) => write!(f, "Extrema: {e}"),
+            Error::Extrema2(e) => write!(f, "Extrema2: {e}"),
             Error::BRepBuilder(e) => write!(f, "BRepBuilder: {e}"),
             Error::Classify(e) => write!(f, "Classify: {e}"),
             Error::BRepAdaptor(e) => write!(f, "BRepAdaptor: {e}"),
@@ -109,6 +112,11 @@ impl From<occt_intss::Error> for Error {
 impl From<occt_extrema::Error> for Error {
     fn from(e: occt_extrema::Error) -> Self {
         Error::Extrema(e)
+    }
+}
+impl From<occt_extrema2::Error> for Error {
+    fn from(e: occt_extrema2::Error) -> Self {
+        Error::Extrema2(e)
     }
 }
 impl From<occt_brepbuilder::Error> for Error {

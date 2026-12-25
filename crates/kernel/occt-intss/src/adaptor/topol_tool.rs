@@ -94,7 +94,7 @@ pub(crate) fn clamped_bounds(s: &Surface) -> (f64, f64, f64, f64) {
 
 /// The file-local Analyse of Adaptor3d_TopolTool.cxx: counts the sign changes of the second differences of the
 /// pole rows and columns. `poles` is row-major (nbup rows of nbvp), indices 1-based as in OCCT.
-fn analyse(poles: &[Pnt], nbup: i32, nbvp: i32) -> (i32, i32) {
+pub fn analyse(poles: &[Pnt], nbup: i32, nbvp: i32) -> (i32, i32) {
     let at = |i: i32, j: i32| poles[((i - 1) * nbvp + (j - 1)) as usize];
     let d2 = |a: Pnt, b: Pnt, c: Pnt| {
         Vec3::new(c.x() - b.x() - b.x() + a.x(), c.y() - b.y() - b.y() + a.y(), c.z() - b.z() - b.z() + a.z())
