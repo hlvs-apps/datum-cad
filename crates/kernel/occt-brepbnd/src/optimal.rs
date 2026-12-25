@@ -12,7 +12,7 @@ use occt_bnd::optimal::SurfacePeaks;
 use occt_bnd::{BndBox, BndBox2d};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
-use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomSurface, SurfaceType};
 use occt_gp::{elclib, gp, precision, Pnt2d};
 use occt_topo::brep::tool as bt;
@@ -333,8 +333,6 @@ struct Inside {
     outline: FClass2d,
     surface: GeomAdaptorSurface,
     peaks: SurfacePeaks,
-    /// An outline that goes round a closed surface many times is looked at once for each turn: that takes long.
-    is_quick: bool,
 }
 
 impl Inside {
@@ -343,23 +341,47 @@ impl Inside {
         let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
         let outline = FClass2d::new(f, max(tol_u, tol_v))?;
         let surface = surface_behind(s)?;
-        let peaks = peaks(&surface, range)?;
-        let (u1, u2, v1, v2) = outline.bounds();
-        let mut turns = 0.;
-        if s.is_u_periodic()? {
-            turns += (u2 - u1) / s.u_period()?;
-        }
-        if s.is_v_periodic()? {
-            turns += (v2 - v1) / s.v_period()?;
-        }
-        Ok(Inside { outline, surface, peaks, is_quick: turns < 100. })
+        let lines = polygons_of(f)?;
+        let period = if s.is_u_periodic()? { s.u_period()? } else { 0. };
+        let peaks = peaks(&surface, range, |us, vs| points_inside(&lines, us, vs, period))?;
+        Ok(Inside { outline, surface, peaks })
     }
 
     /// How far out the places inside the outline are that are farther out than those around them, along a coordinate
     /// with a sign. None where none is farther out than `beyond`.
-    fn farthest(&mut self, coordinate: usize, sign: f64, beyond: f64) -> Result<Option<f64>> {
+    fn farthest(&self, coordinate: usize, sign: f64, beyond: f64) -> Result<Option<f64>> {
         let value = |u: f64, v: f64| Ok(coordinates(&self.surface.d0(u, v)?));
         let is_inside = |u: f64, v: f64| -> Result<bool> { Ok(self.outline.perform(&Pnt2d::new(u, v), true)? == State::In) };
-        self.peaks.farthest(value, coordinate, sign, beyond, self.is_quick, is_inside)
+        self.peaks.farthest(value, coordinate, sign, beyond, is_inside)
     }
+}
+
+/// The curves of the edges on the face as polygons.
+fn polygons_of(f: &Face) -> Result<Vec<Vec<Pnt2d>>> {
+    const POINTS: i32 = 200;
+    let mut lines = Vec::new();
+    for e in each(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape) {
+        let (Some(c), t1, t2, _) = bt::curve_on_surface(&Edge::from_shape_unchecked(e), f) else { continue };
+        let last = if matches!(&*c, Curve2d::Line(_)) { 1 } else { POINTS };
+        let at = |i: i32| c.value(t1 + (t2 - t1) * f64::from(i) / f64::from(last));
+        lines.push((0..=last).map(at).collect::<std::result::Result<Vec<_>, _>>()?);
+    }
+    Ok(lines)
+}
+
+/// Which points of a grid of parameters, all V of the first U first, lie inside the polygons together, or a period to the
+/// left or right of a place inside: those with an odd number of lines beside them.
+fn points_inside(lines: &[Vec<Pnt2d>], us: &[f64], vs: &[f64], period: f64) -> Vec<bool> {
+    let mut crossed: Vec<Vec<f64>> = vec![Vec::new(); vs.len()];
+    for (p, q) in lines.iter().flat_map(|l| l.windows(2)).map(|s| (s[0], s[1])) {
+        let (low, high) = (min(p.y(), q.y()), max(p.y(), q.y()));
+        let rows = vs.partition_point(|v| *v < low)..vs.partition_point(|v| *v < high);
+        for row in rows {
+            crossed[row].push(p.x() + (q.x() - p.x()) * (vs[row] - p.y()) / (q.y() - p.y()));
+        }
+    }
+    crossed.iter_mut().for_each(|c| c.sort_by(f64::total_cmp));
+    let is_odd = |row: usize, u: f64| crossed[row].partition_point(|x| *x < u) % 2 == 1;
+    let is_inside = |u: f64, row: usize| is_odd(row, u) || (period > 0. && (is_odd(row, u - period) || is_odd(row, u + period)));
+    us.iter().flat_map(|u| (0..vs.len()).map(|row| is_inside(*u, row))).collect()
 }

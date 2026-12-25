@@ -88,12 +88,11 @@ fn curve_on_plane_matches_occt() {
         "extrema_curveonplane",
         |_op, i| match eval(i) {
             Ok(v) => Res::Vals(v),
-            Err(e) if e.contains("NotImplemented") => Res::Skip("approximation (not ported)"),
             Err(e) => Res::Err(e),
         },
         |_| 0,
     );
     let compared: u64 = stats.values().map(|s| s.compared).sum();
     eprintln!("curve_on_plane: {compared} values, skipped {skips:?}");
-    assert!(compared > 30_000, "only {compared} values compared");
+    assert!(compared > 30_000 && skips.is_empty(), "only {compared} values compared, skipped {skips:?}");
 }
