@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
   one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
   deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of
-  a part are measured as before. Of a blank only what is sure is told: `clearance(blank, b) >= 5mm` can pass, because a
+  a part are measured as before, and so are slices and regions that are cut out of a part only to ask something about
+  them. Of a blank only what is sure is told: `clearance(blank, b) >= 5mm` can pass, because a
   cut only takes away. Everything else is INDETERMINATE, and the report names what to ask for instead (#145, #146).
 - **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
   unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
