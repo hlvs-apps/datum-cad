@@ -73,8 +73,9 @@ impl PaveFiller {
         }
 
         let fuzz = self.options.fuzzy_value();
-        for task in tasks {
-            let res = self.context.compute_vf(&task.v, &task.f, fuzz);
+        // All are intersected before the first vertex gets a larger tolerance.
+        let results: Vec<_> = tasks.iter().map(|t| self.context.compute_vf(&t.v, &t.f, fuzz)).collect();
+        for (task, res) in tasks.into_iter().zip(results) {
             let Ok((flag, u, v, tol_v_new)) = res else {
                 self.add_intersection_failed_warning(task.v.as_shape(), task.f.as_shape());
                 continue;
