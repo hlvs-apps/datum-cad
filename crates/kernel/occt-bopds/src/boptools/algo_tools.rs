@@ -482,11 +482,12 @@ impl AlgoTools {
         if bt::degenerated(e_sp) || bt::degenerated(e_or) {
             return (false, 1);
         }
-        // BRep_Tool::Curve gives a new curve for an edge with a location, which is equal to no other.
+        // BRep_Tool::Curve gives a new curve for an edge with a location, which is equal to no other. One curve in one place
+        // is the same curve all the same: no point has to be projected.
         let (c_sp, l_sp, _, _) = bt::curve(e_sp);
         let (c_or, l_or, _, _) = bt::curve(e_or);
         if let (Some(a), Some(b)) = (&c_sp, &c_or) {
-            if l_sp.is_identity() && l_or.is_identity() && Arc::ptr_eq(a, b) {
+            if l_sp == l_or && Arc::ptr_eq(a, b) {
                 return (e_sp.orientation() != e_or.orientation(), 0);
             }
         }

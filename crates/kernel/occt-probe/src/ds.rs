@@ -202,14 +202,16 @@ fn shape(s: &Shape) -> R<()> {
     }
     Ok(())
 }
-pub fn run(a: &[String]) -> R<()> {
-    let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
-    // A file, or a shape as `pair` takes it.
-    let operand = |a: &String| match a {
+/// A file, or a shape as `pair` takes it.
+pub fn operand(a: &str) -> R<Shape> {
+    match a {
         a if a.starts_with('(') => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
         a if a.ends_with(".bin") => t(std::fs::read(a)).and_then(|bytes| t(occt_topo::bin_tools::read(&bytes))),
         a => Ok(occt_shapediff::read_file(a.as_ref())?),
-    };
+    }
+}
+pub fn run(a: &[String]) -> R<()> {
+    let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
     let (s, q) = (operand(a)?, operand(b)?);
     // "+": every sub-shape of the second file is a tool.
     let (op, tools) = match op.strip_suffix('+') {

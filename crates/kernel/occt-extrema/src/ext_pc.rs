@@ -667,6 +667,13 @@ impl<'a, C: CurveTool + ?Sized> ExtPC<'a, C> {
             let n = (self.sample * (last_used - first_used) + 1) as usize;
             let mut val = vec![0.0; n];
             let mut param = vec![0.0; n];
+            // Whether the curve goes away from the point: where that changes between two samples lies an extremum, also where the
+            // distance falls over all samples. The first and the last piece are looked at below.
+            let mut away = vec![0.0; n];
+            let sample = |t: f64| -> Result<(f64, f64)> {
+                let (q, d) = c.d1(t)?;
+                Ok((q.square_distance(p), Vec3::from_points(p, &q).dot(&d)))
+            };
             let mut vi = 0usize;
             for idx in first_used..last_used {
                 let mut af = k(idx) + period_jump;
@@ -680,25 +687,33 @@ impl<'a, C: CurveTool + ?Sized> ExtPC<'a, C> {
                 let step = (al - af) / self.sample as f64;
                 for pi in 0..self.sample {
                     let cur = af + step * pi as f64;
-                    val[vi] = c.value(cur)?.square_distance(p);
+                    (val[vi], away[vi]) = sample(cur)?;
                     param[vi] = cur;
                     vi += 1;
                 }
             }
-            val[vi] = c.value(self.usup)?.square_distance(p);
+            (val[vi], away[vi]) = sample(self.usup)?;
             param[vi] = self.usup;
 
             self.ensure_ext_pc()?;
 
+            let turns = |i: usize| {
+                (val[i] >= val[i + 1] && val[i] >= val[i - 1]) || (val[i] <= val[i + 1] && val[i] <= val[i - 1])
+            };
+            for idx in 1..n - 2 {
+                if away[idx] * away[idx + 1] < 0.0 && !turns(idx) && !turns(idx + 1) {
+                    self.intuinf = param[idx];
+                    self.intusup = param[idx + 1];
+                    self.interval_perform(p)?;
+                }
+            }
             for idx in 1..n - 1 {
                 if val[idx] <= precision::square_confusion() {
                     self.sq_dist.push(val[idx]);
                     self.is_min.push(true);
                     self.point.push(POnCurv::new(param[idx], c.value(param[idx])?));
                 }
-                if (val[idx] >= val[idx + 1] && val[idx] >= val[idx - 1])
-                    || (val[idx] <= val[idx + 1] && val[idx] <= val[idx - 1])
-                {
+                if turns(idx) {
                     self.intuinf = param[idx - 1];
                     self.intusup = param[idx + 1];
                     self.interval_perform(p)?;
@@ -989,6 +1004,23 @@ mod tests {
         let ext = ExtPC::new(&p, &other, 1e-10).unwrap();
         assert!(ext.is_done());
         assert!(ext.nb_ext().unwrap() >= 1);
+    }
+
+    /// The wall of a plate: a closed spline with a sharp turn in its last piece. The distance to a point before the turn falls
+    /// over all four samples there, and the nearest point was the one behind the turn, 0.3 beside the point.
+    #[test]
+    fn a_point_on_a_spline_is_found_between_samples_that_only_come_nearer() {
+        let poles = [(-5.61, -7.683), (2.8244, 3.8681), (8.6124, 4.625), (15.3744, -5.1357), (29.1935, 4.7747), (11.8344, 22.1456)];
+        let poles = poles.map(|(x, y)| Pnt::new(x, y, 0.0)).to_vec();
+        let knots = vec![0.0, 8.544, 17.978, 27.978, 42.4002, 59.3708];
+        let c: HCurve = Arc::new(BSplineCurve::new(poles, knots, vec![2, 1, 1, 1, 1, 2], 3, true).unwrap().into());
+        let on = GeomAdaptorCurve::new(&c).unwrap();
+        for i in 1..200 {
+            let t = 42.4002 + 16.9706 * f64::from(i) / 200.0;
+            let ext = ExtPC::with_range(&on.value(t).unwrap(), &on, 42.4002, 59.3708, 1e-10).unwrap();
+            let near = (1..=ext.nb_ext().unwrap()).map(|n| ext.square_distance(n).unwrap()).fold(f64::MAX, f64::min);
+            assert!(near < 1e-14, "{t}: {near}");
+        }
     }
 
     #[test]
