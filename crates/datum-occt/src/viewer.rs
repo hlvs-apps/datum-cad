@@ -15,6 +15,10 @@ use datum_core::geom::display::{
 };
 use datum_core::geom::{BBox, GeometryError, GeometryResult, Handle};
 
+#[cfg(feature = "rust-kernel")]
+use datum_kernel::viewer as bridge;
+
+#[cfg(not(feature = "rust-kernel"))]
 #[cxx::bridge(namespace = "datum_occt")]
 mod bridge {
     /// One face: `kind` is OCCT's `GeomAbs_SurfaceType`.
@@ -161,7 +165,9 @@ mod bridge {
     }
 }
 
-use crate::display_meshes::{face_key, Body, BodyFace, FacePart, Key};
+#[cfg(not(feature = "rust-kernel"))]
+use crate::display_meshes::face_key;
+use crate::display_meshes::{Body, BodyFace, FacePart, Key};
 pub(crate) use bridge::OcctCtx;
 use bridge::{PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 
@@ -190,7 +196,7 @@ fn named(names: &[&str], kind: u8, first: u8) -> String {
     names.get(at).copied().unwrap_or("other").to_string()
 }
 
-fn err(e: cxx::Exception) -> GeometryError {
+fn err(e: crate::Exception) -> GeometryError {
     GeometryError::new(e.what())
 }
 
@@ -282,7 +288,7 @@ pub(crate) fn turned_face_boxes(
 }
 
 /// A body in its own frame while its display mesh is made.
-pub(crate) struct Model(cxx::UniquePtr<bridge::DisplayModel>);
+pub(crate) struct Model(crate::UniquePtr<bridge::DisplayModel>);
 
 // SAFETY: a model owns a private copy of its shape and everything made of it; the kernel's
 // reference counts are atomic. Through `&Model` it is only read: `face_keys`, `face_part` and

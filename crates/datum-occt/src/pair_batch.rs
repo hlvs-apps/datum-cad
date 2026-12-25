@@ -141,7 +141,7 @@ fn decode(raw: ffi::PairAnswerRaw) -> PairAnswer {
 ///
 /// [`GeometryBackend::pair_queries_until`]: datum_core::geom::GeometryBackend::pair_queries_until
 pub(crate) fn answer_until(
-    ctx: &mut cxx::UniquePtr<ffi::OcctCtx>,
+    ctx: &mut crate::UniquePtr<ffi::OcctCtx>,
     queries: &[PairQuery],
     stop: &(dyn Fn(&PairAnswer) -> bool + Sync),
 ) -> Vec<Option<PairAnswer>> {

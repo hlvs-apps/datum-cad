@@ -578,7 +578,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
-crates/kernel/        geometry kernel in Rust, a port of OpenCASCADE 8.0.2 under the LGPL 2.1; a cargo workspace of its own (`cd crates/kernel; python3 test_all.py`), not used by datum yet. Rules for changing it: crates/kernel/PORTING.md
+crates/kernel/        geometry kernel in Rust, a port of OpenCASCADE 8.0.2 under the LGPL 2.1; a cargo workspace of its own (`cd crates/kernel; python3 test_all.py`), used only with the cargo feature `rust-kernel`. Rules for changing it: crates/kernel/PORTING.md
+crates/datum-kernel/  the bridge of datum-occt over that kernel: the functions of `shim.h` under the same names, one module per group. Empty without its feature `kernel`. docs/design/rust-backend.md: every function, how it is made, what is still missing
 crates/datum-param/   parametric export to other CAD programs (no OCCT; depends on datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers; contract + capability table in docs/targets/MODEL.md
   src/export.rs              the pipeline of `datum export --target`: prepare (compile_parametric + check_bindings) → lower → emit (a component the target cannot build re-lowered frozen, W0921)
   src/model/loops.rs         a profile sketch's closed loops as numbers at a point, and the check that its filled areas are clear of each other (datum_core::areas)
@@ -645,6 +646,21 @@ Everything builds and tests **natively** — no container:
   dir outside the loader's search path also needs `LD_LIBRARY_PATH=<dir>` at run
   time (the rpath reaches only `datum-occt`'s own test binaries). Lookup order:
   `crates/datum-occt/build.rs` module docs.
+
+**The Rust kernel.** The feature `rust-kernel` of `datum-occt` and `datum-cli` puts `crates/datum-kernel` over
+`crates/kernel` in the place of OpenCASCADE. No C++ of datum is compiled (the crate `cxx` still brings a small file of
+its own), and nothing of OpenCASCADE has to be installed. Without the feature nothing of the two crates is built. The tests are the same for both kernels; many fail with the Rust one as
+long as functions are only declared (`docs/design/rust-backend.md`).
+
+```sh
+cargo test -p datum-occt --features rust-kernel --test fuse_many   # one test file of datum-occt with the Rust kernel
+cargo test -p datum-kernel --features kernel                       # the bridge's own tests
+cargo clippy -p datum-kernel --features kernel --all-targets -- -D warnings
+cargo clippy -p datum-occt --features rust-kernel --all-targets -- -D warnings
+cargo build -p datum-cli --features rust-kernel                    # the `datum` command
+```
+
+Both builds fit into one target folder. Only `target/debug/datum` is the one that was built last.
 
 FEM runtime knobs (read by the OCCT backend's `structural`, never by the
 evaluator): datum discovers the Gmsh shared library through the system loader.

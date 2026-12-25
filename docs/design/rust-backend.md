@@ -1,0 +1,249 @@
+# The backend for the Rust kernel
+
+`datum-occt` talks to its geometry kernel through one flat bridge: a context that owns shapes, named by handles, and
+some 160 functions. The C++ side of it is `crates/datum-occt/src/*.cpp` over OpenCASCADE 7.9. The Rust side is
+`crates/datum-kernel` over `crates/kernel`. The cargo feature `rust-kernel` of `datum-occt` and `datum-cli` chooses the
+Rust side. Everything above the bridge, and every test, is the same for both.
+
+## Rules
+
+1. The names and signatures are those of the C++ bridge (`mod ffi` in `lib.rs`, `mod bridge` in `viewer.rs`).
+2. A function checks its input, calls the kernel and checks that there is a result. Where the kernel is wrong, the kernel
+   is repaired, with a test there. Nothing in `datum-kernel` goes round one of its faults.
+3. Code of the C++ side is kept only when it answers a question that the kernel does not answer.
+4. `datum-kernel` is MIT and holds no code of the kernel, which is LGPL.
+5. Every function runs in `error::called`. That is the only place where a panic of the kernel is caught.
+6. The result depends neither on threads nor on the order of a hash map.
+7. The shapes of the arena stay as they are. What writes into its input gets a private copy.
+
+## What the C++ side has and Rust does not need
+
+| C++ | why it is gone |
+|---|---|
+| `exchange_mutex`, `hlr_mutex`, `blend_mutex`, the warm-up in `new_ctx` | The kernel has no state of the process. |
+| `settle_splines` (`splines.cpp`) | A spline keeps its cached value behind a `OnceLock`. |
+| handlers of signals | A fault is a panic, not a signal. |
+| `XcafDocument` | A document is a value and ends with the call. |
+| `volumes_lock` | The volume of a shape is a `OnceLock` in its slot. |
+| `moved_from`, `ShapeShares`, `FaceShares` | They made the check of a boolean's volume cheap. That check is gone. |
+| `run_parallel` with its own handling of errors | `batch::side_by_side`; each piece of work catches its own failure. |
+| `KernelParallel`, `inner_parallel` | The loops of the kernel share the cores among themselves. |
+
+Still there, for another reason than in C++:
+
+- **Private copies.** The kernel writes tolerances, curves on faces and triangles into the shapes it is given, as OpenCASCADE
+  does. That is no data race in Rust. But the result of a later operation would depend on what ran before it.
+- **`freeze_operands`.** Putting a shape into a compound marks it. The mark is atomic, so there is no race. But a batch that
+  stops early leaves it to the threads which operands are marked, and the mark is part of the exact bytes that name a shape
+  in the caches.
+- **Copies in the memo.** Two instances must not share their parts: a STEP file writes what shares as one product.
+- **Bundles.** A worker hands its shapes over and forgets them. The shapes could be shared, but nobody needs that.
+
+## What becomes of the code that goes round OpenCASCADE
+
+| C++ | lines | decision |
+|---|---|---|
+| `boolean.cpp`, `near_filler.cpp`, `cone_crossing.cpp` | 713 | Not translated. The kernel's own boolean. |
+| `lost_lines.cpp`, `crossings.cpp`, `sheet.cpp`, `carriers.cpp`, `hulls.cpp` | 3097 | Not translated. The kernel has to find every crossing line and every nearest place itself. |
+| `shim.cpp` 1865-3160: witnesses, volume checks, imprinted lines | 1300 | Not translated. |
+| `shim.cpp` 8620-9380: the gap engine | 760 | Not translated. The kernel's `DistShapeShape`; what is slow is made fast there. |
+| `overlap.cpp`, `triangle_bodies.cpp`, `doubts.cpp`, `shared_box.cpp` | 2193 | Not translated as checks of a boolean. `overlap.cpp` is kept only if the kernel's boolean cannot take bodies of many triangles: that is measured first. |
+| `nested.cpp`, `facets.cpp`, `mesh_part.cpp`, `step_solids.cpp` | 1276 | Translated: which bodies a heap of triangles bounds is not asked of a kernel. |
+| `rays.cpp` | 1167 | Not translated. The kernel's `curves_face::Intersector`, repaired where it loses a crossing (#53). |
+| `bounds.cpp`, `shape_box.cpp`, `boxes.h`, `chords.cpp` | 1425 | Only what proves a box or a chord: for `loose_geometry` and the bands of the collision mesh. The kernel's boxes were repaired, but nothing proves them. |
+| `measure.cpp` | 917 | Translated for its error bound. The kernel tells the largest estimate for one face, not how far a volume may be off, and does not close the gaps between faces. |
+| `step_file.cpp`, the writing and the instancing of STEP in `shim.cpp` | 1600 | Not translated here: `occt_step::for_datum` has them already. |
+| `meshed.cpp` | 223 | Translated: it says when a mesh has a hole. |
+
+## Every function
+
+Kind: **call** a plain call of the kernel, with the checks of its input. **own** datum's own logic, to be translated.
+**bound** something the kernel does not prove, to be translated. **hook** for tests of the C++ side; goes away.
+State: **done**, or **-** only declared: it returns the error "not yet written for the Rust kernel".
+
+### Context, history, batches: `context.rs`, `history.rs`, `batch.rs`, `error.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `new_ctx`, `occt_version` | own | done | `datum-occt` adds the hash of all sources to the version, so a changed kernel misses every cache. |
+| `arena_len`, `arena_epoch`, `arena_mark_live`, `arena_truncate` | own | done | |
+| `arena_export`, `arena_import` | own | done | |
+| `memo_keep`, `memo_instance`, `freeze_operands` | own | done | |
+| `face_total`, `face_history` | own | done | |
+
+### Primitives and moves: `primitives.rs`, `transforms.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `cylinder`, `cone`, `box3`, `sphere`, `revolve` | call | done | `occt_prim::api`, `MakeRevol` |
+| `translate`, `rotate`, `rotate_z`, `mirror` | call | done | `modifier::Transform` |
+| `locate` | call | done | A location, no copy. |
+
+### Profiles and surfaces: `profiles.rs`, `surfaces.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `profile`, `extrude` | call | done | `find_surface::make_face_wire`, `MakePrism` |
+| `revolve_profile` | call | - | `MakeRevol`; the profile must not cross the axis. |
+| `profile_ellipse`, `profile_outline`, `profile_area` | call | - | `occt_gce` for arcs, `MakeWire`, `MakeFace::face_wire` |
+| `profile_spline` | call | - | `occt_approx::interpolate`, `occt_int2d::ginter` |
+| `offset_profile` | call | - | `occt_offset::api::MakeOffset` |
+| `fillet_profile` | call | - | `occt_fillet2d::make_fillet2d` |
+| `face_surface_types` | call | done | |
+| `surface_patch`, `trim_surface` | call | - | `brep_lib::make_face` |
+| `stitch` | call | - | `occt_sewing`, `orient_closed_solid`, `ArgumentAnalyzer` |
+| `thicken` | call | - | `MakeThickSolid`, the simple one |
+
+### Booleans and compounds: `booleans.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. No check of the result: `E0417` is not told. |
+| `booleans`, `cut_measures`, `shape_measures` | own | done | |
+| `compound`, `compound_children`, `solids_of` | call | done | |
+| `prism_solid` | call | - | Prisms of all faces, fused. |
+| `connected_pieces` | own | - | A fuse, then shells inside one another: `outer_shell`, `SolidClassifier`. |
+| `valid_single_solid` | call | - | |
+
+### Fillets, chamfers, offsets, shells, regions: `blends.rs`, `regions.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | - | `MakeFillet` / `MakeChamfer` are written anew on `kernel/fillet`; what is here now refuses many corners. |
+| `round_in` | own | - | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
+| `offset_shape` | call | - | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
+| `shell` | call | - | `MakeThickSolid::make_thick_solid_by_join` |
+| `edges_in_region` | own | - | Crossings of an edge with the faces of a region: `occt_classify::inter` |
+| `classify_points`, `faces_in_region` | own | - | `SolidClassifier`. The C++ side asks rays too in bodies with free faces; here the classifier has to be right. |
+| `region_overlap` | call | - | A common of a compound of faces with a solid, and its area. |
+| `surface_curvature_near` | own | - | `SLProps`, projections on edges and faces |
+
+### Sweeps, lofts, threads, gears: `sweeps.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `gear_prism`, `loft` | call | - | `ThruSections` |
+| `sweep` | own | - | `MakePipeShell`; the spine and the checks of overlap are datum's. |
+| `analytic_sweep_sections` | own | - | The same with several sections. |
+| `sweep_point_path` | own | - | Stretches, stations, the field of the upward direction, folds, self-contact. 900 lines, the largest piece. |
+| `sweep_segment_path` | own | - | Prisms, solids of revolution and pipes, sewn. |
+| `sample_point_path_spine` | call | - | `occt_approx::interpolate` |
+
+### Volumes, areas, boxes: `volumes.rs`, `bounds.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `volume`, `surface_area` | call | done | The variant with a tolerance (1e-9 of each face). The gaps between faces are not closed. |
+| `volume_bounds` | own | done | Only what was measured already. |
+| `volume_error` | bound | - | `measure.cpp` |
+| `volume_adds_up` | own | part | Done for a shape without faces outside its solids; a mesh needs `nested.cpp`. |
+| `open_surface` | own | done | |
+| `centroid` | bound | - | The centre comes with the volume; it is refused when it is off by more than 1e-4 mm, which needs `measure.cpp`. |
+| `survey` | bound | - | Moments with their errors; `nested.cpp` for a mesh that runs through itself. |
+| `measure_bbox`, `measure_bbox_tight`, `bounding_extent` | call | done | `brep_bnd_lib::add`, `add_optimal` |
+| `loose_geometry` | bound | - | Boxes that are proven to hold an edge or a face (`bounds.cpp`). |
+| `measure_mate` | own | - | The largest cylinder or plane, and which of equal ones. |
+
+### Pairs: `pairs.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `distance` | call | - | `DistShapeShape`. Its search between two free faces starts from a coarse grid: it can miss a crossing and the nearest place. |
+| `separation`, `separation_exceeds` | own | - | The distance, and whether one lies in the other. |
+| `common_volume` | own | - | A common for every two solids whose boxes meet, and what counts twice. |
+| `pair_query`, `exact_pairs` | own | part | Written, on top of the three above. |
+| `interference_within`, `volume_overlaps` | own | - | Every pair within a shape, with its place and box. |
+| `least_shared` | bound | - | From the triangles of both: `shared_bounds` in `overlap.cpp`. |
+| `new_solid_facts` | own | done | Empty. |
+
+### Bearings and rays: `contacts.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `planar_bearing`, `planar_bearing_measure` | own | - | Thin prisms of both flat faces and their common. |
+| `cylindrical_spans`, `conical_spans` | own | - | |
+| `ray_hits` | call | - | `curves_face::Intersector`. On a free face it looks at 40 x 40 points and loses narrow openings. An `Err` where it cannot tell, never a hit left out. |
+
+### Meshes: `meshes.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `triangulate`, `write_stl` | call | - | `IncrementalMesh`, `occt_io::stl`; finer where the mesh leaves the surface (`mesh_for_export`), an error for a hole (`meshed.cpp`). |
+| `collision_mesh`, `solids_collision_mesh` | bound | - | A proven band for each face. |
+| `collision_face_bounds` | hook | - | Holds those bands against samples: stays as long as they do. |
+| `face_counts` | own | done | |
+| `mesh_triangles`, `all_solid` | own | - | `mesh_part.cpp` |
+| `missing_without_small_faces` | hook | - | For `meshed.cpp`: stays with it. |
+
+### Exact bytes and descriptions: `brep.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `brep_check_valid`, `has_mesh`, `pairs_share` | call | done | |
+| `brep_write`, `brep_bytes`, `brep_load` | own | - | `bin_tools`. The format makes the matrix of a location orthogonal again when it is read. So the exact ones go before it (`Reader::change_locations`), and the frames of elementary curves and surfaces behind them. |
+| `shape_contents`, `mesh_keys` | own | - | On top of `brep_write`. Until then nothing is kept in the geometry cache, and meshes are not shared. |
+| `describe_brep`, `brep_rebuild` | own | - | The record is documented in `shim.cpp` 13250-13290. |
+
+### Files: `step.rs`, `import.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `write_step`, `write_step_named`, `write_step_assembly`, `step_contents` | call | - | `occt_step::for_datum` has them under the same names. |
+| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | - | The same. The bodies of triangles in a file need `facets.cpp`, which is datum's. |
+| `import_stl` | own | - | `occt_io::stl` reads the triangles; the C++ side makes one face for each, not sewn. |
+| `xcaf_open_documents` | hook | done | Always 0. |
+
+### Drawings and sections: `drawings.rs`
+
+| function | kind | state | |
+|---|---|---|---|
+| `project_hlr`, `project_hlr_bodies` | call | - | `occt_hlr`, being repaired on `kernel/hlr` |
+| `swept_outline` | own | - | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel, a prism. |
+| `section` | own | - | A common with a half space, and the outlines of the new faces. |
+| `section_plane_on_face` | call | - | `add_optimal` |
+| `section_curves` | call | - | `SectionApi` |
+| `laser_profile` | own | - | `UnifySameDomain`, and that the part is a plate. |
+
+### The viewer: `viewer/`
+
+| function | kind | state | |
+|---|---|---|---|
+| `own_frame`, `turned_face_boxes` | call | - | |
+| `new_display_model`, `face_keys`, `face_part`, `display_body` | own | - | The steps of the mesher one by one: `edge_discret::discretize_edges`, then each face for itself. |
+| `closest_points` | own | - | First the kernel's distance between two sub-shapes. `viewer_closest.cpp` (1360 lines) only if the kernel cannot be made to find the nearest place. |
+| `point_on` | own | - | |
+
+### Hooks for tests: `test_hooks.rs`
+
+These look into the C++ side. A switch does nothing here and a counter is 0.
+
+`set_gap_reference`, `gap_engine_queries`, `set_common_reference`, `set_imprint_crossings`, `set_crossing_looks`,
+`outer_shells_known`, `boolean_witnesses`, `common_checks_skipped`, `common_pairs_left_out`, `separation_pairs_measured`,
+`piece_looks`, `last_facts_shapes`, `cone_crossings_end` (true).
+
+These are errors, and go: `check_boolean_volume`, `boolean_volume_allowed`, `overlap`, `face_crossings`, `nearer_than`.
+
+These are declared, and stay if what they look at is translated: `spline_outside` (`bounds.cpp`), `beside_chord` (`chords.cpp`),
+`spline_counts` (how many splines there are; none has anything left to write).
+
+## Parts for several people at once
+
+Each part has files of its own in `crates/datum-kernel/src`. The lines are those of `shim.cpp` unless a file is named. The tests are
+files of `crates/datum-occt/tests`; those of a part need few functions of the others.
+
+| part | files | functions | C++ to read | tests |
+|---|---|---|---|---|
+| 1 Profiles and surfaces | `profiles.rs`, `surfaces.rs`, the rest of `booleans.rs` | `revolve_profile`, `profile_*`, `offset_profile`, `fillet_profile`, `surface_patch`, `trim_surface`, `stitch`, `thicken`, `prism_solid`, `connected_pieces`, `valid_single_solid` | 1700-1768, 3347-3366, 3670-4142, 4178-4283, 8285-8386, 11042-11058, 12527-12601 | `profiles_booleans`, `modeling_vocabulary`, `text`, `text_centres`, `surface_patch`, `surface_trim`, `surface_finishing`, `param_lower` |
+| 2 Fillets, shells, regions | `blends.rs`, `regions.rs` | all of both | 3526-3622, 4805-6330 | `region_round`, `region_overlap`, `face_origins`, `joints_locked`, `structural*`, half of `export` |
+| 3 Sweeps, lofts, threads, gears | `sweeps.rs` | all | 1770-1860, 6710-8280, 8387-8446 | `path_frame`, `segment_path`, `path_rail_*`, `route_spine`, `fuse_many`, `spring_*`, `printed_thread`, `w3a_language`, `retention_split`, `dovetail` |
+| 4 Volumes and proven bounds | `volumes.rs`, `bounds.rs`, a new `integral.rs`, a new `nested.rs` | `volume_error`, `volume_adds_up`, `centroid`, `survey`, `measure_mate`, `loose_geometry`, and the hooks `spline_outside`, `beside_chord` | `measure.cpp`, `bounds.cpp`, `chords.cpp`, `nested.cpp`, `doubts.cpp`, 12838-13290, 14658-14935, 18113-18195 | `survey_volume`, `volume_bounds`, `shared_volume`, `chords`, `discharge`, `optimize`, `motion_infer`, `moved_triangles` |
+| 5 Pairs, bearings, rays | `pairs.rs`, `contacts.rs` | `distance`, `separation*`, `common_volume`, `interference_within`, `volume_overlaps`, `least_shared`, bearings, spans, `ray_hits` | 8473-8615, 9439-9478, 9937-10003, 10405-11560, 11936-12125, 14148-14196; `overlap.cpp` for `shared_bounds` | `common_volume_overlap`, `lost_overlaps`, `separation_local`, `near_pairs`, `pair_batch`, `measure_batch`, `common_facts`, `triangle_bodies`, `collision_prefilter`, `ray_hits`, `conical_spans`, `joint_bearing`, `assembly_located`, `motion_lanes` |
+| 6 Meshes | `meshes.rs`, `viewer/display.rs` | all of both | 16001-17890, 18197-18245, `meshed.cpp`, `mesh_part.cpp`, `viewer_faces.cpp`, `viewer_mesh.cpp` | `mesh_bounds`, `mesh_export`, half of `viewer`, the unit tests of `lib.rs` about meshes |
+| 7 Files and bytes | `step.rs`, `import.rs`, `brep.rs`, a new `facets.rs` | all of these | 947-1450, 12681-12800, 13292-14133, 14276-14650, 14954-15995, 17919-18040, `facets.cpp`, `step_solids.cpp` | `step_*`, `assembly_import`, `import_cache`, `brep_desc`, `facets*`, `bought_parts`, `geom_cache`, `boolean_batch`, `solid_boolean`, `parallel_lowering`, `write_keeps_destination`, `named_step_determinism` |
+| 8 Drawings, sections, viewer points | `drawings.rs`, `viewer/points.rs` | all of both | 4290-4800, 6332-6705, 14202-14272, `viewer_closest.cpp`, `viewer_point.cpp` | `drawing_views`, `section`, the other half of `viewer`, `retention_windows` |
+
+What others wait for comes first: `volume_error` (4), `brep_write`, `brep_bytes` and `brep_load` (7), `distance` and
+`common_volume` (5), `sweep` (3).
+
+`context.rs`, `history.rs`, `error.rs`, `batch.rs`, `primitives.rs` and `transforms.rs` belong to nobody. A helper that two parts need
+goes to where its subject is (`primitives::valid_positive_solid`, `profiles::flat_face`, `volumes::area_of`).

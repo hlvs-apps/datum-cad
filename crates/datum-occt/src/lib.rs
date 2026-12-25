@@ -234,9 +234,34 @@ pub use fem::{
     FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
 };
 
+/// The types of the bridge that are cxx's with the one kernel and `datum-kernel`'s with the other.
+mod bridge_types {
+    #[cfg(not(feature = "rust-kernel"))]
+    pub(crate) use cxx::{Exception, UniquePtr};
+    #[cfg(feature = "rust-kernel")]
+    pub(crate) use datum_kernel::{Exception, UniquePtr};
+}
+use bridge_types::{Exception, UniquePtr};
+
+/// The bridge to the Rust kernel: the names and signatures of the C++ one below
+/// (`docs/design/rust-backend.md`).
+#[cfg(feature = "rust-kernel")]
+mod ffi {
+    pub(crate) use datum_kernel::*;
+
+    /// A context that digests with this crate's functions, as the C++ side calls them back.
+    pub(crate) fn new_ctx() -> UniquePtr<OcctCtx> {
+        datum_kernel::new_ctx(Digests {
+            mesh_key: super::mesh_key_digest,
+            face_key: crate::display_meshes::face_key,
+        })
+    }
+}
+
 // `project_hlr` takes a handle + a view dir + a page-up (8 args once cxx adds the `self`
 // receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
+#[cfg(not(feature = "rust-kernel"))]
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -1043,6 +1068,7 @@ mod ffi {
 }
 
 /// [`ffi::append_bytes`].
+#[cfg(not(feature = "rust-kernel"))]
 fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend_from_slice(bytes);
 }
@@ -1318,7 +1344,7 @@ static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// A [`ffi::ShapeBundle`] on its way between two backends' arenas
 /// ([`GeometryBackend::arena_export`] / [`GeometryBackend::arena_import`]).
 struct SendBundle(
-    cxx::UniquePtr<ffi::ShapeBundle>,
+    UniquePtr<ffi::ShapeBundle>,
     datum_core::geom::origin::MovedOrigins,
 );
 
@@ -1330,7 +1356,7 @@ unsafe impl Send for SendBundle {}
 
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
-    ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    ctx: UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
@@ -2693,7 +2719,7 @@ fn drawing_segments(flat: &[f64]) -> GeometryResult<Vec<Segment2D>> {
     Ok(canonicalize_segments(segments.collect()))
 }
 
-fn err(e: cxx::Exception) -> GeometryError {
+fn err(e: Exception) -> GeometryError {
     message_err(e.what())
 }
 
@@ -2797,7 +2823,7 @@ fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<Sol
 /// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
 /// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
 /// diagnostic; an untagged message defaults to no code (the lowerer falls back to E0450).
-fn mate_err(e: cxx::Exception) -> GeometryError {
+fn mate_err(e: Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0450", "E0451", "E0448"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
@@ -2812,7 +2838,7 @@ fn mate_err(e: cxx::Exception) -> GeometryError {
 /// twins that cannot be canonically ordered) tag. The lowerer surfaces the carried code as
 /// the localized diagnostic; an untagged message (a plain malformed read) defaults to no
 /// code (the lowerer falls back to E0446, the read-failure class).
-fn assembly_err(e: cxx::Exception) -> GeometryError {
+fn assembly_err(e: Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0448", "E0466"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
@@ -2826,7 +2852,7 @@ fn assembly_err(e: cxx::Exception) -> GeometryError {
 /// `codes`) into the error's `code` — the same convention as [`mate_err`] /
 /// [`assembly_err`], for the newer coded shim calls (`round_in`'s `E0483`). An untagged
 /// message keeps no code (the lowerer maps it to its default failure code).
-fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
+fn coded_err(e: Exception, codes: &[&str]) -> GeometryError {
     let msg = e.what();
     for code in codes {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
