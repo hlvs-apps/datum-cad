@@ -149,7 +149,7 @@ fn random_pipe_shells() {
     stored("pipeshell");
 }
 
-// ---- what is wrong, one test for each kind ---------------------------------------------------------------------
+// ---- what was wrong once, one test for each kind ---------------------------------------------------------------------
 
 fn faults(kind: &str) -> Vec<Value> {
     occt_testkit::golden("check_sweeps_faults").into_iter().filter(|c| c["fault"] == kind).collect()
@@ -184,7 +184,6 @@ fn told(kind: &str, judge: impl Fn(&Value) -> std::result::Result<(), String>) {
 /// `SameParameter` of BRepFill_Sweep asks for a curve that is not there. OCCT says then that the curves do not run
 /// together, takes the distance for the tolerance, and makes valid solids of these two.
 #[test]
-#[ignore = "fault: sweeps with a tolerance of their own are refused, 'NullObject: BRepFill_Sweep: SameParameter'"]
 fn curves_that_run_together_almost() {
     told("refused", |c| {
         let s = built(c)?;
@@ -200,7 +199,6 @@ fn curves_that_run_together_almost() {
 
 /// Two sections at the one vertex of a closed path, and round corners whose edges the booleans do not know.
 #[test]
-#[ignore = "fault: index out of bounds in bsplclib::knot_sequence, GeomFillSectionGenerator::section and DS::shape"]
 fn pipe_shells_that_panic() {
     told("panic", |c| {
         let _ = built(c);
@@ -208,10 +206,8 @@ fn pipe_shells_that_panic() {
     });
 }
 
-/// OCCT raises when it writes down what became of the sections (`FindFromKey`). Here the missing vertex is passed
-/// over, and Build() is done with a shape that is not valid.
+/// OCCT raises when it writes down what became of the sections and a vertex is missing (`FindFromKey`).
 #[test]
-#[ignore = "fault: a history that OCCT refuses is passed over, the sweep is done and not valid"]
 fn broken_sweeps_that_are_done() {
     told("swallowed", |c| {
         let i = pipeshell::inputs(c);
@@ -226,7 +222,6 @@ fn broken_sweeps_that_are_done() {
 
 /// `StdFail_NotDone_Raise_if` is not in OCCT's release build: it goes on with the points it has.
 #[test]
-#[ignore = "fault: evolved shapes along splines are refused, 'incoherent intersection'"]
 fn evolved_shapes_along_splines() {
     use occt_brepfill::api::{EvolvedOptions, MakeEvolved};
     told("evolved", |c| {

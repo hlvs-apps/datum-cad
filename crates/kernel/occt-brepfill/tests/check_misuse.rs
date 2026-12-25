@@ -191,14 +191,12 @@ fn pipe_shells() {
 }
 
 #[test]
-#[ignore = "fault: a null section panics, 'null TopoDS_Shape'"]
 fn pipe_shells_of_nothing() {
     all_pipe_shells(true);
 }
 
 /// The booleans know nothing of an edge without a length; OCCT reads before its array.
 #[test]
-#[ignore = "fault: index out of bounds in DS::shape, from TrimShellCorner::make_faces_non_sec"]
 fn round_corners_and_a_section_along_the_path() {
     let mut bad = Vec::new();
     let run = || -> Result<()> {
@@ -300,7 +298,6 @@ fn ruled_faces_drafts_and_evolved_shapes() {
 }
 
 #[test]
-#[ignore = "fault: null shapes panic, 'null TopoDS_Shape'"]
 fn ruled_faces_drafts_and_evolved_shapes_of_nothing() {
     all_the_others(true);
 }
@@ -326,7 +323,8 @@ fn several_sections_on_closed_paths() {
     for (sn, spine) in [("frame", &frame), ("ring", &ring)] {
         for corners in [false, true] {
             for (pn, at) in [("start", vec![(0., 0., Dir::DZ)]), ("start twice", vec![(0., 0., Dir::DZ); 2]), ("start and beside", vec![(0., 0., Dir::DZ), (0.3, 1., Dir::DZ)]),
-                ("start and far side", vec![(0., 0., Dir::DZ), (40., 0., Dir::DZ)]), ("three", vec![(0., 0., Dir::DZ), (40., 0., Dir::DZ), (0., 0., Dir::DZ)])] {
+                ("start and far side", vec![(0., 0., Dir::DZ), (40., 0., Dir::DZ)]), ("three", vec![(0., 0., Dir::DZ), (40., 0., Dir::DZ), (0., 0., Dir::DZ)]),
+                ("point and far side", vec![(0., 0., Dir::DZ), (40., 0., Dir::DZ)])] {
                 for mode in 0..4 {
                     n += 1;
                     let run = || -> Result<()> {
@@ -338,7 +336,8 @@ fn several_sections_on_closed_paths() {
                             _ => {}
                         }
                         for (i, (x, z, d)) in at.iter().enumerate() {
-                            mk.add(&tilted(2. + 0.5 * i as f64, *x, *z, *d, corners), false, false)?;
+                            let s = if pn.starts_with("point") && i == 0 { point(*x, 0., *z) } else { tilted(2. + 0.5 * i as f64, *x, *z, *d, corners) };
+                            mk.add(&s, false, false)?;
                         }
                         mk.build()
                     };

@@ -120,6 +120,9 @@ pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let mut mk = set_up(c, &i)?;
     mk.build()?;
     let (done, status) = (mk.is_done(), mk.get_status() as i64);
+    if !done && c.get("error").is_some() {
+        return Err(occt_brepfill::Error::NotDone("BRepOffsetAPI_MakePipeShell"));
+    }
     if c["done"].as_bool() != Some(done) || c["status"].as_i64() != Some(status) {
         t.fail(name, "outcome", &format!("done {done} status {status}, OCCT {} {} {}", c["done"], c["status"], c["error"]));
         return Ok(());

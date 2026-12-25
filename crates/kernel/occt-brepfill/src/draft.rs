@@ -31,7 +31,7 @@ use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, MapOfShape};
 use occt_topo::topods::{self, Builder, Edge, Shape, Shell, Wire};
 
 use crate::enums::{ApproxStyle, TransitionStyle};
-use crate::helpers::{children, orient_closed_solid_shell};
+use crate::helpers::{children, not_null, orient_closed_solid_shell};
 use crate::location_law::LocationLaw;
 use crate::section_law::ShapeLaw;
 use crate::sweep::{ShapeGrid, Sweep, TapeMap};
@@ -143,7 +143,7 @@ pub struct Draft {
 impl Draft {
     /// The skin of a wire, of the outline of a face, or of the free border of a shell.
     pub fn new(s: &Shape, dir: &Dir, angle: f64) -> Result<Self> {
-        let wire = match s.shape_type() {
+        let wire = match not_null(s)?.shape_type() {
             ShapeEnum::Wire => topods::wire(s)?,
             ShapeEnum::Face => topods::wire(children(s).first().ok_or(FAILED)?)?,
             ShapeEnum::Shell => {

@@ -369,7 +369,8 @@ impl SectionGenerator for GeomFillSectionGenerator {
         _poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        let c = &self.profiler.sequence[(p - 1) as usize];
+        let c = usize::try_from(p - 1).ok().and_then(|i| self.profiler.sequence.get(i));
+        let c = c.ok_or(Error::OutOfRange("GeomFill_SectionGenerator::Section: more parameters than sections"))?;
         poles.copy_from_slice(c.poles());
         weights.copy_from_slice(&c.weights());
         Ok(())
