@@ -142,3 +142,14 @@ fn knot_utilities() {
 fn ints_of(v: &serde_json::Value) -> Vec<i32> {
     ints(v)
 }
+
+/// Too few knots, as a damaged file may have them, make no curve.
+#[test]
+fn no_poles_without_two_knots() {
+    for mults in [&[][..], &[2], &[4]] {
+        for periodic in [false, true] {
+            assert_eq!(b::nb_poles(1, periodic, mults), 0);
+        }
+    }
+    assert_eq!(b::nb_poles(1, false, &[2, 2]), 2);
+}
