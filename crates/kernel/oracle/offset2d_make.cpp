@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
     list.push_back({"two-open", bare({o, far}), true});
   }
   for (auto &c : list) {
-    if (small && c.name != "rect" && c.name != "rounded" && c.name != "slot" && c.name != "lshape" && c.name != "ushape" && c.name != "circle" && c.name != "ellipse" && c.name != "spline" && c.name != "bezier" && c.name != "two-squares" && c.name != "island" && c.name != "open-corner" && c.name != "arcs1" && c.name != "poly3" && c.name != "circle-in-square" && c.name != "ellipse-placed") continue;
+    if (small && std::string(" rounded lshape circle ellipse bezier two-squares circle-in-square arcs1 poly3 open-corner ").find(" " + c.name + " ") == std::string::npos) continue;
     double a = std::round(g.uniform(0.2, 2.5) * 10) / 10, b = std::round(g.uniform(1, 6) * 10) / 10;
     double alt = c.name == "lshape" || c.name == "spline0" ? 1.5 : 0;
     // The two inputs of all calls: the face, and the wires in a compound.

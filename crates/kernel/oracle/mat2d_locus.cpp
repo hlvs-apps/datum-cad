@@ -78,9 +78,11 @@ static std::string locus(const TopoDS_Face &f, bool open, MAT_Side side, GeomAbs
 
 int main(int argc, char **argv) {
   int random = argc > 1 ? atoi(argv[1]) : 40;
+  bool small = argc > 2;
   Out out;
   out.begin("mat2d_locus");
   for (auto &c : cases(random)) {
+    if (small && std::string(" rounded lshape dshape ellipse4 bezier circle-in-square open-zigzag open-spline spline arcs1 hole2 ").find(" " + c.name + " ") == std::string::npos) continue;
     std::string t = text(c.shape);
     TopoDS_Face f = TopoDS::Face(parse(t));
     std::string s = "{\"name\":\"" + c.name + "\",\"brep\":\"" + escape(t) + "\",\"open\":" + (c.open ? "true" : "false") + ",\"r\":[";

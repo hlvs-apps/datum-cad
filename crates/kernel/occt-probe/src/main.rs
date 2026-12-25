@@ -291,7 +291,7 @@ fn build(n: &Node) -> R<Shape> {
             );
             t(m.perform(x(0), 0.0))?;
             if !m.is_done() {
-                return Err("offset: not done".into());
+                return Err(m.error().map_or("offset: not done".into(), |e| format!("offset: not done: {e}")));
             }
             let w = each(m.shape(), ShapeEnum::Wire);
             if w.len() != 1 {

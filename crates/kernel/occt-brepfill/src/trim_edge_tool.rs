@@ -165,6 +165,21 @@ impl TrimEdgeTool {
             tries += 1;
         }
 
+        if tries > 0 && simple(&ac1) && simple(&ac2) {
+            // With the large tolerances of the tries, parallels that pass each other closely look like one. OCCT takes
+            // these for crossings.
+            const FAR: f64 = 100. * precision::confusion();
+            for (list, ac) in [(&mut params, &ac1), (&mut points2, &ac2)] {
+                let mut near = Vec::with_capacity(list.len());
+                for p in list.iter() {
+                    if self.bis.value(p.on_bisector)?.distance(&ac.value(p.on_first)?) < FAR {
+                        near.push(*p);
+                    }
+                }
+                *list = near;
+            }
+        }
+
         if params.is_empty() && points2.len() == 1 {
             params.extend(nearest_end(&self.bis, &ac1, self.offset, points2[0].on_bisector)?);
         } else if params.len() == 1 && points2.is_empty() {

@@ -36,6 +36,8 @@ struct Sector {
     first: Vec2d,
     second: Vec2d,
     reference: Vec2d,
+    /// The reference decides even where the vectors do.
+    by_reference: bool,
     direction: f64,
 }
 
@@ -109,7 +111,8 @@ fn distance(s: &Sector, bisector: &GccBisec, mut sense: bool, is_bisec_of_two_li
                 // The contour turns back.
                 sense = false;
             }
-            if s.reference.square_magnitude() != 0. {
+            let decided = turn.abs() > 0.1 || (first.dot(&sec_rev) > 0. && on_first.abs() > 0.1);
+            if s.reference.square_magnitude() != 0. && (s.by_reference || !decided) {
                 let dir_ref = Dir2d::from_vec(&s.reference)?;
                 if tang.dot(&dir_ref) < 0. {
                     sense = false;
@@ -192,7 +195,11 @@ impl BisecAna {
         tan1.reverse();
 
         // The sector between the curves, and the one between the given vectors.
-        let between = Sector { point: *point, first: tan1, second: tan2, reference: line_bis_vec, direction };
+        // The ends of the curves say little about the way when one is a long arc. OCCT goes by them always; with round
+        // corners they count here only where the sector leaves it open.
+        let by_reference = join_type != JoinType::Arc;
+        let between =
+            Sector { point: *point, first: tan1, second: tan2, reference: line_bis_vec, by_reference, direction };
         let inside = if on_curve {
             Sector { first: tan2, second: tan1, ..between }
         } else {
@@ -230,6 +237,7 @@ impl BisecAna {
             first: *first_vector,
             second: *second_vector,
             reference: Vec2d::new(0., 0.),
+            by_reference: false,
             direction,
         };
         let bisector = match basis(first_curve) {
@@ -312,6 +320,7 @@ impl BisecAna {
             first: *first_vector,
             second: *second_vector,
             reference: Vec2d::new(0., 0.),
+            by_reference: false,
             direction,
         };
         let r = distance(&sector, &GccBisec::Lin(line), false, false)?;
