@@ -118,7 +118,7 @@ fn value(c: &CurveAdaptor, t: f64) -> Answer<XYZ> {
 
 /// The parameters at which an edge is looked at: so close that between two of them it does not bend back.
 fn places(c: &CurveAdaptor) -> Answer<Vec<f64>> {
-    let ends = c.intervals(Continuity::CN)?;
+    let ends = c.spans(Continuity::CN)?;
     let spans = ends.len().saturating_sub(1);
     let parts = 16.max(64 / spans.max(1));
     let mut out = vec![ends[0]];
@@ -340,9 +340,19 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
     let c = CurveAdaptor::from(BRepAdaptorCurve::new(edge)?);
     match rule.kind {
         PointKindRaw::Middle => {
-            let (from, to) = (c.first_parameter(), c.last_parameter());
-            let half = 0.5 * AbscissaPoint::length(&c, from, to, None)?;
-            let there = AbscissaPoint::new(&c, half, from)?.parameter()?;
+            let spans = c.spans(Continuity::CN)?;
+            let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], None);
+            let lengths = spans.windows(2).map(length).collect::<std::result::Result<Vec<f64>, _>>()?;
+            // The span with the middle, and how far behind its start that lies.
+            let (mut start, mut left) = (spans[0], 0.5 * lengths.iter().sum::<f64>());
+            for (length, &next) in lengths.iter().zip(&spans[1..spans.len() - 1]) {
+                if left < *length {
+                    break;
+                }
+                left -= length;
+                start = next;
+            }
+            let there = AbscissaPoint::new(&c, left, start)?.parameter()?;
             value(&c, there)
         }
         PointKindRaw::Plane => {

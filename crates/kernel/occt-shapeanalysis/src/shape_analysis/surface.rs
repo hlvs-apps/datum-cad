@@ -61,7 +61,7 @@ fn poles_inside(s: &SurfaceOfRevolution, vf: f64, vl: f64) -> Vec<(f64, f64)> {
         let v = -p.dot(&d) / d.dot(&d);
         vec![(v - 1.).max(vf), (v + 1.).min(vl)]
     } else {
-        let inner = meridian.intervals(Shape::CN).unwrap_or_default();
+        let inner = meridian.spans(Shape::CN).unwrap_or_default();
         std::iter::once(vf).chain(inner.into_iter().filter(|v| (vf..vl).contains(v))).chain([vl]).collect()
     };
     knots.dedup();

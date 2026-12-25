@@ -175,6 +175,14 @@ impl Curve2dAdaptor {
             Curve2dAdaptor::Other(c) => c.intervals(s),
         }
     }
+    /// As [`Geom2dAdaptorCurve::spans`]. A curve that a crate above defines has no other pieces than its intervals.
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        match self {
+            Curve2dAdaptor::Geom(c) => Ok(c.spans(s)?),
+            Curve2dAdaptor::BRep(c) => Ok(c.spans(s)?),
+            Curve2dAdaptor::Line(_) | Curve2dAdaptor::Other(_) => self.intervals(s),
+        }
+    }
     pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<Curve2dAdaptor> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(Curve2dAdaptor::Geom(c.trim(first, last, tol)?)),
