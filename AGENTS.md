@@ -22,7 +22,10 @@ Pick your section:
 | Doc | For |
 | --- | --- |
 | [`VISION.md`](VISION.md) | **North-star** — where datum cad is going (7 pillars → buildability → AI-authored parts) and the M10+ roadmap. Read for *destination*, not current state. |
-| [`README.md`](README.md) | Project overview, milestones, quick start, workspace layout. |
+| [`README.md`](README.md) | What datum is and what it can do, for somebody who sees it for the first time. |
+| [`docs/BUILDING.md`](docs/BUILDING.md) | Building datum from source, and connecting it to an agent. |
+| [`docs/VIEWER.md`](docs/VIEWER.md) | The viewer for the person in front of it: mouse, touch, measuring, exploding, mounting steps. For agents: [Viewer](#viewer). |
+| [`docs/GRIPPER.md`](docs/GRIPPER.md) | How an LLM built `examples/gripper.datum`: what datum caught, what the user saw in the viewer, what neither did. |
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | **Diagnostic catalog** — every `E0xxx` / `W0xxx` / `D000x` code, the condition that fires it, and the fix. |

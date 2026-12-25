@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.43.3.1] - 2026-12-25
+
+### Added
+
+- **`examples/gripper.datum`**, a robot gripper with parallel jaws: a stepper motor, a pinion and a rack, bought screws
+  and a robot flange to ISO 9409-1-50-4-M6. `datum assembly` moves it through its whole stroke and finds a mounting
+  order. [How an LLM built it](docs/GRIPPER.md) shows what datum caught on the way and what it did not.
+
+### Changed
+
+- **A new README**: short, with pictures, for somebody who sees datum for the first time. What it held before has moved:
+  the viewer's manual to [docs/VIEWER.md](docs/VIEWER.md), building from source to
+  [docs/BUILDING.md](docs/BUILDING.md), the milestones to [VISION.md](VISION.md#what-has-shipped). The commands and the
+  language are in [AGENTS.md](AGENTS.md) and [LANGUAGE.md](LANGUAGE.md), as before.
+
 ## [0.43.3.0] - 2026-12-25
 
 ### Fixed
