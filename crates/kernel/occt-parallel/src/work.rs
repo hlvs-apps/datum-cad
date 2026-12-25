@@ -13,13 +13,16 @@
 //!   the loop started with, as if it were the only item. At the end of the loop the work of all items is added up in their
 //!   order. So the operation is stopped at the same item as on one thread, and work that one thread would not have done
 //!   is not counted.
+//! * Items tell each other what they have done. One that would be over the limit together with those before it is
+//!   stopped at once, not only at the join: the items of a loop together take about the memory of one operation, not each
+//!   of them. On one thread it would have been stopped as well.
 //! * What is kept for later (a cache of a thread, a value behind a `OnceLock`) is made by whoever needs it first, and with
 //!   threads that is somebody else each time. So it is made in [`aside`]: with a count of its own and the same limit.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 /// The payload of the panic that ends an operation, and the error of [`limited`].
@@ -54,6 +57,8 @@ thread_local! {
     static LIMIT: Cell<i64> = const { Cell::new(NONE) };
     /// The item of a parallel loop that the thread is running.
     static ITEM: RefCell<Option<Item>> = const { RefCell::new(None) };
+    /// The work of the item that the others have been told of. Below 0 while the thread counts something else.
+    static TOLD: Cell<i64> = const { Cell::new(-1) };
 }
 
 /// One step of work: about what a point on a curve costs, or the step of a loop that does little (20 to 100 ns).
@@ -98,10 +103,26 @@ fn look_up() {
     }
     SOON.set(left.min(LOOK));
     LATER.set(left - left.min(LOOK));
-    let abandoned = ITEM.with_borrow(|item| item.as_ref().is_some_and(Item::is_abandoned));
-    if abandoned {
-        resume_unwind(Box::new(Abandoned));
-    }
+    ITEM.with_borrow(|item| {
+        let Some(item) = item else { return };
+        if item.is_abandoned() {
+            resume_unwind(Box::new(Abandoned));
+        }
+        let told = TOLD.get();
+        if told < 0 {
+            return;
+        }
+        let used = used() as i64;
+        let own = used - item.items.base;
+        item.items.tell(item.index, own - told);
+        TOLD.set(own);
+        if used.saturating_add(item.items.before(item.index)) > item.items.limit {
+            // The work up to this item is more than may be done, whatever it still does.
+            SOON.set(0);
+            LATER.set(0);
+            resume_unwind(Box::new(TooMuchWork { limit: item.items.limit as u64 }));
+        }
+    });
 }
 
 /// Room for `n` things of the type `T`, where `n` comes out of a file or of a ratio of lengths. It counts as work, and a
@@ -133,6 +154,7 @@ struct Before {
     soon: i64,
     later: i64,
     limit: i64,
+    told: i64,
 }
 
 impl Before {
@@ -142,6 +164,7 @@ impl Before {
             soon: SOON.replace(left.min(LOOK)),
             later: LATER.replace(left - left.min(LOOK)),
             limit: LIMIT.replace(limit),
+            told: TOLD.replace(-1),
         }
     }
 }
@@ -151,6 +174,7 @@ impl Drop for Before {
         SOON.set(self.soon);
         LATER.set(self.later);
         LIMIT.set(self.limit);
+        TOLD.set(self.told);
     }
 }
 
@@ -194,6 +218,8 @@ pub(crate) struct Items {
     base: i64,
     /// The first item that failed. Those behind it are not wanted any more, those before it are.
     failed: AtomicUsize,
+    /// What the items have told of their work, as a Fenwick tree: the sum of those before one is found in a few steps.
+    told: Box<[AtomicU64]>,
     outer: Option<Item>,
 }
 
@@ -217,22 +243,44 @@ pub(crate) struct Outcome<R> {
 }
 
 impl Items {
-    pub(crate) fn new() -> Arc<Self> {
+    pub(crate) fn new(count: usize) -> Arc<Self> {
         Arc::new(Items {
             limit: LIMIT.get(),
             base: used() as i64,
             failed: AtomicUsize::new(usize::MAX),
+            told: (0..count).map(|_| AtomicU64::new(0)).collect(),
             outer: ITEM.with_borrow(Clone::clone),
         })
+    }
+
+    /// The item has done `more`.
+    fn tell(&self, index: usize, more: i64) {
+        let mut at = index + 1;
+        while at <= self.told.len() {
+            self.told[at - 1].fetch_add(more.max(0) as u64, Relaxed);
+            at += at & at.wrapping_neg();
+        }
+    }
+
+    /// What the items before this one have told: they have done at least so much.
+    fn before(&self, index: usize) -> i64 {
+        let (mut at, mut sum) = (index, 0u64);
+        while at > 0 {
+            sum = sum.saturating_add(self.told[at - 1].load(Relaxed));
+            at &= at - 1;
+        }
+        i64::try_from(sum).unwrap_or(NONE)
     }
 
     /// Runs one item. The second answer says whether the ones behind it are still wanted.
     pub(crate) fn run<R>(self: &Arc<Self>, index: usize, work: impl FnOnce() -> R) -> (Outcome<R>, bool) {
         let before = Before::start(self.limit, self.base);
         let outer = ITEM.replace(Some(Item { items: self.clone(), index }));
+        TOLD.set(0);
         let done = catch_unwind(AssertUnwindSafe(work));
         ITEM.set(outer);
         let work = used() as i64 - self.base;
+        self.tell(index, work - TOLD.get());
         drop(before);
         if done.is_err() {
             self.failed.fetch_min(index, Relaxed);
@@ -318,6 +366,34 @@ mod tests {
         }
         set_threads(0);
         assert!(threads() > 0);
+    }
+
+    /// An item that would be over the limit with what those before it have done does not go on until the join.
+    #[test]
+    fn items_that_are_too_much_together_are_stopped_at_once() {
+        let _turn = crate::tests::turn();
+        const LIMIT: u64 = 1_000_000;
+        set_threads(2);
+        let (first_done, second) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let ran = limited(LIMIT, || {
+            map_mut(true, true, &mut [(); 2], &mut (), || (), |_, i, _| {
+                if i == 0 {
+                    (0..3 * LIMIT / 4).for_each(|_| tick());
+                    first_done.store(1, Relaxed);
+                } else {
+                    while first_done.load(Relaxed) == 0 {
+                        std::thread::yield_now();
+                    }
+                    loop {
+                        tick();
+                        second.fetch_add(1, Relaxed);
+                    }
+                }
+            });
+        });
+        set_threads(0);
+        assert_eq!(ran, Err(TooMuchWork { limit: LIMIT }));
+        assert!(second.load(Relaxed) as u64 <= LIMIT / 4 + 2 * LOOK as u64, "{}", second.load(Relaxed));
     }
 
     #[test]

@@ -1069,7 +1069,8 @@ fn split_range_on_segments(
     let mut n = nb_seg;
     let mut dt = diff / (n as f64);
     if dt < res {
-        n = (diff / res) as usize + 1;
+        // (A range that is long for its resolution: the table of its parts is bounded as any table of such a size.)
+        n = occt_parallel::room::<Range>(((diff / res) as usize).saturating_add(1));
         dt = diff / (n as f64);
     }
     let mut t1x = t1;

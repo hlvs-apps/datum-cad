@@ -240,7 +240,7 @@ where
     let team = Team {
         queue: Mutex::new(Queue { items: items.iter_mut().enumerate(), coming: 0, working: 0, lent: false }),
         done: Mutex::new(Vec::with_capacity(count)),
-        counted: work::Items::new(),
+        counted: work::Items::new(count),
         started: Instant::now(),
         patience: patience(),
         helper_at_once,
@@ -691,7 +691,7 @@ pub(crate) mod tests {
             let team = Team {
                 queue: Mutex::new(Queue { items: [].iter_mut().enumerate(), coming: 0, working: 1, lent: false }),
                 done: Mutex::new(Vec::new()),
-                counted: work::Items::new(),
+                counted: work::Items::new(0),
                 started: Instant::now(),
                 patience: USUAL_DELAY,
                 helper_at_once: true,
