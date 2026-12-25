@@ -420,7 +420,12 @@ impl Mesher<'_> {
             couples: HashSet::default(),
             control_nodes: Vec::new(),
         };
-        for _ in 0..ITERATIONS_NB {
+        // Other than OCCT (DEPARTURES.md), which stops after its iterations: on a long strip one node in the middle moves
+        // the triangles beside it, those get a node, and so on to the ends of the strip. A face that is still too far from
+        // its surface goes on for as long as it has no more than twice the nodes. (A crease would need far more.)
+        let limit = if crate::as_occt() { ITERATIONS_NB } else { 100 };
+        let mut most_nodes = 0;
+        for iteration in 0..limit {
             c.max_sq_deflection = -1.0;
             c.is_all_degenerated = true;
             c.control_nodes.clear();
@@ -430,6 +435,13 @@ impl Mesher<'_> {
             }
             for t in triangles {
                 self.split_triangle_geometry(mesher, t, &mut c)?;
+            }
+            if iteration == ITERATIONS_NB {
+                most_nodes = 2 * mesher.mesh_data.nb_nodes();
+            }
+            let is_near_enough = c.max_sq_deflection <= c.sq_deflection;
+            if iteration >= ITERATIONS_NB && (is_near_enough || mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes) {
+                break;
             }
             let is_inserted = self.insert_nodes(&c.control_nodes, mesher)?;
             if !is_inserted || c.is_all_degenerated {

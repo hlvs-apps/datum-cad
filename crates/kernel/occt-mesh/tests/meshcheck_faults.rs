@@ -6,6 +6,9 @@ mod common;
 mod check;
 
 use occt_mesh::STATUS_FAILURE;
+use occt_geom::GeomSurface;
+use occt_gp::Pnt;
+use occt_topo::brep::tool as bt;
 use occt_topo::{brep_tools, Shape};
 use std::f64::consts::PI;
 
@@ -67,4 +70,41 @@ fn delabella_meshes_a_surface_of_extrusion() {
     let m = check::measure(&s);
     let (volume, surface) = (1787.883701506239, 834.0818344590773);
     assert!(m.open_sides == 0 && volume - m.volume < 0.001 * surface && surface - m.surface < 0.001 * surface, "{m:?}");
+}
+
+/// How far the middles of the triangles, and of their sides, are from the surface, and the area of the triangles.
+fn distance_and_area(s: &Shape) -> (f64, f64) {
+    let f = common::faces(s).next().unwrap();
+    let ((Some(surface), at), (Some(t), l)) = (bt::surface(&f), bt::triangulation(&f)) else { panic!("no mesh") };
+    let t = t.read();
+    let mut far: f64 = 0.0;
+    for t3 in &t.triangles {
+        let corners = t3.map(|n| (t.nodes[n - 1].transformed(l.transformation()), t.uv_nodes[n - 1]));
+        for parts in [[1.0 / 3.0; 3], [0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]] {
+            let sum = |of: &dyn Fn(usize) -> f64| (0..3).map(|k| parts[k] * of(k)).sum::<f64>();
+            let flat = Pnt::new(sum(&|k| corners[k].0.x()), sum(&|k| corners[k].0.y()), sum(&|k| corners[k].0.z()));
+            let on = surface.d0(sum(&|k| corners[k].1.x()), sum(&|k| corners[k].1.y())).unwrap();
+            far = far.max(on.transformed(at.transformation()).distance(&flat));
+        }
+    }
+    (far, check::measure(s).surface)
+}
+
+/// Most of the wall of an elliptic cylinder, with a notch (datum's #168). The nodes at the notch pull the triangles
+/// beside them long, and so on round the ellipse: 11 rounds of new nodes do not reach the end.
+#[test]
+fn a_strip_with_a_notch_is_meshed_to_its_end() {
+    let (s, status, _) = mesh("strip-of-an-ellipse", "D0.01A0.5d0.01a0.5S");
+    let (far, _) = distance_and_area(&s);
+    assert!(status == 0 && far < 0.011, "status {status}, {far} mm off");
+}
+
+/// A face on the offset of a part of a closed spline surface. Its outline goes on beyond that part (datum's #131).
+#[test]
+fn an_outline_beyond_the_bounds_of_its_surface() {
+    let (s, status, _) = mesh("outline-beyond-the-surface", "D0.01A0.5d0.01a0.5S");
+    let (far, area) = distance_and_area(&s);
+    assert!(status == 0 && far < 0.03, "status {status}, {far} mm off");
+    let right = occt_gprop::surface_properties(&s, false).unwrap().mass();
+    assert!((area - right).abs() < 1e-3 * right, "{area} for {right}");
 }
