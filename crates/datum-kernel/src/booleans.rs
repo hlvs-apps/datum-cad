@@ -25,7 +25,9 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
+use crate::pairs::seen_shared;
 use crate::primitives::{finite, valid_positive_solid};
+use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
@@ -160,15 +162,37 @@ impl OcctCtx {
             }
         }
         let sum: f64 = volumes.iter().sum();
-        let (low, high) = allowed(kind, &volumes);
+        let (mut low, mut high) = allowed(kind, &volumes);
+        if let [a, b] = shapes {
+            // What it says that the two share, and what they do share.
+            let said = match kind {
+                Operation::Cut => volumes[0] - result.value,
+                Operation::Fuse => sum - result.value,
+                _ => result.value,
+            };
+            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
+            match kind {
+                Operation::Common => low = 0.99 * least,
+                _ => high -= 0.99 * least,
+            }
+            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+                fail!(
+                    code "E0417",
+                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                     cross at ({x:.4}, {y:.4}, {z:.4}){}",
+                    remedy_for(&[a, b])
+                );
+            }
+        }
         let outside = f64::max(low - result.value, result.value - high);
         // (An error nobody knows is infinite, and allows everything.)
         if outside > VOLUME_OFF * sum + unsure {
             fail!(
                 code "E0417",
                 "the geometry kernel returned a wrong solid: its volume is {:.3} mm^3, and the operands allow \
-                 only {low:.3} to {high:.3} mm^3",
-                result.value
+                 only {low:.3} to {high:.3} mm^3{}",
+                result.value,
+                remedy_for(&shapes.iter().collect::<Vec<_>>())
             );
         }
         Ok(())

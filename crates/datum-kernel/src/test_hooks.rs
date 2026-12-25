@@ -105,8 +105,10 @@ pub fn beside_chord(
 impl OcctCtx {
     /// The volume that two shapes share, measured without a boolean, and how far that may be off.
     pub fn overlap(&self, a: usize, b: usize, error: &mut f64) -> Result<f64> {
-        *error = 0.0;
-        self.common_volume(a, b)
+        let volume = self.common_volume(a, b)?;
+        // (That is not for sums to the last digit.)
+        *error = 1e-9 * volume;
+        Ok(volume)
     }
     /// A place where faces of two shapes cross, if there is one (three numbers).
     pub fn face_crossings(&self, a: usize, b: usize) -> Result<Vec<f64>> {

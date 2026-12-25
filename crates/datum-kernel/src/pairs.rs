@@ -3,11 +3,14 @@
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
+use std::f64::consts::PI;
 use std::slice::from_ref;
 
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within};
-use occt_topo::{Explorer, Shape, ShapeEnum};
+use occt_topo::brep::tool::{degenerated, tolerance_edge};
+use occt_topo::top_exp::map_shapes;
+use occt_topo::{Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
 use crate::batch::side_by_side;
 use crate::booleans::boolean_of_groups;
@@ -16,6 +19,7 @@ use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::integral::Integral;
 use crate::operands::{Operands, Piece, Placed};
+use crate::skins::{remedy_for, OPEN};
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
 use crate::volumes::{area_of, centre_of, measured_volume_of};
@@ -124,49 +128,82 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
         }
     }
     let shared = in_both(from_ref(a), from_ref(b))?;
-    let [least, most] = shared_bounds(a, b, shared.volume.value)?;
     let volume = shared.volume.value;
+    let remedy = || remedy_for(&[&a.shape, &b.shape]);
+    let most = f64::min(a.known.volume()?.value, b.known.volume()?.value);
     if volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
-        fail!("the boolean says that they share {volume} mm3, and one of them has only {most}");
+        fail!(
+            "the boolean says that they share {volume} mm3, and one of them has only {most}{}",
+            remedy()
+        );
     }
+    let least = shared_at_least(a, b, volume)?;
     if volume < 0.99 * least {
-        fail!("the boolean says that they share {volume} mm3, and it is more than {least:.3}");
+        fail!(
+            "the boolean says that they share {volume} mm3, and it is more than {least:.3}{}",
+            remedy()
+        );
     }
+    // (Else a collision would pass for none.)
     if volume <= NOTHING_SHARED {
-        // (Then a collision would pass for none.)
-        if let Some(place) = crossing(&a.known.body, &b.known.body, &a.towards(b))? {
-            let p = place.points[0].transformed(a.place().transformation());
-            let (x, y, z) = (p.x(), p.y(), p.z());
+        if let Some([x, y, z]) = where_they_cross(a, b)? {
             fail!(
                 "the boolean says that they share nothing, but their faces cross at \
-                 ({x:.4}, {y:.4}, {z:.4})"
+                 ({x:.4}, {y:.4}, {z:.4}){}",
+                remedy()
             );
         }
     }
     Ok(shared)
 }
 
-/// Bounds (mm³) of what two solids share that are cheap to see. The least is the largest ball that lies in both around
-/// the middle of one of them, or around the middle of the part that `volume`, what a boolean says, leaves out: a
-/// boolean that takes one for apart from the other is far below. The most is all of the smaller one.
-fn shared_bounds(a: &Placed, b: &Placed, volume: f64) -> Answer<[f64; 2]> {
-    let most = (a.known.volume()?.value).min(b.known.volume()?.value);
+/// A volume (mm³) that two solids share for certain and that is cheap to see: the largest ball in both around the middle
+/// of one of them. A boolean that takes one for apart from the other says far less. 0 where `volume`, what a boolean
+/// says, is most of one of them: then nobody has to look.
+fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
+    if volume >= 0.5 * f64::min(a.known.volume()?.value, b.known.volume()?.value) {
+        return Ok(0.0);
+    }
     let mut least = 0.0f64;
-    // (Nobody asks further if the boolean says that they share most of one.)
-    if volume < 0.5 * most {
-        let there = b.towards(a);
-        for (solid, other, to) in [(a, b, there), (b, a, a.towards(b))] {
-            for p in solid.known.middles()? {
-                let q = p.transformed(&to);
-                let room = other
-                    .known
-                    .room_around(&q)?
-                    .min(solid.known.room_around(&p)?);
-                least = least.max(4.0 / 3.0 * std::f64::consts::PI * room.powi(3));
+    for (solid, other) in [(a, b), (b, a)] {
+        let there = other.towards(solid);
+        for p in solid.known.middles()? {
+            let room = other.known.room_around(&p.transformed(&there))?;
+            if room > 0.0 {
+                let room = room.min(solid.known.room_around(&p)?);
+                least = least.max(4.0 / 3.0 * PI * room.powi(3));
             }
         }
     }
-    Ok([least, most])
+    Ok(least)
+}
+
+/// A place where a face of the one goes through the other.
+fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
+    let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
+    let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
+    Ok(point.map(|p| [p.x(), p.y(), p.z()]))
+}
+
+/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and where
+/// their faces cross if it says that they share nothing. (Nothing is said of other shapes than solids.)
+pub(crate) fn seen_shared(
+    kept: &Operands,
+    a: &Shape,
+    b: &Shape,
+    volume: f64,
+) -> Answer<(f64, Option<[f64; 3]>)> {
+    if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
+        return Ok((0.0, None));
+    }
+    let (a, b) = (kept.of(a)?, kept.of(b)?);
+    let least = shared_at_least(&a, &b, volume)?;
+    let cross = if volume > NOTHING_SHARED {
+        None
+    } else {
+        where_they_cross(&a, &b)?
+    };
+    Ok((least, cross))
 }
 
 /// What two bodies share. An error of `what` where one is no body and may meet the other.
@@ -316,28 +353,45 @@ impl OcctCtx {
         _facts: &SolidFacts,
     ) -> PairAnswerRaw {
         let mut out = PairAnswerRaw::default();
-        let operands = message("locate", || {
-            let ([at_a, at_b], []) = place.as_chunks::<8>() else {
-                fail!("a malformed query");
-            };
-            let moved = |h: usize, at: &[f64; 8]| -> Answer<Shape> {
-                let &[moves, ax, ay, az, angle, dx, dy, dz] = at;
+        let ([at_a, at_b], []) = place.as_chunks::<8>() else {
+            out.first_error = "pair_query: a malformed query".to_string();
+            return out;
+        };
+        let moves = |at: &[f64; 8]| at[0] != 0.0;
+        let operand = |h: usize, at: &[f64; 8]| {
+            message("locate", || {
+                let &[_, ax, ay, az, angle, dx, dy, dz] = at;
                 let s = self.shape(h)?;
-                if moves == 0.0 {
+                if !moves(at) {
                     return Ok(s.clone());
                 }
                 Ok(placed(s, &placement([ax, ay, az], angle, [dx, dy, dz])?))
-            };
-            Ok((moved(a, at_a)?, moved(b, at_b)?))
-        });
-        let (a, b) = match operands {
-            Ok(operands) => operands,
-            Err(why) => {
+            })
+        };
+        // (Told as if each was asked for on its own: a move that fails ends it all, and a shape that is not there is told by
+        // each measurement.)
+        let (a, b) = match (operand(a, at_a), operand(b, at_b)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(why), _) if moves(at_a) => {
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                }
+            }
+            (_, Err(why)) if moves(at_b) => {
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                }
+            }
+            (Err(why), _) | (_, Err(why)) => {
                 if measure == 3 {
                     (out.then_state, out.then_error) = (2, why.clone());
                 }
-                out.first_error = why;
-                return out;
+                return PairAnswerRaw {
+                    first_error: why,
+                    ..out
+                };
             }
         };
         let kept = &self.operands;
@@ -501,6 +555,24 @@ struct Overlap {
 /// A body that is thinner than this (mm) may be what is left between two faces in one place, and nothing at all.
 const SLIVER: f64 = 1e-3;
 
+/// No more than this part of a volume was ever seen to hide in the tolerances of the edges.
+const MOST_IN_TOLERANCES: f64 = 1.0 / 2000.0;
+
+/// The volume (mm³) of the tubes around the edges of `s` in which its faces need not meet.
+fn in_tolerances(s: &Shape) -> Answer<f64> {
+    let mut edges = IndexedMapOfShape::new();
+    map_shapes(s, ShapeEnum::Edge, &mut edges);
+    let mut hidden = 0.0;
+    for k in 1..=edges.extent() {
+        let edge = Edge::from_shape_unchecked(edges.find_key(k).clone());
+        if !degenerated(&edge) {
+            let length = occt_gprop::linear_properties(&edge, false)?.mass();
+            hidden += PI * tolerance_edge(&edge).powi(2) * length;
+        }
+    }
+    Ok(hidden)
+}
+
 impl Overlap {
     fn of(shared: &Shared) -> Answer<Overlap> {
         let Some(body) = &shared.body else {
@@ -512,7 +584,12 @@ impl Overlap {
         let thin = value <= 0.5 * SLIVER * area_of(body)?;
         Ok(Overlap {
             volume: value,
-            error: if thin { value } else { error },
+            // (An edge that a boolean made may be no better than its tolerance.)
+            error: if thin {
+                value
+            } else {
+                error + f64::min(in_tolerances(body)?, MOST_IN_TOLERANCES * value)
+            },
             centre: [centre.x(), centre.y(), centre.z()],
             around: [x0, y0, z0, x1, y1, z1],
         })
