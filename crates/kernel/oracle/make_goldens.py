@@ -97,8 +97,11 @@ PARTS = {
                               "meshcheck_odd")},
     **{f"chfi3d_{k}": {f"chfi3d_{k}": [], f"chfi3d_{k}_small": ["small"]}
        for k in ("below", "compute", "corner_parts", "ds", "geom", "spine", "stripe", "topo", "walk")},
-    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{k}": [k] for k in ("small", "more", "open", "random")}},
-    "chfi3d_corner": {f"chfi3d_corner_{k}": [k] for k in ("all", "small", "more", "random", "round", "prepare")},
+    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{k}": [k] for k in ("small", "more", "open", "random")},
+                       "chfi3d_chamfer_random_5": ["SEED=5", "random"]},
+    "chfi3d_corner": {**{f"chfi3d_corner_{k}": [k] for k in ("all", "small", "more", "random", "round", "prepare")},
+                      **{f"chfi3d_corner_{k}_5": ["SEED=5", k] for k in ("random", "round")},
+                      "chfi3d_corner_closed": ["SEED=5", "random", "random_12", "10"]},
     "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_small": ["small"], "chfi3d_surf_more": ["more"]},
     "fillet_designs": {"fillet_designs": ["0", "840"], "fillet_designs_small": ["0", "5"]},
     "fillet_surf": {"fillet_surf": [], "fillet_surf_small": ["small"]},
@@ -183,6 +186,8 @@ def make(job, folder):
 def run(job, folder):
     name, program, args = job
     part, start = folder / f"{name}.json.{os.getpid()}", time.time()
+    seed = dict(a.split("=") for a in args if a.startswith("SEED="))  # Goes into the environment, for other random bodies.
+    args = [a for a in args if not a.startswith("SEED=")]
     command = [HERE / "bin" / program, *args]
     if program in UNWRITTEN:
         command = [sys.executable, HERE / "unwritten.py", HERE / "bin" / program, part, *args]
@@ -191,7 +196,7 @@ def run(job, folder):
     try:
         with open(os.devnull if program in UNWRITTEN else part, "w") as out:
             code = subprocess.run(command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
-                                  env={**os.environ, "OMP_NUM_THREADS": "1"}).returncode
+                                  env={**os.environ, "OMP_NUM_THREADS": "1", **seed}).returncode
     except subprocess.TimeoutExpired:
         code = f"stopped after {LIMIT} s"
     if code:

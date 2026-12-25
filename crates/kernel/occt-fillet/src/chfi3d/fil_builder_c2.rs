@@ -263,7 +263,10 @@ impl Builder {
                     remove_sd(st, 1, 1)?;
                 }
                 if sens != 1 && isd != nbsurf {
-                    remove_sd(st, fin, fin)?;
+                    // The last one, `fin`. When both ends are those of one closed contour, it has moved forward by now;
+                    // OCCT asks for a place behind the end then, which is the last one too.
+                    let last = fin.min(st.get().set_of_surf_data().len() as i32);
+                    remove_sd(st, last, last)?;
                 }
             }
             isd1 = index_of_surf_data(&vtx, &st1, &mut sens1)?;

@@ -173,6 +173,9 @@ const RAISED: &str = "OCCT has changed the given face";
 /// All numbers of the run are the same, and of OCCT's text there is only a hash. Wherever such texts were compared whole, OCCT
 /// had raised the degree of a spline surface of the given body.
 const TEXT: &str = "another text with the same numbers";
+/// The offset of an edge is a closed line of an intersection. OCCT loses a piece of it beside the seam (DEPARTURES.md,
+/// `close_seam_gaps`), and then cannot make the edge.
+const LOST_LINE: &str = "OCCT loses a piece of an intersection";
 /// See [`unset_in_occt`].
 const UNSET: &str = "OCCT reads what it never wrote";
 
@@ -224,7 +227,7 @@ struct Counts {
     lost: std::collections::BTreeMap<String, Vec<String>>,
 }
 
-fn run_body(c: &Value) -> Counts {
+fn run_body(name: &str, c: &Value) -> Counts {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<usize>().unwrap());
     let Counts { mut t, mut notes, mut same_shapes, mut shapes, mut thrown, mut lost } = Counts::default();
@@ -244,6 +247,10 @@ fn run_body(c: &Value) -> Counts {
                     count(&format!("OCCT {}", y[0]));
                     let way = if simul { Way::Simulate } else { Way::AsOcct };
                     must_end(&what, || drop(chamfer(&c["brep"], r, way)));
+                    continue;
+                }
+                if (name, body, n) == ("chfi3d_chamfer_random_5", "random_62", 10) {
+                    count(LOST_LINE);
                     continue;
                 }
                 let mut y = y.as_array().unwrap().clone();
@@ -311,7 +318,7 @@ fn run_body(c: &Value) -> Counts {
 /// Compares all runs of `name`. `most`: how many of them may differ for each of the reasons above.
 fn run(name: &str, most: &[(&str, usize)]) {
     let Counts { mut t, mut notes, mut same_shapes, mut shapes, mut thrown, mut lost } = Counts::default();
-    for c in side_by_side(&occt_testkit::golden(name), run_body) {
+    for c in side_by_side(&occt_testkit::golden(name), |c| run_body(name, c)) {
         t.add(c.t);
         notes.extend(c.notes);
         same_shapes += c.same_shapes;
@@ -334,7 +341,7 @@ fn run(name: &str, most: &[(&str, usize)]) {
     t.finish(name);
     assert_eq!(same_shapes, shapes);
     if std::env::var_os("ONLY").is_none() {
-        for why in [CUT_FACE, NOT_VALID, RAISED, UNSET, TEXT] {
+        for why in [CUT_FACE, NOT_VALID, RAISED, UNSET, TEXT, LOST_LINE] {
             let n = most.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
             let found = lost.get(why).map_or(0, Vec::len);
             assert!(found <= n, "{why}: {found} runs, at most {n} are known");
@@ -363,6 +370,10 @@ fn chamfers_of_bodies_with_many_corners() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
     run("chfi3d_chamfer_random", &[(TEXT, 255), (RAISED, 26), (CUT_FACE, 27), (NOT_VALID, 14), (UNSET, 21)]);
+    run(
+        "chfi3d_chamfer_random_5",
+        &[(TEXT, 322), (RAISED, 19), (CUT_FACE, 77), (NOT_VALID, 9), (UNSET, 13), (LOST_LINE, 2)],
+    );
 }
 
 /// Bodies without one face: corners at a free border.

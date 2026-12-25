@@ -214,13 +214,13 @@ fn trans(t: &Transition) -> f64 {
 
 fn check_line(c: &mut Cmp, l: &Line, want: &Value) {
     if !c.same("sections", l.nb_points() as u64, want["n"].as_u64().unwrap()) {
-        let mine: Vec<f64> = l.points().iter().map(|p| p.parameter()).collect();
+        let mine: Vec<f64> = l.points().map(|p| p.parameter()).collect();
         if std::env::var_os("BLEND_TRACE").is_some() {
             eprintln!("{}: parameters {mine:?}", c.name);
         }
         return;
     }
-    c.nums("line", &points(l.points()), &want["line"]);
+    c.nums("line", &points(&l.points().cloned().collect::<Vec<_>>()), &want["line"]);
     let tra = match (l.transition_on_s1(), l.transition_on_s2()) {
         (Ok(a), Ok(b)) => [a as i32 as f64, b as i32 as f64],
         _ => [-1.0, -1.0],
@@ -399,7 +399,7 @@ fn check_through(c: &mut Cmp, line: &Line, func: &mut dyn BlendAppFunction, want
 }
 
 fn ends_of(l: &Line) -> (f64, f64) {
-    (l.points()[0].parameter(), l.points()[l.nb_points() - 1].parameter())
+    (l.point(1).unwrap().parameter(), l.point(l.nb_points()).unwrap().parameter())
 }
 
 fn functions(s: &Setup, v: &Value) -> (Box<dyn BlendFunction>, Box<dyn BlendFuncInv>) {
