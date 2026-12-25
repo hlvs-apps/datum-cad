@@ -133,6 +133,7 @@ impl OcctCtx {
         if let Some(volume) = known.get() {
             return Ok(*volume);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let volume = measured_volume_of(self.at(h)?)?;
         // (Another thread may have been first, with the same number.)
         Ok(*known.get_or_init(|| volume))

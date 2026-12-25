@@ -68,6 +68,7 @@ fn is_pipe(_: &std::fs::Metadata) -> bool {
 }
 
 fn tree_of(path: &str, bytes: Vec<u8>) -> Answer<StepTree> {
+    crate::error::allow_for_bytes(bytes.len());
     StepTree::new(path, bytes, Some(Rc::new(OtherFiles))).map_err(failure)
 }
 

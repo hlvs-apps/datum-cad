@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use occt_brepbuilder2::modifier::Copy;
-use occt_topo::Shape;
+use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
@@ -82,6 +82,8 @@ pub(crate) struct Slot {
     generation: u32,
     /// Where its faces come from.
     hist: FaceHist,
+    /// How many faces and edges it has: see [`allow_for`](crate::error::allow_for).
+    pieces: OnceLock<usize>,
     /// Its volume, once measured. Whoever has a boolean checked asks for it again.
     volume: OnceLock<Integral>,
     /// Its triangles, once they were made for a file, and the deflection they keep.
@@ -146,6 +148,11 @@ pub(crate) fn private_copy(s: &Shape) -> Answer<Shape> {
     Ok(copy.clone())
 }
 
+/// The number of faces and edges, as often as they are used.
+fn pieces_of(s: &Shape) -> usize {
+    [ShapeEnum::Face, ShapeEnum::Edge].map(|kind| Explorer::find(s, kind).count()).iter().sum()
+}
+
 impl OcctCtx {
     /// `s` as a new shape of the arena, whose faces come from where `hist` says.
     pub(crate) fn push(&mut self, s: Shape, hist: FaceHist) -> Answer<usize> {
@@ -156,6 +163,7 @@ impl OcctCtx {
             shape: s,
             generation: self.epoch,
             hist,
+            pieces: OnceLock::new(),
             volume: OnceLock::new(),
             triangles: Mutex::new(None),
         });
@@ -181,7 +189,9 @@ impl OcctCtx {
 
     /// The shape of handle `h`, which may be a null one.
     pub(crate) fn at(&self, h: usize) -> Answer<&Shape> {
-        Ok(&self.slot(h)?.shape)
+        let slot = self.slot(h)?;
+        crate::error::allow_for(*slot.pieces.get_or_init(|| pieces_of(&slot.shape)));
+        Ok(&slot.shape)
     }
 
     /// The shape of handle `h`, which is none of the null ones.

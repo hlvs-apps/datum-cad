@@ -62,6 +62,7 @@ const MAGIC: &[u8] = b"DATUM-BREP 2\n";
 
 /// The shape of such bytes. With `check`, an error unless it has the same bytes again.
 pub(crate) fn shape_of(bytes: &[u8], check: bool) -> Answer<Shape> {
+    crate::error::allow_for_bytes(bytes.len());
     let Some(written) = bytes.strip_prefix(MAGIC) else {
         fail!("the bytes are not a shape written by brep_bytes");
     };

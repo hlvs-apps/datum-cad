@@ -117,6 +117,7 @@ impl Operand {
         if let Some(volume) = self.volume.get() {
             return Ok(*volume);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let volume = measured_volume_of(&self.shape)?;
         Ok(*self.volume.get_or_init(|| volume))
     }
@@ -174,6 +175,7 @@ impl Operand {
         if let Some(middles) = self.middles.get() {
             return Ok(middles.clone());
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let centre = Pnt::from_xyz(centre_of(&self.shape)?);
         let mut middles = vec![centre];
         if self.room_around(&centre)? <= 0.0 {
@@ -337,6 +339,7 @@ impl Operands {
         let known = match s.known.pieces.get() {
             Some(known) => known.clone(),
             None => {
+                let _aside = occt_parallel::work::Aside::begin();
                 let pieces = Arc::new(self.pieces_of(&s.known.shape, false)?);
                 s.known.pieces.get_or_init(|| pieces).clone()
             }

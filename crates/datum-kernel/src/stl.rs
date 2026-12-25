@@ -17,6 +17,7 @@ type Triangle = [[f64; 3]; 3];
 /// The plane faces of an STL file. They share their edges, and are no solid. A triangle that is a line to the kernel's
 /// tolerance has no face: a file that holds nothing else is read, and its body has no extent.
 pub(crate) fn read(bytes: &[u8]) -> Answer<Shape> {
+    crate::error::allow_for_bytes(bytes.len());
     let mesh = joined(&triangles(bytes)?);
     match make_shape_on_mesh(&mesh)? {
         Some(faces) => Ok(faces.into()),
