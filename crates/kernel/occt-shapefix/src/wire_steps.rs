@@ -398,17 +398,17 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
     let before = |i: usize| if i == 0 { nb - 1 } else { i - 1 };
     // The first and the last u of each edge, and at which pole it begins, as `border_at_pole` says it. 0: none.
     let (mut ends, mut poles) = (Vec::with_capacity(nb), Vec::with_capacity(nb));
-    // How far up each edge begins.
-    let mut starts_at = Vec::with_capacity(nb);
+    // How far up each edge begins, is in its middle, and ends.
+    let mut heights = Vec::with_capacity(nb);
     for (i, e) in edges.iter().enumerate() {
         let v = sae.first_vertex(e);
         let (Some(c), a, b) = sae.pcurve_face(e, face, true) else { return Ok(false) };
         if bt::degenerated(e) || v.is_null() {
             return Ok(false);
         }
-        let start = turning.at(&c.value(a)?);
-        ends.push((start.0, turning.at(&c.value(b)?).0));
-        starts_at.push(start.1);
+        let [start, mid, end] = [c.value(a)?, c.value(0.5 * (a + b))?, c.value(b)?].map(|p| turning.at(&p));
+        ends.push((start.0, end.0));
+        heights.push([start.1, mid.1, end.1]);
         let mut pole = 0.;
         if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?)).is_some() {
             let before = &edges[before(i)];
@@ -425,15 +425,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
     let along: f64 = ends.iter().map(|(a, b)| b - a).sum();
     // The highest and the lowest place of the wire, and whether the face may go on beyond them: over a pole that is not on
     // the wire, or to another wire.
-    let mut heights = Vec::with_capacity(3 * nb);
-    for e in edges {
-        if let (Some(c), a, b) = sae.pcurve_face(e, face, true) {
-            for t in [a, 0.5 * (a + b), b] {
-                heights.push(turning.at(&c.value(t)?).1);
-            }
-        }
-    }
-    let reach = |side: f64| heights.iter().map(|h| side * h).fold(-precision::infinite(), f64::max);
+    let reach = |side: f64| heights.iter().flatten().map(|h| side * h).fold(-precision::infinite(), f64::max);
     let is_alone = TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).count() == 1;
     let mut goes_on = |side: f64| {
         let is_beyond = |s: (f64, Pnt, Pnt2d, Pnt2d, f64, f64, bool)| {
@@ -484,7 +476,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
         }
         // The sectors of the face at one pole have room beside each other.
         let has_room = (0..nb).filter(|&i| poles[i] != 0.).all(|i| {
-            let at_pole = (0..nb).filter(|&j| poles[j] == poles[i] && (starts_at[j] - starts_at[i]).abs() < P_CONFUSION);
+            let at_pole = (0..nb).filter(|&j| poles[j] == poles[i] && (heights[j][0] - heights[i][0]).abs() < P_CONFUSION);
             at_pole.map(|j| must[j].abs()).sum::<f64>() < (1. + SAME_DIRECTION) * turn
         });
         let is_possible = lap == 0. || (lap.abs() == 1. && goes_on[usize::from(side * lap < 0.)]);

@@ -743,8 +743,9 @@ fn make_spline_surface(
         let Some(p) = make_point(model, p, factors) else { return Ok(None) };
         poles.push(p);
     }
-    for &x in data.u_knots.iter().chain(&*data.v_knots).chain(data.weights.iter().flat_map(|w| w.iter())) {
-        valid(x)?;
+    let mut numbers = data.u_knots.iter().chain(&*data.v_knots).chain(data.weights.iter().flat_map(|w| w.iter()));
+    if !numbers.all(|&x| is_valid_real(x)) {
+        return Err(StepError::raised("a knot or a weight that is no number"));
     }
     let (uk, um) = unique_knots(&data.u_knots, &data.u_mults)?;
     let (vk, vm) = unique_knots(&data.v_knots, &data.v_mults)?;
@@ -1158,24 +1159,32 @@ fn is_valid_real(value: f64) -> bool {
     value.is_finite() && !precision::is_infinite(value)
 }
 
-/// A length or an angle of the file, or an error if no body has one like it. OCCT asks [`is_valid_real`] of B-spline curves
-/// only: of others it goes on with infinities, crashes or does not end.
+/// Between numbers of this size and the next ones is more than a tenth of a millimetre, or of a turn. Beyond it no body has
+/// points, and a period that is added to one does not change it: OCCT, which asks [`is_valid_real`] of B-spline curves only,
+/// goes on for ever, crashes, or makes something of infinities.
+const FARTHEST: f64 = 1e15;
+
+fn is_near(value: f64) -> bool {
+    value.abs() < FARTHEST
+}
+
+/// A length or an angle of the file, or an error if no body has one like it.
 fn valid(value: f64) -> Result<f64> {
-    if is_valid_real(value) {
+    if is_near(value) {
         Ok(value)
     } else {
         Err(StepError::raised(format!("{value} is beyond all measure")))
     }
 }
 
-/// `StepToGeom.cxx isValidPoint(gp_Pnt)`.
+/// `StepToGeom.cxx isValidPoint(gp_Pnt)`, for any point.
 pub(crate) fn is_valid_point(p: &Pnt) -> bool {
-    is_valid_real(p.x()) && is_valid_real(p.y()) && is_valid_real(p.z())
+    is_near(p.x()) && is_near(p.y()) && is_near(p.z())
 }
 
-/// `StepToGeom.cxx isValidPoint(gp_Pnt2d)`.
+/// `StepToGeom.cxx isValidPoint(gp_Pnt2d)`, for any point.
 fn is_valid_point2d(p: &Pnt2d) -> bool {
-    is_valid_real(p.x()) && is_valid_real(p.y())
+    is_near(p.x()) && is_near(p.y())
 }
 
 /// `StepToGeom.cxx ExtractParameter`: a parameter is preferred if the file does not say what counts.
