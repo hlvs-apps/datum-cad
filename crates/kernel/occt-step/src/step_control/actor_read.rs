@@ -22,7 +22,7 @@ use crate::step_to_geom::{caught, make_axis2_placement, make_transformation3d};
 use crate::step_to_topods::make_transformed::transform;
 use crate::step_to_topods::translate_face::translate_face_surface;
 use crate::step_to_topods::{builder, NmTool, Tool};
-use super::other_side;
+use super::other_side::{self, When};
 use crate::transfer::{Binder, ShapeOperations, ShapeProcessor, Sides, TransientProcess};
 use occt_check::shell::ShellCheck;
 use occt_check::Status;
@@ -878,31 +878,32 @@ impl ActorRead {
         let (shape, judged) = self.healed_item(model, item, tp, factors, is_manifold)?;
         let Some(judged) = judged.filter(|j| !j.is_as_told()) else { return Ok(shape) };
         let others = judged.others(model, &tp.sides);
-        let (mut best, mut last) = (Sides::default(), Sides::default());
-        let (mut least, mut result) = (judged.cost(), shape);
-        let mut is_other_empty = false;
-        for (sides, is_last) in others {
-            if is_last && !is_other_empty {
-                break;
+        let first_cost = judged.cost();
+        let (mut least, mut last) = (first_cost, first_cost);
+        // The best body, what was asked for, and what was noted about its parts.
+        let (mut result, mut best, mut noted) = (shape, Sides::default(), tp.process.take_after(first));
+        for (sides, when) in others {
+            let is_worth_it = match when {
+                When::Always => true,
+                When::OthersDiffer => last != first_cost,
+                When::OthersAreEmpty => last.is_empty,
+            };
+            if !is_worth_it {
+                continue;
             }
-            tp.process.forget_after(first);
             tp.sides.clone_from(&sides);
             let made = self.healed_item(model, item, tp, factors, is_manifold);
-            last.clone_from(&sides);
+            let noted_now = tp.process.take_after(first);
             let Ok((Some(shape), Some(judged))) = made else { continue };
-            is_other_empty = judged.cost().is_empty;
-            if judged.cost() < least {
-                (least, best, result) = (judged.cost(), sides, Some(shape));
+            last = judged.cost();
+            if last < least {
+                (least, result, best, noted) = (last, Some(shape), sides, noted_now);
             }
             if least == other_side::PERFECT {
                 break;
             }
         }
-        if !best.is_same(&last) {
-            tp.process.forget_after(first);
-            tp.sides.clone_from(&best);
-            result = self.healed_item(model, item, tp, factors, is_manifold)?.0;
-        }
+        tp.process.put_back(noted);
         if !(best.turned.is_empty() && best.with_turned_border.is_empty()) {
             tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
         }

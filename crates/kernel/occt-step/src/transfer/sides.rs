@@ -36,11 +36,6 @@ pub struct Sides {
 }
 
 impl Sides {
-    /// Whether both ask for the same body.
-    pub fn is_same(&self, other: &Self) -> bool {
-        (&self.turned, &self.with_turned_border, &self.by_sectors) == (&other.turned, &other.with_turned_border, &other.by_sectors)
-    }
-
     /// The surfaces of the faces in `by_sectors`.
     pub fn surfaces_by_sectors(&self) -> Vec<HSurface> {
         self.faces.iter().filter(|f| self.by_sectors.contains(&f.entity)).filter_map(|f| surface_of(&f.face)).collect()

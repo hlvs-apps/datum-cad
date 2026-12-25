@@ -123,6 +123,16 @@ pub(super) struct Cost {
 
 pub(super) const PERFECT: Cost = Cost { is_empty: false, faults: 0 };
 
+/// When another body is worth the time to make it.
+#[derive(Clone, Copy)]
+pub(super) enum When {
+    Always,
+    /// If the one before is not as good or bad as the first one.
+    OthersDiffer,
+    /// If the one before has nothing inside.
+    OthersAreEmpty,
+}
+
 /// Flags of a file that are wrong all at once: that of every face, that of every bound.
 type AllTurned = (bool, bool);
 
@@ -250,8 +260,8 @@ impl Judged {
         best
     }
 
-    /// Other bodies that the file may mean, the likeliest first. The last ones count only if the others have nothing inside: `true`.
-    pub fn others(&self, model: &StepModel, sides: &Sides) -> Vec<(Sides, bool)> {
+    /// Other bodies that the file may mean, the likeliest first.
+    pub fn others(&self, model: &StepModel, sides: &Sides) -> Vec<(Sides, When)> {
         let entity = |i: usize| sides.faces[i].entity;
         let halves: Vec<usize> = (0..sides.faces.len()).filter(|&i| self.is_half_unknown[i]).collect();
         // Those that did not become what the file says. That may be the reason why others were turned.
@@ -270,13 +280,13 @@ impl Judged {
             }
         }
         let all: BTreeSet<Ref<FaceSurface>> = (0..sides.faces.len()).filter(|&i| self.at_pole[i]).map(entity).chain(bad.iter().copied()).collect();
-        let is_bad = self.is_empty || self.has_other_solids || !other.is_empty();
         let mut ways = vec![(bad, BTreeSet::new()), (other, with_turned_border)];
-        if is_bad {
-            ways.push((all, BTreeSet::new()));
-        }
         ways.retain(|(by_sectors, _)| !by_sectors.is_empty());
         ways.dedup();
+        let all = (all, BTreeSet::new());
+        let when_all = if ways.is_empty() { When::Always } else { When::OthersDiffer };
+        let has_question = self.is_empty || self.has_other_solids || !ways.is_empty();
+        let all = (has_question && !all.0.is_empty() && !ways.contains(&all)).then_some(all);
 
         // All faces on one surface mean the same half of its curve, and a program that writes files always means the same one.
         let surface = |i: usize| model[entity(i)].face_geometry;
@@ -293,9 +303,9 @@ impl Judged {
         };
         // It may also be the broken face itself about which the file is wrong.
         let broken: BTreeSet<_> = self.broken.keys().map(|&i| entity(i)).collect();
-        let last = (broken.len() == 1).then(|| sides(BTreeSet::new(), (broken.clone(), broken)));
-        let first = ways.into_iter().map(|way| sides(BTreeSet::new(), way)).chain(with_halves);
-        first.map(|s| (s, false)).chain(last.map(|s| (s, true))).collect()
+        let last = (broken.len() == 1).then(|| (sides(BTreeSet::new(), (broken.clone(), broken)), When::OthersAreEmpty));
+        let first = ways.into_iter().map(|way| sides(BTreeSet::new(), way)).chain(with_halves).map(|s| (s, When::Always));
+        first.chain(all.map(|way| (sides(BTreeSet::new(), way), when_all))).chain(last).collect()
     }
 }
 

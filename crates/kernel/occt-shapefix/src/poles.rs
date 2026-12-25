@@ -2,8 +2,8 @@
 //! Which way a wire goes round the poles of its surface. Not a part of OCCT.
 //!
 //! At a pole, where one side of a surface is a single point, a wire passes from one edge to the next without going anywhere, and
-//! on the surface it may go round to either side. OCCT takes the wire as it finds it, and the face becomes what is on the other
-//! side, or lies over itself.
+//! on the surface it may go round to either side. OCCT takes the wire as it finds it, and the face may become what is on the other
+//! side, or lie over itself. So does this port, but for the faces that are named in `ShapeFixWire::by_sectors`.
 
 use occt_gp::ccmp;
 use occt_shapeanalysis::prelude::*;
