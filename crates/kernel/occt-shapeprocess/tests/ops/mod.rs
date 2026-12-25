@@ -8,7 +8,7 @@ use occt_shapeanalysis::shape_analysis as sa;
 use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_analysis::{FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
-use occt_shapefix::{shapefix, ShapeFixFace, ShapeFixShape, ShapeFixShell, ShapeFixWire};
+use occt_shapefix::{shapefix, ShapeFixFace, ShapeFixShape, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
@@ -213,6 +213,23 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
         "faces" => fix_faces(s, said),
         "shell" => fix_shells(s, said),
+        "gaps" | "smalledges" | "smalledgesdrop" => {
+            let mut f = ShapeFixWireframe::from_shape(s);
+            f.root.set_context(Some(HReShape::new()));
+            f.root.set_precision(1e-4);
+            f.root.set_max_tolerance(1e-2);
+            if op == "gaps" {
+                write!(said, "{} ", i32::from(f.fix_wire_gaps()?))?;
+                write!(said, "gaps={} ", flags(|x| f.status_wire_gaps(x)))?;
+            } else {
+                f.root.set_precision(2e-3);
+                f.mode_drop_small_edges = op == "smalledgesdrop";
+                f.set_limit_angle(0.1);
+                write!(said, "{} ", i32::from(f.fix_small_edges()?))?;
+                write!(said, "small={} ", flags(|x| f.status_small_edges(x)))?;
+            }
+            Ok(f.shape())
+        }
         "sameparameter" => {
             write!(said, "{} ", i32::from(shapefix::same_parameter(s, false, 0.)?))?;
             Ok(s.clone())

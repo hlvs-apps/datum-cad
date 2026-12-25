@@ -35,6 +35,7 @@ pub mod wire_gaps;
 pub mod wire_segment;
 pub mod wire_steps;
 pub mod wire_vertex;
+pub mod wireframe;
 
 pub use compose_shell::ShapeFixComposeShell;
 pub use edge::ShapeFixEdge;
@@ -52,3 +53,4 @@ pub use split_tool::ShapeFixSplitTool;
 pub use wire::ShapeFixWire;
 pub use wire_segment::ShapeFixWireSegment;
 pub use wire_vertex::ShapeFixWireVertex;
+pub use wireframe::ShapeFixWireframe;
