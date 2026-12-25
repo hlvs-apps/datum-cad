@@ -8,7 +8,7 @@ use occt_bnd::bnd_box2d::BndBox2d;
 use occt_bnd::geom_bnd_lib2d::{add_curve2d, add_curve2d_range};
 use occt_geom::geom2d::{HCurve2d, TrimmedCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve};
-use occt_gp::{elclib, Pnt2d};
+use occt_gp::{elclib, Dir2d, Pnt2d};
 use occt_mat2d::mat2d::Geometry;
 use occt_topo::{topods, Explorer, Face, Shape, ShapeEnum};
 
@@ -35,9 +35,18 @@ pub(crate) struct SpineDistance {
 
 impl SpineDistance {
     pub fn new(spine: &Face) -> Result<SpineDistance> {
-        let mut edges = Vec::new();
+        let mut curves = Vec::new();
         for edge in Explorer::find(spine, ShapeEnum::Edge) {
             let (c, f, l) = curve_on_face(&topods::edge(&edge)?, spine)?;
+            curves.push((edge, c, f, l));
+        }
+        Self::from_curves(curves)
+    }
+
+    /// Edges with their curves and the ranges on them.
+    pub fn from_curves(curves: Vec<(Shape, HCurve2d, f64, f64)>) -> Result<SpineDistance> {
+        let mut edges = Vec::with_capacity(curves.len());
+        for (edge, c, f, l) in curves {
             let c: HCurve2d = Arc::new(TrimmedCurve2d::with_defaults(c, f, l)?.into());
             let mut b = BndBox2d::default();
             let adaptor = Geom2dAdaptorCurve::new(&c)?;
@@ -100,7 +109,20 @@ impl SpineDistance {
         Ok(r)
     }
 
-    /// Whether a point of the spine is nearer than the distance.
+    /// Whether the point at the distance `d` from the point `p` of the spine along `n` belongs to the parallel: no other
+    /// point of the spine is nearer to it, nor to a point a little farther. Where parallels lie on each other the second
+    /// does not hold, and nothing is left between them.
+    pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64, tolerance: f64) -> Result<bool> {
+        for at in [d, d + 4. * tolerance] {
+            let q = Pnt2d::new(p.x() + at * n.x(), p.y() + at * n.y());
+            if self.is_nearer(&q, at - tolerance)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a point of an edge is nearer than the distance.
     pub fn is_nearer(&self, p: &Pnt2d, d: f64) -> Result<bool> {
         let (x, y) = p.coord();
         for e in &self.edges {

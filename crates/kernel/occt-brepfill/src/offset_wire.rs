@@ -535,7 +535,7 @@ impl OffsetWire {
 
     /// Whether an attempt has succeeded, with closed wires that are the parallel (`whole`) or at least no nearer.
     fn is_right(&self, r: &Result<bool>, offset: f64, tolerance: f64, whole: bool) -> bool {
-        let is_closed = || self.is_open_result || Explorer::find(&self.shape, ShapeEnum::Wire).all(|w| w.closed());
+        let is_closed = || self.is_open_result || Explorer::find(&self.shape, ShapeEnum::Wire).all(|w| is_ring(&w));
         r.is_ok()
             && self.is_done
             && is_closed()
@@ -618,16 +618,23 @@ impl OffsetWire {
     /// from an edge that has none nearer lies on a piece. Without `whole` the second is not asked for.
     fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
         let spine = SpineDistance::new(spine)?;
+        let mut pieces = Vec::new();
         for x in self.map.values.iter().flatten() {
             let (c, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
-            let c = Geom2dAdaptorCurve::with_bounds(&c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, f, l)?;
+            let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+            pieces.push((x.clone(), c.clone(), f, l));
+            let c = Geom2dAdaptorCurve::with_bounds(&c, f, l)?;
             for u in spine.stations(&c, f, l, offset)? {
                 if spine.is_nearer(&c.value(u)?, offset - tolerance)? {
                     return Ok(false);
                 }
             }
         }
-        for e in spine.edges.iter().take_while(|_| whole) {
+        if !whole {
+            return Ok(true);
+        }
+        let pieces = SpineDistance::from_curves(pieces)?;
+        for e in &spine.edges {
             let mut ranges = Vec::new();
             for piece in self.map.get(&e.edge).into_iter().flatten() {
                 let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(piece)?);
@@ -640,26 +647,25 @@ impl OffsetWire {
             let (f, l) = (c.first_parameter(), c.last_parameter());
             let side = if e.edge.orientation() == Orientation::Reversed { 1. } else { -1. };
             for u in spine.stations(&e.adaptor, f, l, 2. * offset)? {
-                // Where a piece starts depends on the neighbour of the edge.
+                // At the ends of the edge the neighbour is as near.
                 let margin = 0.01 * (l - f);
-                let is_on = |u: f64| ranges.iter().any(|r| u > r.0 - margin && u < r.1 + margin);
+                let is_on = |u: f64| ranges.iter().any(|r| u >= r.0 && u <= r.1);
                 if u < f + margin || u > l - margin || is_on(u) || is_on(u + turn) || is_on(u - turn) {
                     continue;
                 }
                 let d = c.d1(u)?;
                 let t = Dir2d::from_vec(&d.d1)?;
-                // Where the parallel only touches others, nothing of it counts: a point a little farther is near them.
-                let mut is_free = true;
-                for at in [offset, offset + 4. * tolerance] {
-                    let q = Pnt2d::new(d.p.x() + side * at * t.y(), d.p.y() - side * at * t.x());
-                    is_free = is_free && !spine.is_nearer(&q, at - tolerance)?;
-                    if let Some(c) = &circle {
-                        // An arc shrinks to its centre.
-                        let (from_p, from_q) = (Vec2d::from_points(c.location(), &d.p), Vec2d::from_points(c.location(), &q));
-                        is_free = is_free && from_p.dot(&from_q) > tolerance * c.radius();
+                let n = Dir2d::new(side * t.y(), -side * t.x())?;
+                let q = Pnt2d::new(d.p.x() + offset * n.x(), d.p.y() + offset * n.y());
+                if let Some(c) = &circle {
+                    // An arc may shrink to its centre.
+                    let (from_p, from_q) = (Vec2d::from_points(c.location(), &d.p), Vec2d::from_points(c.location(), &q));
+                    if from_p.dot(&from_q) <= 4. * tolerance * c.radius() {
+                        continue;
                     }
                 }
-                if is_free {
+                // Parallels that meet at a small angle may be cut beside their crossing and are near all the same.
+                if spine.is_free(&d.p, &n, offset, tolerance)? && !pieces.is_nearer(&q, 2. * tolerance)? {
                     return Ok(false);
                 }
             }
@@ -1027,18 +1033,21 @@ impl OffsetWire {
         distance: &mut Option<SpineDistance>,
     ) -> Result<Circle> {
         const TURN: f64 = 2. * PI;
+        const TOL: f64 = 1.0e-5;
         if spine.shape_type() != ShapeEnum::Edge || !bt::is_closed(spine) {
             return Ok(Circle::None);
         }
         let (c, _, _, f, l) = bt::curve_on_surface_first(parallel);
         let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
-        if !matches!(&*c, Curve2d::Circle(_)) || (l - f - TURN).abs() > P_CONF {
-            return Ok(Circle::None);
-        }
+        let circle = match &*c {
+            Curve2d::Circle(circle) if (l - f - TURN).abs() <= P_CONF => circle.circ2d(),
+            _ => return Ok(Circle::None),
+        };
         let distance = match distance {
             Some(d) => d,
             None => distance.insert(SpineDistance::new(&self.work_spine)?),
         };
+        let (on_spine, _, _) = curve_on_face(&topods::edge(spine)?, &self.work_spine)?;
         // The places of the vertices, and whether the part behind each one counts.
         let mut places: Vec<f64> = on_edge.iter().map(|(_, u)| *u).collect();
         places.sort_by(f64::total_cmp);
@@ -1046,7 +1055,21 @@ impl OffsetWire {
         let mut counts = Vec::with_capacity(places.len());
         for (i, u) in places.iter().enumerate() {
             let next = places.get(i + 1).copied().unwrap_or(places[0] + TURN);
-            counts.push(!distance.is_nearer(&c.d0((u + next) / 2.)?, self.offset.abs() - 1.0e-5)?);
+            let offset = self.offset.abs();
+            let mut is_piece = !distance.is_nearer(&c.d0((u + next) / 2.)?, offset - TOL)?;
+            // A part that lies on another parallel is none. Where a circle touches something two vertices may lie beside
+            // each other: what is between them is no gap.
+            if is_piece && (next - u) * circle.radius() > 4. * (TOL * circle.radius()).sqrt() {
+                let mut is_free = false;
+                for share in [0.5, 0.1, 0.9] {
+                    let at = u + share * (next - u);
+                    let p = on_spine.d0(at)?;
+                    let n = Dir2d::from_vec(&Vec2d::from_points(&p, &c.d0(at)?))?;
+                    is_free = is_free || distance.is_free(&p, &n, offset, TOL)?;
+                }
+                is_piece = is_free;
+            }
+            counts.push(is_piece);
         }
         if counts.iter().all(|c| *c) {
             return Ok(Circle::Whole);
@@ -1488,6 +1511,23 @@ impl OffsetWire {
         };
         Ok(())
     }
+}
+
+/// Whether each vertex of a wire ends an even number of its edges. MakeWires calls a single edge closed that nothing
+/// is joined to: it goes there and back.
+fn is_ring(wire: &Shape) -> bool {
+    let mut is_odd: IndexedDataMapOfShape<bool> = IndexedDataMapOfShape::new();
+    for e in TIterator::of(wire) {
+        for v in TIterator::of(&e) {
+            if !is_odd.contains(&v) {
+                is_odd.add(&v, false);
+            }
+            if let Some(x) = is_odd.change_seek(&v) {
+                *x = !*x;
+            }
+        }
+    }
+    wire.closed() && !is_odd.values().iter().any(|x| *x)
 }
 
 /// `std::max`
