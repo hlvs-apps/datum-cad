@@ -13,7 +13,7 @@ use occt_blend::chfids::ChamfMode;
 use occt_geom::Shape as GeomAbsShape;
 use occt_topo::{Edge, Face, Shape, Vertex};
 
-use crate::chfi3d::{ChFi3dChBuilder, ChFi3dFilBuilder, FilletShape};
+use crate::stand_in::{ChFi3dChBuilder, ChFi3dFilBuilder, FilletShape};
 use crate::error::Result;
 
 /// Port of `BRepFilletAPI_LocalOperation`.

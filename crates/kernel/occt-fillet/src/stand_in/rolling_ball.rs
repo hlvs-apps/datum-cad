@@ -42,7 +42,7 @@ use occt_topo::{
     IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex,
 };
 
-use crate::chfi3d::solid_builder::{eval_radius_law, RadiusLaw};
+use crate::stand_in::solid_builder::{eval_radius_law, RadiusLaw};
 use crate::error::{Error, Result};
 
 const TOL: f64 = precision::confusion();

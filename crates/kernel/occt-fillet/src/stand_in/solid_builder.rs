@@ -3535,21 +3535,21 @@ pub fn build_fillet(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(Shape, F
             return Ok(res);
         }
         if let Some(res) =
-            crate::chfi3d::polyhedron_fillet::try_build_convex_polyhedron_all_edges_fillet(
+            crate::stand_in::polyhedron_fillet::try_build_convex_polyhedron_all_edges_fillet(
                 input, specs,
             )?
         {
             return Ok(res);
         }
         if let Some(res) =
-            crate::chfi3d::polyhedron_fillet::try_build_nonconvex_drafted_polyhedron_all_edges_fillet(
+            crate::stand_in::polyhedron_fillet::try_build_nonconvex_drafted_polyhedron_all_edges_fillet(
                 input, specs,
             )?
         {
             return Ok(res);
         }
         if let Some(res) =
-            crate::chfi3d::polyhedron_fillet::try_build_minkowski_prism_fillet(input, specs)?
+            crate::stand_in::polyhedron_fillet::try_build_minkowski_prism_fillet(input, specs)?
         {
             return Ok(res);
         }
@@ -3557,7 +3557,7 @@ pub fn build_fillet(input: &Shape, specs: &[FilletEdgeSpec]) -> Result<(Shape, F
 
     // 4. General analytical solid fillet builder fallback (arbitrary solids, planar-planar &
     //    plane-cylinder convex/concave edges, multi-edge & connected corners).
-    crate::chfi3d::general_builder::build_general_fillet(input, specs)
+    crate::stand_in::general_builder::build_general_fillet(input, specs)
 }
 
 /// Top-level chamfer solid builder.
@@ -3670,11 +3670,11 @@ pub fn build_chamfer(input: &Shape, specs: &[ChamferEdgeSpec]) -> Result<(Shape,
     }
 
     // 3. Axisymmetric solid-of-revolution circular-rim chamfer (Plane/Cylinder/Cone/Sphere).
-    if let Some(res) = crate::chfi3d::axisym_chamfer::try_build_axisymmetric_chamfer(input, specs)? {
+    if let Some(res) = crate::stand_in::axisym_chamfer::try_build_axisymmetric_chamfer(input, specs)? {
         return Ok(res);
     }
 
     // 4. General analytical solid chamfer builder fallback (arbitrary solids, planar-planar &
     //    plane-cylinder convex/concave edges, multi-edge & connected corners).
-    crate::chfi3d::general_builder::build_general_chamfer(input, specs)
+    crate::stand_in::general_builder::build_general_chamfer(input, specs)
 }

@@ -31,7 +31,7 @@ use occt_topo::top_exp;
 use occt_topo::topods::{edge as to_edge, face as to_face, vertex as to_vertex};
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
-use crate::chfi3d::solid_builder::{
+use crate::stand_in::solid_builder::{
     attach_exact_pcurve, attach_line_pcurve, faces_to_solid, make_planar_face_from_edges, rev_edge,
     FilletEdgeSpec, FilletHistory, MeshBRep,
 };
@@ -975,7 +975,7 @@ fn try_build_type_a_nonconvex_drafted_polyhedron(
             triples.push((p_cap, m_pt, p_cyl, weight));
             cyl_pts.push(p_cyl);
         }
-        let surf = crate::chfi3d::rolling_ball::build_exact_arc_triples_surface(&triples)?;
+        let surf = crate::stand_in::rolling_ball::build_exact_arc_triples_surface(&triples)?;
         let (su0, su1, sv0, sv1) = surf.bounds();
         let v_cap_prev = mb.vertex(triples[0].0);
         let v_cap_curr = mb.vertex(triples[n_spans].0);
@@ -1412,14 +1412,14 @@ fn try_build_type_a_nonconvex_drafted_polyhedron(
                     Pnt2d::new(0.0, vc0),
                     Pnt2d::new(0.0, vc1),
                 )?;
-                crate::chfi3d::rolling_ball::attach_accurate_pcurve_on_face(
+                crate::stand_in::rolling_ball::attach_accurate_pcurve_on_face(
                     &mb.bb,
                     &lo.e_cyl,
                     &f_vcyl_fwd,
                     hs_cyl.as_ref(),
                     Some(0.5 * beta),
                 )?;
-                crate::chfi3d::rolling_ball::attach_accurate_pcurve_on_face(
+                crate::stand_in::rolling_ball::attach_accurate_pcurve_on_face(
                     &mb.bb,
                     &hi.e_cyl,
                     &f_vcyl_fwd,
@@ -1458,14 +1458,14 @@ fn try_build_type_a_nonconvex_drafted_polyhedron(
                         Pnt2d::new(su0, sv1),
                         Pnt2d::new(su1, sv1),
                     )?;
-                    crate::chfi3d::rolling_ball::attach_accurate_pcurve_on_face(
+                    crate::stand_in::rolling_ball::attach_accurate_pcurve_on_face(
                         &mb.bb,
                         e_arc_prev,
                         &f_sd_fwd,
                         hs_sd.as_ref(),
                         None,
                     )?;
-                    crate::chfi3d::rolling_ball::attach_accurate_pcurve_on_face(
+                    crate::stand_in::rolling_ball::attach_accurate_pcurve_on_face(
                         &mb.bb,
                         e_arc_curr,
                         &f_sd_fwd,
@@ -2136,7 +2136,7 @@ pub(crate) fn try_build_nonconvex_drafted_polyhedron_all_edges_fillet(
         let Some((q0, q1)) = found_pts else {
             return Ok(None);
         };
-        let crease_r = crate::chfi3d::rolling_ball::apply_concave_crease_into_rounds_direct(
+        let crease_r = crate::stand_in::rolling_ball::apply_concave_crease_into_rounds_direct(
             &current, &q0, &q1, &pf1.n, &pf2.n, r,
         )?;
         let Some((next, _, _)) = crease_r else {

@@ -4,15 +4,11 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/ChFi3d/`:
-//! - `ChFi3d.cxx` (`concavity`, `is_tangent_faces`, `search_sing`)
-//! - `ChFi3d_FilletShape.hxx`
-//! - `ChFi3d_Builder.{hxx,cxx}` & `ChFi3d_Builder_{0,1,2,6,C1,C2,CnCrn,SpKP}.cxx`
-//! - `ChFi3d_FilBuilder.{hxx,cxx}` & `ChFi3d_FilBuilder_{C2,C3}.cxx`
-//! - `ChFi3d_ChBuilder.{hxx,cxx}` & `ChFi3d_ChBuilder_{C2,C3}.cxx`
-//! - `ChFi3d_SearchSing.{hxx,cxx}`
+//! The fillets and chamfers that recognise shapes. They serve until the port in [`crate::chfi3d`] runs, and go with the
+//! merge of its parts.
 
 pub(crate) mod axisym_chamfer;
+pub mod brep_fillet_api;
 pub mod builder;
 pub mod ch_builder;
 pub mod fil_builder;

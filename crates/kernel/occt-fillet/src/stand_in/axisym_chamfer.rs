@@ -34,7 +34,7 @@ use occt_topo::{
     ShapeEnum, Vertex,
 };
 
-use crate::chfi3d::solid_builder::{ChamferEdgeSpec, FilletHistory};
+use crate::stand_in::solid_builder::{ChamferEdgeSpec, FilletHistory};
 use crate::error::{Error, Result};
 
 const TOL: f64 = 1e-7;

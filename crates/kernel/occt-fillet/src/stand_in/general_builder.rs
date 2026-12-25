@@ -47,7 +47,7 @@ use occt_topo::{
     IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum, Vertex,
 };
 
-use crate::chfi3d::rolling_ball::{
+use crate::stand_in::rolling_ball::{
     apply_closed_chamfer_direct, apply_closed_rolling_ball_direct,
     apply_concave_crease_into_rounds_direct, apply_open_rolling_ball_direct,
     apply_var_rad_planar_direct, apply_var_rad_plane_cyl_direct,
@@ -55,7 +55,7 @@ use crate::chfi3d::rolling_ball::{
     project_pnt_on_surface, sample_var_rad_plane_cyl_sections, skin_sections_to_tool_solid,
     RollingBallSegment,
 };
-use crate::chfi3d::solid_builder::{ChamferEdgeSpec, FilletEdgeSpec, FilletHistory, RadiusLaw};
+use crate::stand_in::solid_builder::{ChamferEdgeSpec, FilletEdgeSpec, FilletHistory, RadiusLaw};
 use crate::error::{Error, Result};
 
 const TOL: f64 = precision::confusion();

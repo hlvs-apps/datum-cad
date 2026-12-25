@@ -9,8 +9,8 @@
 use occt_blend::chfids::{ChFiDSStripe, ErrorStatus};
 use occt_topo::{top_exp, Edge, Shape, Vertex};
 
-use crate::chfi3d::builder::{ChFi3dBuilder, FilletShape};
-use crate::chfi3d::solid_builder::{build_fillet, FilletEdgeSpec, RadiusLaw};
+use crate::stand_in::builder::{ChFi3dBuilder, FilletShape};
+use crate::stand_in::solid_builder::{build_fillet, FilletEdgeSpec, RadiusLaw};
 use crate::error::{Error, Result};
 
 /// Port of `ChFi3d_FilBuilder`.
@@ -281,7 +281,7 @@ impl ChFi3dFilBuilder {
         self.base.my_done = false;
         self.base.my_r_shape = None;
         self.base.my_has_result = false;
-        self.base.my_history = crate::chfi3d::solid_builder::FilletHistory::default();
+        self.base.my_history = crate::stand_in::solid_builder::FilletHistory::default();
         self.base.my_bad_shapes.clear();
 
         let active_specs: Vec<FilletEdgeSpec> = self

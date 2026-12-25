@@ -9,8 +9,8 @@
 use occt_blend::chfids::{ChFiDSStripe, ChamfMethod, ChamfMode, ErrorStatus};
 use occt_topo::{top_exp, Edge, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum};
 
-use crate::chfi3d::builder::ChFi3dBuilder;
-use crate::chfi3d::solid_builder::{build_chamfer, ChamferEdgeSpec};
+use crate::stand_in::builder::ChFi3dBuilder;
+use crate::stand_in::solid_builder::{build_chamfer, ChamferEdgeSpec};
 use crate::error::{Error, Result};
 
 /// Port of `ChFi3d_ChBuilder`.
@@ -216,7 +216,7 @@ impl ChFi3dChBuilder {
         self.base.my_done = false;
         self.base.my_r_shape = None;
         self.base.my_has_result = false;
-        self.base.my_history = crate::chfi3d::solid_builder::FilletHistory::default();
+        self.base.my_history = crate::stand_in::solid_builder::FilletHistory::default();
         self.base.my_bad_shapes.clear();
 
         let active_specs: Vec<ChamferEdgeSpec> = self

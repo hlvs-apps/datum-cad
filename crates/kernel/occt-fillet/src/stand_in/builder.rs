@@ -7,13 +7,13 @@
 //! Port of OCCT 8.0.2 `ChFi3d_FilletShape.hxx`, `ChFi3d_SearchSing.{hxx,cxx}`,
 //! and base `ChFi3d_Builder.{hxx,cxx}`.
 
-use occt_blend::chfids::{ChFiDSSpine, ChFiDSStripe, ErrorStatus};
+use occt_blend::chfids::{ChFiDSStripe, ErrorStatus};
 use occt_geom::{Curve, GeomCurve, Shape as GeomAbsShape};
 use occt_gp::Vec3;
 use occt_math::{Function, FunctionRoots, FunctionWithDerivative};
 use occt_topo::{Edge, Shape};
 
-use crate::chfi3d::solid_builder::FilletHistory;
+use crate::stand_in::solid_builder::FilletHistory;
 use crate::error::{Error, Result};
 
 /// Port of `ChFi3d_FilletShape`.
@@ -165,16 +165,6 @@ impl ChFi3dBuilder {
         self.my_list_stripe.len()
     }
 
-    pub fn value(&self, ic: usize) -> Result<ChFiDSSpine> {
-        if ic == 0 || ic > self.my_list_stripe.len() {
-            return Err(Error::OutOfRange("ChFi3dBuilder::value"));
-        }
-        self.my_list_stripe[ic - 1]
-            .spine()
-            .cloned()
-            .ok_or(Error::NoSuchObject("stripe has no spine"))
-    }
-
     pub fn generated(&self, s: &Shape) -> &[Shape] {
         self.my_history.get_generated(s)
     }
@@ -211,10 +201,8 @@ impl ChFi3dBuilder {
     pub fn find_contour_by_edge(&self, e: &Edge) -> usize {
         for (i, st) in self.my_list_stripe.iter().enumerate() {
             if let Some(sp) = st.spine() {
-                for j in 1..=sp.nb_edges() {
-                    if sp.edges(j).as_shape().is_same(e.as_shape()) {
-                        return i + 1;
-                    }
+                if sp.get().index_of_edge(e) != 0 {
+                    return i + 1;
                 }
             }
         }

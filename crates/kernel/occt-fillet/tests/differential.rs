@@ -265,7 +265,7 @@ fn brep_blend_differential() {
                 let lin = Lin::new(Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()));
                 let gc = Curve::Line(GeomLine::from_lin(&lin));
                 let mut hguide = ChFiDSElSpine::new();
-                hguide.set_curve(gc.clone()).unwrap();
+                hguide.set_curve(&Arc::new(gc.clone())).unwrap();
                 hguide.set_first_parameter(0.0);
                 hguide.set_last_parameter(10.0);
                 let ca = CurveAdaptor::Geom(GeomAdaptorCurve::new(&Arc::new(gc)).unwrap());
