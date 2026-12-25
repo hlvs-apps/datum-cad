@@ -325,19 +325,61 @@ fn copy_reverse_pcurves(toedge: &Edge, fromedge: &Edge, reverse: bool) {
 /// Below this angle two edges leave a pole in the same direction.
 const SAME_DIRECTION: f64 = 0.01;
 
-/// Whether `u` is an angle about an axis, which the surface can touch in a pole: that of a ball, the tip of a cone.
-fn is_turned(s: &Surface) -> bool {
-    matches!(s, Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_))
+/// How a surface goes round its poles, where one side of it is a single point: the pole of a ball, the tip of a cone.
+#[derive(Clone, Copy)]
+struct Turning {
+    /// Whether it is `u` that goes round, not `v`.
+    by_u: bool,
+    /// By how much.
+    turn: f64,
+}
+
+impl Turning {
+    /// `None`: the surface has no pole.
+    fn of(surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<Option<Self>> {
+        let s = surf.surface().clone();
+        match &*s {
+            Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_) => return Ok(Some(Self { by_u: true, turn: TURN })),
+            Surface::BSpline(_) | Surface::Bezier(_) => {
+                let (u1, u2, v1, v2) = s.bounds();
+                for i in 1..=surf.nb_singularities(prec)? {
+                    let Some(side) = surf.singularity(i)? else { break };
+                    let is_side_of_u = side.6;
+                    if !is_side_of_u && surf.is_u_closed(prec)? {
+                        return Ok(Some(Self { by_u: true, turn: u2 - u1 }));
+                    }
+                    if is_side_of_u && surf.is_v_closed(prec)? {
+                        return Ok(Some(Self { by_u: false, turn: v2 - v1 }));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    /// How far round a point is, as an angle, and how far up between the poles. Seen from outside, up is to the left of round.
+    fn at(self, p: &Pnt2d) -> (f64, f64) {
+        let (round, up) = if self.by_u { (p.x(), p.y()) } else { (p.y(), -p.x()) };
+        (if self.turn == TURN { round } else { round * (TURN / self.turn) }, up)
+    }
+
+    /// The way round by an angle, in `u` and `v`.
+    fn round(self, angle: f64) -> (f64, f64) {
+        let by = if self.turn == TURN { angle } else { angle * (self.turn / TURN) };
+        if self.by_u { (by, 0.) } else { (0., by) }
+    }
 }
 
 /// On which border of its face a pole is between two edges: 1 the upper, -1 the lower, 0 if they come from both sides of it.
-fn border_at_pole(before: &Edge, after: &Edge, face: &Face) -> Result<f64> {
+fn border_at_pole(before: &Edge, after: &Edge, face: &Face, turning: Turning) -> Result<f64> {
     let sae = ShapeAnalysisEdge::new();
     let ((Some(c), a, b), (Some(d), f, l)) = (sae.pcurve_face(before, face, true), sae.pcurve_face(after, face, true)) else {
         return Ok(0.);
     };
-    let from = c.value(b)?.y() - c.value(0.5 * (a + b))?.y();
-    let to = d.value(f)?.y() - d.value(0.5 * (f + l))?.y();
+    let up = |p: Pnt2d| turning.at(&p).1;
+    let from = up(c.value(b)?) - up(c.value(0.5 * (a + b))?);
+    let to = up(d.value(f)?) - up(d.value(0.5 * (f + l))?);
     Ok(if from * to > 0. { from.signum() } else { 0. })
 }
 
@@ -349,7 +391,7 @@ fn only_wire_at_only_pole(face: &Face, surf: &mut ShapeAnalysisSurface, prec: f6
 
 const TURN: f64 = 2. * std::f64::consts::PI;
 
-/// The way in `u` from the end of one edge to the beginning of the next.
+/// The way round, as an angle, from the end of one edge to the beginning of the next.
 #[derive(Clone, Copy, Default)]
 struct Jump {
     /// The number of the edge after it.
@@ -371,14 +413,14 @@ struct Jump {
 /// the wire, so at a pole on the upper border of the face the wire goes on at a smaller `u`, and on the lower border at a
 /// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. A wire that
 /// passes a pole several times does so with all these ways together, since the face fills less than one turn about the pole.
-fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<Option<(Vec<Jump>, f64)>> {
+fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, turning: Turning, prec: f64) -> Result<Option<(Vec<Jump>, f64)>> {
     let sae = ShapeAnalysisEdge::new();
     let nearest = |x: f64| x - TURN * (x / TURN).round();
     // The first and the last u of each edge.
     let mut ends = Vec::with_capacity(edges.len());
     for e in edges {
         let (Some(c), a, b) = sae.pcurve_face(e, face, true) else { return Ok(None) };
-        ends.push((c.value(a)?.x(), c.value(b)?.x()));
+        ends.push((turning.at(&c.value(a)?).0, turning.at(&c.value(b)?).0));
     }
     let real: Vec<usize> = (0..edges.len()).filter(|&i| !bt::degenerated(&edges[i])).collect();
     let mut jumps: Vec<Jump> = Vec::with_capacity(real.len());
@@ -402,7 +444,7 @@ fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, 
             without_length += ends[at].1 - ends[at].0;
         }
         if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?))?.is_some() {
-            j.pole = border_at_pole(before, e, face)?;
+            j.pole = border_at_pole(before, e, face, turning)?;
             // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
             if j.pole == 0. || !sae.last_vertex(before).is_same(&v) {
                 return Ok(None);
@@ -458,8 +500,8 @@ fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, 
 ///
 /// OCCT does not look at the side. It takes the wire as it finds it, and the face becomes what is on the other side, or lies
 /// over itself.
-fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
-    let Some((jumps, lap)) = jumps_at_poles(edges, face, surf, prec)? else { return Ok(false) };
+fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, turning: Turning, prec: f64) -> Result<bool> {
+    let Some((jumps, lap)) = jumps_at_poles(edges, face, surf, turning, prec)? else { return Ok(false) };
     if jumps.iter().any(|j| j.settled) || jumps.len() < edges.len() {
         return Ok(false);
     }
@@ -480,7 +522,8 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
         let turns = (du / TURN).round() * TURN;
         if turns != 0. {
             if let (Some(c), _, _) = sae.pcurve_face(&edges[i], face, true) {
-                sbe.replace_pcurve(&edges[i], shifted(&c, turns, 0.)?, face);
+                let (du, dv) = turning.round(turns);
+                sbe.replace_pcurve(&edges[i], shifted(&c, du, dv)?, face);
                 update_edge_uv_points(&edges[i], face)?;
                 any = true;
             }
@@ -721,8 +764,10 @@ impl ShapeFixWire {
     pub(crate) fn turn_at_poles(&mut self, edges: &[Edge]) -> Result<()> {
         if let (true, Some(surf)) = (self.side_is_known, self.surface()) {
             let mut surf = surf.borrow_mut();
-            if is_turned(surf.surface()) && turn_at_poles(edges, &self.face(), &mut surf, self.root.precision())? {
-                self.statuses.last_fix |= enc(Status::Done1);
+            if let Some(turning) = Turning::of(&mut surf, self.root.precision())? {
+                if turn_at_poles(edges, &self.face(), &mut surf, turning, self.root.precision())? {
+                    self.statuses.last_fix |= enc(Status::Done1);
+                }
             }
         }
         Ok(())
@@ -754,13 +799,14 @@ impl ShapeFixWire {
         // The face is on the side of `turn_at_poles`.
         if let (true, true, Some(surf)) = (lack, self.side_is_known, self.surface()) {
             let mut surf = surf.borrow_mut();
-            let turned = is_turned(surf.surface());
-            if turned && !only_wire_at_only_pole(&face, &mut surf, self.root.precision())? {
+            let turning = Turning::of(&mut surf, self.root.precision())?;
+            if let (Some(turning), false) = (turning, only_wire_at_only_pole(&face, &mut surf, self.root.precision())?) {
                 let edges: Vec<Edge> = (1..=nb).map(|i| self.analyzer.edge(i)).collect();
-                let jumps = jumps_at_poles(&edges, &face, &mut surf, self.root.precision())?.map_or(vec![], |x| x.0);
+                let jumps = jumps_at_poles(&edges, &face, &mut surf, turning, self.root.precision())?.map_or(vec![], |x| x.0);
                 let here = jumps.iter().find(|j| j.edge as i32 + 1 == n2 && j.pole != 0. && !j.touching && !j.settled);
-                if let Some(j) = here.filter(|j| (j.must - (p2d2.x() - p2d1.x())).abs() > 1.) {
-                    p2d2.set_x(p2d1.x() + j.must);
+                if let Some(j) = here.filter(|j| (j.must - (turning.at(&p2d2).0 - turning.at(&p2d1).0)).abs() > 1.) {
+                    let (du, dv) = turning.round(j.must);
+                    p2d2 = if turning.by_u { Pnt2d::new(p2d1.x() + du, p2d2.y()) } else { Pnt2d::new(p2d2.x(), p2d1.y() + dv) };
                 }
             }
         }
