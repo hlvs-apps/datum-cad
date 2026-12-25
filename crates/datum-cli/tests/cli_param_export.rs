@@ -705,6 +705,25 @@ fn usage_errors() {
     );
 }
 
+/// The hashes in a script of an export: that of its text in the first line, and that of the model.
+fn export_hashes(script: &str) -> Vec<String> {
+    let first = script.lines().next().unwrap_or_default();
+    let all = std::iter::once(first).chain(script.lines().filter(|l| l.contains(" (assembly) ")));
+    let mut found: Vec<String> = all
+        .flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|w| w.len() == 16 && w.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_string)
+        .collect();
+    found.dedup();
+    found
+}
+
+fn without(script: &str, hashes: &[String]) -> String {
+    hashes
+        .iter()
+        .fold(script.to_string(), |s, h| s.replace(h, "#"))
+}
+
 // Value: protects=the exact Fusion script of two lowered joint assemblies — bolted plates with
 // their screws (rigid joints, the stack height as the joint origin's expression, grounding,
 // the pose checks) and a hinge (a revolute joint limited to datum's range, reversed); the
@@ -736,7 +755,16 @@ fn joint_scripts_match_their_goldens() {
             std::fs::write(&want, &got).expect("bless");
             continue;
         }
-        let expected = read(&want);
+        // Two hashes are of the model, with every number to its last bit, and where one kernel says 0 another says -0:
+        // nothing but the hashes may differ, and all scripts of the export carry the same.
+        let hashes = export_hashes(&got);
+        assert_eq!(hashes.len(), 2, "{file}: {hashes:?}");
+        for script in files(&out).iter().filter(|f| f.ends_with(".ts")) {
+            let its = export_hashes(&read(&out.join(script)));
+            assert_eq!(its.last(), hashes.last(), "{script}");
+        }
+        let (got, expected) = (without(&got, &hashes), read(&want));
+        let expected = without(&expected, &export_hashes(&expected));
         if got != expected {
             let line = got
                 .lines()

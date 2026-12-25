@@ -40,7 +40,7 @@
 {"name": "163", "run": ["step", "(cut (sphere 20) (move 9 0 -30 (cyl 8 60)))", "{scratch}"], "volume": 26761.414, "within": 0.305}
 {"name": "164", "run": ["step", "(ring 2 2)", "{scratch}"], "volume": 157.913663, "within": 0.00303}
 {"name": "165", "run": ["step", "(cut (box 20 20 20) (move 17 17 5 (cyl 3 9)))", "{scratch}"], "volume": 7745.53242, "within": 0.0846}
-{"name": "166", "run": ["step", "(chamfer 0.5 (common (move -7 8 -1 (rot 0 1 0 90 (cyl 5 7))) (move -3 5 -7 (ngon 6 5 5))))", "{scratch}"], "volume": 260.95, "within": 1.0, "may_refuse": true, "formula": false}
+{"name": "166", "run": ["step", "(chamfer 0.5 (common (move -7 8 -1 (rot 0 1 0 90 (cyl 5 7))) (move -3 5 -7 (ngon 6 5 5))))", "{scratch}"], "volume": 143.07, "within": 0.3, "may_refuse": true, "formula": false}
 {"name": "167", "run": ["step", "(cut (move 1 4 3 (cone 8 7 6)) (move -2 6 6 (rot 1 0 0 90 (cyl 5 3))))", "{scratch}"], "volume": 899.521479, "within": 0.02}
 {"name": "168", "run": ["mesh", "(mirrorx (cut (fuse (union (move -3 2 1 (ellext 6 5.5 7)) (move 6 6 2 (ngon 6 2 10))) (move 6 -3 1 (rot 1 0 0 90 (cyl 5 9)))) (move 1 1 -1 (ellext 2 4.5 4))))", "0.01"], "volume": 1522.09399, "within": 0.0703, "solids": 3}
 {"name": "169", "run": ["body", "(sweptalong 0 0 200 (box 10 20 30))"], "volume": 46000, "within": 0.047, "formula": false}

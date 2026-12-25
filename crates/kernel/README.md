@@ -1,7 +1,8 @@
 # The geometry kernel
 
 A Rust port of Open CASCADE Technology 8.0.2, changed for datum. LGPL 2.1 with the Open CASCADE exception
-([NOTICE](NOTICE)); the rest of datum is MIT and stays outside this folder. Nothing in datum uses it yet.
+([NOTICE](NOTICE)); the rest of datum is MIT and stays outside this folder. datum uses it through `crates/datum-kernel`,
+with the cargo feature `rust-kernel` only.
 
 It is a cargo workspace of its own: run cargo in this folder.
 

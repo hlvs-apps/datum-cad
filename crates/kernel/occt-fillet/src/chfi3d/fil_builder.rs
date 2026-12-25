@@ -687,7 +687,7 @@ impl Builder {
             return Ok(false);
         }
         let lin = there(lin, "ChFi3d_FilBuilder::SimulSurf: no line")?;
-        let sec = lin.points().iter().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
+        let sec = lin.points().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
         self.simulated(data, &lin, sec, spine, [s1, s2], !forward || inside, intf, intl)?;
         Ok(true)
     }
@@ -807,7 +807,7 @@ impl Builder {
             return Err(failure("SimulSurf : Failed process!"));
         }
         let lin = there(lin, "ChFi3d_FilBuilder::SimulSurf: no line")?;
-        let sec = lin.points().iter().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
+        let sec = lin.points().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
         let of = |p: &BlendPoint| -> Result<[Pnt2d; 2]> { Ok([pnt2d(p.parameters_on_s()?), pnt2d(p.parameters_on_s2()?)]) };
         let [pf, ppcf] = of(lin.point(1)?)?;
         let [pl, ppcl] = of(lin.point(lin.nb_points())?)?;
@@ -1045,7 +1045,7 @@ impl Builder {
             return Err(failure("SimulSurf : Failed processing!"));
         }
         let lin = there(lin, "ChFi3d_FilBuilder::SimulSurf: no line")?;
-        let sec = lin.points().iter().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
+        let sec = lin.points().map(|p| rolling.section(p)).collect::<Result<Vec<_>>>()?;
         data.change(|d| d.set_simul(Rc::new(sec)));
         self.simulated_ends(data, &lin, 1)
     }

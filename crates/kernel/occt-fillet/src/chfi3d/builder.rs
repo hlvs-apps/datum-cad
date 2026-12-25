@@ -94,6 +94,9 @@ pub struct Builder {
 /// So many pieces a repaired builder allows a surface to have along its edge.
 pub(crate) const MOST_PIECES: i32 = 1000;
 
+/// So many steps a repaired builder allows a walk along an edge to have.
+pub(crate) const MOST_STEPS: f64 = 100_000.0;
+
 /// `Bind(K, I)` of a data map: takes the place of what the map has for the key.
 pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, item: V) {
     match map.change_seek(key) {
@@ -115,7 +118,8 @@ pub(crate) fn end_on_surf(fi: &ChFiDSFaceInterference, is_first: bool) -> Result
     Ok(pc.value(fi.parameter(is_first))?)
 }
 
-/// `S->SetOfSurfData()->Sequence().Value(I)`.
+/// `S->SetOfSurfData()->Sequence().Value(I)`. `PerformMoreThreeCorner` may ask for a surface that it has taken out before:
+/// OCCT gives another one then and makes a damaged body; here it is an error.
 pub(crate) fn surf_data_at(seq: &[HSurfData], i: i32) -> Result<HSurfData> {
     let i = usize::try_from(i).ok().and_then(|i| i.checked_sub(1));
     i.and_then(|i| seq.get(i)).cloned().ok_or(Error::OutOfRange("ChFiDS_Stripe::SetOfSurfData"))

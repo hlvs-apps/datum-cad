@@ -10,6 +10,7 @@ mod cells;
 pub mod circle_tool;
 pub mod classifier;
 pub mod containers;
+pub mod crossings;
 pub mod cslib;
 pub mod data;
 pub mod delabella;

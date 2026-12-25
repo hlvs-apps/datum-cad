@@ -11,6 +11,7 @@ occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
 occt-testkit = { path = "../occt-testkit" }
 
 [lints]

@@ -49,6 +49,8 @@ pub struct FaceDivide {
     pub segment_mode: bool,
     pub split_surface: Option<SplitSurface>,
     pub wire_divide: Option<WireDivide>,
+    /// Surfaces of faces that lie side by side on them.
+    pub(crate) shared: Vec<(HSurface, Location)>,
     face: Face,
     result: Shape,
     status: i32,
@@ -74,6 +76,7 @@ impl FaceDivide {
             segment_mode: true,
             split_surface: Some(SplitSurface::new(surface)),
             wire_divide: Some(WireDivide::default()),
+            shared: Vec::new(),
             face: Face::default(),
             result: Shape::default(),
             status: 0,
@@ -183,6 +186,9 @@ impl FaceDivide {
         c.init(split.result().clone(), loc, face, self.tool.precision())?;
         c.root.set_context(Some(self.tool.context()));
         c.root.set_max_tolerance(self.tool.max_tolerance());
+        if let (Some(s), l) = bt::surface(face) {
+            c.keeps_pcurves = self.shared.iter().any(|(t, k)| Arc::ptr_eq(&s, t) && l == *k);
+        }
         if let (true, Some(w)) = (own_transfer, &self.wire_divide) {
             c.set_transfer_param_tool(w.transfer.clone());
         }

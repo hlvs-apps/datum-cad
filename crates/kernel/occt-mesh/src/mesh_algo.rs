@@ -49,12 +49,17 @@ pub struct Meshed {
 impl Meshed {
     /// Puts the triangulation on the face, and the nodes of the pcurves into the edges. In the order of the faces.
     pub fn store(self, face: &mut FaceData, edges: &mut [EdgeData]) {
+        PCurveNodes::store(self.on_face(face), edges);
+    }
+
+    /// Puts the triangulation on the face. Gives the nodes that belong into the edges.
+    pub fn on_face(self, face: &mut FaceData) -> Vec<PCurveNodes> {
         if let Some(t) = self.triangulation {
             if add_in_face(&face.face, t).is_err() && !crate::as_occt() {
                 face.set_status(STATUS_FAILURE);
             }
         }
-        PCurveNodes::store(self.pcurve_nodes, edges);
+        self.pcurve_nodes
     }
 }
 
@@ -461,6 +466,7 @@ impl Mesher<'_> {
         {
             self.optimize_mesh(face, mesher)?;
         }
+        self.insert_nodes(&face.extra_nodes, mesher)?;
         Ok(())
     }
     /// insertNodes: those that lie in the face. False where there are none.

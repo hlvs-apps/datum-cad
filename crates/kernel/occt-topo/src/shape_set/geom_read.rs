@@ -36,17 +36,36 @@ pub(crate) trait Source {
         let (x, y) = (self.real(), self.real());
         Dir2d::new(x, y).unwrap_or(Dir2d::new(1., 0.).expect("a unit vector"))
     }
+    /// `IS >> gp_Ax2`: only the main direction and the X direction count.
+    fn ax2(&mut self) -> Option<Ax2> {
+        let (p, n, vx, _vy) = (self.pnt(), self.dir(), self.dir(), self.dir());
+        ax2_of(p, n, vx)
+    }
+    /// `IS >> gp_Ax3`: the Y direction tells which hand the frame has.
+    fn ax3(&mut self) -> Option<Ax3> {
+        let (p, n, vx, vy) = (self.pnt(), self.dir(), self.dir(), self.dir());
+        ax3_of(p, n, vx, vy)
+    }
+    /// `IS >> gp_Ax22d`
+    fn ax22d(&mut self) -> Ax22d {
+        let (p, vx, vy) = (self.pnt2d(), self.dir2d(), self.dir2d());
+        Ax22d::new(p, vx, vy)
+    }
+}
+
+pub(crate) fn ax2_of(p: Pnt, n: Dir, vx: Dir) -> Option<Ax2> {
+    Ax2::new(p, n, vx).ok()
+}
+
+pub(crate) fn ax3_of(p: Pnt, n: Dir, vx: Dir, vy: Dir) -> Option<Ax3> {
+    let mut a = Ax3::new(p, n, vx).ok()?;
+    if vy.dot_cross(&n, &vx) < 0.0 {
+        a.y_reverse();
+    }
+    Some(a)
 }
 
 // ---- GeomTools_CurveSet::ReadCurve
-
-fn ax2_of<S: Source>(i: &mut S) -> Option<Ax2> {
-    let p = i.pnt();
-    let a = i.dir();
-    let ax = i.dir();
-    let _ay = i.dir();
-    Ax2::new(p, a, ax).ok()
-}
 
 pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
     let ctype = i.kind();
@@ -60,22 +79,22 @@ pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
             Some(geom::Line::from_pnt_dir(p, d).into())
         }
         2 => {
-            let a = ax2_of(i);
+            let a = i.ax2();
             let r = i.real();
             a.and_then(|a| geom::Circle::new(a, r).ok()).map(Into::into)
         }
         3 => {
-            let a = ax2_of(i);
+            let a = i.ax2();
             let (r1, r2) = (i.real(), i.real());
             a.and_then(|a| geom::Ellipse::new(a, r1, r2).ok()).map(Into::into)
         }
         4 => {
-            let a = ax2_of(i);
+            let a = i.ax2();
             let f = i.real();
             a.and_then(|a| geom::Parabola::new(a, f).ok()).map(Into::into)
         }
         5 => {
-            let a = ax2_of(i);
+            let a = i.ax2();
             let (r1, r2) = (i.real(), i.real());
             a.and_then(|a| geom::Hyperbola::new(a, r1, r2).ok()).map(Into::into)
         }
@@ -157,13 +176,6 @@ pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
 
 // ---- GeomTools_Curve2dSet::ReadCurve2d
 
-fn ax22d_of<S: Source>(i: &mut S) -> Ax22d {
-    let p = i.pnt2d();
-    let ax = i.dir2d();
-    let ay = i.dir2d();
-    Ax22d::new(p, ax, ay)
-}
-
 pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
     let ctype = i.kind();
     if i.failed() {
@@ -176,17 +188,17 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
             Some(geom2d::Line2d::from_pnt_dir(p, d).into())
         }
         2 => {
-            let a = ax22d_of(i);
+            let a = i.ax22d();
             let r = i.real();
             geom2d::Circle2d::from_ax22d(a, r).ok().map(Into::into)
         }
         3 => {
-            let a = ax22d_of(i);
+            let a = i.ax22d();
             let (r1, r2) = (i.real(), i.real());
             geom2d::Ellipse2d::from_ax22d(a, r1, r2).ok().map(Into::into)
         }
         5 => {
-            let a = ax22d_of(i);
+            let a = i.ax22d();
             let (r1, r2) = (i.real(), i.real());
             geom2d::Hyperbola2d::from_ax22d(a, r1, r2).ok().map(Into::into)
         }
@@ -207,7 +219,7 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
             bc.and_then(|bc| geom2d::OffsetCurve2d::new(bc, p, false).ok()).map(Into::into)
         }
         4 => {
-            let a = ax22d_of(i);
+            let a = i.ax22d();
             let f = i.real();
             geom2d::Parabola2d::from_ax22d(a, f).ok().map(Into::into)
         }
@@ -272,42 +284,30 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
 
 // ---- GeomTools_SurfaceSet::ReadSurface
 
-fn ax3_of<S: Source>(i: &mut S) -> Option<Ax3> {
-    let p = i.pnt();
-    let a = i.dir();
-    let ax = i.dir();
-    let ay = i.dir();
-    let mut ax3 = Ax3::new(p, a, ax).ok()?;
-    if ay.dot_cross(&a, &ax) < 0.0 {
-        ax3.y_reverse();
-    }
-    Some(ax3)
-}
-
 pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
     let stype = i.kind();
     if i.failed() {
         return None;
     }
     let s: Option<Surface> = match stype {
-        1 => ax3_of(i).map(|a| geom::Plane::new(a).into()),
+        1 => i.ax3().map(|a| geom::Plane::new(a).into()),
         2 => {
-            let a = ax3_of(i);
+            let a = i.ax3();
             let r = i.real();
             a.and_then(|a| geom::CylindricalSurface::new(a, r).ok()).map(Into::into)
         }
         3 => {
-            let a = ax3_of(i);
+            let a = i.ax3();
             let (r, ang) = (i.real(), i.real());
             a.and_then(|a| geom::ConicalSurface::new(a, ang, r).ok()).map(Into::into)
         }
         4 => {
-            let a = ax3_of(i);
+            let a = i.ax3();
             let r = i.real();
             a.and_then(|a| geom::SphericalSurface::new(a, r).ok()).map(Into::into)
         }
         5 => {
-            let a = ax3_of(i);
+            let a = i.ax3();
             let (r1, r2) = (i.real(), i.real());
             a.and_then(|a| geom::ToroidalSurface::new(a, r1, r2).ok()).map(Into::into)
         }

@@ -113,6 +113,8 @@ pub struct ShapeFixWire {
     projected: MapOfShape,
     /// The curves on the surface say nothing at all about that: a tool has cut and moved them.
     pub(crate) is_cut: bool,
+    /// The face lies to the left of the wire for certain. `ShapeFixFace` says so; a wire alone may come from a reversed face.
+    pub(crate) side_is_known: bool,
     /// What `turn_at_poles` leaves for the edges without length.
     pub(crate) long_at_pole: Vec<(Edge, Edge)>,
     pub(crate) max_tail_angle_sine: f64,
@@ -131,6 +133,7 @@ impl Default for ShapeFixWire {
             removed_segment: false,
             projected: MapOfShape::new(),
             is_cut: false,
+            side_is_known: false,
             long_at_pole: Vec::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,

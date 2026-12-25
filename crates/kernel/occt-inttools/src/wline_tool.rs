@@ -33,8 +33,8 @@ fn make_p2s(pt: occt_gp::Pnt, u1: f64, v1: f64, u2: f64, v2: f64) -> PntOn2S {
 pub struct WLineTool;
 
 impl WLineTool {
-    /// Returns `true` if either endpoint of `wl[ifprm..=ilprm]` lies in a degenerated
-    /// zone on `f1` or `f2` (`IntTools_WLineTool::NotUseSurfacesForApprox`).
+    /// `IntTools_WLineTool::NotUseSurfacesForApprox`: whether an end of `wl[ifprm..=ilprm]` lies at a bound of a surface
+    /// or in a zone where it is degenerated.
     /// `ifprm` and `ilprm` are 1-based indices matching OCCT's `IntSurf_LineOn2S`.
     pub fn not_use_surfaces_for_approx(
         f1: &Face,
@@ -619,6 +619,8 @@ fn is_degenerated_zone(p2d: &Pnt2d, s: &HSurface, i_dir: i32) -> Result<bool> {
     }
 }
 
+/// The C++ returns the opposite of what the last look at a border said, or of `true` where the point lies on none:
+/// a point on a border that is no pole counts as degenerated too, one inside does not.
 fn is_point_in_degenerated_zone(p2s: &PntOn2S, f1: &Face, f2: &Face) -> Result<bool> {
     let s1 = bt::surface_transformed(f1)?
         .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S1"))?;

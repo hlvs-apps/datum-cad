@@ -188,7 +188,7 @@ impl MakeLoops {
                     if let Some(v) = monv.seek(&ov) {
                         lv.push(v.oriented(ori));
                         let v = topods::vertex(&v.oriented(Orientation::Internal))?;
-                        Builder.update_vertex_on_edge(&v, par, &e, bt::tolerance_vertex(&v))?;
+                        Builder.update_vertex_on_edge(&v, par, &e, bt::try_tolerance_vertex(&v)?)?;
                     }
                 }
                 if lv.is_empty() {

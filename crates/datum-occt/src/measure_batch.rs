@@ -50,7 +50,7 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 // a planar bearing's coil and seat are only read (its prisms extrude private copies).
 unsafe impl Sync for Shared<'_> {}
 
-fn kernel(e: cxx::Exception) -> GeometryError {
+fn kernel(e: crate::Exception) -> GeometryError {
     crate::message_err(e.what())
 }
 
@@ -164,7 +164,7 @@ fn unanswered(job: &MeasureJob) -> MeasureAnswer {
 ///
 /// [`GeometryBackend::measure_chains`]: datum_core::geom::GeometryBackend::measure_chains
 pub(crate) fn answer_chains(
-    ctx: &mut cxx::UniquePtr<ffi::OcctCtx>,
+    ctx: &mut crate::UniquePtr<ffi::OcctCtx>,
     chains: &[Vec<MeasureJob>],
     stop: &(dyn Fn(&MeasureAnswer) -> bool + Sync),
 ) -> Vec<Vec<MeasureAnswer>> {

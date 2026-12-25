@@ -2,6 +2,9 @@
 //! MakeFillet2d against oracle/fillet2d_builder.cpp: the same status after every operation, the same history, and a
 //! face that is written as the same text.
 
+mod common;
+
+use common::in_one_wire;
 use occt_fillet2d::{common_vertex, find_connected_edges, Builder, ConstructionError, Error, MakeFillet2d, Result};
 use occt_shapediff::read_text;
 use occt_topo::brep_tools::write;
@@ -139,7 +142,7 @@ fn check(n: usize, case: &Value) -> std::result::Result<bool, String> {
     if want.is_empty() {
         return Ok(false);
     }
-    let got = write(made.shape().unwrap());
+    let got = write(&in_one_wire(made.shape().unwrap(), &face));
     match got.lines().zip(want.lines()).position(|(a, b)| a != b) {
         None if got.lines().count() == want.lines().count() => Ok(true),
         None => Err("texts of another length".into()),

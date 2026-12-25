@@ -76,5 +76,25 @@ fn eval(op: &str, i: &mut In) -> R {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn quad_quad_geo_matches_occt() {
-    run("intana_qqg", eval, |_| 0);
+    // A ball that touches a plane or a ball but for rounding does not cross it in a circle (DEPARTURES.md, `rounding`), and
+    // the point where a ball touches another one from inside is on both. OCCT gives the centre of the small one.
+    let touch = |c: &serde_json::Value| {
+        let numbers = |k: &str| c[k].as_array().map(|v| v.iter().map(occt_testkit::f).collect::<Vec<f64>>()).unwrap_or_default();
+        let (op, a, r) = (c["op"].as_str().unwrap(), numbers("a"), numbers("r"));
+        let ours = if matches!(op, "pln_sph" | "sph_sph") { eval(op, &mut In { a: &a, i: 0 }) } else { None };
+        let is = |r: &[f64], t: occt_intana::ResultType| r[2] == t as i32 as f64;
+        let Some(ours) = ours.filter(|o| !is(o, occt_intana::ResultType::Circle)) else { return false };
+        const RADIUS: usize = 27;
+        let tiny = is(&r, occt_intana::ResultType::Circle) && r[RADIUS] < 1e-6 * a.iter().fold(1.0, |m: f64, x| m.max(x.abs()));
+        let off = |p: &[f64]| {
+            let mut i = In { a: &a, i: 0 };
+            let (s, t) = (i.sph(), i.sph());
+            let p = occt_gp::Pnt::new(p[3], p[4], p[5]);
+            (s.location().distance(&p) - s.radius()).abs().max((t.location().distance(&p) - t.radius()).abs())
+        };
+        tiny || op == "sph_sph" && is(&r, occt_intana::ResultType::Point) && r[3..6] != ours[3..6] && off(&ours) < 1e-9 && off(&r) > 1e-9
+    };
+    let cases = occt_testkit::golden("intana_qqg");
+    let departures: Vec<usize> = (0..cases.len()).filter(|&i| touch(&cases[i])).collect();
+    run_except("intana_qqg", eval, |_| 0, &departures);
 }

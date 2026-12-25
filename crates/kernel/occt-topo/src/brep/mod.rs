@@ -156,7 +156,7 @@ impl CurveRepresentation {
         }
     }
     #[inline]
-    fn gcurve_mut(&mut self) -> Option<&mut GCurve> {
+    pub(crate) fn gcurve_mut(&mut self) -> Option<&mut GCurve> {
         match self {
             CurveRepresentation::Curve3D { g, .. }
             | CurveRepresentation::CurveOnSurface { g, .. }
@@ -434,7 +434,7 @@ impl CurveRepresentation {
     }
     /// BRep_GCurve::Update: the curve-on-surface kinds recompute the UV points of the finite ends (pcurve2 first
     /// for the closed kind, as OCCT). An evaluation error leaves the point as it was.
-    fn update(&mut self) {
+    pub(crate) fn update(&mut self) {
         match self {
             CurveRepresentation::CurveOnSurface { g, pcurve, uv1, uv2, .. } => {
                 update_uv(pcurve, g.first, g.last, uv1, uv2);

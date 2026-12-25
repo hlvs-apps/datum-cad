@@ -7,6 +7,7 @@ use crate::{say, Outcome};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::adaptor_surface::GeomAdaptorSurface;
 use occt_gp::Pnt;
+use occt_mesh::crossings::Sheet;
 use occt_mesh::data::Parameters;
 use occt_topo::brep::tool;
 use occt_topo::top_exp::Explorer;
@@ -88,7 +89,7 @@ fn wrong_points(s: &Shape, points: &[(V3, bool)]) -> occt_classify::Result<usize
     Ok(points.iter().zip(&inside).filter(|((_, right), inside)| right != *inside).count())
 }
 
-fn surface(f: &Face) -> Option<GeomAdaptorSurface> {
+pub fn surface(f: &Face) -> Option<GeomAdaptorSurface> {
     GeomAdaptorSurface::new(&tool::surface_transformed(f).ok()??).ok()
 }
 
@@ -106,8 +107,17 @@ pub fn say_box(s: &Shape) {
     }
 }
 
-pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -> Outcome<()> {
-    let start = std::time::Instant::now();
+/// How many pairs of triangles cross by more than datum lets pass.
+pub fn crossings(triangles: Vec<[occt_gp::XYZ; 3]>) -> usize {
+    let all = Sheet { triangles, may_curl: true, is_asked: true, ..Sheet::default() };
+    occt_mesh::crossings::crossings(&[all], 1e-4, false).len()
+}
+
+/// The triangles of `s` as datum asks for them.
+pub fn meshed(s: &Shape, deflection: f64) -> occt_mesh::MeshResult {
+    if std::env::var_os("AS_OCCT").is_some() {
+        occt_mesh::AS_OCCT.store(true, std::sync::atomic::Ordering::Relaxed); // What the mesh of OCCT is.
+    }
     let parameters = Parameters {
         deflection,
         deflection_interior: deflection,
@@ -119,11 +129,16 @@ pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -
         enable_control_surface_deflection_all_surfaces: true,
         ..Default::default()
     };
-    let mesh = occt_mesh::IncrementalMesh::with_parameters(s, parameters);
+    occt_mesh::IncrementalMesh::with_parameters(s, parameters).into_result()
+}
+
+pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -> Outcome<()> {
+    let start = std::time::Instant::now();
+    let mesh = meshed(s, deflection);
     say!("mesh_seconds {:.2}", start.elapsed().as_secs_f64());
-    say!("mesh_status {}", mesh.status_flags());
-    let mesh = mesh.into_result();
+    say!("mesh_status {}", mesh.status);
     let (mut volume, mut triangles, mut bare) = (0.0, 0, 0);
+    let mut all = Vec::new();
     let (mut off_surface, mut off_formula) = (0.0f64, 0.0f64);
     for f in each(s, ShapeEnum::Face) {
         let f = Face::try_from(f)?;
@@ -136,6 +151,7 @@ pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -
         let mut area = 0.0;
         for corners in &t.triangles {
             let corners = corners.map(|i| i - 1);
+            all.push(corners.map(|i| t.nodes[i].xyz()));
             let [a, b, c] = corners.map(|i| [t.nodes[i].x(), t.nodes[i].y(), t.nodes[i].z()]);
             let (ab, ac) = (truth::sub(b, a), truth::sub(c, a));
             area += truth::norm(truth::cross(ab, ac)) / 2.0;
@@ -163,6 +179,7 @@ pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -
     }
     say!("triangles {triangles}");
     say!("faces_without_mesh {bare}");
+    say!("mesh_crossings {}", crossings(all));
     say!("mesh_volume {volume:.9}");
     say!("mesh_off_surface {off_surface:.6}");
     if formula.is_some() {

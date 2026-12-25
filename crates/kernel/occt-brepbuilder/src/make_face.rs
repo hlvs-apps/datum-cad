@@ -409,7 +409,8 @@ impl MakeFace {
     }
 
     /// CheckInside: the wires reversed when the infinite point is IN (BRepTopAdaptor_FClass2d with tolerance 0).
-    fn check_inside(&mut self) -> Result<()> {
+    /// Private in OCCT; ChFi2d_Builder asks it of a face that has all its wires.
+    pub fn check_inside(&mut self) -> Result<()> {
         let fc = FClass2d::new(&self.face, 0.)?;
         if fc.perform_infinite_point()? == State::In {
             let s = self.face.empty_copied();

@@ -10,7 +10,6 @@
 //!
 //! Format versions 1 to 3. A curve or a surface that cannot be built becomes a null handle, as in OCCT.
 //! A node number that is outside of its triangulation is an error here, OCCT keeps it.
-//! Not supported: the V1 `Check` pass on faces (BRepTools::Update).
 
 use crate::brep::{Continuity, PointRepresentation};
 use crate::error::{Error, Result};
@@ -577,6 +576,9 @@ pub fn read(text: &str) -> Result<ReadResult> {
         s.set_closed(bit(4));
         s.set_infinite(bit(5));
         s.set_convex(bit(6));
+        if format == 1 && t == ShapeEnum::Face {
+            crate::brep::tool::update_face(&Face::from_shape_unchecked(s.clone()));
+        }
         shapes.push(s);
     }
     let shape = read_ref(&mut i, &shapes, shapes.len(), &sets)?.unwrap_or_default();

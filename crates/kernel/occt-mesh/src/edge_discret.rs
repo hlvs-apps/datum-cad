@@ -437,3 +437,49 @@ pub(crate) fn amplify_edge(edge_data: &mut EdgeData, has_short_wire: bool, faces
     tessellate_3d(edge_data, &mut tessellator, false)?;
     tessellate_2d(edge_data, faces, false)
 }
+
+/// More points on an edge: each by the number of the point before it, and the part of the way to the next one. Points that
+/// would fall together are one. `false`: the edge is a straight line on its surfaces too, or there is no room.
+pub(crate) fn insert_points(edge_data: &mut EdgeData, places: &[(usize, f64)], faces: &[Face]) -> Result<bool> {
+    let curve = BRepAdaptorCurve::new(&edge_data.edge)?;
+    let is_line = |s: &PCurveData| {
+        let on_face = bt::curve_on_surface(&edge_data.edge.oriented(s.orientation), &faces[s.face_idx]).0;
+        on_face.is_some_and(|c| matches!(*c, occt_geom::geom2d::Curve2d::Line(_)))
+    };
+    if curve.get_type() == CurveType::Line && edge_data.pcurves.iter().all(is_line) {
+        return Ok(false);
+    }
+    let (points, given) = (edge_data.curve.points.clone(), edge_data.curve.parameters.clone());
+    let mut places = places.to_vec();
+    places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut new: Vec<(usize, f64, Pnt)> = Vec::new();
+    for (at, part) in places {
+        let t = given[at] + part * (given[at + 1] - given[at]);
+        let last = new.last().filter(|n| n.0 == at).map_or(given[at], |n| n.1);
+        if (t - last).abs() < 0.1 * (given[at + 1] - given[at]).abs() {
+            continue;
+        }
+        let p = curve.d0(t)?;
+        if p.distance(&points[at]).min(p.distance(&points[at + 1])) > 10.0 * precision::confusion() {
+            new.push((at, t, p));
+        }
+    }
+    for (k, &(at, t, p)) in new.iter().enumerate() {
+        edge_data.curve.insert_point(at + 1 + k, p, t);
+    }
+    // (The provider wants the points in their order.)
+    for i in 0..edge_data.pcurves.len() {
+        let side = &edge_data.pcurves[i];
+        let mut provider =
+            EdgeParameterProvider::new(edge_data, side.orientation, &faces[side.face_idx], edge_data.curve.parameters.clone())?;
+        let mut added = new.iter().enumerate().map(|(k, n)| n.0 + 1 + k).peekable();
+        for k in 0..edge_data.curve.len() {
+            let t = provider.parameter(k, &edge_data.curve.points[k])?;
+            if added.next_if_eq(&k).is_some() {
+                let p = provider.point_2d(t)?;
+                edge_data.pcurves[i].insert_point(k, p, t);
+            }
+        }
+    }
+    Ok(!new.is_empty())
+}

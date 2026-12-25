@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/datum-core", "crates/datum-cli", "crates/datum-occt", "crates/datum-render", "crates/datum-view", "crates/datum-view-proto", "crates/datum-fem", "crates/datum-param", "crates/datum-cudss"]
+members = ["crates/datum-core", "crates/datum-cli", "crates/datum-occt", "crates/datum-kernel", "crates/datum-render", "crates/datum-view", "crates/datum-view-proto", "crates/datum-fem", "crates/datum-param", "crates/datum-cudss"]
 # The geometry kernel is a workspace of its own: its own licence (LGPL 2.1), lock file and tests.
 exclude = ["crates/kernel"]
 resolver = "2"
@@ -20,11 +20,13 @@ serde_json = "1"
 rayon = "1.12"
 
 # What every test runs and hardly anyone rebuilds is optimised: third-party code (the solver of the
-# FEM tests hits its 600 s limit without) and the FEM engine (a third of the CPU time). The other
+# FEM tests hits its 600 s limit without), the FEM engine (a third of the CPU time) and what measures volumes. The other
 # datum crates stay at 0, quick to rebuild.
 [profile.dev.package."*"]
 opt-level = 3
 [profile.dev.package.datum-fem]
+opt-level = 3
+[profile.dev.package.datum-kernel]
 opt-level = 3
 [profile.dev.package.datum-cudss]
 opt-level = 3

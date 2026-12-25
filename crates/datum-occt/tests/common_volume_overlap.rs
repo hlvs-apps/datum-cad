@@ -224,7 +224,17 @@ fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
     let hollow = b.cut(outer, void).expect("hollow");
     let hollow = as_stl(&mut b, "hollow", hollow, |t| t);
     let in_cavity = block(&mut b, [8.0, 8.0, 8.0], [4.0, 4.0, 4.0]);
-    refused(b.common_volume(hollow, in_cavity), "a cavity");
+    refused_or(b.common_volume(hollow, in_cavity), "a cavity", 0.0);
+}
+
+/// [`refused`]; or, by the Rust kernel, which takes a mesh with a cavity for the solid it is, the right volume.
+fn refused_or(measured: Result<f64, GeometryError>, why: &str, right: f64) {
+    match measured {
+        Ok(v) if cfg!(feature = "rust-kernel") => {
+            assert!((v - right).abs() < 1e-6, "{v}, not {right}");
+        }
+        measured => refused(measured, why),
+    }
 }
 
 /// Four-sided faces, counterclockwise seen from outside, as one STL, read back.
@@ -332,16 +342,15 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
         let v = shared(&mut b, name, &boxes).expect("measured");
         assert!((v - want).abs() < 1e-6, "{name}: {v} (want {want})");
     }
+    // (Between x = 15 and 20 the block stands in the wall.)
+    let beside = [&hollow[..], &[([15.0, 0.0, 0.0], [10.0; 3], false)]].concat();
+    let beside = shared(&mut b, "beside a cavity", &beside);
+    refused_or(beside, "bodies that overlap beside a cavity", 500.0);
     for (name, boxes, why) in [
         (
             "out",
             vec![cube, ([20.0, 0.0, 0.0], [5.0; 3], true)],
             "faces inwards",
-        ),
-        (
-            "beside a cavity",
-            [&hollow[..], &[([15.0, 0.0, 0.0], [10.0; 3], false)]].concat(),
-            "bodies that overlap beside a cavity",
         ),
         (
             "through",
@@ -628,6 +637,11 @@ fn a_hollow_stl_is_apart_where_its_surface_is() {
         let [pair] = &pairs[..] else {
             panic!("{name}: {pairs:?}");
         };
+        if cfg!(feature = "rust-kernel") && pair.unknown.is_none() {
+            // (The solid with its cavity: then all of the ball is known to be in the wall.)
+            assert!((pair.volume - smaller).abs() < 1e-6, "{name}: {pair:?}");
+            continue;
+        }
         let why = pair.unknown.as_deref().unwrap_or_default();
         assert!(why.contains("a cavity"), "{name}: {pair:?}");
         assert!((pair.volume - pair.error).abs() < 1e-9, "{name}: {pair:?}");

@@ -1196,6 +1196,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "datum-kernel"
+version = "0.0.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-blend",
+ "occt-bnd",
+ "occt-bndbase",
+ "occt-bop",
+ "occt-bopds",
+ "occt-brepadaptor",
+ "occt-brepalgo",
+ "occt-brepbnd",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-brepfill",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-fillet",
+ "occt-fillet2d",
+ "occt-gcc",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-geomint",
+ "occt-geomplate",
+ "occt-gp",
+ "occt-gprop",
+ "occt-hlr",
+ "occt-int2d",
+ "occt-intana",
+ "occt-intss",
+ "occt-inttools",
+ "occt-mat2d",
+ "occt-math",
+ "occt-mesh",
+ "occt-offset",
+ "occt-parallel",
+ "occt-prim",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-shapeprocess",
+ "occt-shapeupgrade",
+ "occt-step",
+ "occt-topo",
+ "occt-topopebrep",
+]
+
+[[package]]
 name = "datum-occt"
 version = "0.0.0"
 dependencies = [
@@ -1204,6 +1260,7 @@ dependencies = [
  "cxx-build",
  "datum-core",
  "datum-fem",
+ "datum-kernel",
  "datum-param",
  "flate2",
  "libc",
@@ -3393,6 +3450,911 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "occt-approx"
+version = "0.1.0"
+dependencies = [
+ "occt-bspl",
+ "occt-convert",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-approx2"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-convert",
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-blend"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder2",
+ "occt-convert",
+ "occt-extrema",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-intana",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
+ "occt-topopebrep",
+]
+
+[[package]]
+name = "occt-bnd"
+version = "0.1.0"
+dependencies = [
+ "occt-bndbase",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-bndbase"
+version = "0.1.0"
+dependencies = [
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-bop"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-bopds",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-check",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-inttools",
+ "occt-parallel",
+ "occt-prim",
+ "occt-projapprox",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-bopds"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomint",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-intss",
+ "occt-inttools",
+ "occt-math",
+ "occt-parallel",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepadaptor"
+version = "0.1.0"
+dependencies = [
+ "occt-bndbase",
+ "occt-convert",
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepalgo"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bop",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-classify",
+ "occt-extrema",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-projapprox",
+ "occt-topo",
+ "occt-topopebrep",
+]
+
+[[package]]
+name = "occt-brepbnd"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-classify",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepbuilder"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-classify",
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepbuilder2"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepextrema"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-brepfill"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-bop",
+ "occt-bopds",
+ "occt-brepadaptor",
+ "occt-brepalgo",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-geomplate",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-inttools",
+ "occt-mat2d",
+ "occt-math",
+ "occt-prim",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapefix",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-bspl"
+version = "0.1.0"
+dependencies = [
+ "occt-gp",
+]
+
+[[package]]
+name = "occt-check"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-classify",
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-classify"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-convert"
+version = "0.1.0"
+dependencies = [
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-extrema"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-extrema2"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
+ "occt-math",
+ "occt-parallel",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-faircurve"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-fillet"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-blend",
+ "occt-bnd",
+ "occt-bop",
+ "occt-bopds",
+ "occt-brepadaptor",
+ "occt-brepalgo",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-faircurve",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-geomint",
+ "occt-geomplate",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-intss",
+ "occt-inttools",
+ "occt-math",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapefix",
+ "occt-topo",
+ "occt-topopebrep",
+]
+
+[[package]]
+name = "occt-fillet2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gcc",
+ "occt-gce",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-projapprox",
+ "occt-shapeanalysis",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-gcc"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-gce"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
+]
+
+[[package]]
+name = "occt-geom"
+version = "0.1.0"
+dependencies = [
+ "occt-bspl",
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-geomfill"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-projapprox",
+]
+
+[[package]]
+name = "occt-geomint"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intss",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-geomplate"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-brepadaptor",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-projapprox",
+]
+
+[[package]]
+name = "occt-gp"
+version = "0.1.0"
+
+[[package]]
+name = "occt-gprop"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-check",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-hlr"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-geomint",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-intss",
+ "occt-inttools",
+ "occt-math",
+ "occt-mesh",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-int2d"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-intana"
+version = "0.1.0"
+dependencies = [
+ "occt-gp",
+ "occt-math",
+]
+
+[[package]]
+name = "occt-intss"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+ "occt-parallel",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-inttools"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbnd",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomint",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-intss",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-mat2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-convert",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-math"
+version = "0.1.0"
+
+[[package]]
+name = "occt-mesh"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-bndbase",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-parallel",
+ "occt-shapeanalysis",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-offset"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-blend",
+ "occt-bnd",
+ "occt-bop",
+ "occt-bopds",
+ "occt-brepadaptor",
+ "occt-brepalgo",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-brepfill",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-fillet",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-geomint",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-inttools",
+ "occt-mat2d",
+ "occt-math",
+ "occt-prim",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-parallel"
+version = "0.1.0"
+
+[[package]]
+name = "occt-prim"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-sewing",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-projapprox"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-sewing"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepbuilder2",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-shapeanalysis"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-shapefix"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-math",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapeanalysis",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-shapeprocess"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-convert",
+ "occt-geom",
+ "occt-geomint",
+ "occt-gp",
+ "occt-intss",
+ "occt-projapprox",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-shapeupgrade"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-classify",
+ "occt-convert",
+ "occt-extrema2",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-gprop",
+ "occt-intss",
+ "occt-projapprox",
+ "occt-sewing",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-step"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-convert",
+ "occt-geom",
+ "occt-geomfill",
+ "occt-gp",
+ "occt-gprop",
+ "occt-projapprox",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-shapeprocess",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
+name = "occt-topo"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema",
+ "occt-geom",
+ "occt-gp",
+]
+
+[[package]]
+name = "occt-topopebrep"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepextrema",
+ "occt-bspl",
+ "occt-check",
+ "occt-classify",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gce",
+ "occt-geom",
+ "occt-geomint",
+ "occt-gp",
+ "occt-intss",
+ "occt-math",
+ "occt-projapprox",
+ "occt-topo",
 ]
 
 [[package]]
