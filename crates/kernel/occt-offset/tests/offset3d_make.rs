@@ -1,5 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name;
+//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name, ^name$ the whole;
 //! `OFFSET_RUN` the place of one run in its list.
 
 mod offset3d;
@@ -89,7 +89,7 @@ fn compare(name: &str) {
     let mut errors = std::collections::BTreeMap::<String, usize>::new();
     for c in golden(name) {
         let name = c["name"].as_str().unwrap();
-        if !name.contains(&only) {
+        if !format!("^{name}$").contains(&only) {
             continue;
         }
         for (k, r) in c["runs"].as_array().unwrap().iter().enumerate() {
