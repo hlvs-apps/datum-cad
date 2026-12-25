@@ -13,7 +13,7 @@ pub use occt_topo::{
 };
 
 pub use crate::shape_build::{HReShape, ShapeBuildEdge, ShapeBuildVertex};
-pub use crate::shape_extend::{decode_status, encode_status, Status, WireData};
+pub use crate::shape_extend::{decode_status, encode_status, HMessages, Status, WireData};
 
 pub const CONFUSION: f64 = precision::confusion();
 pub const P_CONFUSION: f64 = precision::p_confusion();

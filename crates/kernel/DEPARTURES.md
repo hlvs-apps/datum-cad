@@ -57,3 +57,12 @@
 | `occt-step`, `step_construct/styles.rs`, `create_nauo_srd` | The style of a component that is scaled or mirrored refers to its transformation. | OCCT takes a transformation without scale for granted and crashes. |
 | `occt-step`, `step_construct/extern_refs.rs`, `file_name` | Nobody looks whether another file is there, and none is opened. The product knows the name of its file, and whoever asks for its shape gets an error. | OCCT opens every file that a file names. |
 | `occt-step`, `step_caf_control/reader.rs` | Styles that override each other in a ring, and usages of components that do, are followed once. | OCCT uses up the stack. |
+| `occt-shapeanalysis`, `occt-shapefix`, `occt-shapeupgrade`, `occt-shapeprocess` | An edge without vertices, a face without a surface or a curve that is missing is an `Err`. | OCCT throws in some places and crashes in others. |
+| the same | Shapes that lie in a map are visited in the order in which they came into it. | OCCT goes by the addresses, so its result can change from run to run (`ShapeFix_FaceConnect`, `ShapeFix_EdgeConnect`). |
+| `occt-shapefix`, `compose_shell.rs` | The cutting along the grid ends with an error after 1000 turns; the size of a patch beyond the grid is 0. | OCCT can turn for ever, and reads behind the array. |
+| `occt-shapeupgrade`, `face_divide.rs`, `split_surface.rs` | A division by area ends with an error after 50 steps into each other or when it asks for more than a million patches. | OCCT runs out of stack or memory where the area does not go down. |
+| `occt-shapeupgrade`, `split_curve.rs` | Behind the last knot the search for a kink ends; a piece without a curve is an error. | OCCT reads behind the array and leaves an empty curve in the edge. |
+| `occt-shapeupgrade`, `split_surface.rs`, `Continuity` | The curve under an extrusion or a revolution is not changed in the surface of the input. | OCCT puts the cut curve into the surface that the input still holds. |
+| `occt-shapeanalysis`, `shape_construct` | `ConvertSurfaceToBSpline` gives up when C0 fails too; `MakeTriangulation` cuts at most 1000 times. | OCCT tries again without end. |
+| `occt-shapeanalysis`, `canonical_recognition.rs` | The curves and surfaces of a shape with a location stay where they are. | OCCT moves a curve or a surface that is analytical already inside the shape it was asked about. |
+| `occt-shapeanalysis`, `check_small_face.rs` | The precision is -1 (that of the shape) until it is set. | OCCT does not set it to anything. |
