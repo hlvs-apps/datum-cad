@@ -16,7 +16,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::nc_map::{IntMap, IntSet};
 use occt_topo::{Builder, Edge, IndexedDataMapOfShape, IndexedMapOfShape, MapOfShape, Shape, ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::pave_filler_6::remove_used_vertices;
 use crate::bopalgo::tools::AlgoToolsBOP;

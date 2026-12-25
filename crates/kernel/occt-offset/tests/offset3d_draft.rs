@@ -7,7 +7,7 @@ use occt_gp::{Ax3, Dir, Pln, Pnt};
 use occt_offset::{draft, DraftAngle};
 use occt_testkit::{fa, golden};
 use occt_topo::{topods, ShapeEnum};
-use offset3d::{dump, map, num, read, text, Index, Tally};
+use offset3d::{dump, map, near, num, read, text, Index, Tally};
 use serde_json::{json, Value};
 
 fn case(t: &mut Tally, crashes: &mut usize, name: &str, c: &Value) {
@@ -16,7 +16,6 @@ fn case(t: &mut Tally, crashes: &mut usize, name: &str, c: &Value) {
     let fs = map(&s, ShapeEnum::Face);
     let face = |i: &Value| topods::face(fs.find_key(i.as_u64().unwrap() as usize)).unwrap();
     let [x, y, z] = fa::<3>(&c["d"]);
-    // The direction of the oracle has the length 1 already.
     let d = Dir::new(x, y, z).unwrap();
     let [z, tilted] = fa::<2>(&c["pl"]);
     let n = if tilted != 0.0 { Dir::new(0.1, 0.05, 1.0).unwrap() } else { Dir::new(0.0, 0.0, 1.0).unwrap() };
@@ -66,10 +65,15 @@ fn case(t: &mut Tally, crashes: &mut usize, name: &str, c: &Value) {
         return;
     }
     let shape = text(a.shape().unwrap());
-    if json!(shape) != r["s"] {
+    if json!(shape) == r["s"] {
+        t.same += 1;
+    } else if near(&shape, r["s"].as_str().unwrap(), 1.0e-9) {
+        // The parameters on a hyperbola come from asinh, whose last digit depends on the C library.
+        t.near += 1;
+    } else {
         dump(&name.replace(' ', "_"), &shape, r["s"].as_str().unwrap());
+        t.check(format!("{name} shape"), &json!(shape), &r["s"]);
     }
-    t.check(format!("{name} shape"), &json!(shape), &r["s"]);
     let mut hist = Vec::new();
     for f in fs.iter() {
         hist.push(json!([a.generated(f).unwrap().len(), a.modified(f).unwrap().len()]));
@@ -93,4 +97,5 @@ fn draft_angle() {
     }
     println!("{crashes} cases end OCCT");
     t.finish("draft angle");
+    assert!(t.near <= 4, "{} shapes differ in the last digits", t.near);
 }

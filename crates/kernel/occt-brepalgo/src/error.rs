@@ -26,6 +26,7 @@ pub enum Error {
     Bop(occt_bop::Error),
     GeomFill(occt_geomfill::Error),
     Extrema(occt_extrema::Error),
+    TopOpe(occt_topopebrep::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -48,6 +49,7 @@ impl std::fmt::Display for Error {
             Error::Bop(e) => write!(f, "{e}"),
             Error::GeomFill(e) => write!(f, "{e}"),
             Error::Extrema(e) => write!(f, "{e}"),
+            Error::TopOpe(e) => write!(f, "{e}"),
         }
     }
 }
@@ -76,6 +78,7 @@ from!(
     Bop(occt_bop::Error),
     GeomFill(occt_geomfill::Error),
     Extrema(occt_extrema::Error),
+    TopOpe(occt_topopebrep::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;

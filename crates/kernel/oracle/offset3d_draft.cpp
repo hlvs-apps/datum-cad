@@ -31,15 +31,30 @@ int main() {
       Index ix(s);
       IMap fs;
       TopExp::MapShapes(s, TopAbs_FACE, fs);
-      gp_Dir d = n % 8 == 7 ? gp_Dir(rng.uniform(-1, 1), rng.uniform(-1, 1), 1) : (pick(2) ? gp_Dir(0, 0, 1) : gp_Dir(0, 0, -1));
+      double dx = 0, dy = 0, dz = pick(2) ? 1 : -1;
+      if (n % 8 == 7) {
+        dx = rng.uniform(-1, 1);
+        dy = rng.uniform(-1, 1);
+        dz = 1;
+      }
+      gp_Dir d(dx, dy, dz);
       double z = pick(3) == 0 ? 0 : rng.uniform(-2, 6);
       gp_Pln pl(gp_Pnt(0, 0, z), n % 8 == 6 ? gp_Dir(0.1, 0.05, 1) : gp_Dir(0, 0, 1));
       int count = 1 + pick(3);
-      std::string rec = "{\"name\":" + oracle::str(b.name) + ",\"n\":" + std::to_string(n) + ",\"in\":" + jstr(in) + ",\"d\":" + oracle::arr({d.X(), d.Y(), d.Z()}) + ",\"pl\":" +
+      std::string rec = "{\"name\":" + oracle::str(b.name) + ",\"n\":" + std::to_string(n) + ",\"in\":" + jstr(in) + ",\"d\":" + oracle::arr({dx, dy, dz}) + ",\"pl\":" +
                         oracle::arr({z, n % 8 == 6 ? 1.0 : 0.0}) + ",\"faces\":[";
       std::vector<int> used, angles, flags;
       for (int k = 0; k < count; ++k) {
-        used.push_back(1 + pick(fs.Extent()));
+        // Mostly a face that stands along the direction.
+        int f = 1 + pick(fs.Extent());
+        for (int t = 0; t < 12 && pick(8); ++t) {
+          BRepAdaptor_Surface b(TopoDS::Face(fs(f)));
+          if (b.GetType() == GeomAbs_Plane && std::abs(b.Plane().Axis().Direction().Dot(d)) < 0.95) break;
+          if (b.GetType() == GeomAbs_Cylinder && b.Cylinder().Axis().Direction().IsParallel(d, 1e-9)) break;
+          if (b.GetType() == GeomAbs_Cone && b.Cone().Axis().Direction().IsParallel(d, 1e-9)) break;
+          f = 1 + pick(fs.Extent());
+        }
+        used.push_back(f);
         angles.push_back((1 + pick(10)) * (pick(3) ? 1 : -1));
         flags.push_back(pick(3) != 0);
         rec += (k ? "," : "") + iarr({used[k], angles[k], flags[k]});

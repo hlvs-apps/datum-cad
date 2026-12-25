@@ -1,0 +1,30 @@
+[package]
+name = "occt-topopebrep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of the part of OCCT 8.0.2 TKBool/{TopOpeBRepDS, TopOpeBRepBuild, TopOpeBRepTool} that ChFi3d puts its solids together with"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-geom = { path = "../occt-geom" }
+occt-bnd = { path = "../occt-bnd" }
+occt-topo = { path = "../occt-topo" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
+occt-classify = { path = "../occt-classify" }
+occt-check = { path = "../occt-check" }
+occt-approx = { path = "../occt-approx" }
+occt-approx2 = { path = "../occt-approx2" }
+occt-projapprox = { path = "../occt-projapprox" }
+
+[dev-dependencies]
+occt-prim = { path = "../occt-prim" }
+occt-testkit = { path = "../occt-testkit" }
+
+[lints]
+workspace = true

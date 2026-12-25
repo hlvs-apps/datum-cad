@@ -250,7 +250,9 @@ impl PaveFiller {
             ff.set_indices(task.nf1, task.nf2);
             let Ok(res) = res else {
                 self.ds_mut().change_interf_ff().push(ff);
-                self.add_intersection_failed_warning();
+                let shape = |n: i32| self.ds().shape(n).clone();
+                let (f1, f2) = (shape(task.nf1), shape(task.nf2));
+                self.add_intersection_failed_warning(&f1, &f2);
                 continue;
             };
             if res.nb_curves > 0 || !res.points.is_empty() {

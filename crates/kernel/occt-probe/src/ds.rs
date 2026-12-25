@@ -12,6 +12,12 @@ fn list<'a>(o: &mut String, k: &str, v: impl IntoIterator<Item = &'a i32>) {
     let v: Vec<String> = v.into_iter().map(|i| i.to_string()).collect();
     let _ = write!(o, " {k}[{}]", v.join(" "));
 }
+/// The numbers of a map, sorted.
+fn set(o: &mut String, k: &str, v: &occt_topo::nc_map::IntSet) {
+    let mut v: Vec<&i32> = v.iter().collect();
+    v.sort_unstable();
+    list(o, k, v);
+}
 fn block(o: &mut String, p: &PaveBlock) {
     let (a, b) = (p.pave1(), p.pave2());
     let _ = write!(o, " (o{} e{} v{} {:?} v{} {:?}", p.original_edge(), p.edge(), a.index(), a.parameter(), b.index(), b.parameter());
@@ -65,7 +71,9 @@ fn dump(step: &str, d: &DS, all: bool) -> R<()> {
         list(&mut o, "of", s.sub_shapes());
         o.push('\n');
     }
-    for (a, b) in d.shapes_sd_ref() {
+    let mut same: Vec<_> = d.shapes_sd_ref().iter().collect();
+    same.sort_unstable();
+    for (a, b) in same {
         let _ = writeln!(o, "same {a} {b}");
     }
     for x in d.interf_vv() {
@@ -128,9 +136,9 @@ fn dump(step: &str, d: &DS, all: bool) -> R<()> {
     }
     for f in d.face_info_pool() {
         let _ = write!(o, "face {}", f.index());
-        list(&mut o, "vin", f.vertices_in());
-        list(&mut o, "von", f.vertices_on());
-        list(&mut o, "vsc", f.vertices_sc());
+        set(&mut o, "vin", f.vertices_in());
+        set(&mut o, "von", f.vertices_on());
+        set(&mut o, "vsc", f.vertices_sc());
         blocks(&mut o, "in", f.pave_blocks_in().as_slice());
         blocks(&mut o, "on", f.pave_blocks_on().as_slice());
         blocks(&mut o, "sc", f.pave_blocks_sc().as_slice());
@@ -176,10 +184,15 @@ fn shape(s: &Shape) -> R<()> {
 pub fn run(a: &[String]) -> R<()> {
     let [_, _, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
     let (s, q) = (occt_shapediff::read_file(a.as_ref())?, occt_shapediff::read_file(b.as_ref())?);
+    // "+": every sub-shape of the second file is a tool.
+    let (op, tools) = match op.strip_suffix('+') {
+        Some(op) => (op, occt_topo::topods::Iterator::new(&q, true, true).collect()),
+        None => (op.as_str(), vec![q]),
+    };
     let steps = rest.first().is_some_and(|w| w == "steps");
     let fuzzy: f64 = rest.get(1).map_or(Ok(0.0), |w| w.parse()).map_err(|e| format!("{e}"))?;
     let mut f = PaveFiller::new();
-    f.set_arguments(vec![s.clone(), q.clone()]);
+    f.set_arguments([&[s.clone()][..], &tools].concat());
     f.set_run_parallel(false);
     f.set_non_destructive(true);
     f.set_fuzzy_value(fuzzy);
@@ -198,13 +211,13 @@ pub fn run(a: &[String]) -> R<()> {
         return Err(e);
     }
     let r = occt_bopds::Algo::options(&f).report();
-    r.errors().iter().for_each(|e| println!("error {e:?}"));
-    r.warnings().iter().for_each(|e| println!("warning {e:?}"));
+    r.errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    r.warnings().iter().for_each(|e| println!("warning {}", e.kind.as_str()));
     if f.has_errors() {
         return Ok(());
     }
     dump("last", f.ds(), true)?;
-    let op = match op.as_str() {
+    let op = match op {
         "filler" => return Ok(()),
         "common" => Operation::Common,
         "fuse" => Operation::Fuse,
@@ -215,13 +228,13 @@ pub fn run(a: &[String]) -> R<()> {
     let mut o = BooleanOperation::new();
     o.set_operation(op);
     o.set_arguments(vec![s]);
-    o.set_tools(vec![q]);
+    o.set_tools(tools);
     o.set_run_parallel(false);
     o.set_non_destructive(true);
     o.set_fuzzy_value(fuzzy);
     o.build_with_filler(f);
-    o.report().errors().iter().for_each(|e| println!("error {:?}", e.kind));
-    o.report().warnings().iter().for_each(|e| println!("warning {:?}", e.kind));
+    o.report().errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    o.report().warnings().iter().for_each(|e| println!("warning {}", e.kind.as_str()));
     if o.has_errors() {
         return Ok(());
     }
