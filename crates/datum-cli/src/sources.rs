@@ -118,7 +118,7 @@ pub struct Program {
     pub datum_version: String,
     /// Of every source that computes a shape or a verdict ([`SOURCE_HASH`]).
     pub source_hash: String,
-    /// Its features included: a build without OpenCascade and one with the kernel switched off
+    /// Its features included: a build without a kernel and one with the kernel switched off
     /// (`DATUM_JOINT_KERNEL=off`) both report the kernel `stub`.
     pub build: String,
     pub kernel_version: String,

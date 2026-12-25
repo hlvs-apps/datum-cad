@@ -6,8 +6,8 @@
 
 > **Early, work in progress.** The language, the commands and the output formats can still change.
 >
-> **New kernel on the way.** datum is being moved from OpenCASCADE (C++) to a [CAD kernel in Rust](crates/kernel), a
-> port of OpenCASCADE with our own repairs. Until it is ready, datum still uses OpenCASCADE.
+> **A new kernel.** datum's [CAD kernel is in Rust](crates/kernel), a port of OpenCASCADE with our own repairs. Nothing
+> of OpenCASCADE has to be installed.
 
 An LLM cannot see whether two parts collide or a wall is too thin to print. datum can. A design is
 source code, and mistakes come back like compiler errors: a code, the line, and what to change.
@@ -79,7 +79,7 @@ Open Claude Code or Codex and say:
 Install datum from https://github.com/hlvs-apps/datum-cad
 ```
 
-Needs Rust and OpenCASCADE 7.9 or newer. [Install details](docs/BUILDING.md)
+Needs Rust. [Install details](docs/BUILDING.md)
 -->
 
 ## Docs
@@ -87,4 +87,5 @@ Needs Rust and OpenCASCADE 7.9 or newer. [Install details](docs/BUILDING.md)
 [Writing datum](docs/AUTHORING.md) · [Language](LANGUAGE.md) · [Error codes](docs/ERRORS.md) ·
 [For agents](AGENTS.md) · [Building](docs/BUILDING.md) · [Fusion export](docs/targets/FUSION.md) · [Vision](VISION.md) · [Changelog](CHANGELOG.md)
 
-License: [MIT](LICENSE); the geometry kernel in [`crates/kernel`](crates/kernel) is derived from Open CASCADE Technology and is under the [LGPL 2.1 with its exception](crates/kernel/NOTICE).
+License: [MIT](LICENSE). The geometry kernel in [`crates/kernel`](crates/kernel) is derived from Open CASCADE Technology
+and is under the [LGPL 2.1 with its exception](crates/kernel/NOTICE); a `datum` binary contains it.

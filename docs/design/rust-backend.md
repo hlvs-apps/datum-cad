@@ -2,8 +2,8 @@
 
 `datum-occt` talks to its geometry kernel through one flat bridge: a context that owns shapes, named by handles, and
 some 160 functions. The C++ side of it is `crates/datum-occt/src/*.cpp` over OpenCASCADE 7.9. The Rust side is
-`crates/datum-kernel` over `crates/kernel`. The cargo feature `rust-kernel` of `datum-occt` and `datum-cli` chooses the
-Rust side. Everything above the bridge, and every test, is the same for both.
+`crates/datum-kernel` over `crates/kernel`. A plain build has the Rust side; the cargo feature `opencascade` of
+`datum-occt` and `datum-cli` chooses the C++ side. Everything above the bridge, and every test, is the same for both.
 
 ## Rules
 
@@ -248,7 +248,7 @@ splines there are; none has anything left to write) is only declared.
 
 The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here the check is weaker:
 it sees only a result that its operands cannot allow. **So a wrong boolean can be a wrong part without a word.** Each of
-these has to be repaired in the kernel before anybody uses the feature for a part. 19 tests of `datum-occt` and one of
+these has to be repaired in the kernel. 19 tests of `datum-occt` and one of
 `datum-cli` fail with the Rust kernel.
 
 A wrong number, and no error:

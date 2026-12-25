@@ -84,7 +84,7 @@ exports); for assemblies run `datum assembly <path>`.
 > <path>` as shorthand. The literal runnable command is
 > `cargo run -p datum-cli -- check <path>` (swap `check` for any subcommand).
 > Build the binary once with `cargo build -p datum-cli` — that needs
-> OpenCASCADE 7.9+ and Rust's wasm32 target installed (see [Working on the compiler](#working-on-the-compiler)).
+> Rust's wasm32 target installed (see [Working on the compiler](#working-on-the-compiler)).
 
 A program is a single `.datum` **file** or a **directory** of `.datum` files that
 share one module scope (the Go package model — sibling files see each other with
@@ -98,7 +98,7 @@ against `datum --help`.
 | Command | What it does |
 | --- | --- |
 | `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. Exit `0` accepted, `1` rejected. |
-| `datum build <PATH> [-o <out>] [--printed-threads]` | Full pipeline: compile + OCCT build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). A design with retained joints (`joint(...)`) runs every joint proof BEFORE writing: a FAIL writes nothing (exit `1`), an INDETERMINATE writes nothing (exit `3`) unless `--allow-indeterminate` (same for `export` and `assembly -o`). A builder feature built into a part but never joined (`W0723`) counts as INDETERMINATE. With several `emit`s every joint is proven inside the deliverable that holds both its parts (`Design::scoped_to` / `joint::report_for`). A design with SPRINGS (LANGUAGE.md §9.6) gates every write (`build -o`, `assembly -o`, `export`, `export --target fusion`) on its spring and statics proofs the same way: a FAIL exits `1` and writes nothing, an INDETERMINATE exits `3` and writes only with `--allow-indeterminate` (`src/spring_report.rs`). |
+| `datum build <PATH> [-o <out>] [--printed-threads]` | Full pipeline: compile + geometry build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). A design with retained joints (`joint(...)`) runs every joint proof BEFORE writing: a FAIL writes nothing (exit `1`), an INDETERMINATE writes nothing (exit `3`) unless `--allow-indeterminate` (same for `export` and `assembly -o`). A builder feature built into a part but never joined (`W0723`) counts as INDETERMINATE. With several `emit`s every joint is proven inside the deliverable that holds both its parts (`Design::scoped_to` / `joint::report_for`). A design with SPRINGS (LANGUAGE.md §9.6) gates every write (`build -o`, `assembly -o`, `export`, `export --target fusion`) on its spring and statics proofs the same way: a FAIL exits `1` and writes nothing, an INDETERMINATE exits `3` and writes only with `--allow-indeterminate` (`src/spring_report.rs`). |
 | `datum verify <PATH> [--fem]` | Compile and discharge obligations against built geometry (no export). FEM obligations (`safety_factor` / `max_deflection`) are measured only with `--fem` (also on `build` / `export`); without it a design that has any exits `3`: `FEM obligations not run (datum simulate or --fem)` (`W0800`). `build -o … --fem` / `export … --fem` write their files FIRST, then run the FEM obligations (like the geometric ones): a FEM FAIL is exit `1` with the files already written. |
 | `datum simulate <PATH> [-o <dir>]` | Run every FEM LOAD CASE (`load_case(part, [fixture(r)], [force(r, (Fx, Fy, Fz))])`, or a chain tension through two joints `joint_tension(part, a, b, T)`, or an ASSEMBLY case `load_case(assembly, …[, mesh_size][, contact(mu) | tied()])` — members meshed separately, joined by geometric contact / tied interfaces, printed screws tied in their thread and preloaded, bolts as preloaded springs; per-member / per-joint (gap, slip, pressure) / per-fastener (preload, force) notes; `joint_gap(assembly, case)` and `max_deflection(a, c) <= k * max_deflection(b, d)` obligations; `E0815`–`E0817`, `W0807` contact not converged, `W0808` a `joint_gap` that measured nothing, `W0809` a fastener the mesh could not preload; LANGUAGE.md §9.2) with Gmsh + FieldCraft and discharge the FEM obligations: a deterministic table (part, case, material, max von Mises, max interlayer stress + mode, safety factor + check, max deflection, mesh h base/refined + tets, status: `settled` / mesh-limited `upper bound (…)` / `edge` or `hot spot` = the safety factor governs next to an edge / `N edge peak(s) W0816` = singular edge peaks not counted in the safety factor, listed as notes and a `W0816` warning that changes no exit code), per-case notes, `PASS`/`FAIL`/`INDETERMINATE` lines, then LAST a `timings` block (wall-clock times, cache status and solver work). `-o` writes `<part>-<case>.vtu` per case into the directory (an existing non-directory is `E0811`, exit `2`). Exit `1` on a defective case (`E0806`–`E0810`) or a FAILED FEM obligation, `3` when something could not be measured (`W0801` tools missing, `W0802` not converged, `W0803` cap/timeout, `W0804` failure, `W0805` FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot resolve), else `0`. The notes show each region's selected vs exact overlap area; a result the cache (`DATUM_FEM_CACHE`, capped at `DATUM_FEM_CACHE_MAX_MB` MiB, default 256) could not store is a `note:` on stderr, never a failure. |
 | `datum simulate <PATH> --motion [--fem]` | The MOTION check of every `ride(...)` (LANGUAGE.md §9.4) — FEM cases only with `--fem` too. Per ride: the link kinds and the span (a complete circulation, or the kind pattern's period where it is a proven period), a per-kind-pair per-DOF table of each joint's tilt / twist (turn / off-axis) in its own frame vs its operating range (worst sampled + joint + phase, CERTIFIED bound between samples, verdict), the tensioner's closing-travel envelope + slack, the chord deviation per kind and the kernel clearance of every moving body vs the track / structure / other links (certified between samples). Then `E0757` (joint out of range at a phase), `E0758` (no closure mid-circulation), `E0759` (collision at a phase), `W0750` (undecided, exit 3), and LAST the timings. `build` / `verify` take `--motion` too (the verdict folds into their exit code; for a laid-in or dropped-in ride, `build -o … --motion` writes before the motion check). A threaded ride requires a passing circulation for `assembly` and before `build -o`, `export -o` (including `--target fusion`) or `assembly -o` writes. The circulation must certify at least 0.0002 mm between every link body and static structure (thin or unmeasured clearance: `W0750`, exit 3; `--allow-indeterminate` permits the write). Plain static checks validate the build phase (`check`: `E0751`–`E0756`, `E0760` a connector between parts that move differently, `E0761` a second ride). Wheels (`wheel(part, center, axis, pitch_radius)`) turn with the chain; the idler / wheel seats are designed contacts (interference-checked). `datum assembly` assembles a ride's chain OPEN (one snap per joint in the straight layout, `E0763`), gets it into the track by the ride's assembly argument — laid in along each link's up (default) / `drop_in(direction)` (`E0764`), or `thread_from(entry [, direction])`: put in at the entry (`E0764`) and pulled along the path with the tensioner at its slack end, certified clear of the structure (`E0765`) with every joint in range (`E0766`) — and closes it with ONE snap at the tensioner's slack end (slack ≥ the closing stroke, `E0762` at check; room for the stroke at the closing station, `E0767`); the insertion order puts the chain last. |
@@ -161,7 +161,7 @@ plate verification and Fusion component attributes.
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
 | `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
-| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT), or FEM obligations were not run (`build`/`verify` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
+| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without a geometry kernel), or FEM obligations were not run (`build`/`verify` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
 `2` for `check`/`build`/`verify`/`assembly`/`export`/`bom` (and `read_source` for `lex`),
@@ -415,7 +415,7 @@ claude mcp add datum -- /abs/path/target/release/datum mcp --bind 0.0.0.0:8123
 ## Working on the compiler
 
 You are modifying the Rust compiler. The whole compiler is `datum-core` (no
-OpenCASCADE dependency); `datum-occt` is the geometry FFI; `datum-cli` is the
+geometry kernel in it); `datum-occt` is the geometry backend; `datum-cli` is the
 `datum` binary.
 
 ### Workspace module map
@@ -543,7 +543,7 @@ crates/datum-render/  the renderer behind everything datum shows (wgpu, no egui)
   src/pictures.rs            (feature `pictures`) `Painter`: pictures of a backend's shapes from its display meshes, meshed as finely as the picture shows: `render_view` / `render_shaded` a colour per solid, `render_ids` a colour per face; kernel.rs: a display mesh as a scene has it (tests/pictures.rs, on real shapes)
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
   src/mounting.rs            how the assemblies of a scene go together (`Mounting`: steps, tracks, the way of every body) and the one home of the maths of it: `pose_at` a moment of a step, mounting/explode.rs `Explosion` pulled apart, mounting/pose.rs rigid motions, mounting/check.rs what is refused when it arrives
-crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
+crates/datum-occt/    the geometry backend: over the kernel in Rust, or (feature `opencascade`) over OpenCASCADE (the C++ shim, `src/*.cpp`)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
@@ -578,8 +578,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
-crates/kernel/        geometry kernel in Rust, a port of OpenCASCADE 8.0.2 under the LGPL 2.1; a cargo workspace of its own (`cd crates/kernel; python3 test_all.py`), used only with the cargo feature `rust-kernel`. Rules for changing it: crates/kernel/PORTING.md
-crates/datum-kernel/  the bridge of datum-occt over that kernel: the functions of `shim.h` under the same names, one module per group. Empty without its feature `kernel`. docs/design/rust-backend.md: every function, how it is made, what is not translated
+crates/kernel/        geometry kernel in Rust, a port of OpenCASCADE 8.0.2 under the LGPL 2.1; a cargo workspace of its own (`cd crates/kernel; python3 test_all.py`), the kernel of datum. Rules for changing it: crates/kernel/PORTING.md
+crates/datum-kernel/  the bridge of datum-occt over that kernel: the functions of `shim.h` under the same names, one module per group. docs/design/rust-backend.md: every function, how it is made, what is not translated
 crates/datum-param/   parametric export to other CAD programs (no OCCT; depends on datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers; contract + capability table in docs/targets/MODEL.md
   src/export.rs              the pipeline of `datum export --target`: prepare (compile_parametric + check_bindings) → lower → emit (a component the target cannot build re-lowered frozen, W0921)
   src/model/loops.rs         a profile sketch's closed loops as numbers at a point, and the check that its filled areas are clear of each other (datum_core::areas)
@@ -608,22 +608,15 @@ artifacts/            built STL + STEP outputs committed for reference
 
 ### Build / test / lint
 
-`datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
-trait. The `datum-occt` crate (and therefore the full workspace test suite)
-requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
+`datum-core` builds with **no geometry kernel** — the kernel stays behind a
+trait. The kernel of `datum-occt` is in Rust: nothing of OpenCASCADE is needed
+(see **The C++ kernel** below). The FEM tests additionally require
 the **Gmsh shared library**. A missing library fails the FEM gate with an install
 hint (decision D10). Whatever draws (`draw --color`, `--color-by`, `configure --render`, the
 robot-plan sheets, the viewer's tests) needs a graphics device but no screen and no X server:
 a graphics card, or without one Mesa's software Vulkan driver (`mesa-vulkan-drivers`). Without
 either those pictures are `E0471`, which names the package. `WGPU_ADAPTER_NAME=llvmpipe` draws
 with the software driver, which is what CI has, where there is a card too.
-
-Two threads that write to the same thing INSIDE the kernel show only in a kernel that was
-built with ThreadSanitizer: build OCCT 7.9 with `-fsanitize=thread`, point
-`DATUM_OCCT_PREFIX` / `DATUM_OCCT_LIBDIR` at it, build with `CXXFLAGS=-fsanitize=thread` and
-`RUSTFLAGS="-C link-arg=-ltsan -C link-arg=-fuse-ld=bfd"` into a target folder of its own, and run
-with `LD_PRELOAD=libtsan.so.2 setarch -R`. The Rust code is not instrumented, so a report counts only
-where both sides are kernel frames.
 
 `datum-cli` contains the browser viewer, compiled by its build script, so it needs Rust's
 wasm target: `rustup target add wasm32-unknown-unknown` (the build says so when it is
@@ -633,8 +626,29 @@ its own for each checkout, also where several share a target folder.
 
 Everything builds and tests **natively** — no container:
 
-- **Ubuntu 26.04** (the dev box; OCCT 7.9.2 from apt):
-  `sudo apt install 'libocct-*-dev' libgmsh-dev mesa-vulkan-drivers`. `build.rs` finds the
+- **Ubuntu 26.04** (the dev box): `sudo apt install libgmsh-dev mesa-vulkan-drivers`.
+
+Every test program links the whole kernel. So build and run single test files, not all of them at once.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0   # as CI does: or the target folder grows to 90 GB
+cargo test -p datum-occt --test measure_batch   # one test file of datum-occt
+cargo test -p datum-kernel                      # the bridge's own tests
+```
+
+**The C++ kernel.** The feature `opencascade` of `datum-occt` and `datum-cli` puts OpenCASCADE 7.9+, through the C++
+shim of `datum-occt`, in the place of `crates/datum-kernel`. The tests are the same for both kernels; a few fail with
+the one in Rust (`docs/design/rust-backend.md`). CI only compiles this side (clippy), it runs none of its tests.
+
+```sh
+cargo build -p datum-cli --features opencascade   # the `datum` command
+cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
+cargo test -p datum-occt --features opencascade --test measure_batch
+```
+
+Both builds fit into one target folder. Only `target/debug/datum` is the one that was built last.
+
+- **Ubuntu 26.04** (OCCT 7.9.2 from apt): `sudo apt install 'libocct-*-dev'`. `build.rs` finds the
   headers in `/usr/include/opencascade` and the libraries in the multiarch dir
   (`/usr/lib/x86_64-linux-gnu`) on its own.
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
@@ -647,22 +661,12 @@ Everything builds and tests **natively** — no container:
   time (the rpath reaches only `datum-occt`'s own test binaries). Lookup order:
   `crates/datum-occt/build.rs` module docs.
 
-**The Rust kernel.** The feature `rust-kernel` of `datum-occt` and `datum-cli` puts `crates/datum-kernel` over
-`crates/kernel` in the place of OpenCASCADE. No C++ of datum is compiled (the crate `cxx` still brings a small file of
-its own), and nothing of OpenCASCADE has to be installed. Without the feature nothing of the two crates is built. The
-tests are the same for both kernels; a few fail with the Rust one (`docs/design/rust-backend.md`).
-
-```sh
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0   # as CI does: or the target folder grows to 90 GB
-cargo test -p datum-occt --features rust-kernel --test measure_batch   # one test file of datum-occt with the Rust kernel
-cargo test -p datum-kernel --features kernel                       # the bridge's own tests
-cargo clippy -p datum-kernel --features kernel --all-targets -- -D warnings
-cargo clippy -p datum-occt --features rust-kernel --all-targets -- -D warnings
-cargo build -p datum-cli --features rust-kernel                    # the `datum` command
-```
-
-Every test program links the whole kernel. So build and run single test files, not all of them at once. Both builds fit
-into one target folder. Only `target/debug/datum` is the one that was built last.
+Two threads that write to the same thing INSIDE the kernel show only in a kernel that was
+built with ThreadSanitizer: build OCCT 7.9 with `-fsanitize=thread`, point
+`DATUM_OCCT_PREFIX` / `DATUM_OCCT_LIBDIR` at it, build with `CXXFLAGS=-fsanitize=thread` and
+`RUSTFLAGS="-C link-arg=-ltsan -C link-arg=-fuse-ld=bfd"` into a target folder of its own, and run
+with `LD_PRELOAD=libtsan.so.2 setarch -R`. The Rust code is not instrumented, so a report counts only
+where both sides are kernel frames.
 
 FEM runtime knobs (read by the OCCT backend's `structural`, never by the
 evaluator): datum discovers the Gmsh shared library through the system loader.
@@ -689,7 +693,7 @@ model is the FEM cache's — the key is the exact IR (+ its manufacturing record
 deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
 `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING`, `DATUM_SHARED_MESHES`) and every variable OpenCascade reads itself (`CSF_…`), a build-time SHA-256
 of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src`, plus the
-workspace `Cargo.lock` and the crates' manifests — `crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
+workspace `Cargo.lock` and the crates' manifests — `crates/datum-cli/build.rs`), the version of the kernel (with a hash of its sources) and the datum version; anything else
 is a miss. For a design that imports a STEP which names other files it is off, as the verdict
 cache below is (`crates/datum-cli/src/imported_files.rs`). FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
 changes the write decision). A threaded ride also uses this cache for the circulation verdict
@@ -727,7 +731,7 @@ lines, the abort message among them: rerun with `DATUM_GATE_CACHE=off` to see th
 cache's trust model plus everything a report reads: the datum version, the source hash (with
 the workspace `Cargo.lock` and the crates' manifests: ariadne renders the diagnostics), the
 build (debug / release, the `occt` feature), how the output is recorded (one destination or
-two), the OpenCascade version, the exact IR with every field its `Debug`
+two), the version of the kernel, the exact IR with every field its `Debug`
 omits, the imported assets' contents (read through the import's guard: a regular file inside
 the project root; a STEP that names other files — the keyword `DOCUMENT_FILE` / `DCMFL` or
 `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS` / `PDWAD` in any case, the forms OpenCascade's
@@ -942,7 +946,7 @@ MESHES (`src/display_meshes.rs`: a body's triangles and exact facts by its shape
 deflection, the boxes of a turned body's faces, and an index of which body has which face;
 `datum-occt/tests/viewer.rs`). The results are the same either way. Trust model: the
 entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
-(`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
+(`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the version of the kernel and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their
 operands (`SetNonDestructive`). Entries are EXACT: the shim writes the binary BRep plus the
 exact location transforms, analytic frames and pcurve end points the BRep reader would
@@ -1051,7 +1055,7 @@ accessibility fastener scan has the same bounding-box prefilter
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # needs OCCT (datum-occt) + Gmsh (FEM) + Vulkan (pictures)
+cargo test --workspace               # needs Gmsh (FEM) + Vulkan (pictures)
 cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # src/web.rs, which the line above never compiles
 ```
@@ -1120,10 +1124,10 @@ for that (`Query::Volume`), so that nobody who measures something else waits. Te
 `datum-occt/tests/shared_volume.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
-its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
-state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
+its own `OcctBackend`, so with the feature `opencascade` every OCCT entry point that touches
+process-global kernel state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
 `blend_mutex` fillets/chamfers) and the kernel's lazily-created
-globals are built once in `new_ctx()`. A new shim op on such a path takes the SAME
+globals are built once in `new_ctx()` (the kernel in Rust has no state of the process). A new shim op on such a path takes the SAME
 lock — never a fresh function-local mutex, which only serializes the op against
 itself.
 
@@ -1131,7 +1135,7 @@ itself.
 
 [`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) packages the
 same gates for a CI runner without the native packages: Ubuntu 24.04, OCCT 7.9.3
-built from source into `/usr/local`, Rust + clippy + rustfmt + the wasm32 target, Mesa's
+built from source into `/usr/local` (used only with the feature `opencascade`), Rust + clippy + rustfmt + the wasm32 target, Mesa's
 software Vulkan driver, and the Gmsh shared library (`libgmsh4.12t64`). It derives from the local
 `datum-tight` image, whose recipe is not in this repository. Not needed for local work.
 
@@ -1184,14 +1188,15 @@ native build with "permission denied".
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
   empty and filled. The bytes depend on the kernel, so there is one snapshot per
-  OpenCASCADE version (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2).
-  With any other version (the containerised gate's 7.9.3) the test only compares the two
-  runs, passes, and prints `NOT CHECKED` with the command that records a snapshot. After an
+  version of the kernel (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2 of
+  OpenCASCADE, none yet of the kernel in Rust, `8.0.2-rust`). With a version that has none the test
+  only compares the two runs, passes, and prints `NOT CHECKED` with the command that records a
+  snapshot. After an
   INTENDED change:
 
   ```sh
   INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden
-  git diff crates/datum-cli/tests/golden/snapshots/export_bytes_occt_7.9.2.snap
+  git diff crates/datum-cli/tests/golden/snapshots/
   ```
 - **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
   the *Every emitted code is documented* invariant below).

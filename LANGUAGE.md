@@ -579,7 +579,7 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 
 **No I/O at `check` time.** The evaluator never reads the file: it records the
 (sandbox-validated) path on a leaf IR node and stops. The asset is read **only at lower time**
-(`build`/`verify`) — the same phase that runs OCCT — gated on the reader's done-flag; a
+(`build`/`verify`) — the same phase that runs the kernel — gated on the reader's done-flag; a
 missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The file bytes are
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
@@ -627,7 +627,7 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
   **exploded into N distinct members and grouped into a non-fused compound** — a boolean `union`
   would weld the parts and destroy the inter-part clearance gap the inference depends on.
 - **Members are canonically ordered** — sorted by **centroid, then volume** as the tie-break — so
-  the same file yields the same member order across OCCT versions and re-exports (never the
+  the same file yields the same member order across kernel versions and re-exports (never the
   kernel's raw explorer order). Two members whose centroid *and* volume coincide within tolerance
   are **symmetric twins** the sort cannot deterministically distinguish, so it refuses rather than
   guess (`E0466`).
@@ -894,7 +894,7 @@ kernel index). Any tag *parses* (like `inner`); an unknown tag for that solid is
 **canonical, ε-tie-broken geometric rule owned by `datum-core`** (sort candidates by
 `(centroid.z, centroid.y, centroid.x, area)` for faces / `(midpoint.z, midpoint.y, midpoint.x,
 length)` for edges, rounded to a fixed ε — *never* kernel/`TopExp` iteration order), so the same
-source names the same sub-shapes across OCCT versions. A `FaceSet` feeds `shell(...)`; an
+source names the same sub-shapes across kernel versions. A `FaceSet` feeds `shell(...)`; an
 `EdgeSet` feeds `fillet_edges(...)` / `chamfer_edges(...)`. See §8.3 for the tag catalog. These
 selectors are specified on **primitive / single-builder solids**; a reference into a
 post-boolean solid (after `union`/`bore_hole`) is a clean `E0434` (boolean tag propagation is
@@ -5139,7 +5139,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   quantized to 1e-4 mm, segments canonical-sorted, floats via the same formatter the rest of the
   compiler uses; the PDF/PNG writers are hand-rolled, no new dependencies). Like `build`, this verb
   needs the **`occt` feature** (the default); a `--no-default-features` binary prints a clean
-  "built without OCCT" error. Exit codes follow the table below: **0** drawing written, **1**
+  "built without a geometry kernel" error. Exit codes follow the table below: **0** drawing written, **1**
   rejected program or a degenerate solid that projects no visible edges (**`E0470`**), **2** usage /
   I/O (missing file, an extension that is not `.svg`/`.pdf`/`.png`, or multiple emits + one `-o`).
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is

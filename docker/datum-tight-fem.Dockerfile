@@ -1,5 +1,5 @@
 # datum-tight-fem — the GATE image: everything `cargo test --workspace` and
-# `cargo clippy --all-targets -- -D warnings` need on a host without OpenCASCADE.
+# `cargo clippy --all-targets -- -D warnings` need on a host without the native packages.
 #
 #   datum-tight       Ubuntu 24.04 + OpenCASCADE 7.9.3 (built from source into /usr/local)
 #                     + Rust via rustup (minimal profile) + a release `datum` (ENTRYPOINT)

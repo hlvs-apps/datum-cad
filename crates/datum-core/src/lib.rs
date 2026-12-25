@@ -3,7 +3,7 @@
 //! The compiler core for **datum cad** — a compiler-style CAD DSL. This crate is
 //! the Milestone-0 (M0) "zero-OCCT kill-test": a real compiler front-end that
 //! statically REJECTS malformed composition with localized errors, with all
-//! geometry STUBBED (no OpenCascade).
+//! geometry STUBBED (no kernel).
 //!
 //! ## Pipeline
 //!

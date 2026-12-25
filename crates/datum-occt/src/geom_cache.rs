@@ -14,7 +14,7 @@
 //!
 //! The file name is the SHA-256 of the digest together with a build-time hash of the
 //! sources that decide what a construction builds ([`geom_source_hash`]: every
-//! `datum-core/src` file and every file of this crate's `src/`), the OpenCascade version and
+//! `datum-core/src` file and every file of this crate's `src/`), the version of the kernel and
 //! the datum version — any change to any of them is a miss. An entry is the shape as OCCT
 //! binary BRep (exact doubles, no mesh) behind a header with its length and SHA-256: a
 //! truncated, corrupt or foreign file is a miss (and is rebuilt over), never an error.
@@ -171,7 +171,7 @@ impl ShapeEntry {
 pub(crate) struct GeomCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
-    /// The OpenCascade + datum versions and [`geom_source_hash`], mixed into every name.
+    /// The versions of the kernel and of datum and [`geom_source_hash`], mixed into every name.
     salt: String,
     stats: GeomCacheStats,
 }

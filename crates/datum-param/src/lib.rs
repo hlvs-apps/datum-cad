@@ -21,7 +21,7 @@
 //! target ([`targets::fusion::brep`]).
 //!
 //! The contract and the per-target capability table: `docs/targets/MODEL.md`. The crate
-//! depends on `datum-core` only: no OpenCascade.
+//! depends on `datum-core` only: no geometry kernel.
 
 pub mod export;
 pub mod lower;

@@ -16,7 +16,7 @@
 //!
 //! Exit `0` when the input was read (a body without a thread is a line of the report, not
 //! an error), `1` when a design is rejected or a file cannot be read as geometry, `2` for a
-//! usage error, `3` on a build without OpenCascade or when a requested measurement failed
+//! usage error, `3` on a build without a kernel or when a requested measurement failed
 //! (the body table, a `--section`, a `--ray`: an `E0792` on stderr naming the input, the body
 //! and the option; the report marks the place `not measured (E0792)`).
 
@@ -867,7 +867,7 @@ fn inspect(
     _axis: Option<datum_core::inspect::Axis>,
 ) -> ExitCode {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); `inspect` \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); `inspect` \
          measures geometry and needs the `occt` feature"
     );
     ExitCode::from(crate::EXIT_INDETERMINATE)

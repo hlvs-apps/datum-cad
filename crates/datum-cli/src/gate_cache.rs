@@ -17,7 +17,7 @@
 //! - [`SOURCE_HASH`], a build-time SHA-256 of the compiler sources that compute verdicts
 //!   (all of `datum-core/src`, the `datum-occt` shim, this crate's `src` — `build.rs`):
 //!   any code change misses;
-//! - the OpenCascade version (or `stub` for the dependency-free backend);
+//! - the version of the kernel (or `stub` for the dependency-free backend);
 //! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of what that
 //!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
 //!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the

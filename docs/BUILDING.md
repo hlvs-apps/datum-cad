@@ -13,12 +13,13 @@ codex mcp add datum -- /abs/path/target/release/datum mcp              # Codex
 Check that `claude mcp list` says `Connected`, and tell the user to restart their session. How to
 write datum and use the viewer: [AGENTS.md](../AGENTS.md).
 
-`datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
-`datum-occt` crate). The full test suite also needs the **Gmsh shared library** for FEM and a
+`datum` needs Rust. Its geometry kernel is in Rust too ([`crates/kernel`](../crates/kernel)) and is compiled with it:
+no C++ is compiled and no OpenCASCADE is needed. The kernel is under the
+[LGPL 2.1 with the Open CASCADE exception](../crates/kernel/NOTICE), the rest of datum under the MIT licence; a `datum`
+binary contains the kernel. The full test suite also needs the **Gmsh shared library** for FEM and a
 **graphics device** for the shaded pictures (`draw --color`, robot-plan sheets, the viewer): a
 graphics card, or Mesa's software driver (`mesa-vulkan-drivers`). No screen is needed; without a
-device those pictures are `E0471`. `datum-core` builds with zero OCCT — the
-geometry kernel stays behind a trait.
+device those pictures are `E0471`. `datum-core` builds without a kernel, which stays behind a trait.
 
 The browser viewer is compiled along with `datum` and needs Rust's wasm target, which makes the
 first build take longer:
@@ -27,8 +28,18 @@ first build take longer:
 rustup target add wasm32-unknown-unknown
 ```
 
-- **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
-  `sudo apt install 'libocct-*-dev' libgmsh-dev mesa-vulkan-drivers`
+- **Ubuntu 26.04**: `sudo apt install libgmsh-dev mesa-vulkan-drivers`
+
+### The C++ kernel
+
+The cargo feature `opencascade` puts an installed **OpenCASCADE ≥ 7.9** in the place of the kernel in Rust, and
+compiles datum's C++ shim against it:
+
+```sh
+cargo build --release -p datum-cli --features opencascade
+```
+
+- **Ubuntu 26.04** (OCCT 7.9.2 from apt, found under `/usr`): `sudo apt install 'libocct-*-dev'`
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
 - **Any other install**: `DATUM_OCCT_PREFIX=<prefix>` (the directory holding
   `include/opencascade`); `DATUM_OCCT_LIBDIR=<dir>` when the libraries are not in

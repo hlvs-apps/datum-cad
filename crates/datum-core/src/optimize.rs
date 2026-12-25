@@ -1001,7 +1001,7 @@ impl NoMaterialReason {
             }
             NoMaterialReason::VolumeUnavailable => {
                 "the mass constraint is unavailable: the geometry backend could not measure a \
-                 volume (built without OCCT, or a build failure). Mass is never fabricated."
+                 volume (built without a geometry kernel, or a build failure). Mass is never fabricated."
                     .to_string()
             }
             NoMaterialReason::BuildFailed(msg) => {

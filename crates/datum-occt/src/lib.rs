@@ -1,10 +1,11 @@
-//! OpenCascade (OCCT) geometry backend for datum cad.
+//! The geometry backend of datum cad: over the kernel in Rust (`crates/kernel`, through `datum-kernel`),
+//! or with the feature `opencascade` over OpenCASCADE.
 //!
 //! [`OcctBackend`] implements [`datum_core::geom::GeometryBackend`] by delegating
-//! to a thin, exception-safe C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
+//! to one flat bridge: `datum-kernel`, or a thin C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
 //! It builds a real b-rep and exports valid STL / STEP.
 //!
-//! `datum-core` itself has NO dependency on OCCT; only this crate (pulled in by
+//! `datum-core` itself has NO dependency on a kernel; only this crate (pulled in by
 //! the CLI behind the optional `occt` feature) links the kernel. The shim owns an
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
@@ -223,7 +224,7 @@ pub fn gap_engine_queries() -> u64 {
     ffi::gap_engine_queries()
 }
 
-/// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
+/// The kernel's version (with a hash of the sources of the one in Rust) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
 pub fn occt_version() -> String {
     ffi::occt_version()
@@ -1259,7 +1260,7 @@ struct PairKey {
 /// The persistent-cache key of the exact pair of the shapes of contents `a` and `b` (as
 /// placed, in that order), measured separation-first or not (`apart_first`) at `eps`. The
 /// cache salts every key with the sources that measure (the shim, this bridge, `datum-core`)
-/// and the OpenCascade version, so a change to any of them is a miss.
+/// and the version of the kernel, so a change to any of them is a miss.
 fn exact_pair_key(a: &[u8; 32], b: &[u8; 32], apart_first: bool, eps: f64) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1364,7 +1365,7 @@ struct SendBundle(
 // are atomic, and the bundle is only ever touched by the one thread that holds it.
 unsafe impl Send for SendBundle {}
 
-/// A real OpenCascade geometry backend.
+/// A real geometry backend.
 pub struct OcctBackend {
     ctx: UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).

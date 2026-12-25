@@ -7,7 +7,7 @@
 //! Each example runs twice with its own geometry cache, first empty and then filled, and both
 //! runs must write the same bytes.
 //!
-//! The bytes depend on the OpenCASCADE version, so each version has its own snapshot,
+//! The bytes depend on the version of the kernel, so each version has its own snapshot,
 //! `export_bytes_occt_<version>.snap`. With a kernel nobody recorded one for, only the two
 //! runs are compared, and the test says so.
 //!
@@ -139,7 +139,9 @@ fn every_example_exports_the_pinned_bytes_cold_and_warm() {
     let names = examples(&root);
     let runs = export_all(&root, &names);
 
-    let occt = datum_occt::occt_version();
+    // The kernel in Rust adds a hash of its sources to its version: that is not part of the name.
+    let version = datum_occt::occt_version();
+    let occt = version.split(' ').next().unwrap_or_default();
     let mut body = format!("OCCT {occt}\n");
     let mut warm_differs = Vec::new();
     for (name, (cold, warm)) in names.iter().zip(&runs) {

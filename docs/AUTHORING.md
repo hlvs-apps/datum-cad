@@ -6,7 +6,7 @@ DSL. The compiler is the judge. Your job is to emit a program that passes
 single reference you read before generating. Every signature, rule, error code, and
 example here was extracted from the Rust compiler at `crates/datum-core/src/` and
 verified by compiling against the real `datum` binary (the default build, **with the
-OCCT geometry kernel on**).
+geometry kernel on**).
 
 Treat your own output as **untrusted code the compiler will reject**. Generate, run
 `datum check`, read the `[Exxxx]` code and its message, repair, repeat. Do not invent
@@ -593,7 +593,7 @@ Notes:
   the tags are `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`
   (e.g. `b.face_top`). A `FaceSet` is consumed by `shell(...)`; the tag is resolved
   to the concrete kernel face by a canonical geometric rule owned by the compiler, so
-  the **same source names the same face** across OCCT versions. A tag that names no
+  the **same source names the same face** across kernel versions. A tag that names no
   face is `E0434` (never a silent empty set).
 - A **`.edge_<tag>`** access is the EDGE analogue (Pillar 2): it names a deterministic
   **set of kernel edges** (an `EdgeSet`). On a `box` the tags are `top` (4 top-rim) /
@@ -601,7 +601,7 @@ Notes:
   consumed by `fillet_edges(...)` / `chamfer_edges(...)`; a single edge can also be
   named compositionally as the one **shared by two adjacent faces** via
   `edge_between(b.face_top, b.face_xmin)`. The resolution is the same canonical,
-  compiler-owned rule (the **same source names the same edges** across OCCT versions);
+  compiler-owned rule (the **same source names the same edges** across kernel versions);
   a tag naming no edge is `E0434`, and an `edge_between` that is not exactly one edge is
   `E0444`. These references are specified on **primitive `box` solids** (Phase 2), not
   post-boolean solids.
@@ -2069,4 +2069,4 @@ the safety factor (a warning, exit unchanged).
 *Grounded in `crates/datum-core/src/{types,token,lexer,parser,ast,typeck,units,
 eval,process,material,fit,norms,standard,module}.rs` and `crates/datum-cli/src/
 main.rs`, and cross-checked by compiling every example here against the real
-`datum` binary (default build, OCCT kernel on).*
+`datum` binary (default build, geometry kernel on).*

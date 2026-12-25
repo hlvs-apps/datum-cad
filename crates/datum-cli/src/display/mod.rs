@@ -180,7 +180,7 @@ fn parse_point(s: &str) -> Result<[f64; 3], String> {
 #[cfg(not(feature = "occt"))]
 pub(crate) fn run(_command: DisplayCommand) -> std::process::ExitCode {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); the viewer, \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); the viewer, \
          `lookup` and `draw` need the `occt` feature"
     );
     std::process::ExitCode::from(crate::EXIT_INDETERMINATE)

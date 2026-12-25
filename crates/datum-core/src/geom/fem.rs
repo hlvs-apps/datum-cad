@@ -1221,7 +1221,7 @@ impl FemIndeterminate {
     pub fn hint(&self) -> String {
         match self {
             FemIndeterminate::NoKernel { .. } => {
-                "build datum with the OCCT backend (the default `occt` feature) to run FEM"
+                "build datum with its geometry kernel (the default `occt` feature) to run FEM"
                     .to_string()
             }
             FemIndeterminate::ToolMissing { hint, .. }
@@ -1643,9 +1643,9 @@ mod tests {
             "{m}"
         );
         let i = FemIndeterminate::NoKernel {
-            detail: "FEM needs the OCCT backend".into(),
+            detail: "FEM needs a geometry kernel".into(),
         };
-        assert!(i.to_string().contains("OCCT"));
+        assert!(i.to_string().contains("kernel"));
         assert!(i.hint().contains("occt"));
     }
 

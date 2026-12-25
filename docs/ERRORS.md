@@ -7,7 +7,7 @@ and **every snippet was run against the real `datum` binary** to confirm the cod
 
 The binary used for verification was built **with the `occt` feature** (the default), so
 geometry actually lowers and obligations are actually measured. Notes call out where a
-`--no-default-features` (no-OCCT) build would differ.
+`--no-default-features` (no-kernel) build would differ.
 
 ---
 
@@ -923,7 +923,7 @@ measured sections; that length is a lower bound. A stop within it holds the carr
 beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
-Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
+Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
 the pin / guide, or a member held independently of it (a cap fixed to the frame).
@@ -1757,7 +1757,7 @@ Both the moving and the receiving feature of one builder are built into parts wi
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a
 metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
-its lock's printability claim does not cover (`E0744`'s note), or (kernel) no OCCT /
+its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
 within its pose budget.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
@@ -2263,7 +2263,7 @@ not the source):** `datum simulate <PATH>`, or add `--fem`.
 
 #### W0801 — FEM cannot run here (tools / kernel)
 The Gmsh library or explicitly selected executable could not be found or failed
-its version probe, or datum was built without the OCCT geometry kernel. Exit 3.
+its version probe, or datum was built without the geometry kernel. Exit 3.
 Install the library with `apt install libgmsh-dev` or correct the
 `DATUM_GMSH_LIBRARY` file path or `DATUM_GMSH` executable override.
 
@@ -2569,7 +2569,7 @@ the circulation to certify at least 0.0002 mm of clearance between each link bod
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
 The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
-an OCCT build.
+a build with a kernel.
 
 ## 4e. Parametric tracking — the `E09xx` band (parametric export)
 
@@ -3681,7 +3681,7 @@ disambiguation.
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
-| E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
+| E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a build without a kernel) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became a shaded render — the code is now unused |
 | E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, a face that is missing or should not be there, or a line in which two faces cross that was lost) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
@@ -4050,7 +4050,7 @@ disambiguation.
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
 - **`E0466` (geom): an imported assembly has un-orderable symmetric twins.** `import_assembly` (assembly-motion
   inference M0) separates a multi-body STEP into distinct members in a **stable canonical order** — sorted by
-  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across OCCT versions
+  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across kernel versions
   and re-exports (never the kernel's `TopExp` order). Two members whose canonical keys (**both** centroid AND
   volume) coincide within tolerance are **symmetric twins** the sort cannot deterministically distinguish, so
   it refuses rather than pick an arbitrary order (mirroring the `.mate_*` ambiguity guard `E0451`). **Fix:**
@@ -4089,7 +4089,7 @@ disambiguation.
   cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
   **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
   differ and positive (or set exactly one to `0`), and give a positive `height`; for a straight bore use
-  `cylinder`. `datum check` reports it too, and so does a build without OCCT (it needs no kernel).
+  `cylinder`. `datum check` reports it too, and so does a build without a kernel (it needs no kernel).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -4216,7 +4216,7 @@ disambiguation.
   statics — a CONSERVATIVELY-sampled clearance sweep (the inter-sample step bounded by the **measured** feature
   size, not a flat 2 mm, so a thin trapping feature cannot hide between two samples). This fires when that pull
   can be neither confidently cleared nor confidently blocked: a **near-contact / unmeasured sample** (e.g. no
-  kernel — the no-OCCT `check` path), or **no safe sampling step establishable within the bounded cap**. An
+  kernel — the no-kernel `check` path), or **no safe sampling step establishable within the bounded cap**. An
   honest Indeterminate — never a silent "slips apart" (a clear pull is a slip mate `[Insert]`; a confident
   collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
@@ -4381,7 +4381,7 @@ disambiguation.
 
   A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`
   where what they find is not what the faces of a body made of triangles enclose.
-- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without OCCT.**
+- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without a kernel.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`). **They are not source bugs** — see
   §8's invariant.
@@ -4778,7 +4778,7 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
   not guessed. **Fix:** the pair is genuinely symmetric — the disassembly is non-unique; declare the
   intended connector, or key the geometry to break the symmetry.
 - **`E0606` (motion-infer M3): twist search undecidable.** The M3 search could not be *run to a
-  confident conclusion*: no kernel (the no-OCCT `check` path), an unmeasurable moving-part radius
+  confident conclusion*: no kernel (the no-kernel `check` path), an unmeasurable moving-part radius
   (so no conservative angular step could be established), a near-contact / unmeasured sample that
   left the outcome undecidable, or the "mounted" pose is not actually trapped (a straight pull
   already extracts it, so there is no distinct unlock twist). Distinct from the confident-empty
@@ -4953,11 +4953,11 @@ measured failure — not a false alarm.
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
 **INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0414` "unmeasurable" messages) is
-**not** a source bug — it means the binary was built without OCCT or the geometry could not be
+**not** a source bug — it means the binary was built without a kernel or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.
 
-Concretely, when you observe a measured hard fail under the default OCCT build (e.g.
+Concretely, when you observe a measured hard fail under the default build (e.g.
 `[D0001] measured clearance 0mm violates required >= 0.2mm`, exit 1), that **is** a source target:
 change the design so the obligation's measured predicate holds.
 

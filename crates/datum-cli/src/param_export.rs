@@ -248,7 +248,7 @@ pub fn run(args: &TargetArgs<'_>) -> ExitCode {
 #[cfg(not(feature = "occt"))]
 fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); the parametric \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); the parametric \
          export needs the `occt` feature (its frozen bodies are the kernel's exact B-rep) — \
          nothing was written"
     );

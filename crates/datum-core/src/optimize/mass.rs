@@ -264,7 +264,7 @@ where
         match open {
             Open::NoMass(at, NoVolume::Unavailable) => NoFeasibleReason::InvalidConfig(format!(
                 "the mass objective is unavailable: at {name} = {} the geometry backend could not \
-                 measure a volume (build without OCCT). Mass is never fabricated.",
+                 measure a volume (built without a geometry kernel). Mass is never fabricated.",
                 show(at)
             )),
             Open::NoMass(at, NoVolume::BuildFailed(why)) => NoFeasibleReason::Undecided(format!(

@@ -350,9 +350,10 @@ pub fn export_parts(
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
         diags: Vec::new(),
-        message: "error: this `datum` was built without OCCT (--no-default-features); \
+        message:
+            "error: this `datum` was built without a geometry kernel (--no-default-features); \
                   `export` needs the `occt` feature — nothing was written"
-            .to_string(),
+                .to_string(),
         code: std::process::ExitCode::FAILURE,
     })
 }

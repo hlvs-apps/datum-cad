@@ -64,7 +64,7 @@
 //! - the cache format, the datum version and [`crate::gate_cache::SOURCE_HASH`] (every
 //!   compiler source, the kernel shim, the CLI, the dependency lock and manifests: any code or
 //!   dependency change misses), the build (debug / release, architecture, OS, the `occt`
-//!   feature), the OpenCascade version ([`Program`]) and how the output is recorded
+//!   feature), the version of the kernel ([`Program`]) and how the output is recorded
 //!   ([`Streams`]);
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of

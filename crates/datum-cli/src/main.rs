@@ -87,7 +87,7 @@ mod web_assets;
 /// either. Used by `datum verify` / `datum build`.
 pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 
-/// datum cad — a compiler-style CAD DSL (Milestone 0: zero-OCCT front end).
+/// datum cad — a compiler-style CAD DSL (compile, check, build, export).
 #[derive(Parser, Debug)]
 #[command(name = "datum", version, about)]
 struct Cli {
@@ -209,7 +209,7 @@ enum Command {
     /// Build a .datum source file into a real solid and export it.
     ///
     /// Compiles the source (same checks as `check`), then lowers the IR to an
-    /// OpenCascade b-rep and exports by the `-o` extension: `.stl` (mesh) or
+    /// b-rep and exports by the `-o` extension: `.stl` (mesh) or
     /// `.step`/`.stp` (b-rep). After exporting, it discharges the deferred
     /// obligations against the built geometry (Milestone 2) and exits nonzero if
     /// any hard-FAILs. With no `-o`, behaves like `check`.
@@ -395,7 +395,7 @@ enum Command {
 
     /// Compile and discharge obligations against built geometry (no export).
     ///
-    /// Runs the full front end, lowers the IR to a real OpenCascade b-rep, MEASURES
+    /// Runs the full front end, lowers the IR to a real b-rep, MEASURES
     /// it, and discharges each deferred obligation: reports PASS / FAIL /
     /// INDETERMINATE with measured-vs-required and a source caret. Exits nonzero if
     /// any obligation hard-FAILs.
@@ -663,7 +663,7 @@ enum Command {
     ///
     /// Compiles the source (same checks as `check`), selects the single emitted
     /// deliverable (reusing the same `emit`-controls-export rule as `build`), lowers it
-    /// to an OpenCascade b-rep, HLR-projects it into the four standard views (front,
+    /// to an b-rep, HLR-projects it into the four standard views (front,
     /// top, right, iso), and writes a deterministic sheet with measured overall
     /// dimensions and a title block. The `-o` output is REQUIRED; its extension selects
     /// the format: `.svg` / `.pdf` (vector) or `.png` (raster).
@@ -4207,7 +4207,7 @@ fn draw(
     _emit_span: datum_core::Span,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); \
          `draw` needs the `occt` feature"
     );
     Err(vec![])
@@ -4270,7 +4270,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
     {
         let _ = (design, output, infer, &result);
         eprintln!(
-            "error: this `datum` was built without OCCT (--no-default-features); `robot-plan` \
+            "error: this `datum` was built without a geometry kernel (--no-default-features); `robot-plan` \
              needs the `occt` feature to MEASURE each part's grasp{} — INDETERMINATE, so no \
              plan was produced (exit 3)",
             if infer {
@@ -5639,7 +5639,7 @@ fn assembly_step(
     _out: &Path,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); \
          `assembly -o` needs the `occt` feature"
     );
     Err(vec![])
@@ -5934,7 +5934,7 @@ fn export(
     _deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); \
          `build -o` needs the `occt` feature"
     );
     Err(vec![])
@@ -6197,7 +6197,7 @@ fn discharge_obligations(
     }
     let (plural, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
     eprintln!(
-        "error: this `datum` was built without OCCT (--no-default-features); \
+        "error: this `datum` was built without a geometry kernel (--no-default-features); \
          cannot measure geometry, so {} obligation{} {} left INDETERMINATE (not discharged) — \
          the design was not verified, exit 3",
         n, plural, verb
