@@ -10,7 +10,7 @@ BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
 # These compile files of OCCT into themselves to reach their static functions: OCCT_SOURCE names the folder. The flags are
 # those of the library.
-bin/chfi3d_walk bin/chfi3d_surf: CXXFLAGS += -DNo_Exception -fno-access-control -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKFillet/ChFi3d
+bin/chfi3d_walk bin/chfi3d_surf bin/chfi3d_corner_parts: CXXFLAGS += -DNo_Exception -fno-access-control -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKFillet/ChFi3d
 bin/chfi3d_stripe bin/chfi3d_compute bin/chfi3d_corner: CXXFLAGS += -fno-access-control
 bin/%: %.cpp $(wildcard *.hxx)
 	@mkdir -p bin

@@ -2,7 +2,7 @@
 // (ChFi3d_Builder_C1.cxx, _C2.cxx, ChFi3d_FilBuilder_C2.cxx, _C3.cxx). On every body the fillets of single edges, of two
 // and of three edges at a vertex, and of all edges at a vertex with more. After all vertices everything that the stripes
 // and the data structure hold is printed. `chfi3d_corner small` writes the golden of the repository, `more` takes
-// bodies that are made for corners, `random` bodies of random steps, and `prepare` calls PerformOneCorner as
+// bodies that are made for corners, `random` and `round` bodies of random steps, and `prepare` calls PerformOneCorner as
 // PerformMoreThreeCorner does it, to extend a face for a fillet. A name after that takes one body.
 #include "chfi3d_corner_bodies.hxx"
 
@@ -13,7 +13,7 @@
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
-#include <set>
+#include <map>
 
 using namespace cf;
 
@@ -199,24 +199,42 @@ static void corners(L &o, const Body &b, const Index &ix, const std::vector<int>
   state(o, ix, B);
 }
 
+/// The degrees of the spline surfaces of a body. ChFi3d_ExtendSurface raises them in place.
+static int degrees(const TopoDS_Shape &s) {
+  IMap fs;
+  TopExp::MapShapes(s, TopAbs_FACE, fs);
+  int n = 0;
+  TopLoc_Location l;
+  for (int i = 1; i <= fs.Extent(); ++i)
+    if (auto b = occ::down_cast<Geom_BSplineSurface>(BRep_Tool::Surface(TopoDS::Face(fs(i)), l))) n += b->UDegree() + b->VDegree();
+  return n;
+}
+
 int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
-  bool small = mode == "small", random = mode == "random", prepare = mode == "prepare";
+  bool small = mode == "small", prepare = mode == "prepare";
   std::string only = argc > 2 ? argv[2] : "";
   int single = argc > 3 ? atoi(argv[3]) : -1;
+  // Every SHARDS-th body from the one numbered SHARD, to share the work between processes.
+  int shard = getenv("SHARD") ? atoi(getenv("SHARD")) : 0, shards = getenv("SHARDS") ? atoi(getenv("SHARDS")) : 1, nth = 0;
   oracle::Out out;
   out.begin("chfi3d_corner");
   std::fflush(stdout);
-  static const std::set<std::string> FEW = {"box", "slot", "boss", "pyramid4"};
+  // The small golden: one run, or every 20th for -1. `curved_loft` 23 has a line of an intersection that ends beside a
+  // restriction, `random_106` 13 a face that is raised in degree, `random_211` 103 a fillet that ends with two surfaces.
+  static const std::map<std::string, int> FEW = {{"box", -1}, {"slot", -1}, {"boss", -1}, {"pyramid4", -1}, {"curved_loft", 23}, {"random_106", 13}, {"random_211", 103}};
   std::vector<Body> bs;
   auto more = [&](std::vector<Body> x) { bs.insert(bs.end(), x.begin(), x.end()); };
   if (mode.empty() || small) more(allBodies(false));
   if (mode == "more" || small || prepare) more(cornerBodies());
-  if (random || prepare) more(randomBodies(prepare ? 60 : 240));
+  if (mode == "random" || prepare) more(randomBodies(prepare ? 60 : 240));
+  if (mode == "round") more(roundBodies(240));
+  if (small) more(made({{"random_106", [] { return randomBody(106); }}, {"random_211", [] { return randomBody(211); }}}));
   int nb[4] = {0, 0, 0, 0};
   for (auto &b : bs) {
     if (small && !FEW.count(b.name)) continue;
-    if (!only.empty() && b.name != only) continue;
+    if ((!only.empty() && b.name != only) || nth++ % shards != shard) continue;
+    bool random = !prepare && (b.name.rfind("random_", 0) == 0 || b.name.rfind("round_", 0) == 0);
     Index ix(b.s);
     IMap es, vs;
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
@@ -261,13 +279,15 @@ int main(int argc, char **argv) {
     }
     L all;
     for (size_t k = 0; k < runs.size(); ++k) {
-      if (small && k % 9 != 1) continue;
+      if (small && (FEW.at(b.name) < 0 ? k % 20 != 1 : (int)k != FEW.at(b.name))) continue;
       if (single >= 0 && (int)k != single) continue;
       ++nb[std::min<size_t>(runs[k].e.size(), 4) - 1];
       auto f = [&] {
-        alarm(30);
+        limitTime();
         L o;
+        int given = degrees(b.s);
         o.t([&](L &q) { corners(q, b, ix, runs[k].e, runs[k].r, prepare); });
+        if (degrees(b.s) != given) o.i(1);
         return o.s;
       };
       L x, e, r;
