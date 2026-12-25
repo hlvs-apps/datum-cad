@@ -80,9 +80,36 @@ pub(crate) fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
     let (s, l) = bt::surface(f);
     Ok((s.ok_or(NullObject("BRep_Tool::Surface"))?, l))
 }
-/// BRep_Tool::CurveOnSurface(E, F, First, Last), where the pcurve has to be there.
-pub(crate) fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+/// BRep_Tool::CurveOnSurface(E, F, First, Last). On a plane `occt-topo` projects what it can project exactly; the curves
+/// that OCCT approximates there, such as an arc seen from its edge, are projected here.
+pub(crate) fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f64)> {
     let (c, first, last, _) = bt::curve_on_surface(e, f);
+    if c.is_some() {
+        return Ok((c, first, last));
+    }
+    let (s, l) = bt::surface(f);
+    match bt::curve_on_plane(e, s.as_ref(), &l) {
+        Ok(r) => return Ok(r),
+        Err(occt_extrema::Error::NotImplemented(_)) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let s = untrimmed(&s.ok_or(NullObject("BRep_Tool::Surface"))?);
+    let (Surface::Plane(plane), (Some(c), cl, first, last)) = (s.as_ref(), bt::curve(e)) else {
+        return Ok((None, 0., 0.));
+    };
+    let cl = cl.predivided(&l);
+    let t = cl.transformation();
+    let (mut c, mut from, mut to) = (c, first, last);
+    if !cl.is_identity() {
+        c = Arc::new(c.transformed(t)?);
+        from = c.transformed_parameter(from, t);
+        to = c.transformed_parameter(to, t);
+    }
+    Ok((geom_proj_lib::curve_on_plane(&c, from, to, plane)?, first, last))
+}
+/// `curve_on_surface`, where the pcurve has to be there.
+pub(crate) fn pcurve_of(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+    let (c, first, last) = curve_on_surface(e, f)?;
     Ok((c.ok_or(NullObject("BRep_Tool::CurveOnSurface"))?, first, last))
 }
 /// BRep_Tool::Curve(E, First, Last), where the curve has to be there.

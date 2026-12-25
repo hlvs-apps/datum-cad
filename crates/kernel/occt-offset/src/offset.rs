@@ -75,6 +75,11 @@ impl Offset {
         Self::default()
     }
 
+    /// An offset that was made before, from what C++ keeps of it.
+    pub fn from_parts(shape: &Shape, status: OffsetStatus, face: &Face) -> Self {
+        Self { shape: shape.clone(), status, face: face.clone() }
+    }
+
     /// The face, edge or vertex the offset was made from.
     pub fn initial_shape(&self) -> &Shape {
         &self.shape
