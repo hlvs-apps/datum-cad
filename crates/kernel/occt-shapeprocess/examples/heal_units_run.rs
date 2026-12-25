@@ -16,7 +16,7 @@ fn main() {
             let s = occt_shapediff::read_text(&text).ok()?;
             let mut said = String::new();
             let made = units::run(&group, &s, &n, &mut said);
-            Some((said, made.map(|m| occt_shapediff::brep_write::write(&m)).unwrap_or_default()))
+            Some((said, made.map(|m| occt_topo::brep_tools::write(&m)).unwrap_or_default()))
         });
         let (said, made) = match r {
             Ok(Some(x)) => x,

@@ -2079,7 +2079,8 @@ pub fn remove_knot(
     } else {
         (first_u_knot_index(degree, mults) + 1, last_u_knot_index(degree, mults) - 1)
     };
-    if index < first || index > last {
+    // A closed curve of one pole keeps it; OCCT divides by the number of poles that are left.
+    if index < first || index > last || new_poles.is_empty() {
         return false;
     }
     let the_index = if periodic && index == first { last } else { index };
