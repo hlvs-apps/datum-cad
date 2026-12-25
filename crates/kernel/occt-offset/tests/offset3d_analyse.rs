@@ -5,9 +5,10 @@
 mod offset3d;
 
 use occt_brepbuilder2::local_analysis::{Limits, SurfaceContinuity};
+use occt_fillet::chfi3d::ch_fi3d;
 use occt_geom::Shape as Cont;
 use occt_offset::shape_maps::DataMapOfShapeReal;
-use occt_offset::{chfi3d, Analyse, TypeOfConcavity};
+use occt_offset::{Analyse, TypeOfConcavity};
 use occt_testkit::golden;
 use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator as TIterator;
@@ -95,12 +96,12 @@ fn connections(t: &mut Tally, name: &str, s: &Shape, c: &Value) {
         let (f1, f2) = (topods::face(&l[0]).unwrap(), topods::face(&l[1]).unwrap());
         let mut row = vec![json!(i)];
         for correct in [false, true] {
-            row.push(or_x(chfi3d::define_connect_type(&e, &f1, &f2, 0.001, correct), |ty| {
+            row.push(or_x(ch_fi3d::define_connect_type(&e, &f1, &f2, 0.001, correct).map_err(Into::into), |ty| {
                 json!(TYPES.iter().position(|x| *x == ty))
             }));
         }
         for order in [Cont::G1, Cont::G2] {
-            row.push(or_x(chfi3d::is_tangent_faces(&e, &f1, &f2, order), |b| json!(i32::from(b))));
+            row.push(or_x(ch_fi3d::is_tangent_faces(&e, &f1, &f2, order).map_err(Into::into), |b| json!(i32::from(b))));
         }
         let c1 = bt::curve_on_surface(&e, &f1).0.unwrap();
         let (c2, first, last, _) = bt::curve_on_surface(&e, &f2);
