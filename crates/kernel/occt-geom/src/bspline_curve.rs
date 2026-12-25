@@ -57,6 +57,29 @@ pub(crate) fn vec3(c: [f64; 3]) -> Vec3 {
     Vec3::new(c[0], c[1], c[2])
 }
 
+/// Whether each knot is more than Epsilon behind the one before. A knot that is no number is behind none, and none is behind
+/// one at infinity. (OCCT lets both pass, and then reads past the ends of arrays.)
+pub(crate) fn are_knots_apart(knots: &[f64]) -> bool {
+    knots.windows(2).all(|k| {
+        let step = k[1] - k[0];
+        step.is_finite() && step > epsilon(k[0].abs())
+    })
+}
+
+/// Whether the second parameter is not before the first. False where one is no number, or both are at infinity.
+pub(crate) fn is_range(u1: f64, u2: f64) -> bool {
+    u2 - u1 >= 0.0
+}
+
+/// The number of the knot at or before `u`, counted from 1, or of the one after it where that is no farther than `eps` or
+/// where the first one is `not`. An error where the knots end there: they are so large that `eps` reaches over all of them.
+/// (OCCT reads past the end.)
+pub(crate) fn knot_at(knots: &[f64], u: f64, periodic: bool, eps: f64, not: i32) -> Result<i32> {
+    let (index, u) = bsc::locate_parameter_knots(knots, u, periodic, 1, knots.len() as i32);
+    let next = knots.get(index as usize).ok_or(Error::Domain("Segment of a B-spline: no knot behind the parameter"))?;
+    Ok(if (next - u).abs() <= eps || index == not { index + 1 } else { index })
+}
+
 /// CheckCurveData (Geom_BSplineCurve.cxx). Explicit throws: they hold in release OCCT.
 pub(crate) fn check_curve_data(npoles: usize, knots: &[f64], mults: &[i32], degree: i32, periodic: bool) -> Result<()> {
     if degree < 1 || degree > MAX_DEGREE as i32 {
@@ -68,10 +91,8 @@ pub(crate) fn check_curve_data(npoles: usize, knots: &[f64], mults: &[i32], degr
     if knots.len() != mults.len() {
         return Err(Error::Construction("BSpline curve: Knot and Mult array size mismatch"));
     }
-    for i in 0..knots.len().saturating_sub(1) {
-        if knots[i + 1] - knots[i] <= epsilon(knots[i].abs()) {
-            return Err(Error::Construction("BSpline curve: Knots interval values too close"));
-        }
+    if !are_knots_apart(knots) {
+        return Err(Error::Construction("BSpline curve: Knots interval values too close"));
     }
     if npoles as i32 != bsc::nb_poles(degree, periodic, mults) || !bsc::can_be_continued(degree, periodic, mults) {
         return Err(Error::Construction("BSpline curve: # Poles and degree mismatch"));
@@ -706,7 +727,7 @@ impl BSplineCurve {
 
     /// Segment as in OCCT, and how far the ends lie from the knots that the curve is cut at.
     fn cut_out(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<f64> {
-        if u2 < u1 {
+        if !is_range(u1, u2) {
             return Err(Error::Domain("Geom_BSplineCurve::Segment"));
         }
         let mut du = 0.0;
@@ -734,30 +755,13 @@ impl BSplineCurve {
         let eps = epsilon(abs_umax).max(tolerance);
         self.insert_knots(&knots, &mults, eps, false)?;
         if self.periodic {
-            let nk = self.knots.len() as i32;
-            let (mut index, u) = bsc::locate_parameter_knots(&self.knots, u1, self.periodic, 1, nk);
-            if (self.knots[index as usize] - u).abs() <= eps {
-                index += 1;
-            }
+            let index = knot_at(&self.knots, u1, self.periodic, eps, 0)?;
             self.set_origin(index)?;
             self.set_not_periodic();
             newu2 = newu1 + du;
         }
-        let nk = self.knots.len() as i32;
-        let (mut index1, u) = bsc::locate_parameter_knots(&self.knots, newu1, self.periodic, 1, nk);
-        if index1 == nk {
-            return Err(Error::Domain("Geom_BSplineCurve::Segment"));
-        }
-        if (self.knots[index1 as usize] - u).abs() <= eps {
-            index1 += 1;
-        }
-        let (mut index2, u) = bsc::locate_parameter_knots(&self.knots, newu2, self.periodic, 1, nk);
-        if index2 == nk {
-            return Err(Error::Domain("Geom_BSplineCurve::Segment"));
-        }
-        if (self.knots[index2 as usize] - u).abs() <= eps || index2 == index1 {
-            index2 += 1;
-        }
+        let index1 = knot_at(&self.knots, newu1, self.periodic, eps, 0)?;
+        let index2 = knot_at(&self.knots, newu2, self.periodic, eps, index1)?;
         let off = |index: i32, u: f64| (self.knots[(index - 1) as usize] - u).abs();
         let off = off(index1, newu1).max(off(index2, newu2));
         let nbknots = (index2 - index1 + 1) as usize;
