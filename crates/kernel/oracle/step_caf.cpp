@@ -1,6 +1,7 @@
 // Trees of products, written by STEPCAFControl_Writer and read again by STEPCAFControl_Reader.
 //
-//   step_caf FIRST LAST            documents made by chance from the seeds FIRST..LAST
+//   step_caf FIRST LAST [odd]      documents made by chance from the seeds FIRST..LAST; odd: some components are scaled or
+//                                  mirrored
 //   step_caf read FILE ...         only reads these files
 //
 // A document is a list of steps that the Rust test repeats: {"shapes":BREP,"steps":[...],"params":{...}}. "text" is what was
@@ -302,9 +303,27 @@ static TopoDS_Shape part(Chance& c, int kind) {
   }
 }
 
+// The numbers of a transformation as it is stored: a scale, a matrix, a move. "odd": every eighth is scaled or mirrored.
+static bool odd = false;
+static std::string raw(const TopLoc_Location& loc) {
+  if (loc.IsIdentity()) return "null";
+  const gp_Trsf t = loc.Transformation();
+  std::vector<double> v{t.ScaleFactor(), static_cast<double>(t.Form())};
+  for (int i = 1; i <= 3; ++i)
+    for (int j = 1; j <= 3; ++j) v.push_back(t.HVectorialPart().Value(i, j));
+  for (int i = 1; i <= 3; ++i) v.push_back(t.TranslationPart().Coord(i));
+  return oracle::arr(v);
+}
+
 static TopLoc_Location some_place(Chance& c) {
   if (c.one_in(3)) return TopLoc_Location();
   gp_Trsf t, move;
+  if (odd && c.one_in(6)) {
+    if (c.one_in(2)) t.SetScale(gp_Pnt(1, 2, 0), 0.5 * (1 + c.below(5)));
+    else t.SetMirror(gp_Ax2(gp_Pnt(1, 2, 0), gp_Dir(c.below(3), 1, 0)));
+    move.SetTranslation(gp_Vec(10. * c.below(9), 0, 1));
+    return TopLoc_Location(move * t);
+  }
   if (!c.one_in(3)) t.SetRotation(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, c.below(3), 2)), 0.25 * (1 + c.below(9)));
   move.SetTranslation(gp_Vec(10. * c.below(9), -3. * c.below(9), c.below(9)));
   return TopLoc_Location(move * t);
@@ -364,7 +383,7 @@ static std::string make(uint64_t seed) {
     const TopLoc_Location at = c.one_in(6) ? some_place(c) : TopLoc_Location();
     const TDF_Label l = shapes->AddShape(pool[i].Located(at), false);
     const int k = add(l);
-    step("\"shape\"," + std::to_string(i) + "," + place(at));
+    step("\"shape\"," + std::to_string(i) + "," + raw(at));
     name(l, k, false);
     if (at.IsIdentity()) products.push_back(k);
     const TopAbs_ShapeEnum types[] = {TopAbs_FACE, TopAbs_EDGE, TopAbs_SOLID, TopAbs_FACE, TopAbs_SHELL};
@@ -393,7 +412,7 @@ static std::string make(uint64_t seed) {
       const TopLoc_Location at = some_place(c);
       const TDF_Label component = shapes->AddComponent(l, labels[of], at);
       const int m = add(component);
-      step("\"component\"," + std::to_string(k) + "," + std::to_string(of) + "," + place(at));
+      step("\"component\"," + std::to_string(k) + "," + std::to_string(of) + "," + raw(at));
       name(component, m, false);
       components.push_back(m);
       product_of[m] = of;
@@ -551,6 +570,7 @@ int main(int argc, char** argv) {
     }
   } else {
     const int first = argc > 1 ? std::atoi(argv[1]) : 1, last = argc > 2 ? std::atoi(argv[2]) : 60;
+    odd = argc > 3;
     for (int seed = first; seed <= last; ++seed) apart(out, "seed " + std::to_string(seed), [&] { return make(seed); });
   }
   out.end();
