@@ -396,6 +396,44 @@ fn a_ring_from_the_side() {
     }
 }
 
+/// Of a whole ring seen from the front, a hair turned about its axis and a hair from above, no line is drawn as seen that
+/// has the ring before it. OCCT draws these four right.
+#[test]
+#[ignore = "fault: the seam of a ring that lies a hair beside its outline is divided, and a quarter of it that is hidden is drawn as seen"]
+fn a_ring_seen_a_little_askew() {
+    let mut wrong = Vec::new();
+    for (big, small, turn, lean) in
+        [(3.5, 1.25, 0.0, 1e-6), (3.5, 1.25, -1e-7, 1e-3), (3.5, 1.25, -1e-3, 4e-3), (10.0, 1.0, -1e-3, 2e-3)]
+    {
+        let (turn, lean): (f64, f64) = (turn, lean);
+        let ring = MakeOneAxis::torus(big, small).solid().unwrap().into_shape();
+        let to_eye = [turn.sin(), -turn.cos() * lean.cos(), lean.sin()];
+        let mut a = Algo::new();
+        a.add(&ring, 0);
+        let (view, right) = (Dir::new(to_eye[0], to_eye[1], to_eye[2]).unwrap(), Dir::new(turn.cos(), turn.sin(), 0.0).unwrap());
+        a.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), view, right).unwrap()));
+        a.update().unwrap();
+        a.hide().unwrap();
+        // Is the point covered by more than a thin skin of the ring?
+        let covered = |p: V3| {
+            (1..600).map(|i| at(p, to_eye, 2.0 * (big + small) * i as f64 / 600.0)).any(|q| (q[0].hypot(q[1]) - big).hypot(q[2]) < 0.97 * small)
+        };
+        let mut length = 0.0;
+        let lines = [Kind::OutLine, Kind::Sharp].map(|k| compound_of_edges(&mut a, None, k, true, true).unwrap());
+        for c in lines.iter().flatten().flat_map(edges) {
+            let point = |i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 200.0).map(|p| [p.x(), p.y(), p.z()]).unwrap();
+            for i in (1..200).step_by(2).filter(|i| covered(point(*i))) {
+                let d = at(point(i + 1), point(i - 1), -1.0);
+                length += dot(d, d).sqrt();
+            }
+        }
+        if length > 0.05 * small {
+            wrong.push(format!("ring {big} {small} turned by {turn:e}, from {lean:e} above: {length:.2} of the lines drawn as seen are hidden"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A circle of radius 1 without vertices, beside, below and half below a box, seen from above.
 #[test]
 fn a_circle_without_vertices() {
