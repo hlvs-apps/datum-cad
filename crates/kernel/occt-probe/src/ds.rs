@@ -269,6 +269,7 @@ pub fn run(a: &[String]) -> R<()> {
         return Ok(());
     }
     shape(o.shape())?;
+    println!("exact {:.9}", t(occt_gprop::brep_gprop::volume_properties_eps(o.shape(), 1e-6, false, false))?.0.mass());
     if let Some(w) = std::env::var_os("RESULT") {
         t(std::fs::write(w, occt_topo::brep_tools::write(o.shape())))?;
     }

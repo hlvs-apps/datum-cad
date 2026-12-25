@@ -17,7 +17,11 @@ use crate::error::Result;
 
 /// So far a line may be off its curve where the surfaces are together but for rounding.
 const NOWHERE: f64 = 1e-4;
+/// So far a curve may be off where Newton's method finds no point of the line to measure it by.
+const UNMEASURED: f64 = 1e-5;
 const MOST_PIECES: usize = 5_000;
+/// Where a whole turn of a parameter moves a point by less (mm), as beside a pole, its speed is rounding.
+const STANDS: f64 = 1e-6;
 
 /// `N` numbers and how fast they change.
 #[derive(Clone, Copy)]
@@ -92,6 +96,14 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     if knots.len() < 2 {
         return Ok(None);
     }
+    for i in 0..knots.len() {
+        let k = knots[i];
+        let Some(g) = two.ders(&[k.x[3], k.x[4], k.x[5], k.x[6]]) else { return Ok(None) };
+        let beside = knots[if i == 0 { 1 } else { i - 1 }];
+        for c in (0..4).filter(|&c| length(g.d[c]) * two.width(c) < STANDS) {
+            knots[i].dx[3 + c] = (beside.x[3 + c] - k.x[3 + c]) / (beside.t - k.t);
+        }
+    }
     let mut done = vec![knots[0]];
     let mut open: Vec<Knot<7>> = knots[1..].iter().rev().copied().collect();
     let mut worst = 0.0f64;
@@ -103,13 +115,18 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         let dir = times(dir, 1.0 / length(dir));
         let on = two.ders(&[m[3], m[4], m[5], m[6]]);
         let real = two.solve([m[3], m[4], m[5], m[6]], &Fix::Ahead(p, dir, 0.0));
-        let (Some(on), Some(real)) = (on, real) else {
+        let Some(on) = on else { return Ok(None) };
+        let off = length(sub(on.p, p)).max(length(sub(on.q, p)));
+        let Some(real) = real else {
             // (Beside a place where the surfaces touch Newton's method may fail.)
+            if off > UNMEASURED {
+                return Ok(None);
+            }
+            worst = worst.max(off);
             done.push(b);
             open.pop();
             continue;
         };
-        let off = length(sub(on.p, p)).max(length(sub(on.q, p)));
         let Some(mut k) = knot(&real, dir) else { return Ok(None) };
         // (Where the surfaces hardly cross, the line lies nowhere in particular: what is on both is on it.)
         let aside = length(sub(place(&k), p));
