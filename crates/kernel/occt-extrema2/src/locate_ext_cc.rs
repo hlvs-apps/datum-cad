@@ -79,7 +79,8 @@ impl<'a, C: CurveTool + ?Sized> Side<'a, C> {
     /// length.
     fn direction(&mut self) -> Result<f64> {
         let mut nd = self.d.magnitude();
-        if self.max_deriv_order == 0 || nd > self.tol {
+        // A length that is no number counts as one that is not null.
+        if self.max_deriv_order == 0 || nd.is_nan() || nd > self.tol {
             return Ok(nd);
         }
         let a_delta = self.delta(1.0e-3);
