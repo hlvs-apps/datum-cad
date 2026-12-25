@@ -6,7 +6,7 @@
 use crate::adaptor::topol_tool::{get_cone_apex_param, TopolTool};
 use crate::adaptor::Surface;
 use crate::{Error, Result};
-use occt_extrema::geom_proj_lib;
+use occt_projapprox::geom_proj_lib;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::{
@@ -18,43 +18,6 @@ use occt_int2d::InterCurveCurve;
 use occt_topo::top_abs::State;
 use std::f64::consts::PI;
 use std::sync::Arc;
-
-/// Extrema / 2D intersection errors: OCCT has no throw there on these inputs except unported branches.
-/// occt-extrema2 errors: NotImplemented keeps its message, the rest become Failure.
-fn ext2_err(e: occt_extrema2::Error) -> Error {
-    match e {
-        occt_extrema2::Error::NotImplemented(w) => Error::NotImplemented(w),
-        occt_extrema2::Error::NotDone(w) => Error::NotDone(w),
-        occt_extrema2::Error::OutOfRange(w) => Error::OutOfRange(w),
-        _ => Error::Failure("Extrema_ExtPS"),
-    }
-}
-
-pub(super) fn ext_err(e: occt_extrema::Error) -> Error {
-    match e {
-        occt_extrema::Error::NotImplemented(w) => Error::NotImplemented(w),
-        occt_extrema::Error::Gp(g) => Error::Gp(g),
-        occt_extrema::Error::Geom(g) => Error::Geom(g),
-        occt_extrema::Error::Math(m) => Error::Math(m),
-        occt_extrema::Error::NotDone(w) => Error::NotDone(w),
-        occt_extrema::Error::OutOfRange(w) => Error::OutOfRange(w),
-        occt_extrema::Error::Domain(w) => Error::Domain(w),
-        occt_extrema::Error::Construction(w) => Error::Construction(w),
-        occt_extrema::Error::TypeMismatch(w) => Error::TypeMismatch(w),
-        occt_extrema::Error::NoSuchObject(w) => Error::Failure(w),
-    }
-}
-pub(super) fn int2d_err(e: occt_int2d::Error) -> Error {
-    match e {
-        occt_int2d::Error::NotImplemented(w) => Error::NotImplemented(w),
-        occt_int2d::Error::Gp(g) => Error::Gp(g),
-        occt_int2d::Error::Geom(g) => Error::Geom(g),
-        occt_int2d::Error::NotDone => Error::NotDone("Geom2dInt_GInter"),
-        occt_int2d::Error::Domain(w) => Error::Domain(w),
-        occt_int2d::Error::Construction(w) => Error::Construction(w),
-        occt_int2d::Error::OutOfRange(w) => Error::OutOfRange(w),
-    }
-}
 
 /// `*(GeomAdaptor_Surface*)(S.get())`: OCCT casts without checking; the port only knows GeomAdaptor_Surface here.
 pub(super) fn geom_adaptor(s: &Surface) -> Result<&GeomAdaptorSurface> {
@@ -112,12 +75,12 @@ pub(super) fn trim_inf_surf(pmin: &Pnt, pmax: &Pnt, inf: &Surface, alternative: 
     let (uf, ul, vf, vl) =
         (inf.first_u_parameter(), inf.last_u_parameter(), inf.first_v_parameter(), inf.last_v_parameter());
     let (mut umax, mut umin, mut vmax, mut vmin) = (-1.0e100, 1.0e100, -1.0e100, 1.0e100);
-    let mut ext = ExtPS::with_bounds(pmin, inf, uf, ul, vf, vl, 1.0e-7, 1.0e-7, ExtFlag::MinMax, ExtAlgo::Grad).map_err(ext2_err)?;
+    let mut ext = ExtPS::with_bounds(pmin, inf, uf, ul, vf, vl, 1.0e-7, 1.0e-7, ExtFlag::MinMax, ExtAlgo::Grad)?;
     let mut scan = |e: &ExtPS| -> Result<bool> {
         let done = e.is_done();
         if done {
-            for i in 1..=e.nb_ext().map_err(ext2_err)? {
-                let (cu, cv) = e.point(i).map_err(ext2_err)?.parameter();
+            for i in 1..=e.nb_ext()? {
+                let (cu, cv) = e.point(i)?.parameter();
                 if cu > umax {
                     umax = cu;
                 }
@@ -135,7 +98,7 @@ pub(super) fn trim_inf_surf(pmin: &Pnt, pmax: &Pnt, inf: &Surface, alternative: 
         Ok(done)
     };
     let done1 = scan(&ext)?;
-    ext.perform(pmax).map_err(ext2_err)?;
+    ext.perform(pmax)?;
     let done2 = scan(&ext)?;
     if done1 || done2 {
         tp = umin.abs().max(umax.abs().max(vmin.abs().max(vmax.abs())));
@@ -328,21 +291,21 @@ pub(super) fn pl_intersection(
     let dir = Dir::from_vec(dv)?;
     let pln = Pln::from_pnt_dir(puv_s1, dir);
     let gpln: HSurface = Arc::new(GeomSurf::Plane(Plane::new(*pln.position())));
-    let c1p = geom_proj_lib::project_on_plane(&c1, pln.position(), &dir, true).map_err(ext_err)?;
-    let c2p = geom_proj_lib::project_on_plane(&c2, pln.position(), &dir, true).map_err(ext_err)?;
+    let c1p = geom_proj_lib::project_on_plane(&c1, pln.position(), &dir, true)?;
+    let c2p = geom_proj_lib::project_on_plane(&c2, pln.position(), &dir, true)?;
     let (Some(c1p), Some(c2p)) = (c1p, c2p) else {
         return Ok((true, sp, dv));
     };
-    let c1p2d = geom_proj_lib::curve2d(&c1p, &gpln).map_err(ext_err)?;
-    let c2p2d = geom_proj_lib::curve2d(&c2p, &gpln).map_err(ext_err)?;
+    let c1p2d = geom_proj_lib::curve2d(&c1p, &gpln)?;
+    let c2p2d = geom_proj_lib::curve2d(&c2p, &gpln)?;
     let (Some(c1p2d), Some(c2p2d)) = (c1p2d, c2p2d) else {
         // OCCT would dereference the null handle in Geom2dAPI_InterCurveCurve.
         return Err(Error::Failure("FUN_PL_Intersection: null projected curve"));
     };
-    let icc = InterCurveCurve::new(&c1p2d, &c2p2d, 1.0e-7).map_err(int2d_err)?;
+    let icc = InterCurveCurve::new(&c1p2d, &c2p2d, 1.0e-7)?;
     let ax = Ax2::from_pnt_dir(puv_s1, dir);
     for ip in 1..=icc.nb_points() {
-        let p = icc.point(ip).map_err(int2d_err)?;
+        let p = icc.point(ip)?;
         sp.push(elclib::to3d_pnt(&ax, &p));
     }
     Ok((true, sp, dv))
@@ -482,10 +445,10 @@ pub fn check_singular_points(s1: &Surface, d1: &mut TopolTool, s2: &Surface, sam
             pmid.divide(nb as f64);
             pp1.set_xyz(pmid);
             let proj = ExtPS::new(&pp1, s2, precision::p_confusion(), precision::p_confusion(), ExtFlag::MinMax, ExtAlgo::Grad)
-                .map_err(ext2_err)?;
+                ?;
             if proj.is_done() {
-                for i in 1..=proj.nb_ext().map_err(ext2_err)? {
-                    dist = dist.min(proj.square_distance(i).map_err(ext2_err)?);
+                for i in 1..=proj.nb_ext()? {
+                    dist = dist.min(proj.square_distance(i)?);
                 }
             }
         }

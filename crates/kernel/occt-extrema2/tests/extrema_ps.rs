@@ -3,15 +3,18 @@
 //! from oracle/extrema_ps.cpp): IsDone, the number and order of the extrema, every square distance, (U, V) and
 //! point; the GeomAPI nearest projection. Hard cases: points on the axis, at the apex, the poles, the torus centre.
 
+#[path = "../../occt-extrema/tests/common/mod.rs"]
 mod common;
 
 use std::sync::Arc;
 
 use common::{p3, run, In, Res};
-use occt_extrema::{ExtPS, ProjectPointOnSurf};
+use occt_brepadaptor::SurfaceAdaptor;
+use occt_extrema2::ext_ps::{ExtPS, ProjectPointOnSurf};
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::*;
 
-fn eval(i: &mut In) -> occt_extrema::Result<Vec<f64>> {
+fn eval(i: &mut In) -> occt_extrema2::Result<Vec<f64>> {
     let k = i.int();
     let a = i.ax3();
     let (r1, r2) = (i.f(), i.f());
@@ -26,8 +29,8 @@ fn eval(i: &mut In) -> occt_extrema::Result<Vec<f64>> {
         3 => SphericalSurface::new(a, r1)?.into(),
         _ => ToroidalSurface::new(a, r1, r2)?.into(),
     });
-    let ad = if mode == 0 { GeomAdaptorSurface::new(&s)? } else { GeomAdaptorSurface::with_bounds(&s, u1, u2, v1, v2, 0.0, 0.0)? };
-    let e = ExtPS::new(&p, &ad, tol, tol)?;
+    let ad = SurfaceAdaptor::Geom(if mode == 0 { GeomAdaptorSurface::new(&s)? } else { GeomAdaptorSurface::with_bounds(&s, u1, u2, v1, v2, 0.0, 0.0)? });
+    let e = ExtPS::new(&p, &ad, tol, tol, ExtFlag::MinMax, ExtAlgo::Grad)?;
     let mut o = vec![if e.is_done() { 1.0 } else { 0.0 }];
     if e.is_done() {
         let n = e.nb_ext()?;
@@ -39,7 +42,7 @@ fn eval(i: &mut In) -> occt_extrema::Result<Vec<f64>> {
             p3(&mut o, pt.value());
         }
     }
-    let api = if mode == 0 { ProjectPointOnSurf::new(&p, &s)? } else { ProjectPointOnSurf::with_bounds_tol(&p, &s, u1, u2, v1, v2, tol)? };
+    let api = if mode == 0 { ProjectPointOnSurf::new(&p, &s, ExtAlgo::Grad)? } else { ProjectPointOnSurf::with_bounds_tol(&p, &s, u1, u2, v1, v2, tol, ExtAlgo::Grad)? };
     o.push(api.nb_points() as f64);
     if api.nb_points() > 0 {
         let (u, v) = api.lower_distance_parameters()?;

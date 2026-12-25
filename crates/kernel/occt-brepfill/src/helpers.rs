@@ -19,7 +19,7 @@ use occt_convert::conic::ParameterisationType;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_geom::geom2d::{Curve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
-    BSplineCurve, Curve, CurveType, GeomAdaptorCurve, GeomCurve, HCurve, Shape as GeomShape,
+    BSplineCurve, Curve, CurveType, GeomCurve, HCurve, Shape as GeomShape,
     Surface, TrimmedCurve,
 };
 use occt_gp::precision::{confusion, p_confusion};

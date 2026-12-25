@@ -12,6 +12,7 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 PARTS = {
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
+    "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
     "intss_impimp": {"intss_impimp": ["0"], "intss_impimp_ct": ["1"], "intss_impimp_cycy": ["2"], "intss_impimp_cycy2": ["3"]},
     "intss_inter": {"intss_inter_gg": ["0"], "intss_inter_inf": ["1"], "intss_inter_gp": ["2"], "intss_inter_pp": ["3"],
                     "intss_inter_aux": ["4"]},
