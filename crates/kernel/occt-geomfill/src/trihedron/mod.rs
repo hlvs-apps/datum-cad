@@ -10,7 +10,6 @@ pub(crate) mod cslib;
 pub mod darboux;
 pub mod frenet;
 pub mod guide;
-pub(crate) mod inertia;
 pub mod simple;
 
 pub use corrected_frenet::CorrectedFrenet;

@@ -10,7 +10,7 @@ use occt_gp::{Ax3, Pnt, Pnt2d, Vec2d, Vec3};
 
 use crate::law::{LawBSpFunc, LawBSpline, LawComposite, LawConstant, LawFunc, LawFunction, LawInterpolate};
 use crate::trihedron::frenet::Frenet;
-use crate::trihedron::inertia::axe_of_inertia;
+use crate::geomlib::axe_of_inertia;
 use crate::trihedron::{SnglrFunc, TrihedronD0, TrihedronD1, TrihedronD2, TrihedronKind, TrihedronLaw};
 use crate::{Error, Result};
 
