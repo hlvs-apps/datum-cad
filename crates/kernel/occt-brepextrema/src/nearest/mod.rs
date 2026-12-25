@@ -5,17 +5,13 @@
 //! one that is only nearer than what lies around it. If that is outside of the faces nothing is left of the pair, and if
 //! it is another one than the nearest the distance is too large.
 //!
-//! Here both shapes are cut into ever smaller pieces that are nearly flat. How far two pieces are apart at least is known
+//! Here both shapes are cut into ever smaller pieces that are nearly flat ([`occt_classify::pieces`]). How far two pieces are apart at least is known
 //! from their middles, their directions and how much they can be bent. The two that may be nearest are looked at first. A
 //! pair is left out when it cannot be nearer than a place that is already found, or when the distance between them has no
 //! smallest value within both: there the nearest place lies on an edge or a corner, which are parts of their own. From
 //! what remains, Newton's method finds the place itself.
 
-mod body;
-mod geometry;
 mod search;
-mod trim;
-mod vec3;
 
-pub use body::Body;
+pub use occt_classify::pieces::Body;
 pub use search::{nearest, within, Place};

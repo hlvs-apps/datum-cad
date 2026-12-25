@@ -23,12 +23,14 @@ pub struct Body {
 }
 
 /// A corner, an edge or a face.
-pub(super) struct Part {
+pub struct Part {
     pub shape: Shape,
     /// The number of its parameters.
     pub parameters: usize,
     /// A corner, a straight edge or a plane face.
     pub flat: bool,
+    /// Whether what lies outside of the outline of a face is left out.
+    outlined: bool,
     inside: OnceLock<Inside>,
 }
 
@@ -42,7 +44,7 @@ struct Inside {
 
 /// A curve or surface of a part: its own, or a line or a point where that has a kink. (The nearest place may lie on a
 /// kink, and no derivative vanishes there.)
-pub(super) struct Sheet {
+pub struct Sheet {
     pub geometry: Geometry,
     pub range: Range,
     /// Of a kink in a face: the parameter that does not change, and its value.
@@ -51,7 +53,7 @@ pub(super) struct Sheet {
 
 /// Something of a body: all its points are `centre + s0 axes[0] + s1 axes[1] + s2 axes[2] + r`, with the `s` from -1 to
 /// 1 and an `r` no longer than `off`.
-pub(super) struct Node {
+pub struct Node {
     pub centre: V,
     pub axes: [V; 3],
     /// How many of the axes there are.
@@ -64,7 +66,7 @@ pub(super) struct Node {
     below: [OnceLock<Box<[Node]>>; 2],
 }
 
-pub(super) enum What {
+pub enum What {
     /// Several others.
     Group,
     /// All of the part with this number.
@@ -73,7 +75,7 @@ pub(super) enum What {
 }
 
 /// A piece of a sheet between two values of each parameter.
-pub(super) struct Piece {
+pub struct Piece {
     pub part: usize,
     pub sheet: usize,
     pub middle: At,
@@ -111,7 +113,7 @@ impl Node {
         [[0, 1, 2].map(|i| self.centre[i] - half[i]), [0, 1, 2].map(|i| self.centre[i] + half[i])]
     }
 
-    pub(super) fn piece(&self) -> Option<&Piece> {
+    pub fn piece(&self) -> Option<&Piece> {
         match &self.what {
             What::Piece(piece) => Some(piece),
             _ => None,
@@ -119,7 +121,7 @@ impl Node {
     }
 
     /// The part it belongs to, if it is one.
-    pub(super) fn part(&self) -> Option<usize> {
+    pub fn part(&self) -> Option<usize> {
         match &self.what {
             What::Group => None,
             What::Part(part) => Some(*part),
@@ -181,11 +183,16 @@ impl Part {
                 (2, surface.is_some_and(|s| is_plane(&s)))
             }
         };
-        Ok(Part { shape, parameters, flat, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, outlined: true, inside: OnceLock::new() })
+    }
+
+    /// The surface of a face, as far as the box of its outline goes.
+    pub fn without_outline(face: &Face) -> Result<Part> {
+        Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })
     }
 
     /// Whether `at` on this sheet belongs to the part.
-    pub(super) fn has(&self, sheet: &Sheet, at: At) -> Result<bool> {
+    pub fn has(&self, sheet: &Sheet, at: At) -> Result<bool> {
         let Some(trim) = self.inside.get().and_then(|inside| inside.trim.as_ref()) else {
             return Ok(true);
         };
@@ -197,8 +204,38 @@ impl Part {
     }
 
     /// The sheet of `piece`, which is one of this part.
-    pub(super) fn sheet(&self, piece: &Piece) -> Option<&Sheet> {
+    pub fn sheet(&self, piece: &Piece) -> Option<&Sheet> {
         self.inside.get()?.sheets.get(piece.sheet)
+    }
+
+    /// All of it, as the part with this `number`.
+    pub fn pieces(&self, number: usize) -> Result<&[Node]> {
+        Ok(&self.look_inside(number)?.pieces)
+    }
+    pub fn sheets(&self, number: usize) -> Result<&[Sheet]> {
+        Ok(&self.look_inside(number)?.sheets)
+    }
+
+    /// What one of its nodes is made of; a piece cut across its parameter `across`.
+    pub fn below<'a>(&self, node: &'a Node, across: usize) -> Result<&'a [Node]> {
+        let What::Piece(piece) = &node.what else {
+            return Ok(node.below[0].get().map_or(&[], |b| b));
+        };
+        let below = &node.below[across];
+        if let Some(below) = below.get() {
+            return Ok(below);
+        }
+        let mut halves = Vec::with_capacity(2);
+        if let Some(sheet) = self.sheet(piece) {
+            let trim = self.inside.get().and_then(|inside| inside.trim.as_ref());
+            for side in [-0.5, 0.5] {
+                let (mut middle, mut half) = (piece.middle, piece.half);
+                middle[across] += side * half[across];
+                half[across] *= 0.5;
+                halves.extend(self::piece(piece.part, piece.sheet, sheet, trim, middle, half, &piece.border)?);
+            }
+        }
+        Ok(below.get_or_init(|| halves.into()))
     }
 
     fn look_inside(&self, number: usize) -> Result<&Inside> {
@@ -280,7 +317,9 @@ impl Part {
                         lines.push((line.into(), i, at));
                     }
                 }
-                trim = Some(Trim::new(&f)?);
+                if self.outlined {
+                    trim = Some(Trim::new(&f)?);
+                }
                 sheets.push(Sheet { geometry: Geometry::Surface(s), range, fixed: None });
                 for (line, i, at) in lines {
                     sheets.push(Sheet { geometry: Geometry::Curve(line), range: [range[1 - i], [0.0; 2]], fixed: Some((i, at)) });
@@ -371,7 +410,7 @@ impl Body {
         Ok(Body { parts, root: tree(nodes), made: AtomicUsize::new(0) })
     }
 
-    /// The corner, edge or face with this number ([`Place::parts`](super::Place)).
+    /// The corner, edge or face with this number.
     pub fn part(&self, number: usize) -> Option<&Shape> {
         self.parts.get(number).map(|part| &part.shape)
     }
@@ -381,49 +420,37 @@ impl Body {
         2 * self.parts.len() + self.made.load(Ordering::Relaxed)
     }
 
-    pub(super) fn root(&self) -> Option<&Node> {
+    pub fn root(&self) -> Option<&Node> {
         self.root.as_ref()
     }
-    pub(super) fn part_of(&self, node: &Node) -> Option<&Part> {
+    pub fn part_of(&self, node: &Node) -> Option<&Part> {
         self.parts.get(node.part()?)
     }
 
     /// What `node` is made of; a piece cut across its parameter `across`.
-    pub(super) fn below<'a>(&'a self, node: &'a Node, across: usize) -> Result<&'a [Node]> {
-        let piece = match &node.what {
-            What::Group => return Ok(node.below[0].get().map_or(&[], |b| b)),
+    pub fn below<'a>(&'a self, node: &'a Node, across: usize) -> Result<&'a [Node]> {
+        match &node.what {
+            What::Group => Ok(node.below[0].get().map_or(&[], |b| b)),
             What::Part(number) => {
                 let part = &self.parts[*number];
                 if part.inside.get().is_none() {
                     self.made.fetch_add(part.look_inside(*number)?.count, Ordering::Relaxed);
                 }
-                return Ok(&part.look_inside(*number)?.pieces);
+                part.pieces(*number)
             }
-            What::Piece(piece) => piece,
-        };
-        let below = &node.below[across];
-        if let Some(below) = below.get() {
-            return Ok(below);
-        }
-        let part = &self.parts[piece.part];
-        let mut halves = Vec::with_capacity(2);
-        if let Some(sheet) = part.sheet(piece) {
-            let trim = part.inside.get().and_then(|inside| inside.trim.as_ref());
-            for side in [-0.5, 0.5] {
-                let (mut middle, mut half) = (piece.middle, piece.half);
-                middle[across] += side * half[across];
-                half[across] *= 0.5;
-                halves.extend(self::piece(piece.part, piece.sheet, sheet, trim, middle, half, &piece.border)?);
+            What::Piece(piece) => {
+                if node.below[across].get().is_none() {
+                    self.made.fetch_add(2, Ordering::Relaxed);
+                }
+                self.parts[piece.part].below(node, across)
             }
         }
-        self.made.fetch_add(halves.len(), Ordering::Relaxed);
-        Ok(below.get_or_init(|| halves.into()))
     }
 }
 
 impl Piece {
     /// Across which parameter to cut it: the longer way, or that which is bent more.
-    pub(super) fn across(&self, node: &Node, bent: bool) -> usize {
+    pub fn across(&self, node: &Node, bent: bool) -> usize {
         if node.count < 2 {
             return 0;
         }
@@ -434,6 +461,6 @@ impl Piece {
 }
 
 /// A point of `node` by the `s` of its axes.
-pub(super) fn point_of(node: &Node, s: &[f64]) -> V {
+pub fn point_of(node: &Node, s: &[f64]) -> V {
     node.axes.iter().zip(s).fold(node.centre, |p, (axis, s)| add(p, times(*axis, *s)))
 }

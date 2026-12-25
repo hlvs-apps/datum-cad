@@ -51,6 +51,7 @@ mod pairs;
 mod primitives;
 mod profiles;
 mod regions;
+mod skins;
 mod step;
 mod stl;
 mod surfaces;
