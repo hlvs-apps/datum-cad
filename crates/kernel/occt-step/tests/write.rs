@@ -183,6 +183,35 @@ fn compare(name: &str) {
     assert!(nb > 0 && wrong.is_empty(), "{wrong:#?}");
 }
 
+/// OCCT crashes here. A box has six faces with four corners each, whatever kernel writes it.
+#[test]
+fn a_box_of_polygons() {
+    let case = golden("step_write").into_iter().find(|c| c["name"] == "box as 3").unwrap();
+    let text = write(&case).text.replace(['\n', ' '], "");
+    let count = |what: &str| text.matches(what).count();
+    assert_eq!((count("=FACETED_BREP("), count("=CLOSED_SHELL("), count("=PLANE(")), (1, 1, 6));
+    assert_eq!((count("=EDGE_CURVE("), count("=VERTEX_POINT(")), (0, 0));
+    let loops: Vec<Vec<&str>> = text.split("=POLY_LOOP('',(").skip(1).map(|l| l[..l.find(')').unwrap()].split(',').collect()).collect();
+    assert_eq!(loops.iter().map(Vec::len).collect::<Vec<_>>(), [4; 6]);
+    let mut corners = std::collections::BTreeSet::new();
+    for number in loops.iter().flatten() {
+        let from = text.find(&format!("{number}=CARTESIAN_POINT('',(")).unwrap();
+        let point = &text[from..][..text[from..].find(");").unwrap()];
+        let point = point.rsplit('(').next().unwrap().trim_end_matches(')');
+        let at: Vec<f64> = point.split(',').map(|x| x.parse().unwrap()).collect();
+        assert!(at.iter().all(|&x| x == 1. || x == 3.), "{point}");
+        corners.insert(point);
+    }
+    assert_eq!(corners.len(), 8);
+}
+
+#[test]
+fn no_shape_gives_no_file() {
+    let mut writer = Writer::default();
+    let status = writer.transfer(&Shape::default(), StepModelType::AsIs, &Parameters::from_static()).unwrap();
+    assert_eq!((status, writer.ws.model.nb_entities()), (ReturnStatus::Void, 0));
+}
+
 #[test]
 fn same_files_as_occt() {
     compare("step_write");

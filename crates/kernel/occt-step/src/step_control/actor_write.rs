@@ -248,7 +248,9 @@ impl ActorWrite {
                     return Ok(former);
                 }
             };
+            let note = |fp: &mut FinderProcess| healing.failed.iter().for_each(|m| fp.add_warning(part, m.clone()));
             if made.0.is_none() && made.1.is_none() {
+                note(fp);
                 continue;
             }
             for item in made.0.into_iter().chain(made.1.map(Into::into)) {
@@ -256,9 +258,7 @@ impl ActorWrite {
                 add_result(fp, part, item)?;
             }
             healing.merge_transfer_info_written(fp)?;
-            for message in &healing.failed {
-                fp.add_warning(part, message.clone());
-            }
+            note(fp);
         }
 
         let nb_shapes = shapes.len();
