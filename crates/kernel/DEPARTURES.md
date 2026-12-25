@@ -141,6 +141,7 @@
 | `occt-fillet`, `chfi3d/builder_6.rs`, `store_data` | The search for a place where the surface is no point takes larger and larger steps. | OCCT takes hundreds of millions of steps, or never ends. |
 | `occt-fillet`, `chfi3d/builder_0.rs`, `perform_el_spine` | An edge whose offset could not be made is an error. | OCCT follows a null pointer. |
 | `occt-fillet`, `chfi3d/builder.rs`, `surf_data_at` | A corner that needs a surface which it has cut away itself fails. | OCCT reads behind the end of its sequence, gets another surface and makes a damaged body. |
+| `occt-fillet`, `brep_blend/walk_common.rs`, `guide_tolerance` | A walk without a tolerance along its guide ends. | OCCT halves its step for ever. |
 | `occt-step`, `topods_to_step/make_faceted_brep.rs` | A solid can be written as `FACETED_BREP`, with its triangles if it has any. | The test for the triangles is the wrong way round: OCCT crashes where there are none and forgets those that are there. |
 | `occt-step`, `topods_to_step` | The shape that is written keeps its offset surfaces and gets no normals. | OCCT puts a surface of revolution below an offset surface of the shape itself, cut to the first face on it, and stores the normals it computes in the triangulation. |
 | `occt-step`, `step_tidy` | A file from which duplicates were taken out names its own schema in the header. | OCCT makes a new model for it and forgets the settings, so an AP242 file says that it is AP214. |

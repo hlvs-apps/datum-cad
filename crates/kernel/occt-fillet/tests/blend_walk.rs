@@ -2101,9 +2101,8 @@ fn walks_on_many_more_solids() {
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
 }
 
-/// A walk whose tolerance on the guide is 0 has to end, or to fail. OCCT halves the step for ever, too.
+/// A walk whose tolerance on the guide is 0 has to end, or to fail. OCCT halves the step for ever.
 #[test]
-#[ignore = "fault: a walk with a tolerance of 0 on the guide never ends"]
 fn a_walk_without_a_tolerance_on_the_guide_ends() {
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
