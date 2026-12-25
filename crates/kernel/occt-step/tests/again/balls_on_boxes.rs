@@ -189,3 +189,16 @@ fn occt_issue_1841_sphere_protrusion_on_face_edge_and_corner() {
         "sphere_tilted_on_x_face",
     );
 }
+
+/// A cavity that touches two walls of its box from inside, along lines. OCCT makes a solid of its own of it.
+#[test]
+fn a_cavity_that_touches_the_walls_stays_a_cavity() {
+    let body = MakeBox::new(20., 20., 20.).solid().unwrap().into_shape();
+    let up = occt_topo::Location::new(&occt_gp::Trsf::translation(&occt_gp::Vec3::new(17., 17., 5.)));
+    let cavity = MakeOneAxis::cylinder(3., 9.).solid().unwrap().into_shape().moved(&up);
+    let cut = occt_bop::Cut::new(body, cavity);
+    let again = read_step(write_step(cut.shape(), "cavity").unwrap().as_bytes()).unwrap();
+    assert_eq!(again.solids.len(), 1);
+    let volume = volume_properties(&again.shape, false, false).unwrap().mass();
+    assert!((volume - (8000. - 81. * std::f64::consts::PI)).abs() < 1e-5, "{volume}");
+}
