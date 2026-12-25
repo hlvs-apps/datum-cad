@@ -10,7 +10,7 @@ use occt_topo::{Explorer, ShapeEnum};
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::mesh_bounds::flat;
-use crate::meshed::{mesh, MeshedFace};
+use crate::meshed::{mesh_coarsely, MeshedFace};
 use crate::meshes::hold;
 
 /// Weights of the corners of a triangle: all that are a multiple of 1/n.
@@ -29,7 +29,7 @@ impl OcctCtx {
     pub fn collision_face_bounds(&self, h: usize, deflection: f64) -> Result<Vec<f64>> {
         called("collision_face_bounds", || {
             let own = private_copy(&self.shape(h)?.located(Location::default()))?;
-            mesh(&own, deflection, deflection)?;
+            mesh_coarsely(&own, deflection)?;
             let mut out = Vec::new();
             for face in Explorer::find(&own, ShapeEnum::Face) {
                 let Some(face) = MeshedFace::of(&face)? else {
@@ -43,7 +43,6 @@ impl OcctCtx {
 }
 
 fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
-    let told = face.mesh.read().deflection;
     let (kind, bound) = match flat(face)? {
         Some(flat) => {
             let tolerance = occt_topo::brep::tool::tolerance_face(&face.face);
@@ -55,6 +54,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
         },
     };
     let mesh = face.mesh.read();
+    let told = mesh.deflection;
     let Some(surface) = face.surface.as_ref().filter(|_| mesh.has_uv_nodes()) else {
         return Ok([kind, told, 0.0, bound, 0.0, 0.0, 0.0, -1.0, -1.0, -1.0]);
     };

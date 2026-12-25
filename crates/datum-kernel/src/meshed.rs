@@ -21,24 +21,38 @@ use crate::integral::area_integral;
 /// No face gets more triangles than so many by splitting them.
 const MANY_TRIANGLES: usize = 1_500_000;
 
-/// Meshes `s`, whose triangles are to lie within `deflection` (mm) of its surface. The mesher follows this on the edges;
-/// the triangles between them it can leave farther off.
-pub(crate) fn mesh(s: &Shape, deflection: f64, inside: f64) -> Answer<()> {
-    IncrementalMesh::perform(
-        s,
-        Parameters {
-            deflection,
-            deflection_interior: inside,
-            angle: 0.5,
-            angle_interior: 0.5,
-            // Splits what is off on every kind of surface, not on splines alone.
-            control_surface_deflection: true,
-            enable_control_surface_deflection_all_surfaces: true,
-            // Not coarser where an edge has a large tolerance.
-            force_face_deflection: true,
-            ..Parameters::default()
-        },
-    )?;
+/// What the mesher is asked for when triangles are to lie within `deflection` (mm) of the surface. It follows this on the
+/// edges; the triangles between them it can leave farther off.
+pub(crate) fn asked(deflection: f64) -> Parameters {
+    let mut out = Parameters {
+        deflection,
+        deflection_interior: deflection,
+        angle: 0.5,
+        angle_interior: 0.5,
+        // Splits what is off on every kind of surface, not on splines alone.
+        control_surface_deflection: true,
+        enable_control_surface_deflection_all_surfaces: true,
+        // Not coarser where an edge has a large tolerance.
+        force_face_deflection: true,
+        ..Parameters::default()
+    };
+    out.init();
+    out
+}
+
+pub(crate) fn mesh(s: &Shape, deflection: f64) -> Answer<()> {
+    IncrementalMesh::perform(s, asked(deflection))?;
+    Ok(())
+}
+
+/// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
+pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
+    let given = Parameters {
+        deflection,
+        angle: 0.5,
+        ..Parameters::default()
+    };
+    IncrementalMesh::perform(s, given)?;
     Ok(())
 }
 
@@ -47,6 +61,8 @@ pub(crate) struct MeshedFace {
     pub face: Face,
     pub surface: Option<HSurface>,
     pub mesh: HTriangulation,
+    /// The sides of triangles that lie on an edge, sorted, where the edges themselves do not tell.
+    pub on_edges: Option<Vec<Side>>,
 }
 
 impl MeshedFace {
@@ -64,6 +80,7 @@ impl MeshedFace {
             face,
             surface,
             mesh,
+            on_edges: None,
         }))
     }
 
@@ -128,7 +145,7 @@ impl MeshedFace {
     /// Splits the sides of the triangles `bad` in the middle of their parameters, with the triangles beyond them. The
     /// lines of the edges stay as they are, for the face on the other side has the same. False where all sides are such.
     pub(crate) fn split(&self, bad: &[usize]) -> Answer<bool> {
-        let edges = self.lines_of_edges()?;
+        let edges = self.lines_of_edges();
         let mut mesh = self.mesh.write();
         let (Some(surface), true) = (&self.surface, mesh.has_uv_nodes()) else {
             return Ok(false);
@@ -174,7 +191,10 @@ impl MeshedFace {
     }
 
     /// The sides of triangles that lie on an edge, sorted.
-    fn lines_of_edges(&self) -> Answer<Vec<Side>> {
+    fn lines_of_edges(&self) -> Vec<Side> {
+        if let Some(known) = &self.on_edges {
+            return known.clone();
+        }
         let mut out = Vec::new();
         for edge in Explorer::find(&self.face, ShapeEnum::Edge) {
             let edge = Edge::from_shape_unchecked(edge);
@@ -183,21 +203,26 @@ impl MeshedFace {
                 let edge = edge.oriented(orientation);
                 let here = Location::default();
                 if let Some(line) = tool::polygon_on_triangulation(&edge, Some(&self.mesh), &here) {
-                    out.extend(line.nodes.windows(2).map(|n| side(n[0], n[1])));
+                    out.extend(sides_along(&line.nodes));
                 }
             }
         }
         out.sort_unstable();
         out.dedup();
-        Ok(out)
+        out
     }
 }
 
 /// A side of a triangle by its nodes, the smaller first.
-type Side = (usize, usize);
+pub(crate) type Side = (usize, usize);
 
 fn side(a: usize, b: usize) -> Side {
     (a.min(b), a.max(b))
+}
+
+/// Those between the nodes of a line.
+pub(crate) fn sides_along(nodes: &[usize]) -> impl Iterator<Item = Side> + '_ {
+    nodes.windows(2).map(|n| side(n[0], n[1]))
 }
 
 fn sides_of([a, b, c]: [usize; 3]) -> [Side; 3] {

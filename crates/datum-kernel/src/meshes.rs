@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
-use occt_mesh::IncrementalMesh;
 use occt_topo::brep_tools::clean;
 use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum};
 
@@ -14,7 +13,9 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_integral;
 use crate::mesh_bounds::{flat, tolerance, Curved};
-use crate::meshed::{faces_missing, for_faces, mesh, triangles_of, MeshedFace, Triangles};
+use crate::meshed::{
+    faces_missing, for_faces, mesh, mesh_coarsely, triangles_of, MeshedFace, Triangles,
+};
 use crate::skins::corners_of;
 
 fn require_deflection(deflection: f64) -> Answer<()> {
@@ -36,7 +37,7 @@ fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
         if round > 0 {
             clean(&own, false)?;
         }
-        mesh(&own, asked, asked)?;
+        mesh(&own, asked)?;
         let faces = MeshedFace::all(&own)?;
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
@@ -247,7 +248,7 @@ impl CollisionMesh {
     /// Of `s`, which is a private copy where it stands by itself.
     fn of(s: &Shape, deflection: f64) -> Answer<CollisionMesh> {
         require_deflection(deflection)?;
-        mesh(s, deflection, deflection)?;
+        mesh_coarsely(s, deflection)?;
         let faces = MeshedFace::all(s)?;
         let known: std::collections::BTreeMap<usize, FaceMesh> = faces
             .iter()
@@ -316,7 +317,12 @@ pub(crate) fn hold(face: &MeshedFace, limit: f64) -> Answer<Option<f64>> {
         };
         let bad: Vec<usize> = (0..bounds.len()).filter(|&t| bounds[t] > limit).collect();
         if bad.is_empty() || pass >= 8 || !face.split(&bad)? {
-            return Ok(Some(most(&bounds)));
+            let bound = most(&bounds);
+            if pass > 0 {
+                // (What the mesher said is about triangles that are gone.)
+                face.mesh.write().deflection = bound;
+            }
+            return Ok(Some(bound));
         }
     }
     unreachable!("the loop has no end of its own")
@@ -357,14 +363,7 @@ pub fn missing_without_small_faces(
 ) -> Result<usize> {
     called("missing_without_small_faces", || {
         let own = private_copy(ctx.shape(h)?)?;
-        IncrementalMesh::perform(
-            &own,
-            occt_mesh::Parameters {
-                deflection,
-                angle: 0.5,
-                ..Default::default()
-            },
-        )?;
+        mesh_coarsely(&own, deflection)?;
         for face in Explorer::find(&own, ShapeEnum::Face) {
             if area_integral(&face)?.value < area {
                 Builder.update_face_triangulation(&Face::from_shape_unchecked(face), None, true)?;
