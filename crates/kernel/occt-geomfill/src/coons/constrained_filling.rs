@@ -215,6 +215,7 @@ impl Eval<'_> {
 }
 
 impl EvaluatorFunction for Eval<'_> {
+    type Error = occt_approx2::Error;
     fn evaluate(&mut self, _: i32, _: [f64; 2], parameter: f64, derivative_request: i32, result: &mut [f64]) -> occt_approx2::Result<i32> {
         match self.numbers(parameter, derivative_request) {
             Ok(n) => {

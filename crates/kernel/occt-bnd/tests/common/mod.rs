@@ -150,6 +150,10 @@ pub fn raw3(v: &mut Vec<f64>, b: &BndBox) {
     v.extend_from_slice(&r);
     v.push(fl as f64);
 }
+/// For a box from [`raw3`].
+pub fn let_ring_reach_farther(port: &mut [f64], occt: &[f64]) {
+    occt_testkit::let_ring_box_reach_farther(port, occt, [(0, 1), (2, 3), (4, 5)]);
+}
 pub fn raw2(v: &mut Vec<f64>, b: &BndBox2d) {
     let (r, fl) = b.raw();
     v.extend_from_slice(&r);
@@ -187,19 +191,36 @@ impl Table {
 }
 
 /// Runs every case of a golden: `f(op, args)` returns `Ok(values)` or `Err(())` for an OCCT exception.
-pub fn run(name: &str, budget: u64, mut fun: impl FnMut(&str, &mut Rd) -> Result<Vec<f64>, ()>) {
+pub fn run(name: &str, budget: u64, fun: impl FnMut(&str, &mut Rd) -> Result<Vec<f64>, ()>) {
+    run_with_rings(name, budget, &std::cell::Cell::new(false), fun)
+}
+
+/// [`run`], but `f` sets `ring` when the case is the box of a patch of a ring, which may reach farther than OCCT's.
+pub fn run_with_rings(
+    name: &str,
+    budget: u64,
+    ring: &std::cell::Cell<bool>,
+    mut fun: impl FnMut(&str, &mut Rd) -> Result<Vec<f64>, ()>,
+) {
     let cases = golden(name);
     let mut t = Table::default();
     for (i, c) in cases.iter().enumerate() {
         let op = c["op"].as_str().unwrap();
         let a = fs(&c["a"]);
         let mut rd = Rd::new(&a);
+        ring.set(false);
         let got = fun(op, &mut rd);
         match (&c.get("e"), got) {
             (Some(_), Err(())) => t.errors += 1,
             (Some(_), Ok(v)) => panic!("{op} case {i}: OCCT threw, Rust returned {v:?}"),
             (None, Err(())) => panic!("{op} case {i}: Rust failed, OCCT returned {:?}", c["r"]),
-            (None, Ok(v)) => t.check(op, i, &v, &fs(&c["r"])),
+            (None, Ok(mut v)) => {
+                let occt = fs(&c["r"]);
+                if ring.get() {
+                    let_ring_reach_farther(&mut v, &occt);
+                }
+                t.check(op, i, &v, &occt)
+            }
         }
     }
     t.finish(name, budget);

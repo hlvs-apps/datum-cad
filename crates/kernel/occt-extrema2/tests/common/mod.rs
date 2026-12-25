@@ -80,6 +80,15 @@ impl Tally {
     }
 }
 
+/// For a line without ends against a ring: the line is cut to the box of the ring, which may be larger than OCCT's
+/// (DEPARTURES.md), so the search starts elsewhere and its last digits differ.
+#[allow(dead_code)]
+pub fn assert_near(r: &Rec, what: &str, g: &Value) {
+    let occt = fs(&g["v"]);
+    let near = r.v.len() == occt.len() && r.v.iter().zip(&occt).all(|(a, b)| (a - b).abs() < 1e-9 * b.abs().max(1.0));
+    assert!(near && r.x == ints(&g["x"]), "{what}: {:?} {:?}, OCCT {occt:?} {}", r.v, r.x, g["x"]);
+}
+
 pub fn ints(v: &Value) -> Vec<i64> {
     v.as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()
 }

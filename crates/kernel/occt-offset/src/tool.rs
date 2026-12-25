@@ -1930,7 +1930,9 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
         for rep in te.curves.iter_mut() {
             match rep {
                 CurveRepresentation::CurveOnSurface { surface, .. }
-                | CurveRepresentation::CurveOnClosedSurface { surface, .. } => {
+                | CurveRepresentation::CurveOnClosedSurface { surface, .. }
+                | CurveRepresentation::PolygonOnSurface { surface, .. }
+                | CurveRepresentation::PolygonOnClosedSurface { surface, .. } => {
                     if is_old(surface) {
                         *surface = Some(new.clone());
                     }
@@ -1942,7 +1944,10 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
                         }
                     }
                 }
-                CurveRepresentation::Curve3D { .. } => {}
+                CurveRepresentation::Curve3D { .. }
+                | CurveRepresentation::Polygon3D { .. }
+                | CurveRepresentation::PolygonOnTriangulation { .. }
+                | CurveRepresentation::PolygonOnClosedTriangulation { .. } => {}
             }
         }
     }

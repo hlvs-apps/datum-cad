@@ -175,7 +175,7 @@ impl VertexCheck {
                         }
                     }
                 }
-                CurveRepresentation::CurveOn2Surfaces { .. } => {}
+                _ => {}
             }
         }
         if lst.is_empty() {

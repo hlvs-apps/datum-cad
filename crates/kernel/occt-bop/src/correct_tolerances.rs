@@ -8,8 +8,6 @@ use std::sync::Arc;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_brepbuilder2::gcpnts::AbscissaPoint;
 use occt_check::validate_edge::ValidateEdge;
-use occt_extrema::geom_proj_lib::project_on_plane;
-use occt_extrema::proj_lib::projected_curve::ProjectedCurve;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{
     Curve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface,
@@ -17,6 +15,8 @@ use occt_geom::{
 };
 use occt_gp::{Pnt, Trsf};
 use occt_int2d::{Domain, GInter};
+use occt_projapprox::geom_proj_lib::project_on_plane;
+use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topo::brep::{tool as bt, CurveRepresentation};
 use occt_topo::{
     top_exp, Builder, Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Orientation, Shape, ShapeEnum, Vertex,
@@ -373,8 +373,10 @@ fn correct_edge_tolerance(e: &Edge, f: &Face, max_tol: f64, avoid: &Avoid) -> Re
     let trimmed: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(c3d, first, last, true, true)?));
     let proj = project_on_plane(&trimmed, &pos, pos.direction(), true)?
         .ok_or(Error::NoSuchObject("GeomProjLib::ProjectOnPlane"))?;
-    let on_plane =
-        ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&plane)?, &GeomAdaptorCurve::new(&proj)?)?;
+    let on_plane = ProjectedCurve::with_default_tolerance(
+        &SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&plane)?),
+        &CurveAdaptor::Geom(GeomAdaptorCurve::new(&proj)?),
+    )?;
     validate(&on_surface(&on_plane.make_curve()?, first, last, &plane)?, true)
 }
 

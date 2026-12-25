@@ -1,1214 +1,1141 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `HLRBRep_PolyAlgo.{hxx,cxx}` and `HLRBRep_PolyHLRToShape.{hxx,lxx,cxx}`.
+//! Port of `HLRBRep_PolyAlgo`: hidden lines of shapes that carry a mesh. The segments of the mesh along the edges and
+//! along the outlines are hidden by the triangles; the outlines run through nodes that are put where the normal of the
+//! surface turns away from the eye.
 
-use crate::hlralgo::{
-    BiPoint, BiPointPoints, EdgeIterator, EdgeStatus, PolyAlgo, PolyData, PolyHidingData,
-    PolyInternalData, PolyMask, PolyShellData, Projector, TriangleData,
+use crate::hlralgo::poly_data::{mask, BiPoint, FaceSide, PolyData, PolyShellData, TriangleData};
+use crate::hlralgo::poly_internal::{NodeData, PolyInternalData, PolyInternalNode};
+use crate::hlralgo::{self, EdgeStatus, Projector};
+use crate::{Error, Result};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface};
+use occt_brepbuilder::MakeEdge;
+use occt_geom::{GeomSurface, Shape as Continuity};
+use occt_gp::{precision, Dir, Pnt, Trsf, XYZ};
+use occt_mesh::cslib;
+use occt_topo::brep::tool as brep_tool;
+use occt_topo::top_abs::Orientation;
+use occt_topo::{
+    top_exp, Builder, Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape, Shape, ShapeEnum,
 };
-use crate::hlrbrep::types::{BiPnt2D, HlrEdge2d, HlrEdge2dKind, HlrResult, TypeOfResultingEdge};
-use occt_geom::SurfaceType;
-use occt_gp::precision::confusion;
-use occt_gp::{Lin2d, Pnt, Pnt2d, Trsf, XY, XYZ};
-use occt_mesh::{IncrementalMesh, MeshResult};
-use occt_topo::brep::tool;
-use occt_topo::brep::Continuity;
-use occt_topo::top_abs::{Orientation, ShapeEnum};
-use occt_topo::top_exp::Explorer as TopExpExplorer;
-use occt_topo::topods::{Edge, Face, Shape};
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
-const NMSK_VERT: i32 = 1;
-const NMSK_OUT_L: i32 = 2;
-const NMSK_NORM: i32 = 4;
-const NMSK_FUCK: i32 = 8;
-const NMSK_EDGE: i32 = 16;
-
-/// Raw triangulation data for a face (matches OCCT `Poly_Triangulation` after face orientation).
-#[derive(Clone, Debug)]
-pub struct RawFacePoly {
-    pub face_id: i32,
-    pub reversed: bool,
-    pub planar: bool,
-    /// 3D node coordinates (in world space, already including face Location).
-    pub nodes: Vec<XYZ>,
-    /// Optional UV node coordinates (same length as `nodes`).
-    pub uv_nodes: Vec<XY>,
-    /// Optional per-node normals in world space (same length as `nodes`).
-    pub normals: Vec<XYZ>,
-    /// 1-based node indices `[n1, n2, n3]`.
-    pub triangles: Vec<[i32; 3]>,
+/// The flags of a node.
+mod node {
+    /// The end of an edge.
+    pub const VERT: i32 = 1;
+    pub const OUT_L: i32 = 2;
+    pub const NORM: i32 = 4;
+    /// On a degenerated edge.
+    pub const DEGENERATED: i32 = 8;
+    pub const EDGE: i32 = 16;
+    pub const MOVE: i32 = 32;
 }
 
-/// Raw edge polyline connecting 1 or 2 faces.
-#[derive(Clone, Debug)]
-pub struct RawPolyEdge {
-    pub edge_id: i32,
-    pub face1_idx: usize, // 0-based index into `shell.faces`
-    pub poly1: Vec<i32>,  // 1-based node indices into `face1.nodes`
-    pub face2_idx: Option<usize>,
-    pub poly2: Vec<i32>,  // 1-based node indices into `face2.nodes`
-    pub reg1: bool,
-    pub regn: bool,
-    pub degenerated: bool,
-}
-
-/// Raw free 3D edge not belonging to any face.
-#[derive(Clone, Debug)]
-pub struct RawFreeEdge {
-    pub edge_id: i32,
-    pub points: Vec<XYZ>,
-}
-
-/// Raw shell input for `HlrPolyAlgo::load_raw`.
-#[derive(Clone, Debug, Default)]
-pub struct RawPolyShape {
-    pub closed: bool,
-    pub faces: Vec<RawFacePoly>,
-    pub edges: Vec<RawPolyEdge>,
-    pub free_edges: Vec<RawFreeEdge>,
-}
-
-/// `HLRBRep_PolyAlgo`.
-#[derive(Clone, Debug)]
-pub struct HlrPolyAlgo {
-    my_proj: Projector,
-    my_algo: PolyAlgo,
-    my_shapes: Vec<Shape>,
-    my_raw: Vec<RawPolyShape>,
-    my_meshes: Vec<Option<MeshResult>>,
-    pub tol_sta: f64,
-    pub tol_end: f64,
+/// HLRBRep_PolyAlgo
+#[derive(Clone)]
+pub struct PolyAlgo {
+    shapes: Vec<Shape>,
+    proj: Projector,
+    /// How far from 0 the normal may be along the line of sight to count as an outline.
     pub tol_angular: f64,
-    t_mat: [[f64; 3]; 3],
-    t_loc: [f64; 3],
-    ti_mat: [[f64; 3]; 3],
-    ti_loc: [f64; 3],
-    // For Hide/Show iteration
-    my_edge_shapes: Vec<Shape>,
-    my_face_shapes: Vec<Shape>,
+    tol_sta: f64,
+    tol_end: f64,
+    algo: hlralgo::PolyAlgo,
+    e_map: IndexedMapOfShape,
+    f_map: IndexedMapOfShape,
 }
 
-impl Default for HlrPolyAlgo {
+impl Default for PolyAlgo {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl HlrPolyAlgo {
-    pub fn new() -> Self {
-        Self {
-            my_proj: Projector::default(),
-            my_algo: PolyAlgo::new(),
-            my_shapes: Vec::new(),
-            my_raw: Vec::new(),
-            my_meshes: Vec::new(),
+        PolyAlgo {
+            shapes: Vec::new(),
+            proj: Projector::default(),
+            tol_angular: 0.001,
             tol_sta: 0.1,
             tol_end: 0.9,
-            tol_angular: 0.001,
-            t_mat: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            t_loc: [0.0; 3],
-            ti_mat: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            ti_loc: [0.0; 3],
-            my_edge_shapes: Vec::new(),
-            my_face_shapes: Vec::new(),
+            algo: hlralgo::PolyAlgo::default(),
+            e_map: IndexedMapOfShape::new(),
+            f_map: IndexedMapOfShape::new(),
         }
-    }
-
-    pub fn set_projector(&mut self, p: Projector) {
-        self.my_proj = p;
-    }
-
-    pub fn projector(&self) -> &Projector {
-        &self.my_proj
-    }
-
-    pub fn algo(&self) -> &PolyAlgo {
-        &self.my_algo
-    }
-
-    pub fn algo_mut(&mut self) -> &mut PolyAlgo {
-        &mut self.my_algo
-    }
-
-    pub fn load(&mut self, shape: Shape) {
-        self.my_shapes.push(shape);
-        self.my_meshes.push(None);
-    }
-
-    pub fn load_with_mesh(&mut self, shape: Shape, mesh: MeshResult) {
-        self.my_shapes.push(shape);
-        self.my_meshes.push(Some(mesh));
-    }
-
-    pub fn load_raw(&mut self, raw: RawPolyShape) {
-        self.my_raw.push(raw);
-    }
-
-    pub fn clear_shapes(&mut self) {
-        self.my_shapes.clear();
-        self.my_raw.clear();
-        self.my_meshes.clear();
-        self.my_algo.clear();
-    }
-
-    fn load_transforms(&mut self) {
-        let trsf = self.my_proj.transformation();
-        let tv = trsf.translation_part();
-        self.t_loc = [tv.x(), tv.y(), tv.z()];
-        let tm = trsf.vectorial_part();
-        self.t_mat = [
-            [tm.value(1, 1).unwrap_or(0.0), tm.value(1, 2).unwrap_or(0.0), tm.value(1, 3).unwrap_or(0.0)],
-            [tm.value(2, 1).unwrap_or(0.0), tm.value(2, 2).unwrap_or(0.0), tm.value(2, 3).unwrap_or(0.0)],
-            [tm.value(3, 1).unwrap_or(0.0), tm.value(3, 2).unwrap_or(0.0), tm.value(3, 3).unwrap_or(0.0)],
-        ];
-        let inv = self.my_proj.inverted_transformation();
-        let iv = inv.translation_part();
-        self.ti_loc = [iv.x(), iv.y(), iv.z()];
-        let im = inv.vectorial_part();
-        self.ti_mat = [
-            [im.value(1, 1).unwrap_or(0.0), im.value(1, 2).unwrap_or(0.0), im.value(1, 3).unwrap_or(0.0)],
-            [im.value(2, 1).unwrap_or(0.0), im.value(2, 2).unwrap_or(0.0), im.value(2, 3).unwrap_or(0.0)],
-            [im.value(3, 1).unwrap_or(0.0), im.value(3, 2).unwrap_or(0.0), im.value(3, 3).unwrap_or(0.0)],
-        ];
-    }
-
-    #[inline]
-    fn t_multiply(&self, x: &mut f64, y: &mut f64, z: &mut f64, vpo: bool) {
-        let tx = if vpo { 0.0 } else { self.t_loc[0] };
-        let ty = if vpo { 0.0 } else { self.t_loc[1] };
-        let tz = if vpo { 0.0 } else { self.t_loc[2] };
-        let xt = self.t_mat[0][0] * *x + self.t_mat[0][1] * *y + self.t_mat[0][2] * *z + tx;
-        let yt = self.t_mat[1][0] * *x + self.t_mat[1][1] * *y + self.t_mat[1][2] * *z + ty;
-        let zt = self.t_mat[2][0] * *x + self.t_mat[2][1] * *y + self.t_mat[2][2] * *z + tz;
-        *x = xt;
-        *y = yt;
-        *z = zt;
-    }
-
-    #[inline]
-    fn ti_multiply(&self, x: &mut f64, y: &mut f64, z: &mut f64, vpo: bool) {
-        let tx = if vpo { 0.0 } else { self.ti_loc[0] };
-        let ty = if vpo { 0.0 } else { self.ti_loc[1] };
-        let tz = if vpo { 0.0 } else { self.ti_loc[2] };
-        let xt = self.ti_mat[0][0] * *x + self.ti_mat[0][1] * *y + self.ti_mat[0][2] * *z + tx;
-        let yt = self.ti_mat[1][0] * *x + self.ti_mat[1][1] * *y + self.ti_mat[1][2] * *z + ty;
-        let zt = self.ti_mat[2][0] * *x + self.ti_mat[2][1] * *y + self.ti_mat[2][2] * *z + tz;
-        *x = xt;
-        *y = yt;
-        *z = zt;
-    }
-
-    fn average_normal(
-        pid: &PolyInternalData,
-        i_node: i32,
-    ) -> Option<XYZ> {
-        let mut is_ok = false;
-        let mut j_node = 0i32;
-        let mut x = 0.0;
-        let mut y = 0.0;
-        let mut z = 0.0;
-        let mut iiii = pid.pinod[i_node as usize].indices.nd_sg;
-        while iiii != 0 && !is_ok {
-            let seg = pid.piseg[iiii as usize];
-            if seg.conex1 != 0 {
-                add_normal_on_triangle(pid, seg.conex1, i_node, &mut j_node, &mut x, &mut y, &mut z, &mut is_ok);
-            }
-            if seg.conex2 != 0 {
-                add_normal_on_triangle(pid, seg.conex2, i_node, &mut j_node, &mut x, &mut y, &mut z, &mut is_ok);
-            }
-            iiii = if seg.lst_sg1 == i_node { seg.nxt_sg1 } else { seg.nxt_sg2 };
-        }
-        if j_node != 0 {
-            let mut k_node = 0i32;
-            iiii = pid.pinod[i_node as usize].indices.nd_sg;
-            while iiii != 0 && !is_ok {
-                let seg = pid.piseg[iiii as usize];
-                if seg.conex1 != 0 {
-                    add_normal_on_triangle(pid, seg.conex1, j_node, &mut k_node, &mut x, &mut y, &mut z, &mut is_ok);
-                }
-                if seg.conex2 != 0 {
-                    add_normal_on_triangle(pid, seg.conex2, j_node, &mut k_node, &mut x, &mut y, &mut z, &mut is_ok);
-                }
-                iiii = if seg.lst_sg1 == j_node { seg.nxt_sg1 } else { seg.nxt_sg2 };
-            }
-        }
-        let d = (x * x + y * y + z * z).sqrt();
-        if is_ok && d >= 1.0e-10 {
-            Some(XYZ::new(x, y, z))
-        } else {
-            None
-        }
-    }
-
-    fn orient_triangle(&self, pid: &mut PolyInternalData, i_tri: usize) {
-        let tri = pid.tdata[i_tri];
-        let n1 = pid.pinod[tri.node1 as usize];
-        let n2 = pid.pinod[tri.node2 as usize];
-        let n3 = pid.pinod[tri.node3 as usize];
-        let o1 = (n1.indices.flag & NMSK_OUT_L) != 0;
-        let o2 = (n2.indices.flag & NMSK_OUT_L) != 0;
-        let o3 = (n3.indices.flag & NMSK_OUT_L) != 0;
-        let mut flags = tri.flags;
-        flags &= !PolyMask::FMSK_FLAT;
-        flags &= !PolyMask::FMSK_ON_OUT_L;
-
-        if o1 && o2 && o3 {
-            flags |= PolyMask::FMSK_SIDE;
-            flags &= !PolyMask::FMSK_BACK;
-            flags |= PolyMask::FMSK_ON_OUT_L;
-        } else {
-            let (s1, s2, s3) = (n1.data.scal, n2.data.scal, n3.data.scal);
-            let as1 = if s1 < 0.0 { -s1 } else { s1 };
-            let as2 = if s2 < 0.0 { -s2 } else { s2 };
-            let as3 = if s3 < 0.0 { -s3 } else { s3 };
-            let mut s = 0.0;
-            let mut a_s = 0.0;
-            if !o1 { s = s1; a_s = as1; }
-            if !o2 && a_s < as2 { s = s2; a_s = as2; }
-            if !o3 && a_s < as3 { s = s3; }
-            flags &= !PolyMask::FMSK_SIDE;
-            if s > 0.0 {
-                flags |= PolyMask::FMSK_BACK;
-            } else {
-                flags &= !PolyMask::FMSK_BACK;
-            }
-
-            let mut d12 = n2.data.point - n1.data.point;
-            let d12_norm = d12.modulus();
-            let mut d23 = n3.data.point - n2.data.point;
-            let d23_norm = d23.modulus();
-            let d31 = n1.data.point - n3.data.point;
-            let d31_norm = d31.modulus();
-            if d12_norm <= 1.0e-10 || d23_norm < 1.0e-10 || d31_norm < 1.0e-10 {
-                flags |= PolyMask::FMSK_FLAT | PolyMask::FMSK_SIDE;
-                flags &= !PolyMask::FMSK_BACK;
-            } else {
-                d12 = d12 * (1.0 / d12_norm);
-                d23 = d23 * (1.0 / d23_norm);
-                let mut d = d12.crossed(d23);
-                let d_norm = d.modulus();
-                if d_norm < 1.0e-5 {
-                    flags |= PolyMask::FMSK_FLAT | PolyMask::FMSK_SIDE;
-                    flags &= !PolyMask::FMSK_BACK;
-                } else {
-                    let mut o = if self.my_proj.perspective() {
-                        d = d * (1.0 / d_norm);
-                        let focus = self.my_proj.focus().unwrap_or(0.0);
-                        d.z() * focus - d.dot(n1.data.point)
-                    } else {
-                        d.z() / d_norm
-                    };
-                    if o < 0.0 {
-                        flags |= PolyMask::FMSK_OR_BACK;
-                        o = -o;
-                    } else {
-                        flags &= !PolyMask::FMSK_OR_BACK;
-                    }
-                    if o < 1.0e-10 {
-                        flags |= PolyMask::FMSK_SIDE;
-                        flags &= !PolyMask::FMSK_BACK;
-                    }
-                }
-            }
-        }
-        let is_back = (flags & PolyMask::FMSK_BACK) != 0;
-        let is_or_back = (flags & PolyMask::FMSK_OR_BACK) != 0;
-        if (!is_back && is_or_back) || (is_back && !is_or_back) {
-            flags |= PolyMask::FMSK_FR_BACK;
-        } else {
-            flags &= !PolyMask::FMSK_FR_BACK;
-        }
-        pid.tdata[i_tri].flags = flags;
-    }
-
-    fn process_raw_shell(&self, raw: &RawPolyShape) -> PolyShellData {
-        let nb_faces = raw.faces.len();
-        let mut psd = PolyShellData::new(nb_faces);
-        let mut pids: Vec<PolyInternalData> = Vec::with_capacity(nb_faces);
-
-        for f in &raw.faces {
-            let mut pid = PolyInternalData::new(f.nodes.len(), f.triangles.len());
-            pid.planar = f.planar;
-            for (ti, tri) in f.triangles.iter().enumerate() {
-                let (n1, n2, n3) = if f.reversed {
-                    (tri[2], tri[1], tri[0])
-                } else {
-                    (tri[0], tri[1], tri[2])
-                };
-                pid.tdata[ti + 1] = TriangleData {
-                    node1: n1,
-                    node2: n2,
-                    node3: n3,
-                    flags: 0,
-                };
-            }
-            for (ni, p) in f.nodes.iter().enumerate() {
-                let (mut x, mut y, mut z) = (p.x(), p.y(), p.z());
-                self.t_multiply(&mut x, &mut y, &mut z, false);
-                let node = &mut pid.pinod[ni + 1];
-                node.indices.nd_sg = 0;
-                node.indices.flag = 0;
-                node.data.point = XYZ::new(x, y, z);
-                if ni < f.uv_nodes.len() {
-                    node.data.uv = f.uv_nodes[ni];
-                }
-                if ni < f.normals.len() {
-                    node.data.normal = f.normals[ni];
-                }
-            }
-            pid.update_links();
-
-            // Compute normals and scalar product with eye direction.
-            if !f.normals.is_empty() || !f.planar {
-                for ni in 1..=f.nodes.len() {
-                    let has_explicit = !f.normals.is_empty()
-                        && pid.pinod[ni].data.normal.square_modulus() >= confusion();
-                    let normal_opt = if has_explicit {
-                        let (mut nx, mut ny, mut nz) = (
-                            pid.pinod[ni].data.normal.x(),
-                            pid.pinod[ni].data.normal.y(),
-                            pid.pinod[ni].data.normal.z(),
-                        );
-                        self.t_multiply(&mut nx, &mut ny, &mut nz, true);
-                        let mut n = XYZ::new(nx, ny, nz);
-                        if let Some(avg) = Self::average_normal(&pid, ni as i32) {
-                            if n.dot(avg) < 0.0 {
-                                n = -n;
-                            }
-                        }
-                        Some(n)
-                    } else if !f.planar {
-                        Self::average_normal(&pid, ni as i32).and_then(|avg| {
-                            let m = avg.modulus();
-                            if m > 1.0e-12 {
-                                Some(avg * (1.0 / m))
-                            } else {
-                                None
-                            }
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some(n) = normal_opt {
-                        pid.pinod[ni].data.normal = n;
-                        let mut eye_dir = XYZ::new(0.0, 0.0, -1.0);
-                        if self.my_proj.perspective() {
-                            let focus = self.my_proj.focus().unwrap_or(0.0);
-                            let pt = pid.pinod[ni].data.point;
-                            eye_dir = XYZ::new(pt.x(), pt.y(), pt.z() - focus);
-                            let m = eye_dir.modulus();
-                            if m > 0.0 {
-                                eye_dir = eye_dir * (1.0 / m);
-                            }
-                        }
-                        pid.pinod[ni].data.scal = pid.pinod[ni].data.normal.dot(eye_dir);
-                        if pid.pinod[ni].data.scal.abs() < self.tol_angular {
-                            pid.pinod[ni].data.scal = 0.0;
-                            pid.pinod[ni].indices.flag |= NMSK_OUT_L;
-                        }
-                        pid.pinod[ni].indices.flag |= NMSK_NORM;
-                    } else {
-                        pid.pinod[ni].indices.flag &= !NMSK_NORM;
-                        pid.pinod[ni].data.scal = 0.0;
-                    }
-                }
-            }
-
-            for ti in 1..=f.triangles.len() {
-                self.orient_triangle(&mut pid, ti);
-            }
-            pids.push(pid);
-        }
-
-        // Build edge bi-points with connexity.
-        for e in &raw.edges {
-            if e.poly1.is_empty() {
-                continue;
-            }
-            let f1_id = raw.faces[e.face1_idx].face_id;
-            let pid1 = &mut pids[e.face1_idx];
-            if let (Some(&first), Some(&last)) = (e.poly1.first(), e.poly1.last()) {
-                pid1.pinod[first as usize].indices.flag |= NMSK_VERT;
-                pid1.pinod[last as usize].indices.flag |= NMSK_VERT;
-            }
-            if e.poly1.len() == 2 && e.degenerated {
-                let n1 = e.poly1[0] as usize;
-                let n2 = e.poly1[1] as usize;
-                pid1.pinod[n1].indices.flag |= NMSK_FUCK;
-                pid1.pinod[n2].indices.flag |= NMSK_FUCK;
-                continue;
-            }
-
-            if let Some(f2_idx) = e.face2_idx {
-                let f2_id = raw.faces[f2_idx].face_id;
-                let nb_pol = e.poly1.len().min(e.poly2.len());
-                if nb_pol < 2 {
-                    continue;
-                }
-                if e.face1_idx != f2_idx {
-                    let (p1, p2) = if e.face1_idx < f2_idx {
-                        let (l, r) = pids.split_at_mut(f2_idx);
-                        (&mut l[e.face1_idx], &mut r[0])
-                    } else {
-                        let (l, r) = pids.split_at_mut(e.face1_idx);
-                        (&mut r[0], &mut l[f2_idx])
-                    };
-                    p1.pinod[e.poly1[0] as usize].indices.flag |= NMSK_VERT | NMSK_EDGE;
-                    p1.pinod[e.poly1[nb_pol - 1] as usize].indices.flag |= NMSK_VERT;
-                    p2.pinod[e.poly2[0] as usize].indices.flag |= NMSK_VERT | NMSK_EDGE;
-                    p2.pinod[e.poly2[nb_pol - 1] as usize].indices.flag |= NMSK_VERT;
-
-                    for i in 1..nb_pol {
-                        let i1p1 = e.poly1[i - 1];
-                        let i1p2 = e.poly1[i];
-                        let i2p1 = e.poly2[i - 1];
-                        let i2p2 = e.poly2[i];
-                        p1.pinod[i1p2 as usize].indices.flag |= NMSK_EDGE;
-                        p2.pinod[i2p2 as usize].indices.flag |= NMSK_EDGE;
-                        let pt1 = p1.pinod[i1p1 as usize].data.point;
-                        let pt2 = p1.pinod[i1p2 as usize].data.point;
-                        let (mut xt1, mut yt1, mut zt1) = (pt1.x(), pt1.y(), pt1.z());
-                        let (mut xt2, mut yt2, mut zt2) = (pt2.x(), pt2.y(), pt2.z());
-                        self.ti_multiply(&mut xt1, &mut yt1, &mut zt1, false);
-                        self.ti_multiply(&mut xt2, &mut yt2, &mut zt2, false);
-                        psd.seg_list.push(BiPoint::new_face2(
-                            xt1, yt1, zt1, xt2, yt2, zt2,
-                            pt1.x(), pt1.y(), pt1.z(), pt2.x(), pt2.y(), pt2.z(),
-                            e.edge_id,
-                            f1_id, i1p1, i1p2,
-                            f2_id, i2p1, i2p2,
-                            e.reg1, e.regn, false, false,
-                        ));
-                    }
-                } else {
-                    // Seam edge on same face
-                    let p1 = &mut pids[e.face1_idx];
-                    for i in 1..nb_pol {
-                        let i1p1 = e.poly1[i - 1];
-                        let i1p2 = e.poly1[i];
-                        let i2p1 = e.poly2[i - 1];
-                        let i2p2 = e.poly2[i];
-                        p1.pinod[i1p1 as usize].indices.flag |= NMSK_EDGE;
-                        p1.pinod[i1p2 as usize].indices.flag |= NMSK_EDGE;
-                        let pt1 = p1.pinod[i1p1 as usize].data.point;
-                        let pt2 = p1.pinod[i1p2 as usize].data.point;
-                        let (mut xt1, mut yt1, mut zt1) = (pt1.x(), pt1.y(), pt1.z());
-                        let (mut xt2, mut yt2, mut zt2) = (pt2.x(), pt2.y(), pt2.z());
-                        self.ti_multiply(&mut xt1, &mut yt1, &mut zt1, false);
-                        self.ti_multiply(&mut xt2, &mut yt2, &mut zt2, false);
-                        psd.seg_list.push(BiPoint::new_face2(
-                            xt1, yt1, zt1, xt2, yt2, zt2,
-                            pt1.x(), pt1.y(), pt1.z(), pt2.x(), pt2.y(), pt2.z(),
-                            e.edge_id,
-                            f1_id, i1p1, i1p2,
-                            f1_id, i2p1, i2p2,
-                            e.reg1, e.regn, false, false,
-                        ));
-                    }
-                }
-            } else {
-                // Single-face boundary edge
-                let p1 = &mut pids[e.face1_idx];
-                p1.pinod[e.poly1[0] as usize].indices.flag |= NMSK_EDGE;
-                for i in 1..e.poly1.len() {
-                    let i1p1 = e.poly1[i - 1];
-                    let i1p2 = e.poly1[i];
-                    p1.pinod[i1p2 as usize].indices.flag |= NMSK_EDGE;
-                    let pt1 = p1.pinod[i1p1 as usize].data.point;
-                    let pt2 = p1.pinod[i1p2 as usize].data.point;
-                    let (mut xt1, mut yt1, mut zt1) = (pt1.x(), pt1.y(), pt1.z());
-                    let (mut xt2, mut yt2, mut zt2) = (pt2.x(), pt2.y(), pt2.z());
-                    self.ti_multiply(&mut xt1, &mut yt1, &mut zt1, false);
-                    self.ti_multiply(&mut xt2, &mut yt2, &mut zt2, false);
-                    psd.seg_list.push(BiPoint::new_face1(
-                        xt1, yt1, zt1, xt2, yt2, zt2,
-                        pt1.x(), pt1.y(), pt1.z(), pt2.x(), pt2.y(), pt2.z(),
-                        e.edge_id, f1_id, i1p1, i1p2,
-                        false, false, false, false,
-                    ));
-                }
-            }
-        }
-
-        // Add free edges.
-        for fe in &raw.free_edges {
-            for i in 1..fe.points.len() {
-                let p1 = fe.points[i - 1];
-                let p2 = fe.points[i];
-                let (mut xt1, mut yt1, mut zt1) = (p1.x(), p1.y(), p1.z());
-                let (mut xt2, mut yt2, mut zt2) = (p2.x(), p2.y(), p2.z());
-                self.t_multiply(&mut xt1, &mut yt1, &mut zt1, false);
-                self.t_multiply(&mut xt2, &mut yt2, &mut zt2, false);
-                psd.seg_list.push(BiPoint::new_flags(
-                    p1.x(), p1.y(), p1.z(), p2.x(), p2.y(), p2.z(),
-                    xt1, yt1, zt1, xt2, yt2, zt2,
-                    fe.edge_id, false, false, false, false,
-                ));
-            }
-        }
-
-        // Detect and insert outline segments along silhouette transitions (smooth surfaces with normals).
-        for (fi, pid) in pids.iter_mut().enumerate() {
-            let mut is_int_outl = false;
-            let nb_segs = pid.nb_piseg;
-            for si in 1..=nb_segs {
-                let seg = pid.piseg[si];
-                if seg.conex1 == 0 || seg.conex2 == 0 {
-                    continue;
-                }
-                let ip1 = seg.lst_sg1;
-                let ip2 = seg.lst_sg2;
-                let n1 = pid.pinod[ip1 as usize];
-                let n2 = pid.pinod[ip2 as usize];
-                if (n1.indices.flag & NMSK_OUT_L) != 0 && (n2.indices.flag & NMSK_OUT_L) != 0 {
-                    is_int_outl = true;
-                } else if (n1.data.scal >= self.tol_angular && n2.data.scal <= -self.tol_angular)
-                    || (n2.data.scal >= self.tol_angular && n1.data.scal <= -self.tol_angular)
-                {
-                    is_int_outl = true;
-                    let mut coef = n1.data.scal / (n2.data.scal - n1.data.scal);
-                    if coef < 0.0 { coef = -coef; }
-                    let move_p1 = coef < 0.5;
-                    let coef2 = 1.0 - coef;
-                    let p3 = n1.data.point * coef2 + n2.data.point * coef;
-                    if move_p1 && (n1.indices.flag & NMSK_EDGE) == 0 && coef < self.tol_sta {
-                        pid.pinod[ip1 as usize].data.point = p3;
-                        pid.pinod[ip1 as usize].data.scal = 0.0;
-                        pid.pinod[ip1 as usize].indices.flag |= NMSK_OUT_L;
-                        self.orient_triangle(pid, seg.conex1 as usize);
-                        self.orient_triangle(pid, seg.conex2 as usize);
-                    } else if !move_p1 && (n2.indices.flag & NMSK_EDGE) == 0 && coef > self.tol_end {
-                        pid.pinod[ip2 as usize].data.point = p3;
-                        pid.pinod[ip2 as usize].data.scal = 0.0;
-                        pid.pinod[ip2 as usize].indices.flag |= NMSK_OUT_L;
-                        self.orient_triangle(pid, seg.conex1 as usize);
-                        self.orient_triangle(pid, seg.conex2 as usize);
-                    } else {
-                        let ip3 = pid.add_node(n1.data, n2.data, coef, p3.x(), p3.y(), p3.z());
-                        pid.split_edge(ip1, ip2, ip3);
-                        pid.pinod[ip3 as usize].data.scal = 0.0;
-                        pid.pinod[ip3 as usize].indices.flag |= NMSK_OUT_L;
-                        let mut seg_cur = pid.pinod[ip3 as usize].indices.nd_sg;
-                        while seg_cur != 0 {
-                            let s = pid.piseg[seg_cur as usize];
-                            if s.conex1 != 0 { self.orient_triangle(pid, s.conex1 as usize); }
-                            if s.conex2 != 0 { self.orient_triangle(pid, s.conex2 as usize); }
-                            seg_cur = if s.lst_sg1 == ip3 { s.nxt_sg1 } else { s.nxt_sg2 };
-                        }
-                    }
-                }
-            }
-            if is_int_outl {
-                pid.int_out_l = true;
-            }
-            let _ = fi;
-        }
-
-        // Map face_id -> index in pids.
-        let face_id_to_idx: HashMap<i32, usize> = raw
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.face_id, i))
-            .collect();
-
-        // UpdateOutLines: emit internal silhouette bi-points where adjacent triangles flip front/back.
-        for (fi, pid) in pids.iter_mut().enumerate() {
-            if !pid.int_out_l {
-                continue;
-            }
-            let f_id = raw.faces[fi].face_id;
-            for si in 1..=pid.nb_piseg {
-                let psg = pid.piseg[si];
-                let (it1, it2) = (psg.conex1 as usize, psg.conex2 as usize);
-                if it1 != 0 && it2 != 0 && it1 != it2 {
-                    let f1 = pid.tdata[it1].flags;
-                    let f2 = pid.tdata[it2].flags;
-                    let is_outl = tri_pair_is_outline(f1, f2);
-                    if is_outl {
-                        let (pd, pf) = (psg.lst_sg1, psg.lst_sg2);
-                        mark_outline_edge(&mut pid.tdata[it1], pd, pf);
-                        mark_outline_edge(&mut pid.tdata[it2], pd, pf);
-                        let p1 = pid.pinod[pd as usize].data.point;
-                        let p2 = pid.pinod[pf as usize].data.point;
-                        let (mut xt1, mut yt1, mut zt1) = (p1.x(), p1.y(), p1.z());
-                        let (mut xt2, mut yt2, mut zt2) = (p2.x(), p2.y(), p2.z());
-                        self.ti_multiply(&mut xt1, &mut yt1, &mut zt1, false);
-                        self.ti_multiply(&mut xt2, &mut yt2, &mut zt2, false);
-                        psd.seg_list.push(BiPoint::new_face2_flag(
-                            xt1, yt1, zt1, xt2, yt2, zt2,
-                            p1.x(), p1.y(), p1.z(), p2.x(), p2.y(), p2.z(),
-                            f_id, f_id, pd, pf, f_id, pd, pf, 12,
-                        ));
-                    }
-                }
-            }
-        }
-
-        // UpdateEdgesBiPoints: mark hidden/outline flags on edge bi-points.
-        for bp in &mut psd.seg_list {
-            let idx = bp.indices;
-            if idx.face_conex1 != 0 && idx.face_conex2 != 0 {
-                if let (Some(&fi1), Some(&fi2)) = (
-                    face_id_to_idx.get(&idx.face_conex1),
-                    face_id_to_idx.get(&idx.face_conex2),
-                ) {
-                    let itri1 = find_triangle(&pids[fi1], idx.face1_pt1, idx.face1_pt2);
-                    let itri2 = find_triangle(&pids[fi2], idx.face2_pt1, idx.face2_pt2);
-                    if itri1 != 0 && itri2 != 0 && (idx.face_conex1 != idx.face_conex2 || itri1 != itri2) {
-                        let f1 = pids[fi1].tdata[itri1 as usize].flags;
-                        let f2 = pids[fi2].tdata[itri2 as usize].flags;
-                        if raw.closed {
-                            let b1 = (f1 & PolyMask::FMSK_BACK) != 0;
-                            let b2 = (f2 & PolyMask::FMSK_BACK) != 0;
-                            let s1 = (f1 & PolyMask::FMSK_SIDE) != 0;
-                            let s2 = (f2 & PolyMask::FMSK_SIDE) != 0;
-                            if (b1 && b2) || (s1 && s2) || (b1 && s2) || (s1 && b2) {
-                                bp.set_hidden(true);
-                            }
-                        }
-                        bp.set_out_line(tri_pair_is_outline(f1, f2));
-                    }
-                }
-            }
-        }
-
-        // UpdatePolyData: build hiding PolyData per face.
-        for (fi, pid) in pids.iter_mut().enumerate() {
-            let f_id = raw.faces[fi].face_id;
-            let nodes: Vec<XYZ> = (1..=pid.nb_pinod)
-                .map(|ni| pid.pinod[ni].data.point)
-                .collect();
-            let mut t_data = Vec::with_capacity(pid.nb_tdata);
-            let mut nb_hidden = 0usize;
-            for ti in 1..=pid.nb_tdata {
-                let mut t = pid.tdata[ti];
-                if (t.flags & PolyMask::FMSK_SIDE) == 0 {
-                    if (t.flags & PolyMask::FMSK_OR_BACK) != 0 {
-                        std::mem::swap(&mut t.node1, &mut t.node3);
-                        t.flags |= PolyMask::FMSK_BACK;
-                    } else {
-                        t.flags &= !PolyMask::FMSK_BACK;
-                    }
-                }
-                if (t.flags & PolyMask::FMSK_SIDE) == 0
-                    && ((t.flags & PolyMask::FMSK_BACK) == 0 || !raw.closed)
-                {
-                    t.flags |= PolyMask::FMSK_HIDING;
-                    nb_hidden += 1;
-                } else {
-                    t.flags &= !PolyMask::FMSK_HIDING;
-                }
-                t_data.push(t);
-            }
-            let ph_dat = vec![PolyHidingData::default(); nb_hidden];
-            let mut pd = PolyData::new();
-            pd.face_indices.index = f_id;
-            pd.nodes = nodes;
-            pd.t_data = t_data;
-            pd.ph_dat = ph_dat;
-            psd.poly_data[fi] = pd;
-        }
-
-        psd
-    }
-
-    fn build_raw_from_shape(shape: &Shape, mesh: &MeshResult) -> Vec<RawPolyShape> {
-        let mut shells_out = Vec::new();
-        let mut seen_faces = std::collections::HashSet::new();
-
-        // Collect all shells in shape.
-        let mut shell_exp = TopExpExplorer::new(shape, ShapeEnum::Shell, ShapeEnum::Vertex);
-        while shell_exp.more() {
-            let sh = shell_exp.current().clone();
-            let closed = is_shell_closed(&sh);
-            let mut faces_in_shell = Vec::new();
-            let mut f_exp = TopExpExplorer::new(&sh, ShapeEnum::Face, ShapeEnum::Vertex);
-            while f_exp.more() {
-                if f_exp.current().shape_type() == ShapeEnum::Face {
-                    let f = Face::from_shape_unchecked(f_exp.current().clone());
-                    if seen_faces.insert(f.tshape_addr()) {
-                        faces_in_shell.push(f);
-                    }
-                }
-                f_exp.next();
-            }
-            if !faces_in_shell.is_empty() {
-                shells_out.push(raw_shell_from_faces(&faces_in_shell, closed, mesh));
-            }
-            shell_exp.next();
-        }
-
-        // Isolated faces not in a shell.
-        let mut iso_faces = Vec::new();
-        let mut f_exp = TopExpExplorer::new(shape, ShapeEnum::Face, ShapeEnum::Shell);
-        while f_exp.more() {
-            if f_exp.current().shape_type() == ShapeEnum::Face {
-                let f = Face::from_shape_unchecked(f_exp.current().clone());
-                if seen_faces.insert(f.tshape_addr()) {
-                    iso_faces.push(f);
-                }
-            }
-            f_exp.next();
-        }
-        if !iso_faces.is_empty() {
-            shells_out.push(raw_shell_from_faces(&iso_faces, false, mesh));
-        }
-        shells_out
-    }
-
-    /// `HLRBRep_PolyAlgo::Update`.
-    pub fn update(&mut self) {
-        self.my_algo.clear();
-        self.my_edge_shapes.clear();
-        self.my_face_shapes.clear();
-        self.load_transforms();
-
-        let mut all_shells = Vec::new();
-        for raw in &self.my_raw {
-            all_shells.push(self.process_raw_shell(raw));
-        }
-        for i in 0..self.my_shapes.len() {
-            let owned_mesh;
-            let mesh = if let Some(ref m) = self.my_meshes[i] {
-                m
-            } else {
-                owned_mesh = IncrementalMesh::new(&self.my_shapes[i], 0.1, false, 0.5);
-                owned_mesh.result()
-            };
-            let raws = Self::build_raw_from_shape(&self.my_shapes[i], mesh);
-            for raw in &raws {
-                all_shells.push(self.process_raw_shell(raw));
-            }
-        }
-        self.my_algo.shells = all_shells;
-        self.my_algo.update();
-    }
-
-    pub fn init_hide(&mut self) {
-        self.my_algo.init_hide();
-    }
-
-    #[inline]
-    pub fn more_hide(&self) -> bool {
-        self.my_algo.more_hide()
-    }
-
-    pub fn next_hide(&mut self) {
-        self.my_algo.next_hide();
-    }
-
-    pub fn hide(&mut self) -> (BiPointPoints, EdgeStatus, i32, bool, bool, bool, bool) {
-        self.my_algo.hide()
-    }
-
-    pub fn init_show(&mut self) {
-        self.my_algo.init_show();
-    }
-
-    #[inline]
-    pub fn more_show(&self) -> bool {
-        self.my_algo.more_show()
-    }
-
-    pub fn next_show(&mut self) {
-        self.my_algo.next_show();
-    }
-
-    pub fn show(&self) -> (BiPointPoints, i32, bool, bool, bool, bool) {
-        self.my_algo.show()
     }
 }
 
-fn tri_pair_is_outline(f1: i32, f2: i32) -> bool {
-    let s1 = (f1 & PolyMask::FMSK_SIDE) != 0;
-    let s2 = (f2 & PolyMask::FMSK_SIDE) != 0;
-    let b1 = (f1 & PolyMask::FMSK_BACK) != 0;
-    let b2 = (f2 & PolyMask::FMSK_BACK) != 0;
-    if !s1 && !s2 {
-        b1 != b2
-    } else if s1 && s2 {
-        false
-    } else if s1 {
-        (f1 & PolyMask::FMSK_FLAT) == 0 && !b2
-    } else {
-        (f2 & PolyMask::FMSK_FLAT) == 0 && !b1
-    }
+/// A transformation as rows of numbers; `multiply` leaves the translation out for a vector.
+struct Matrix {
+    loc: [f64; 3],
+    mat: [[f64; 3]; 3],
 }
 
-fn mark_outline_edge(tri: &mut TriangleData, pd: i32, pf: i32) {
-    let mut tn1 = tri.node1;
-    let tn2 = tri.node2;
-    let mut tn3 = tri.node3;
-    if (tri.flags & PolyMask::FMSK_SIDE) == 0 && (tri.flags & PolyMask::FMSK_OR_BACK) != 0 {
-        std::mem::swap(&mut tn1, &mut tn3);
-    }
-    if (tn1 == pd && tn2 == pf) || (tn1 == pf && tn2 == pd) {
-        tri.flags |= PolyMask::EMSK_OUT_LIN1;
-    } else if (tn2 == pd && tn3 == pf) || (tn2 == pf && tn3 == pd) {
-        tri.flags |= PolyMask::EMSK_OUT_LIN2;
-    } else if (tn3 == pd && tn1 == pf) || (tn3 == pf && tn1 == pd) {
-        tri.flags |= PolyMask::EMSK_OUT_LIN3;
-    }
-}
-
-fn find_triangle(pid: &PolyInternalData, ip1: i32, ip2: i32) -> i32 {
-    let mut iiii = pid.pinod[ip1 as usize].indices.nd_sg;
-    while iiii != 0 {
-        let s = pid.piseg[iiii as usize];
-        if s.lst_sg1 == ip1 {
-            if s.lst_sg2 == ip2 {
-                return s.conex1;
-            }
-            iiii = s.nxt_sg1;
-        } else if s.lst_sg1 == ip2 {
-            return s.conex1;
-        } else {
-            iiii = s.nxt_sg2;
-        }
-    }
-    0
-}
-
-fn add_normal_on_triangle(
-    pid: &PolyInternalData,
-    i_tri: i32,
-    i_node: i32,
-    j_node: &mut i32,
-    x: &mut f64,
-    y: &mut f64,
-    z: &mut f64,
-    is_ok: &mut bool,
-) {
-    let tri = pid.tdata[i_tri as usize];
-    let p1 = pid.pinod[tri.node1 as usize].data.point;
-    let p2 = pid.pinod[tri.node2 as usize].data.point;
-    let p3 = pid.pinod[tri.node3 as usize].data.point;
-    let d1 = p2 - p1;
-    let d1n = d1.modulus();
-    if d1n < 1.0e-10 {
-        if tri.node1 == i_node { *j_node = tri.node2; }
-        else if tri.node2 == i_node { *j_node = tri.node1; }
-        return;
-    }
-    let d2 = p3 - p2;
-    let d2n = d2.modulus();
-    if d2n < 1.0e-10 {
-        if tri.node2 == i_node { *j_node = tri.node3; }
-        else if tri.node3 == i_node { *j_node = tri.node2; }
-        return;
-    }
-    let d3 = p1 - p3;
-    let d3n = d3.modulus();
-    if d3n < 1.0e-10 {
-        if tri.node3 == i_node { *j_node = tri.node1; }
-        else if tri.node1 == i_node { *j_node = tri.node3; }
-        return;
-    }
-    let dn = d1.crossed(d2) * (1.0 / (d1n * d2n));
-    if dn.modulus() > 1.0e-10 {
-        *is_ok = true;
-        *x += dn.x();
-        *y += dn.y();
-        *z += dn.z();
-    }
-}
-
-fn is_shell_closed(sh: &Shape) -> bool {
-    if sh.closed() {
-        return true;
-    }
-    let mut counts: HashMap<usize, i32> = HashMap::new();
-    let mut exp = TopExpExplorer::new(sh, ShapeEnum::Edge, ShapeEnum::Vertex);
-    while exp.more() {
-        if exp.current().shape_type() == ShapeEnum::Edge {
-            let e = Edge::from_shape_unchecked(exp.current().clone());
-            if !tool::degenerated(&e) {
-                let c = counts.entry(e.tshape_addr()).or_insert(0);
-                match e.orientation() {
-                    Orientation::Forward => *c += 1,
-                    Orientation::Reversed => *c -= 1,
-                    _ => {}
-                }
+impl Matrix {
+    fn new(t: &Trsf) -> Result<Matrix> {
+        let (l, m) = (t.translation_part(), t.vectorial_part());
+        let mut mat = [[0.0; 3]; 3];
+        for (i, row) in mat.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = m.value(i as i32 + 1, j as i32 + 1)?;
             }
         }
-        exp.next();
+        Ok(Matrix { loc: [l.x(), l.y(), l.z()], mat })
     }
-    !counts.is_empty() && counts.values().all(|&c| c == 0)
-}
-
-fn raw_shell_from_faces(faces: &[Face], closed: bool, mesh: &MeshResult) -> RawPolyShape {
-    let mut raw_faces = Vec::new();
-    let mut edge_map: HashMap<usize, Vec<(usize, Edge, Vec<i32>)>> = HashMap::new();
-
-    for (fi, f) in faces.iter().enumerate() {
-        // Find matching face in MeshResult by tshape_id.
-        let Some((mf_idx, (_, Some(tri)))) = mesh
-            .faces
-            .iter()
-            .enumerate()
-            .find(|(_, (mf, _))| mf.tshape_addr() == f.tshape_addr())
-        else {
-            continue;
+    fn multiply(&self, p: &XYZ, vector: bool) -> XYZ {
+        let row = |i: usize| {
+            let m = &self.mat[i];
+            m[0] * p.x() + m[1] * p.y() + m[2] * p.z() + if vector { 0.0 } else { self.loc[i] }
         };
-        let (surf_opt, loc) = tool::surface(f);
-        let trsf = if !loc.is_identity() { *loc.transformation() } else { Trsf::new() };
-        let planar = surf_opt
-            .as_ref()
-            .and_then(|s| occt_geom::GeomAdaptorSurface::new(s).ok())
-            .is_some_and(|ad| ad.get_type() == SurfaceType::Plane);
-
-        let nodes: Vec<XYZ> = tri
-            .nodes
-            .iter()
-            .map(|p| {
-                let mut q = *p;
-                if !loc.is_identity() {
-                    q.transform(&trsf);
-                }
-                q.xyz()
-            })
-            .collect();
-        let uv_nodes: Vec<XY> = tri.uv_nodes.iter().map(|uv| XY::new(uv.x(), uv.y())).collect();
-        let triangles: Vec<[i32; 3]> = tri
-            .triangles
-            .iter()
-            .map(|t| [t[0] as i32, t[1] as i32, t[2] as i32])
-            .collect();
-
-        // Compute normals from surface when non-planar and UVs exist.
-        let normals = if !planar && uv_nodes.len() == nodes.len() {
-            if let Some(ref s) = surf_opt {
-                if let Ok(ad) = occt_geom::GeomAdaptorSurface::new(s) {
-                    uv_nodes
-                        .iter()
-                        .map(|uv| {
-                            ad.d1(uv.x(), uv.y())
-                                .ok()
-                                .and_then(|d| {
-                                    let mut n = d.d1u.crossed(&d.d1v);
-                                    if n.normalize().is_ok() {
-                                        if !loc.is_identity() {
-                                            n.transform(&trsf);
-                                        }
-                                        Some(n.xyz())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .unwrap_or(XYZ::new(0.0, 0.0, 0.0))
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-
-        let raw_fi = raw_faces.len();
-        raw_faces.push(RawFacePoly {
-            face_id: (raw_fi + 1) as i32,
-            reversed: f.orientation() == Orientation::Reversed,
-            planar,
-            nodes,
-            uv_nodes,
-            normals,
-            triangles,
-        });
-
-        if let Some(ep_list) = mesh.edge_polys_by_face.get(mf_idx) {
-            for (edge, polys) in ep_list {
-                for poly in polys {
-                    let ids: Vec<i32> = poly.nodes.iter().map(|&n| n as i32).collect();
-                    edge_map
-                        .entry(edge.tshape_addr())
-                        .or_default()
-                        .push((raw_fi, edge.clone(), ids));
-                }
-            }
-        }
-        let _ = fi;
-    }
-
-    let mut raw_edges = Vec::new();
-    let mut edge_id = 1i32;
-    let mut keys: Vec<usize> = edge_map.keys().copied().collect();
-    keys.sort_unstable();
-    for k in keys {
-        let entries = &edge_map[&k];
-        if entries.len() == 1 {
-            let (f1, ref e, ref p1) = entries[0];
-            raw_edges.push(RawPolyEdge {
-                edge_id,
-                face1_idx: f1,
-                poly1: p1.clone(),
-                face2_idx: None,
-                poly2: Vec::new(),
-                reg1: false,
-                regn: false,
-                degenerated: tool::degenerated(e),
-            });
-            edge_id += 1;
-        } else if entries.len() >= 2 {
-            let (f1, ref e1, ref p1) = entries[0];
-            let (f2, _, ref p2) = entries[1];
-            let (reg1, regn) = if f1 < faces.len() && f2 < faces.len() {
-                let c = tool::continuity_faces(e1, &faces[f1], &faces[f2]);
-                (
-                    matches!(c, Continuity::G1 | Continuity::C1 | Continuity::G2 | Continuity::C2 | Continuity::C3 | Continuity::CN),
-                    matches!(c, Continuity::G2 | Continuity::C2 | Continuity::C3 | Continuity::CN),
-                )
-            } else {
-                (false, false)
-            };
-            raw_edges.push(RawPolyEdge {
-                edge_id,
-                face1_idx: f1,
-                poly1: p1.clone(),
-                face2_idx: Some(f2),
-                poly2: p2.clone(),
-                reg1,
-                regn,
-                degenerated: tool::degenerated(e1),
-            });
-            edge_id += 1;
-        }
-    }
-
-    RawPolyShape {
-        closed,
-        faces: raw_faces,
-        edges: raw_edges,
-        free_edges: Vec::new(),
+        XYZ::new(row(0), row(1), row(2))
     }
 }
 
-/// `HLRBRep_PolyHLRToShape`.
-#[derive(Clone, Debug, Default)]
-pub struct PolyHlrToShape {
-    pub bi_pnt_vis: Vec<BiPnt2D>,
-    pub bi_pnt_hid: Vec<BiPnt2D>,
-    hide_mode: bool,
+/// An end of a segment: as the projector sees it, where it is in space, and its parameter on the edge.
+#[derive(Clone, Copy)]
+struct End {
+    p: XYZ,
+    ti: XYZ,
+    u: f64,
 }
 
-impl PolyHlrToShape {
+/// A point of the outline between two nodes.
+#[derive(Clone, Copy)]
+struct Cut {
+    at: End,
+    coef: f64,
+    /// It is nearer to the first node, which may be moved there.
+    moves_first: bool,
+}
+
+fn segment(e1: &End, e2: &End, shape_index: i32, sides: &[FaceSide], flags: i32) -> BiPoint {
+    let mut bp = BiPoint {
+        pnt: [e1.ti, e2.ti],
+        pnt_p: [e1.p, e2.p],
+        shape_index,
+        sides: [FaceSide::default(); 2],
+        bounds: Default::default(),
+        flags,
+    };
+    bp.sides[..sides.len()].copy_from_slice(sides);
+    bp
+}
+
+/// Is a segment between two triangles an outline?
+fn is_outline(t1: &TriangleData, t2: &TriangleData) -> bool {
+    match (t1.is(mask::SIDE), t2.is(mask::SIDE)) {
+        (false, false) => t1.is(mask::BACK) != t2.is(mask::BACK),
+        (true, true) => false,
+        (true, false) => !t1.is(mask::FLAT) && !t2.is(mask::BACK),
+        (false, true) => !t2.is(mask::FLAT) && !t1.is(mask::BACK),
+    }
+}
+
+impl PolyAlgo {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// `HLRBRep_PolyHLRToShape::Update`.
-    pub fn update(&mut self, algo: &mut HlrPolyAlgo) {
-        self.hide_mode = true;
-        self.bi_pnt_vis.clear();
-        self.bi_pnt_hid.clear();
-        let trsf = *algo.projector().transformation();
-        let mut it = EdgeIterator::new();
-        let empty = Shape::default();
-
-        algo.init_hide();
-        while algo.more_hide() {
-            let (pts, status, idx, reg1, regn, outl, intl) = algo.hide();
-            let mut sta = Pnt::from_xyz(pts.pnt1);
-            let mut end = Pnt::from_xyz(pts.pnt2);
-            sta.transform(&trsf);
-            end.transform(&trsf);
-            let sta2d = XY::new(sta.x(), sta.y());
-            let end2d = XY::new(end.x(), end.y());
-            let d = end2d - sta2d;
-            if d.modulus() > 1.0e-10 {
-                it.init_visible(&status);
-                while it.more_visible() {
-                    let (s, _, e, _) = it.visible(&status);
-                    let p1 = sta2d + d * s;
-                    let p2 = sta2d + d * e;
-                    self.bi_pnt_vis.push(BiPnt2D::new(
-                        Pnt2d::new(p1.x(), p1.y()),
-                        Pnt2d::new(p2.x(), p2.y()),
-                        empty.clone(),
-                        idx,
-                        reg1,
-                        regn,
-                        outl,
-                        intl,
-                    ));
-                    it.next_visible();
-                }
-                it.init_hidden(&status);
-                while it.more_hidden() {
-                    let (s, _, e, _) = it.hidden();
-                    let p1 = sta2d + d * s;
-                    let p2 = sta2d + d * e;
-                    self.bi_pnt_hid.push(BiPnt2D::new(
-                        Pnt2d::new(p1.x(), p1.y()),
-                        Pnt2d::new(p2.x(), p2.y()),
-                        empty.clone(),
-                        idx,
-                        reg1,
-                        regn,
-                        outl,
-                        intl,
-                    ));
-                    it.next_hidden(&status);
-                }
-            }
-            algo.next_hide();
+    /// Load(theShape). The shape must carry a mesh.
+    pub fn load(&mut self, s: &Shape) {
+        self.shapes.push(s.clone());
+    }
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+    /// Remove(theIndex), from 1
+    pub fn remove(&mut self, i: usize) -> Result<()> {
+        if i == 0 || i > self.shapes.len() {
+            return Err(Error::OutOfRange("HLRBRep_PolyAlgo::Remove : unknown Shape"));
         }
+        self.shapes.remove(i - 1);
+        self.clear();
+        Ok(())
+    }
+    /// Index(theShape): 0 when it is not here.
+    pub fn index(&self, s: &Shape) -> usize {
+        self.shapes.iter().position(|x| x.is_equal(s)).map_or(0, |i| i + 1)
+    }
+    /// Projector(theProj)
+    pub fn set_projector(&mut self, p: Projector) {
+        self.proj = p;
+    }
+    pub fn projector(&self) -> &Projector {
+        &self.proj
+    }
+    /// TolCoef(theTol): how near to a node, in parts of the segment, an outline takes the node with it.
+    pub fn set_tol_coef(&mut self, tol: f64) {
+        self.tol_sta = tol;
+        self.tol_end = 1.0 - tol;
+    }
+    pub fn tol_coef(&self) -> f64 {
+        self.tol_sta
     }
 
-    fn collect_bucket(&self, typ: i32, visible: bool, edge_type: TypeOfResultingEdge) -> Vec<HlrEdge2d> {
-        let src = if visible { &self.bi_pnt_vis } else { &self.bi_pnt_hid };
-        let mut out = Vec::new();
-        for bp in src {
-            let todraw = match typ {
-                1 => bp.int_line,
-                2 => bp.rg1_line && !bp.rgn_line && !bp.out_line,
-                3 => bp.rgn_line && !bp.out_line,
-                _ => !bp.int_line && (!bp.rg1_line || bp.out_line),
-            };
-            if todraw && bp.p1.square_distance(&bp.p2) > 1.0e-20 {
-                let d = occt_gp::Vec2d::from_points(&bp.p1, &bp.p2);
-                let len = d.magnitude();
-                let dir = occt_gp::Dir2d::new(d.x(), d.y()).unwrap_or_else(|_| occt_gp::Dir2d::from_xy_unchecked(XY::new(1.0, 0.0)));
-                out.push(HlrEdge2d {
-                    kind: HlrEdge2dKind::Line(Lin2d::new(bp.p1, dir)),
-                    p_start: bp.p1,
-                    p_end: bp.p2,
-                    u1: 0.0,
-                    u2: len,
-                    edge_type,
-                    visible,
-                    source_index: bp.shape_index,
-                });
+    fn clear(&mut self) {
+        self.algo.shells.clear();
+        self.e_map.clear();
+        self.f_map.clear();
+    }
+
+    /// Update(): finds the outlines and makes the segments of all shapes.
+    pub fn update(&mut self) -> Result<()> {
+        self.clear();
+        if self.shapes.is_empty() {
+            return Ok(());
+        }
+        let shape = Builder.make_compound().into_shape();
+        for s in &self.shapes {
+            Builder.add(&shape, s)?;
+        }
+        top_exp::map_shapes(&shape, ShapeEnum::Edge, &mut self.e_map);
+        top_exp::map_shapes(&shape, ShapeEnum::Face, &mut self.f_map);
+        // The shells, then the faces outside of shells, then the edges outside of faces.
+        let mut shells = Vec::new();
+        let mut seen = MapOfShape::new();
+        let shell_shapes = Explorer::find(&shape, ShapeEnum::Shell);
+        let faces = |s: &Shape, avoid| -> Vec<Face> { Explorer::new(s, ShapeEnum::Face, avoid).map(Face::from_shape_unchecked).collect() };
+        let parts = shell_shapes.map(|s| (faces(&s, ShapeEnum::Shape), s, true)).chain([(faces(&shape, ShapeEnum::Shell), shape.clone(), false)]);
+        for (faces, s, is_shell) in parts {
+            let faces: Vec<Face> = faces
+                .into_iter()
+                .filter(|f| brep_tool::triangulation(f).0.is_some() && seen.add(f.as_shape()))
+                .collect();
+            if !faces.is_empty() {
+                let closed = is_shell && is_closed(&s);
+                shells.push(Shell::new(self)?.of_faces(&s, &faces, closed, &mut seen)?);
             }
         }
-        out
+        if Explorer::new(&shape, ShapeEnum::Edge, ShapeEnum::Face).more() {
+            shells.push(Shell::new(self)?.of_edges(&shape, &mut seen)?);
+        }
+        if shells.is_empty() {
+            self.e_map.clear();
+            self.f_map.clear();
+            return Ok(());
+        }
+        self.algo.shells = shells;
+        self.algo.update()
     }
 
-    pub fn v_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(0, true, TypeOfResultingEdge::Sharp) }
-    pub fn h_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(0, false, TypeOfResultingEdge::Sharp) }
-    pub fn rg1_line_v_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(2, true, TypeOfResultingEdge::Rg1Line) }
-    pub fn rg1_line_h_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(2, false, TypeOfResultingEdge::Rg1Line) }
-    pub fn rgn_line_v_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(3, true, TypeOfResultingEdge::RgNLine) }
-    pub fn rgn_line_h_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(3, false, TypeOfResultingEdge::RgNLine) }
-    pub fn out_line_v_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(1, true, TypeOfResultingEdge::OutLine) }
-    pub fn out_line_h_compound(&self) -> Vec<HlrEdge2d> { self.collect_bucket(1, false, TypeOfResultingEdge::OutLine) }
+    /// The loop over InitShow, MoreShow and NextShow: the segments with the number of their shell, from 0.
+    pub fn segments(&self) -> impl Iterator<Item = (usize, &BiPoint)> {
+        self.algo.shells.iter().enumerate().flat_map(|(s, sh)| sh.edges.iter().map(move |bp| (s, bp)))
+    }
+    /// Hide(theStatus, ...): which parts of a segment are seen.
+    pub fn hide(&self, shell: usize, bp: &BiPoint) -> EdgeStatus {
+        self.algo.hide(shell, bp)
+    }
+    /// The edge a segment belongs to, or the face for an outline inside one.
+    pub fn shape_of(&self, bp: &BiPoint) -> &Shape {
+        let map = if bp.is(BiPoint::INT_LINE) { &self.f_map } else { &self.e_map };
+        map.find_key(bp.shape_index as usize)
+    }
 
-    pub fn all_results(&self) -> HlrResult {
-        HlrResult {
-            v_sharp: self.v_compound(),
-            h_sharp: self.h_compound(),
-            v_rg1: self.rg1_line_v_compound(),
-            h_rg1: self.rg1_line_h_compound(),
-            v_rgn: self.rgn_line_v_compound(),
-            h_rgn: self.rgn_line_h_compound(),
-            v_outline: self.out_line_v_compound(),
-            h_outline: self.out_line_h_compound(),
-            v_iso: Vec::new(),
-            h_iso: Vec::new(),
+    /// OutLinedShape(theShape): the shape with the outlines inside its faces as edges.
+    pub fn out_lined_shape(&self, s: &Shape) -> Result<Option<Shape>> {
+        if s.is_null() {
+            return Ok(None);
+        }
+        let result = Builder.make_compound().into_shape();
+        Builder.add(&result, s)?;
+        let mut map = MapOfShape::new();
+        for t in [ShapeEnum::Edge, ShapeEnum::Face] {
+            Explorer::find(s, t).for_each(|x| {
+                map.add(&x);
+            });
+        }
+        for (_, bp) in self.segments().filter(|(_, bp)| bp.is(BiPoint::INT_LINE)) {
+            if map.contains(self.f_map.find_key(bp.shape_index as usize)) {
+                let [p1, p2] = bp.pnt.map(Pnt::from_xyz);
+                let mk = MakeEdge::from_points(&p1, &p2)?;
+                Builder.add(&result, mk.edge()?)?;
+            }
+        }
+        Ok(Some(result))
+    }
+}
+
+/// A shell is closed by its flag, or when every edge is run through as often forward as reversed.
+fn is_closed(shell: &Shape) -> bool {
+    if shell.closed() {
+        return true;
+    }
+    let mut em = IndexedMapOfShape::new();
+    top_exp::map_shapes(shell, ShapeEnum::Edge, &mut em);
+    let mut flag = vec![0; em.extent() + 1];
+    for e in Explorer::find(shell, ShapeEnum::Edge).map(Edge::from_shape_unchecked) {
+        if !brep_tool::degenerated(&e) {
+            match e.orientation() {
+                Orientation::Forward => flag[em.find_index(&e)] += 1,
+                Orientation::Reversed => flag[em.find_index(&e)] -= 1,
+                _ => {}
+            }
         }
     }
+    flag.iter().all(|n| *n == 0)
+}
+
+/// What StoreShell(...) works on: the triangles of the faces of one shell, by the number of the face, and its segments.
+struct Shell<'a> {
+    a: &'a PolyAlgo,
+    t: Matrix,
+    ti: Matrix,
+    pid: Vec<Option<PolyInternalData>>,
+    list: VecDeque<BiPoint>,
+}
+
+const NO_FACE: Error = Error::NoSuchObject("HLRBRep_PolyAlgo: a face of another shell");
+
+impl<'a> Shell<'a> {
+    fn new(a: &'a PolyAlgo) -> Result<Self> {
+        Ok(Shell {
+            a,
+            t: Matrix::new(a.proj.transformation())?,
+            ti: Matrix::new(a.proj.inverted_transformation())?,
+            pid: vec![None; a.f_map.extent() + 1],
+            list: VecDeque::new(),
+        })
+    }
+
+    fn pid(&mut self, f: i32) -> Result<&mut PolyInternalData> {
+        self.pid.get_mut(f as usize).and_then(|p| p.as_mut()).ok_or(NO_FACE)
+    }
+    fn node(&mut self, f: i32, n: i32) -> Result<&mut PolyInternalNode> {
+        self.pid(f)?.pinod.get_mut(n as usize).ok_or(Error::OutOfRange("HLRAlgo_PolyInternalData: a node"))
+    }
+    /// The transformation of what lies at a location, seen by the projector.
+    fn located(&self, l: &occt_topo::Location) -> Result<Matrix> {
+        let mut t = *l.transformation();
+        t.pre_multiply(self.a.proj.transformation());
+        Matrix::new(&t)
+    }
+
+    /// StoreShell(...) for the faces of a shell, or for those without one.
+    fn of_faces(mut self, shape: &Shape, faces: &[Face], closed: bool, seen: &mut MapOfShape) -> Result<PolyShellData> {
+        let numbers: Vec<usize> = faces.iter().map(|f| self.a.f_map.find_index(f.as_shape())).collect();
+        for (f, i) in faces.iter().zip(&numbers) {
+            self.load_face(*i as i32, f)?;
+        }
+        let mut ef = IndexedDataMapOfShapeListOfShape::new();
+        top_exp::map_shapes_and_ancestors(shape, ShapeEnum::Edge, ShapeEnum::Face, &mut ef);
+        for i in 1..self.pid.len() {
+            if self.pid[i].is_none() {
+                continue;
+            }
+            for e in Explorer::find(self.a.f_map.find_key(i), ShapeEnum::Edge) {
+                if seen.add(&e) {
+                    let index = self.a.e_map.find_index(&e) as i32;
+                    let e = Edge::from_shape_unchecked(e);
+                    match ef.seek(e.as_shape()) {
+                        Some(faces) => {
+                            let faces: Vec<Face> = faces.iter().cloned().map(Face::from_shape_unchecked).collect();
+                            self.edge_on_faces(index, e, &faces)?;
+                        }
+                        None => self.edge_alone(index, &e)?,
+                    }
+                }
+            }
+        }
+        self.insert_on_out_line()?;
+        self.check_fr_back_triangles()?;
+        self.update_out_lines();
+        self.update_edges_bi_points(closed)?;
+        let faces = numbers.iter().map(|i| self.poly_data(*i, closed)).collect::<Result<_>>()?;
+        Ok(PolyShellData { faces, edges: self.list, ..Default::default() })
+    }
+
+    /// StoreShell(...) for the edges without a face.
+    fn of_edges(mut self, shape: &Shape, seen: &mut MapOfShape) -> Result<PolyShellData> {
+        for e in Explorer::new(shape, ShapeEnum::Edge, ShapeEnum::Face) {
+            if seen.add(&e) {
+                self.edge_alone(self.a.e_map.find_index(&e) as i32, &Edge::from_shape_unchecked(e))?;
+            }
+        }
+        Ok(PolyShellData { edges: self.list, ..Default::default() })
+    }
+
+    /// The triangles of a face, with the normals at the nodes.
+    fn load_face(&mut self, i: i32, f: &Face) -> Result<()> {
+        let (tr, loc) = brep_tool::triangulation(f);
+        let tr = tr.ok_or(Error::NoSuchObject("HLRBRep_PolyAlgo: a triangulation"))?;
+        let tr = tr.read();
+        let tt = self.located(&loc)?;
+        let mut pid = PolyInternalData::new(tr.nb_nodes(), tr.nb_triangles());
+        for (td, t) in pid.tdata[1..].iter_mut().zip(&tr.triangles) {
+            td.nodes = t.map(|n| n as i32);
+            if f.orientation() == Orientation::Reversed {
+                td.nodes.reverse();
+            }
+        }
+        for (n, p) in pid.pinod[1..].iter_mut().zip(&tr.nodes) {
+            n.data.point = tt.multiply(&p.xyz(), false);
+        }
+        if pid.tdata[1..].iter().any(|t| t.nodes.iter().any(|n| *n < 1 || *n as usize > tr.nb_nodes())) {
+            return Err(Error::OutOfRange("HLRBRep_PolyAlgo: a triangle without its nodes"));
+        }
+        pid.update_links();
+        self.pid[i as usize] = Some(pid);
+        if tr.has_uv_nodes() {
+            let has_surf = brep_tool::surface(f).0.is_some();
+            let surf = if has_surf { Some(BRepAdaptorSurface::new(f, false)?) } else { None };
+            for n in 1..=tr.nb_nodes() {
+                let data = &mut self.node(i, n as i32)?.data;
+                if let Some(uv) = tr.uv_node(n) {
+                    data.uv = uv.xy();
+                }
+                if let Some([x, y, z]) = tr.normal(n) {
+                    data.normal = Dir::new(x as f64, y as f64, z as f64)?.xyz();
+                }
+                let done = self.normal(i, n as i32, surf.as_ref())?;
+                let n = self.node(i, n as i32)?;
+                if done {
+                    n.indices.flag |= node::NORM;
+                } else {
+                    n.indices.flag &= !node::NORM;
+                    n.data.scal = 0.0;
+                }
+            }
+        }
+        for t in 1..=tr.nb_triangles() {
+            self.orient_triangle(i, t as i32)?;
+        }
+        Ok(())
+    }
+
+    /// Normal(theNodeIndex, ..., theToOrient = false): the normal of the surface at a node, from the mesh or from the
+    /// surface, and how far it turns to the eye. False when there is none.
+    fn normal(&mut self, f: i32, n: i32, surf: Option<&BRepAdaptorSurface>) -> Result<bool> {
+        let data = self.node(f, n)?.data;
+        let mut normal = data.normal;
+        if normal.square_modulus() < precision::confusion() {
+            let Some(surf) = surf else { return Ok(false) };
+            let d = surf.d1(data.uv.x(), data.uv.y())?;
+            let (_, mut norm) = cslib::normal_d1(&d.d1u, &d.d1v, precision::angular());
+            if norm.is_none() {
+                let d = surf.d2(data.uv.x(), data.uv.y())?;
+                norm = match cslib::normal_d2(&d.d1u, &d.d1v, &d.d2u, &d.d2v, &d.d2uv, precision::angular()) {
+                    (true, _, norm) => norm,
+                    _ => return Ok(false),
+                };
+            }
+            let Some(norm) = norm else { return Ok(false) };
+            normal = norm.xyz();
+        }
+        let persp = self.a.proj.perspective();
+        normal = self.t.multiply(&normal, persp);
+        let mut scal = 0.0;
+        if let Some(average) = self.average_normal(f, n)? {
+            if normal.dot(average) < 0.0 {
+                normal.reverse();
+            }
+            let mut eye_dir = XYZ::new(0.0, 0.0, -1.0);
+            if persp {
+                eye_dir = XYZ::new(data.point.x(), data.point.y(), data.point.z() - self.a.proj.focus()?);
+                let m = eye_dir.modulus();
+                if m > 0.0 {
+                    eye_dir.divide(m);
+                }
+            }
+            scal = normal.dot(eye_dir);
+        } else {
+            normal = XYZ::new(1.0, 0.0, 0.0);
+        }
+        let on_outline = if scal > 0.0 { scal < self.a.tol_angular } else { -scal < self.a.tol_angular };
+        let n = self.node(f, n)?;
+        if on_outline {
+            scal = 0.0;
+            n.indices.flag |= node::OUT_L;
+        }
+        n.data.normal = normal;
+        n.data.scal = scal;
+        Ok(true)
+    }
+
+    /// AverageNormal(iNode, ...): the sum of the normals of the triangles around a node. Around a node that a triangle
+    /// without an area ties to another, those around the other one count too.
+    fn average_normal(&mut self, f: i32, n: i32) -> Result<Option<XYZ>> {
+        let pid = &*self.pid(f)?;
+        let first = pid.pinod[n as usize].indices.nd_sg;
+        let mut sum = XYZ::new(0.0, 0.0, 0.0);
+        let mut ok = false;
+        let mut tied = 0;
+        let mut around = |center: i32, tied: &mut i32| -> Result<()> {
+            let mut s = first;
+            let mut left = pid.nb_piseg;
+            while s != 0 && !ok {
+                let seg = &pid.piseg[s as usize];
+                for t in [seg.conex1, seg.conex2] {
+                    if t != 0 {
+                        ok |= add_normal_on_triangle(pid, t, center, tied, &mut sum);
+                    }
+                }
+                s = seg.next_around(center);
+                left = left.checked_sub(1).ok_or(ENDLESS)?;
+            }
+            Ok(())
+        };
+        around(n, &mut tied)?;
+        if tied != 0 {
+            around(tied, &mut 0)?;
+        }
+        let d = (sum.x() * sum.x() + sum.y() * sum.y() + sum.z() * sum.z()).sqrt();
+        Ok((ok && d >= 1.0e-10).then_some(sum))
+    }
+
+    /// InitBiPointsWithConnexity(...) for an edge with its polygons on the meshes of one or two faces; of more faces OCCT
+    /// makes nothing.
+    fn edge_on_faces(&mut self, i_edge: i32, mut e: Edge, faces: &[Face]) -> Result<()> {
+        if faces.is_empty() || faces.len() > 2 {
+            return Ok(());
+        }
+        let index: Vec<i32> = faces.iter().map(|f| self.a.f_map.find_index(f.as_shape()) as i32).collect();
+        let mut polygons = Vec::new();
+        for (k, f) in faces.iter().enumerate() {
+            if k == 1 && index[0] == index[1] {
+                // The other side of a seam.
+                e.reverse();
+            }
+            let (tr, loc) = brep_tool::triangulation(f);
+            match brep_tool::polygon_on_triangulation(&e, tr.as_ref(), &loc) {
+                Some(p) => polygons.push(p),
+                None => return Ok(()),
+            }
+        }
+        let mut flag = 0;
+        if let [f1, f2] = faces {
+            let rg = brep_tool::continuity_faces(&e, f1, f2);
+            if rg >= Continuity::G1 {
+                flag |= BiPoint::RG1_LINE;
+            }
+            if rg >= Continuity::G2 {
+                flag |= BiPoint::RGN_LINE;
+            }
+        }
+        let nb = polygons[0].nodes.len();
+        if nb == 0 || polygons.iter().any(|p| p.nodes.len() < nb) || polygons[0].parameters.len() < nb {
+            return Err(Error::OutOfRange("HLRBRep_PolyAlgo: the polygons of an edge"));
+        }
+        let nodes = |k: usize| -> Vec<(i32, i32)> { index.iter().zip(&polygons).map(|(f, p)| (*f, p.nodes[k] as i32)).collect() };
+        for k in [0, nb - 1] {
+            for (f, n) in nodes(k) {
+                self.node(f, n)?.indices.flag |= node::VERT;
+            }
+        }
+        for k in 0..nb {
+            let par = polygons[0].parameters[k];
+            for (f, n) in nodes(k) {
+                let n = self.node(f, n)?;
+                if n.indices.edg1 == 0 || n.indices.edg1 == i_edge {
+                    n.indices.edg1 = i_edge;
+                    n.data.pcu1 = par;
+                } else {
+                    n.indices.edg2 = i_edge;
+                    n.data.pcu2 = par;
+                }
+            }
+        }
+        let first = nodes(0);
+        let mut e2 = self.end_at(first[0], i_edge, 0.0)?;
+        for (f, n) in &first {
+            self.node(*f, *n)?.indices.flag |= node::EDGE;
+        }
+        if polygons[0].nodes[0] == polygons[0].nodes[nb - 1] {
+            let pc = BRepAdaptorCurve2d::new(&e, &faces[0])?;
+            if pc.is_periodic()? {
+                e2.u -= pc.period()?;
+            }
+        }
+        if nb == 2 && brep_tool::degenerated(&e) {
+            for (f, n) in &first {
+                self.check_degenerated_segment(*f, *n)?;
+            }
+            // OCCT walks around the last node from the first segment at the first one.
+            for ((f, n1), (_, n2)) in first.iter().zip(nodes(1)) {
+                let start = self.node(*f, *n1)?.indices.nd_sg;
+                self.update_around(*f, *n1, start)?;
+                self.update_around(*f, n2, start)?;
+            }
+            return Ok(());
+        }
+        let bcurv = BRepAdaptorCurve::new(&e)?;
+        for k in 1..nb {
+            let mut e1 = e2;
+            let (from, to) = (nodes(k - 1), nodes(k));
+            e2 = self.end_at(to[0], i_edge, e1.u)?;
+            self.node(to[0].0, to[0].1)?.indices.flag |= node::EDGE;
+            let sides: Vec<FaceSide> = from.iter().zip(&to).map(|((f, p1), (_, p2))| FaceSide { face: *f, p1: *p1, p2: *p2 }).collect();
+            self.interpolation(i_edge, &bcurv, &mut e1, &mut e2, &sides, flag)?;
+        }
+        Ok(())
+    }
+
+    /// A node as an end of a segment on the edge; `u` when the edge is not one of the two the node remembers.
+    fn end_at(&mut self, (f, n): (i32, i32), i_edge: i32, mut u: f64) -> Result<End> {
+        let n = *self.node(f, n)?;
+        if n.indices.edg1 == i_edge {
+            u = n.data.pcu1;
+        } else if n.indices.edg2 == i_edge {
+            u = n.data.pcu2;
+        }
+        Ok(End { p: n.data.point, ti: self.ti.multiply(&n.data.point, false), u })
+    }
+
+    /// InitBiPointsWithConnexity(...) for an edge of its own, with a polygon in space.
+    fn edge_alone(&mut self, i_edge: i32, e: &Edge) -> Result<()> {
+        let (Some(polygon), loc) = brep_tool::polygon3d(e) else { return Ok(()) };
+        let tt = self.located(&loc)?;
+        let mut last: Option<End> = None;
+        for p in &polygon.nodes {
+            let p = tt.multiply(&p.xyz(), false);
+            let end = End { p, ti: self.ti.multiply(&p, false), u: 0.0 };
+            if let Some(last) = last {
+                self.list.push_front(segment(&last, &end, i_edge, &[], 0));
+            }
+            last = Some(end);
+        }
+        Ok(())
+    }
+
+    /// Interpolation(theList, ...): the segment between two nodes of an edge, cut where the outline of one of its faces
+    /// crosses it.
+    fn interpolation(&mut self, i_edge: i32, c: &BRepAdaptorCurve, e1: &mut End, e2: &mut End, sides: &[FaceSide], flag: i32) -> Result<()> {
+        let cuts: Vec<Option<Cut>> = sides.iter().map(|s| self.cut(c, e1, e2, s)).collect::<Result<_>>()?;
+        let swapped: Vec<FaceSide> = sides.iter().rev().copied().collect();
+        match (cuts[0], cuts.get(1).copied().flatten()) {
+            (None, None) => self.list.push_front(segment(e1, e2, i_edge, sides, flag)),
+            (Some(c3), None) => self.move_or_insert_point(i_edge, e1, e2, sides, &c3, flag)?,
+            (None, Some(c4)) => self.move_or_insert_point(i_edge, e1, e2, &swapped, &c4, flag)?,
+            (Some(c3), Some(c4)) if (c4.coef - c3.coef).abs() < self.a.tol_sta => {
+                self.move_or_insert_point(i_edge, e1, e2, &swapped, &c4, flag)?
+            }
+            (Some(c3), Some(c4)) if c4.coef < c3.coef => self.move_or_insert_points(i_edge, e1, e2, &swapped, &c4, &c3, flag)?,
+            (Some(c3), Some(c4)) => self.move_or_insert_points(i_edge, e1, e2, sides, &c3, &c4, flag)?,
+        }
+        Ok(())
+    }
+
+    /// Interpolation(theU1, theU2, ...): where the outline of a face crosses the segment.
+    fn cut(&mut self, c: &BRepAdaptorCurve, e1: &End, e2: &End, s: &FaceSide) -> Result<Option<Cut>> {
+        let (n1, n2) = (self.node(s.face, s.p1)?.data, self.node(s.face, s.p2)?.data);
+        let Some((coef, moves_first)) = self.new_node(&n1, &n2) else { return Ok(None) };
+        let u = e1.u + (e2.u - e1.u) * coef;
+        let ti = c.d0(u)?.xyz();
+        Ok(Some(Cut { at: End { p: self.t.multiply(&ti, false), ti, u }, coef, moves_first }))
+    }
+
+    /// NewNode(...): how far from the first node to the second the normal turns away from the eye.
+    fn new_node(&self, n1: &NodeData, n2: &NodeData) -> Option<(f64, bool)> {
+        let tol = self.a.tol_angular * 0.5;
+        if (n1.scal >= tol && n2.scal <= -tol) || (n2.scal >= tol && n1.scal <= -tol) {
+            let mut coef = n1.scal / (n2.scal - n1.scal);
+            if coef < 0.0 {
+                coef = -coef;
+            }
+            return Some((coef, coef < 0.5));
+        }
+        None
+    }
+
+    /// The nodes at one end of the segment go to the point of the outline near it.
+    fn move_end(&mut self, i_edge: i32, sides: &[FaceSide], c: &Cut, first: bool) -> Result<()> {
+        for s in sides {
+            let n = if first { s.p1 } else { s.p2 };
+            let nod = self.node(s.face, n)?;
+            nod.data.point = c.at.p;
+            if nod.indices.edg1 == i_edge {
+                nod.data.pcu1 = c.at.u;
+            } else if nod.indices.edg2 == i_edge {
+                nod.data.pcu2 = c.at.u;
+            }
+            nod.data.scal = 0.0;
+            nod.indices.flag |= node::OUT_L;
+            self.update_around_node(s.face, n)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the first node of the segment to the point when it is near and no end of the edge.
+    fn move_first(&mut self, i_edge: i32, e1: &mut End, sides: &[FaceSide], c: &Cut) -> Result<bool> {
+        if !c.moves_first || self.node(sides[0].face, sides[0].p1)?.indices.flag & node::VERT != 0 || c.coef >= self.a.tol_sta {
+            return Ok(false);
+        }
+        for s in sides {
+            self.change_node(s.face, s.p1, s.p2, c.coef, c.at.p, true)?;
+        }
+        *e1 = c.at;
+        self.move_end(i_edge, sides, c, true)?;
+        // The segment before it ends there.
+        let last = self.list.front_mut().ok_or(Error::NoSuchObject("HLRBRep_PolyAlgo: a segment before the node"))?;
+        last.pnt_p[1] = c.at.p;
+        last.pnt[1] = c.at.ti;
+        Ok(true)
+    }
+
+    fn may_move_last(&mut self, sides: &[FaceSide], c: &Cut) -> Result<bool> {
+        Ok(!c.moves_first && self.node(sides[0].face, sides[0].p2)?.indices.flag & node::VERT == 0 && c.coef > self.a.tol_end)
+    }
+
+    /// MoveOrInsertPoint(...) with one point.
+    fn move_or_insert_point(&mut self, i_edge: i32, e1: &mut End, e2: &mut End, sides: &[FaceSide], c: &Cut, flag: i32) -> Result<()> {
+        let mut inserts = !self.move_first(i_edge, e1, sides, c)?;
+        if self.may_move_last(sides, c)? {
+            inserts = false;
+            for s in sides {
+                self.change_node(s.face, s.p1, s.p2, c.coef, c.at.p, false)?;
+            }
+            *e2 = c.at;
+            self.move_end(i_edge, sides, c, false)?;
+        }
+        if !inserts {
+            self.list.push_front(segment(e1, e2, i_edge, sides, flag));
+            return Ok(());
+        }
+        let p3 = self.add_nodes(i_edge, sides, c)?;
+        for (s, p3) in sides.iter().zip(&p3) {
+            self.pid(s.face)?.split_edge(s.p1, s.p2, *p3);
+        }
+        for (s, p3) in sides.iter().zip(&p3) {
+            self.update_around_node(s.face, *p3)?;
+        }
+        let to: Vec<FaceSide> = sides.iter().zip(&p3).map(|(s, p)| FaceSide { p2: *p, ..*s }).collect();
+        let from: Vec<FaceSide> = sides.iter().zip(&p3).map(|(s, p)| FaceSide { p1: *p, ..*s }).collect();
+        self.list.push_front(segment(e1, &c.at, i_edge, &to, flag));
+        self.list.push_front(segment(&c.at, e2, i_edge, &from, flag));
+        Ok(())
+    }
+
+    /// AddNode for the point on every face of the segment.
+    fn add_nodes(&mut self, i_edge: i32, sides: &[FaceSide], c: &Cut) -> Result<Vec<i32>> {
+        let mut p3 = Vec::new();
+        for s in sides {
+            p3.push(self.pid(s.face)?.add_node(s.p1, s.p2, c.coef, c.at.p));
+        }
+        for (s, n) in sides.iter().zip(&p3) {
+            let n = self.node(s.face, *n)?;
+            n.indices.edg1 = i_edge;
+            n.data.pcu1 = c.at.u;
+            n.data.scal = 0.0;
+            n.indices.flag |= node::OUT_L | node::EDGE;
+        }
+        Ok(p3)
+    }
+
+    /// MoveOrInsertPoint(...) with two points, `c3` on the outline of the first face and `c4` on that of the second.
+    #[allow(clippy::too_many_arguments)]
+    fn move_or_insert_points(
+        &mut self,
+        i_edge: i32,
+        e1: &mut End,
+        e2: &mut End,
+        sides: &[FaceSide],
+        c3: &Cut,
+        c4: &Cut,
+        flag: i32,
+    ) -> Result<()> {
+        let swapped: Vec<FaceSide> = sides.iter().rev().copied().collect();
+        let inserts3 = !self.move_first(i_edge, e1, sides, c3)?;
+        let mut inserts4 = true;
+        if self.may_move_last(sides, c4)? {
+            inserts4 = false;
+            for s in &swapped {
+                self.change_node(s.face, s.p1, s.p2, c4.coef, c4.at.p, false)?;
+            }
+            *e2 = c4.at;
+            self.move_end(i_edge, sides, c4, false)?;
+        }
+        match (inserts3, inserts4) {
+            (false, false) => self.list.push_front(segment(e1, e2, i_edge, sides, flag)),
+            (true, false) => self.move_or_insert_point(i_edge, e1, e2, sides, c3, flag)?,
+            (false, true) => self.move_or_insert_point(i_edge, e1, e2, &swapped, c4, flag)?,
+            (true, true) => {
+                let p3 = self.add_nodes(i_edge, sides, c3)?;
+                let p4 = self.add_nodes(i_edge, sides, c4)?;
+                let (s1, s2) = (sides[0], sides[1]);
+                self.pid(s1.face)?.split_edge(s1.p1, s1.p2, p3[0]);
+                self.pid(s2.face)?.split_edge(s2.p1, s2.p2, p3[1]);
+                self.pid(s2.face)?.split_edge(p3[1], s2.p2, p4[1]);
+                self.pid(s1.face)?.split_edge(p3[0], s1.p2, p4[0]);
+                for p in [&p3, &p4] {
+                    self.update_around_node(s1.face, p[0])?;
+                    self.update_around_node(s2.face, p[1])?;
+                }
+                let between = |a: [i32; 2], b: [i32; 2]| {
+                    [FaceSide { face: s1.face, p1: a[0], p2: b[0] }, FaceSide { face: s2.face, p1: a[1], p2: b[1] }]
+                };
+                let (a, b) = ([s1.p1, s2.p1], [s1.p2, s2.p2]);
+                let (p3, p4) = ([p3[0], p3[1]], [p4[0], p4[1]]);
+                self.list.push_front(segment(e1, &c3.at, i_edge, &between(a, p3), flag));
+                self.list.push_front(segment(&c3.at, &c4.at, i_edge, &between(p3, p4), flag));
+                self.list.push_front(segment(&c4.at, e2, i_edge, &between(p4, b), flag));
+            }
+        }
+        Ok(())
+    }
+
+    /// InsertOnOutLine(thePID): nodes where the outline crosses the segments inside the faces.
+    fn insert_on_out_line(&mut self) -> Result<()> {
+        for f in 1..self.pid.len() as i32 {
+            if self.pid[f as usize].is_none() {
+                continue;
+            }
+            let face = Face::from_shape_unchecked(self.a.f_map.find_key(f as usize).clone());
+            let (surf, loc) = brep_tool::surface(&face);
+            let tt = self.located(&loc)?;
+            let mut outline = false;
+            for s in 1..=self.pid(f)?.nb_piseg {
+                let seg = self.pid(f)?.piseg[s];
+                if seg.conex1 == 0 || seg.conex2 == 0 {
+                    continue;
+                }
+                let (ip1, ip2) = (seg.lst_sg1, seg.lst_sg2);
+                let (n1, n2) = (*self.node(f, ip1)?, *self.node(f, ip2)?);
+                if n1.indices.flag & node::OUT_L != 0 && n2.indices.flag & node::OUT_L != 0 {
+                    outline = true;
+                    continue;
+                }
+                let (s1, s2, tol) = (n1.data.scal, n2.data.scal, self.a.tol_angular);
+                if !((s1 >= tol && s2 <= -tol) || (s2 >= tol && s1 <= -tol)) {
+                    continue;
+                }
+                outline = true;
+                let Some((coef, moves_first)) = self.new_node(&n1.data, &n2.data) else { continue };
+                let coef2 = 1.0 - coef;
+                let p = match &surf {
+                    Some(surf) => {
+                        let uv = n1.data.uv * coef2 + n2.data.uv * coef;
+                        surf.d0(uv.x(), uv.y())?.xyz()
+                    }
+                    None => n1.data.point * coef2 + n2.data.point * coef,
+                };
+                let p = tt.multiply(&p, false);
+                let near = if moves_first { coef < self.a.tol_sta } else { coef > self.a.tol_end };
+                let (moved, flags) = if moves_first { (ip1, n1.indices.flag) } else { (ip2, n2.indices.flag) };
+                if near && flags & node::EDGE == 0 {
+                    self.change_node(f, ip1, ip2, coef, p, moves_first)?;
+                    let n = self.node(f, moved)?;
+                    n.data.scal = 0.0;
+                    n.indices.flag |= node::OUT_L;
+                } else {
+                    let ip3 = self.pid(f)?.add_node(ip1, ip2, coef, p);
+                    self.pid(f)?.split_edge(ip1, ip2, ip3);
+                    self.update_around_node(f, ip3)?;
+                    let n = self.node(f, ip3)?;
+                    n.data.scal = 0.0;
+                    n.indices.flag |= node::OUT_L;
+                }
+            }
+            if outline {
+                self.pid(f)?.int_out_l = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// CheckFrBackTriangles(theList, thePID): a triangle that looks the other way than the surface at its nodes is turned
+    /// by moving one of its nodes over the side opposite to it.
+    fn check_fr_back_triangles(&mut self) -> Result<()> {
+        let mut modified = true;
+        let mut i_loop = 0;
+        while modified && i_loop < 4 {
+            i_loop += 1;
+            modified = false;
+            let mut moved = false;
+            for f in 1..self.pid.len() as i32 {
+                if self.pid[f as usize].is_none() {
+                    continue;
+                }
+                for t in 1..=self.pid(f)?.nb_tdata {
+                    let td = self.pid(f)?.tdata[t];
+                    if td.is(mask::SIDE) || !td.is(mask::FR_BACK) {
+                        continue;
+                    }
+                    modified = true;
+                    // For each node the length of the side opposite to it and the way over it.
+                    let mut ways = [(0.0, 0.0, 0.0); 3];
+                    for (i, way) in ways.iter_mut().enumerate() {
+                        let n = |k: usize| td.nodes[(i + k) % 3];
+                        let flag = self.node(f, n(0))?.indices.flag;
+                        if (flag & (node::EDGE | node::OUT_L) != 0 && i_loop == 1) || flag & node::VERT != 0 {
+                            continue;
+                        }
+                        let (p, a, b) = (self.node(f, n(0))?.data.point, self.node(f, n(1))?.data.point, self.node(f, n(2))?.data.point);
+                        let (dx, dy) = (b.x() - a.x(), b.y() - a.y());
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let (nx, ny) = (-dy / d, dx / d);
+                        let (dx, dy) = (p.x() - a.x(), p.y() - a.y());
+                        let mut dd = -(dx * nx + dy * ny);
+                        if dd < 0.0 {
+                            dd -= d * 0.01;
+                        } else {
+                            dd += d * 0.01;
+                        }
+                        *way = (d, nx * dd, ny * dd);
+                    }
+                    let [d1, d2, d3] = ways.map(|w| w.0);
+                    let i = if d1 > d2 && d1 > d3 {
+                        0
+                    } else if d2 > d3 && d2 > d1 {
+                        1
+                    } else if d3 > d1 && d3 > d2 {
+                        2
+                    } else {
+                        continue;
+                    };
+                    let n = self.node(f, td.nodes[i])?;
+                    n.data.point.set_x(n.data.point.x() + ways[i].1);
+                    n.data.point.set_y(n.data.point.y() + ways[i].2);
+                    n.indices.flag |= node::MOVE;
+                    self.update_around_node(f, td.nodes[i])?;
+                    moved = true;
+                }
+            }
+            if !moved {
+                continue;
+            }
+            // The segments and the nodes of the other face go with the nodes that moved.
+            for k in 0..self.list.len() {
+                let sides = self.list[k].sides;
+                for (this, other) in [(sides[0], sides[1]), (sides[1], sides[0])] {
+                    if this.face == 0 {
+                        continue;
+                    }
+                    for end in 0..2 {
+                        let at = |s: &FaceSide| if end == 0 { s.p1 } else { s.p2 };
+                        let n = *self.node(this.face, at(&this))?;
+                        if n.indices.flag & node::MOVE == 0 {
+                            continue;
+                        }
+                        let p = n.data.point;
+                        self.list[k].pnt_p[end] = p;
+                        self.list[k].pnt[end] = self.ti.multiply(&p, false);
+                        if other.face != 0 {
+                            let o = self.node(other.face, at(&other))?;
+                            o.data.point.set_x(p.x());
+                            o.data.point.set_y(p.y());
+                            self.update_around_node(other.face, at(&other))?;
+                        }
+                    }
+                }
+            }
+            for pid in self.pid.iter_mut().flatten() {
+                pid.pinod.iter_mut().for_each(|n| n.indices.flag &= !node::MOVE);
+            }
+        }
+        Ok(())
+    }
+
+    /// ChangeNode(...): node `ip1`, or `ip2`, goes to `p`, with everything else from in between the two.
+    fn change_node(&mut self, f: i32, ip1: i32, ip2: i32, coef: f64, p: XYZ, first: bool) -> Result<()> {
+        let (n1, n2) = (self.node(f, ip1)?.data, self.node(f, ip2)?.data);
+        let n = if first { ip1 } else { ip2 };
+        let data = &mut self.node(f, n)?.data;
+        data.point = p;
+        data.between(&n1, &n2, coef);
+        self.update_around_node(f, n)
+    }
+
+    /// UpdateAroundNode(theINode, ...): the triangles around a node are seen anew.
+    fn update_around_node(&mut self, f: i32, n: i32) -> Result<()> {
+        let start = self.node(f, n)?.indices.nd_sg;
+        self.update_around(f, n, start)
+    }
+    fn update_around(&mut self, f: i32, n: i32, start: i32) -> Result<()> {
+        let mut s = start;
+        let mut left = self.pid(f)?.nb_piseg;
+        while s != 0 {
+            let seg = self.pid(f)?.piseg[s as usize];
+            for t in [seg.conex1, seg.conex2] {
+                if t != 0 {
+                    self.orient_triangle(f, t)?;
+                }
+            }
+            s = seg.next_around(n);
+            left = left.checked_sub(1).ok_or(ENDLESS)?;
+        }
+        Ok(())
+    }
+
+    /// OrientTriangle(theITri, ...): does the surface show its back at the triangle, does the triangle itself, or is it
+    /// seen from the side?
+    fn orient_triangle(&mut self, f: i32, t: i32) -> Result<()> {
+        let persp = if self.a.proj.perspective() { Some(self.a.proj.focus()?) } else { None };
+        let pid = self.pid(f)?;
+        let mut td = pid.tdata[t as usize];
+        let nodes = td.nodes.map(|n| pid.pinod[n as usize]);
+        td.set(mask::FLAT | mask::ON_OUT_LINE, false);
+        let seen_from_the_side = |td: &mut TriangleData| {
+            td.set(mask::SIDE, true);
+            td.set(mask::BACK, false);
+        };
+        if nodes.iter().all(|n| n.indices.flag & node::OUT_L != 0) {
+            seen_from_the_side(&mut td);
+            td.set(mask::ON_OUT_LINE, true);
+        } else {
+            // The node that turns to the eye, or from it, the most.
+            let (mut s, mut most) = (0.0, 0.0);
+            for (i, n) in nodes.iter().enumerate().filter(|(_, n)| n.indices.flag & node::OUT_L == 0) {
+                let x = n.data.scal;
+                if i == 0 || most < x.abs() {
+                    s = x;
+                    most = x.abs();
+                }
+            }
+            td.set(mask::SIDE, false);
+            td.set(mask::BACK, s > 0.0);
+            let [p1, p2, p3] = nodes.map(|n| n.data.point);
+            let (mut d12, mut d23, d31) = (p2 - p1, p3 - p2, p1 - p3);
+            let (l12, l23) = (d12.modulus(), d23.modulus());
+            let mut flat = l12 <= 1.0e-10 || l23 < 1.0e-10 || d31.modulus() < 1.0e-10;
+            if !flat {
+                d12.multiply(1.0 / l12);
+                d23.multiply(1.0 / l23);
+                let mut d = d12.crossed(d23);
+                let norm = d.modulus();
+                flat = norm < 1.0e-5;
+                if !flat {
+                    let mut o = match persp {
+                        Some(focus) => {
+                            d.multiply(1.0 / norm);
+                            d.z() * focus - d.dot(p1)
+                        }
+                        None => d.z() / norm,
+                    };
+                    td.set(mask::OR_BACK, o < 0.0);
+                    if o < 0.0 {
+                        o = -o;
+                    }
+                    if o < 1.0e-10 {
+                        seen_from_the_side(&mut td);
+                    }
+                }
+            }
+            if flat {
+                td.set(mask::FLAT, true);
+                seen_from_the_side(&mut td);
+            }
+        }
+        td.set(mask::FR_BACK, td.is(mask::BACK) != td.is(mask::OR_BACK));
+        pid.tdata[t as usize] = td;
+        Ok(())
+    }
+
+    /// CheckDegeneratedSegment(...): OCCT gives it the first node twice, so that the outline is never found between the
+    /// two ends.
+    fn check_degenerated_segment(&mut self, f: i32, n: i32) -> Result<()> {
+        let tol = self.a.tol_angular;
+        let n = self.node(f, n)?;
+        n.indices.flag |= node::DEGENERATED;
+        if n.data.scal >= tol && n.data.scal <= -tol {
+            n.data.scal = 0.0;
+            n.indices.flag |= node::OUT_L;
+        }
+        Ok(())
+    }
+
+    /// UpdateOutLines(theList, thePID): the outlines inside the faces.
+    fn update_out_lines(&mut self) {
+        for (f, pid) in self.pid.iter_mut().enumerate() {
+            let Some(pid) = pid.as_mut().filter(|p| p.int_out_l) else { continue };
+            for s in 1..=pid.nb_piseg {
+                let seg = pid.piseg[s];
+                let (t1, t2) = (seg.conex1 as usize, seg.conex2 as usize);
+                if t1 == 0 || t2 == 0 || t1 == t2 || !is_outline(&pid.tdata[t1], &pid.tdata[t2]) {
+                    continue;
+                }
+                let (pd, pf) = (seg.lst_sg1, seg.lst_sg2);
+                for t in [t1, t2] {
+                    let td = &mut pid.tdata[t];
+                    let mut n = td.nodes;
+                    if !td.is(mask::SIDE) && td.is(mask::OR_BACK) {
+                        n.swap(0, 2);
+                    }
+                    let is = |i: usize| (n[i] == pd && n[(i + 1) % 3] == pf) || (n[i] == pf && n[(i + 1) % 3] == pd);
+                    if let Some(i) = (0..3).find(|i| is(*i)) {
+                        td.set(mask::OUT_LINE[i], true);
+                    }
+                }
+                let end = |n: i32| {
+                    let p = pid.pinod[n as usize].data.point;
+                    End { p, ti: self.ti.multiply(&p, false), u: 0.0 }
+                };
+                let side = FaceSide { face: f as i32, p1: pd, p2: pf };
+                self.list.push_back(segment(&end(pd), &end(pf), f as i32, &[side, side], BiPoint::OUT_LINE | BiPoint::INT_LINE));
+            }
+        }
+    }
+
+    /// Triangles(theIp1, theIp2, ...): the first triangle at a segment; 0 when there is no such segment.
+    fn first_triangle(&mut self, s: &FaceSide) -> Result<i32> {
+        let mut i = self.node(s.face, s.p1)?.indices.nd_sg;
+        let pid = self.pid(s.face)?;
+        let mut left = pid.nb_piseg;
+        while i != 0 {
+            let seg = &pid.piseg[i as usize];
+            if (seg.lst_sg1 == s.p1 && seg.lst_sg2 == s.p2) || (seg.lst_sg1 != s.p1 && seg.lst_sg1 == s.p2) {
+                return Ok(seg.conex1);
+            }
+            i = seg.next_around(s.p1);
+            left = left.checked_sub(1).ok_or(ENDLESS)?;
+        }
+        Ok(0)
+    }
+
+    /// UpdateEdgesBiPoints(theList, thePID, theIsClosed): which edges are outlines, and which lie behind a closed shell.
+    fn update_edges_bi_points(&mut self, closed: bool) -> Result<()> {
+        for k in 0..self.list.len() {
+            let [s1, s2] = self.list[k].sides;
+            if s1.face == 0 || s2.face == 0 {
+                continue;
+            }
+            let (t1, t2) = (self.first_triangle(&s1)?, self.first_triangle(&s2)?);
+            if t1 == 0 || t2 == 0 || (s1.face == s2.face && t1 == t2) {
+                continue;
+            }
+            let (t1, t2) = (self.pid(s1.face)?.tdata[t1 as usize], self.pid(s2.face)?.tdata[t2 as usize]);
+            if closed && [t1, t2].iter().all(|t| t.is(mask::BACK | mask::SIDE)) {
+                self.list[k].set(BiPoint::HIDDEN, true);
+            }
+            self.list[k].set(BiPoint::OUT_LINE, is_outline(&t1, &t2));
+        }
+        Ok(())
+    }
+
+    /// UpdatePolyData(thePD, thePID, theIsClosed) for one face: its triangles, turned to the eye, and which of them hide.
+    fn poly_data(&mut self, f: usize, closed: bool) -> Result<PolyData> {
+        let pid = self.pid[f].take().ok_or(NO_FACE)?;
+        let mut triangles = pid.tdata[1..=pid.nb_tdata].to_vec();
+        for t in &mut triangles {
+            if !t.is(mask::SIDE) {
+                if t.is(mask::OR_BACK) {
+                    t.nodes.swap(0, 2);
+                }
+                t.set(mask::BACK, t.is(mask::OR_BACK));
+            }
+            t.set(mask::HIDING, !t.is(mask::SIDE) && (!t.is(mask::BACK) || !closed));
+        }
+        let nodes = pid.pinod[1..=pid.nb_pinod].iter().map(|n| n.data.point).collect();
+        Ok(PolyData { index: f as i32, nodes, triangles, ..Default::default() })
+    }
+}
+
+const ENDLESS: Error = Error::NotDone("HLRBRep_PolyAlgo: the segments around a node do not end");
+
+/// AddNormalOnTriangle(...): adds the normal of a triangle to the sum. One without an area ties two nodes instead.
+fn add_normal_on_triangle(pid: &PolyInternalData, t: i32, n: i32, tied: &mut i32, sum: &mut XYZ) -> bool {
+    let nodes = pid.tdata[t as usize].nodes;
+    let p = nodes.map(|n| pid.pinod[n as usize].data.point);
+    let mut len = [0.0; 3];
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        len[i] = (p[j] - p[i]).modulus();
+        if len[i] < 1.0e-10 {
+            if nodes[i] == n {
+                *tied = nodes[j];
+            } else if nodes[j] == n {
+                *tied = nodes[i];
+            }
+            return false;
+        }
+    }
+    let dn = (p[1] - p[0]).crossed(p[2] - p[1]) * (1.0 / (len[0] * len[1]));
+    let ok = dn.modulus() > 1.0e-10;
+    if ok {
+        *sum += dn;
+    }
+    ok
 }

@@ -695,6 +695,42 @@ fn compute_degenerated_torus(t: &Torus, umin: f64, umax: f64, vmin: f64, vmax: f
     add_circ_range(&elslib::torus_v_iso(pos, ra, ri, vmax), umin, umax, 0., b)
 }
 
+/// The points of a patch that reach farthest along x, y and z, where BndLib's box does not hold them: BndLib looks for
+/// them in the directions of the world as if the torus stood upright, and takes the section for an octagon.
+fn add_far_torus_points(t: &Torus, umin: f64, umax: f64, vmin: f64, vmax: f64, b: &mut BndBox) -> Result<()> {
+    if umin > umax || vmin > vmax {
+        return Ok(());
+    }
+    let (pos, ra, ri) = (t.position(), t.major_radius(), t.minor_radius());
+    let mut far = BndBox::new();
+    let (x, y, z) = (pos.x_direction().xyz(), pos.y_direction().xyz(), pos.direction().xyz());
+    let within = |a: f64, lo: f64, hi: f64| Some(elclib::in_period(a, lo, lo + 2. * PI)).filter(|a| *a <= hi);
+    for (x, y, z) in [(x.x, y.x, z.x), (x.y, y.y, z.y), (x.z, y.z, z.z)] {
+        // The normal at (u, v) is along this axis where u points along it in the plane of the torus and v rises to it.
+        let (u, v) = (y.atan2(x), z.atan2(x.hypot(y)));
+        for (u, v) in [(u, v), (u + PI, PI - v), (u + PI, -v), (u, PI + v)] {
+            if let (Some(u), Some(v)) = (within(u, umin, umax), within(v, vmin, vmax)) {
+                far.add_pnt(&elslib::torus_value(u, v, pos, ra, ri));
+            }
+        }
+    }
+    for u in [umin, umax] {
+        add_circ_range(&elslib::torus_u_iso(pos, ra, ri, u), vmin, vmax, 0., &mut far)?;
+    }
+    for v in [vmin, vmax] {
+        add_circ_range(&elslib::torus_v_iso(pos, ra, ri, v), umin, umax, 0., &mut far)?;
+    }
+    let (x0, y0, z0, x1, y1, z1) = far.get()?;
+    let mut wide = b.clone();
+    wide.enlarge(confusion());
+    for p in [Pnt::new(x0, y0, z0), Pnt::new(x1, y1, z1)] {
+        if wide.is_out_pnt(&p) {
+            b.add_pnt(&p);
+        }
+    }
+    Ok(())
+}
+
 /// BndLib::Add(gp_Torus, UMin, UMax, VMin, VMax, Tol, B)
 pub fn add_torus_range(s: &Torus, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64, b: &mut BndBox) -> Result<()> {
     let (fi1, mut fi2) = if vmax < vmin {
@@ -710,6 +746,7 @@ pub fn add_torus_range(s: &Torus, umin: f64, umax: f64, vmin: f64, vmax: f64, to
     }
     if ra < ri {
         compute_degenerated_torus(s, umin, umax, vmin, vmax, b)?;
+        add_far_torus_points(s, umin, umax, vmin, vmax, b)?;
         b.enlarge(tol);
         return Ok(());
     }
@@ -723,6 +760,7 @@ pub fn add_torus_range(s: &Torus, umin: f64, umax: f64, vmin: f64, vmax: f64, to
         let center = loc.added(zdir.multiplied(ri * YMULT[k]));
         compute(umin, umax, r, r, &xd, &yd, &center, b);
     }
+    add_far_torus_points(s, umin, umax, vmin, vmax, b)?;
     b.enlarge(tol);
     Ok(())
 }

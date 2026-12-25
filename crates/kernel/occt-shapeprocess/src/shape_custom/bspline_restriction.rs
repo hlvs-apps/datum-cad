@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use occt_approx2::approx_curve::ApproxCurve3d;
 use occt_approx2::approx_surface::ApproxSurface;
-use occt_brepadaptor::CurveAdaptor;
 use occt_brepbuilder2::modifier::{Modification, NewSurface};
 use occt_convert::ParameterisationType::QuasiAngular;
 use occt_geom::geom2d::{BSplineCurve2d, OffsetCurve2d, TrimmedCurve2d};
@@ -230,7 +229,7 @@ impl Restricted for HCurve {
         Ok(Arc::new(Curve::BSpline(curve_to_bspline(self, QuasiAngular)?)))
     }
     fn approximated(&self, tol: f64, cont: Smoothness, segments: i32, degree: i32) -> Result<Option<Approximation<Self>>> {
-        let a = ApproxCurve3d::new(&CurveAdaptor::Geom(GeomAdaptorCurve::new(self)?), tol, cont, segments, degree)?;
+        let a = ApproxCurve3d::new(&GeomAdaptorCurve::new(self)?, tol, cont, segments, degree)?;
         Ok(a.curve().map(|b| Approximation {
             degree: b.degree(),
             segments: b.nb_knots() - 1,

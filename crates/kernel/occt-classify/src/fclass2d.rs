@@ -437,7 +437,7 @@ impl FClass2d {
                     if !degenerated {
                         degenerated = is_degenerated(&c3, pf, pl)?;
                     }
-                    let mut nbs = CurveTool(&c2).nb_samples_all()?;
+                    let mut nbs = CurveTool(&*c2).nb_samples_all()?;
                     if nbs > 2 {
                         nbs *= 4;
                     }

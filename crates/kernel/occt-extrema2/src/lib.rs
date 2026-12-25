@@ -18,7 +18,6 @@ pub mod ext_cc;
 pub mod ext_cc2d;
 pub mod ext_cs;
 pub mod ext_elc;
-pub mod gc;
 pub mod ext_elc2d;
 pub mod ext_elcs;
 pub mod ext_pc2d;

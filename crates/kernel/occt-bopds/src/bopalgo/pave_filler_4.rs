@@ -85,7 +85,8 @@ impl PaveFiller {
             }
 
             let pair = Pair::from_indices(task.nvx, task.nf);
-            let mv = mvf_pairs.get(&pair).cloned().unwrap_or_default();
+            // Taken out, not copied: a copy of the map gives its keys in another order.
+            let mv = mvf_pairs.remove(&pair).unwrap_or_default();
             let mut last_nvx = task.nvx;
             for nv in mv {
                 let mut vf = InterfVF::default();

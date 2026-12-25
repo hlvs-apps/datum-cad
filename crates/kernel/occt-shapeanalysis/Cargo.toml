@@ -27,7 +27,7 @@ occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-geomfill = { path = "../occt-geomfill" }
 occt-intana = { path = "../occt-intana" }
-occt-inttools = { path = "../occt-inttools" }
+occt-gce = { path = "../occt-gce" }
 occt-projapprox = { path = "../occt-projapprox" }
 occt-sewing = { path = "../occt-sewing" }
 

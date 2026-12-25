@@ -198,7 +198,7 @@ pub(crate) fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) ->
 
 /// Geom_OffsetCurveUtils::CalculateD1.
 #[inline]
-fn calculate_d1(value: &mut Pnt, d1: &mut Vec3, d2: &Vec3, dir: XYZ, offset: f64) -> bool {
+pub(crate) fn calculate_d1(value: &mut Pnt, d1: &mut Vec3, d2: &Vec3, dir: XYZ, offset: f64) -> bool {
     let mut ndir = d1.xyz().crossed(dir);
     let mut dndir = d2.xyz().crossed(dir);
     let r2 = ndir.square_modulus();

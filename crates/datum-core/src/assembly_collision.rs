@@ -44,7 +44,9 @@
 
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::diag::{Diagnostic, Label};
-use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::discharge::{
+    decided, nearer_end, shown_between, verdict_between, Status, NEAR_BOUNDARY_EPSILON,
+};
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, ExactPair, GeometryBackend,
     GeometryResult, Handle, Placements,
@@ -95,7 +97,8 @@ pub struct PairCollision {
     pub a: usize,
     /// The second sub-part member index.
     pub b: usize,
-    /// The measured common volume (mm³), when a measurement was obtained.
+    /// The measured common volume (mm³), when a measurement was obtained. Where only a range is known,
+    /// the end of it nearer to the allowance.
     pub measured: Option<f64>,
     /// The lattice verdict for this pair.
     pub status: Status,
@@ -112,7 +115,8 @@ pub struct HardwareCollision {
     pub part: usize,
     /// The member measured against the hardware.
     pub member: usize,
-    /// The measured common volume (mm³), when a measurement was obtained.
+    /// The measured common volume (mm³), when a measurement was obtained. Where only a range is known,
+    /// the end of it nearer to the allowance.
     pub measured: Option<f64>,
     /// The lattice verdict.
     pub status: Status,
@@ -1866,11 +1870,8 @@ fn hardware_overlap(
     if let Some(gap) = box_gap(hardware_box, member_box) {
         return (Some(0.0), Status::Pass, apart_detail(gap));
     }
-    match backend.common_volume(hw, member) {
-        Ok(v) => {
-            let status = decide(v);
-            (Some(v), status, detail_line(status, v))
-        }
+    match decided(backend.common_volume(hw, member), decide_between) {
+        Ok((v, status)) => (Some(reported(v)), status, detail_line(status, v)),
         Err(e) => (
             None,
             Status::Indeterminate,
@@ -2035,8 +2036,8 @@ fn finish_screw_pair(
         ex,
         ..
     } = plan;
-    let v = match cv {
-        Ok(v) => v,
+    let (v, mut status) = match decided(cv, decide_between) {
+        Ok(decided) => decided,
         Err(e) => {
             return PairCollision {
                 a: i,
@@ -2050,12 +2051,11 @@ fn finish_screw_pair(
             }
         }
     };
-    let mut status = decide(v);
     let detail = match status {
         Status::Pass => match &ex.unbounded {
             None => format!(
                 "screwed in: overlap only inside the thread zone (outside it {}mm³)",
-                crate::ir::format_value(round6(v))
+                shown_volume(v)
             ),
             Some(why) => {
                 status = Status::Indeterminate;
@@ -2092,7 +2092,7 @@ fn finish_screw_pair(
     PairCollision {
         a: i,
         b: j,
-        measured: Some(v),
+        measured: Some(reported(v)),
         status,
         detail,
     }
@@ -2264,7 +2264,7 @@ fn plan_pair(
                     b: j,
                     measured: Some(0.0),
                     status: Status::Pass,
-                    detail: seat_detail(0.0),
+                    detail: seat_detail([0.0; 2]),
                 });
             }
         }
@@ -2297,7 +2297,7 @@ fn plan_pair(
                     b: j,
                     measured: Some(0.0),
                     status: Status::Pass,
-                    detail: detail_line(Status::Pass, 0.0),
+                    detail: detail_line(Status::Pass, [0.0; 2]),
                 });
             }
         }
@@ -2325,7 +2325,7 @@ fn finish_pair(i: usize, j: usize, seated: bool, measured: Option<ExactPair>) ->
             b: j,
             measured: Some(0.0),
             status: Status::Pass,
-            detail: detail_line(Status::Pass, 0.0),
+            detail: detail_line(Status::Pass, [0.0; 2]),
         };
     }
     let cv = measured.common.unwrap_or_else(|| {
@@ -2333,30 +2333,28 @@ fn finish_pair(i: usize, j: usize, seated: bool, measured: Option<ExactPair>) ->
             "the kernel returned no measurement",
         ))
     });
-    match cv {
-        Ok(v) => {
-            // A coaxially-seated pair's overlap is the intended seat: report PASS
-            // (intended contact) rather than a false interference, no matter the
-            // measured volume. Every other pair decides against the allowance.
-            if seated {
-                return PairCollision {
-                    a: i,
-                    b: j,
-                    measured: Some(v),
-                    status: Status::Pass,
-                    detail: seat_detail(v),
-                };
-            }
-            let status = decide(v);
-            let detail = detail_line(status, v);
-            PairCollision {
-                a: i,
-                b: j,
-                measured: Some(v),
-                status,
-                detail,
-            }
+    // A coaxially-seated pair's overlap is the intended seat: report PASS (intended contact)
+    // rather than a false interference, no matter the measured volume. Every other pair decides
+    // against the allowance.
+    let verdict = |v| {
+        if seated {
+            Status::Pass
+        } else {
+            decide_between(v)
         }
+    };
+    match decided(cv, verdict) {
+        Ok((v, status)) => PairCollision {
+            a: i,
+            b: j,
+            measured: Some(reported(v)),
+            status,
+            detail: if seated {
+                seat_detail(v)
+            } else {
+                detail_line(status, v)
+            },
+        },
         Err(e) => PairCollision {
             a: i,
             b: j,
@@ -2371,11 +2369,26 @@ fn finish_pair(i: usize, j: usize, seated: bool, measured: Option<ExactPair>) ->
 }
 
 /// The row of a coaxially seated pair sharing `v` mm³: the intended seat.
-fn seat_detail(v: f64) -> String {
+fn seat_detail(v: [f64; 2]) -> String {
     format!(
         "common volume {}mm³ is the intended coaxial seat (shaft-in-bore); not a collision",
-        crate::ir::format_value(round6(v))
+        shown_volume(v)
     )
+}
+
+/// A common volume that lies between two values, as the reports show it.
+fn shown_volume(v: [f64; 2]) -> String {
+    shown_between(v, |v| crate::ir::format_value(round6(v)))
+}
+
+/// The one number that stands for it in a row.
+fn reported(v: [f64; 2]) -> f64 {
+    nearer_end(v, PRESS_FIT_ALLOWANCE)
+}
+
+/// [`decide`] on a common volume that lies between two values.
+fn decide_between(v: [f64; 2]) -> Status {
+    verdict_between(v, PRESS_FIT_ALLOWANCE, decide)
 }
 
 /// A kernel separation above this (mm) proves two solids apart ([`finish_pair`]).
@@ -2406,8 +2419,8 @@ fn decide(measured: f64) -> Status {
 }
 
 /// A human-readable detail line for a decided pair.
-fn detail_line(status: Status, measured: f64) -> String {
-    let m = crate::ir::format_value(round6(measured));
+fn detail_line(status: Status, measured: [f64; 2]) -> String {
+    let m = shown_volume(measured);
     let a = crate::ir::format_value(PRESS_FIT_ALLOWANCE);
     match status {
         Status::Pass => {
@@ -2527,6 +2540,8 @@ mod tests {
         boolean_errors: bool,
         /// The distance (so the separation) of every pair; `None`: the stub's (unmeasurable).
         separation: Option<f64>,
+        /// The two values `common_volume` lies between, when no more is known of it.
+        between: Option<[f64; 2]>,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
@@ -2538,6 +2553,7 @@ mod tests {
                 boxed: 0,
                 boolean_errors: false,
                 separation: None,
+                between: None,
             }
         }
         fn with_boxes(v: f64, boxes: Boxes) -> Self {
@@ -2579,6 +2595,11 @@ mod tests {
             self.booleans += 1;
             if self.boolean_errors {
                 return Err(crate::geom::GeometryError::new("scripted kernel failure"));
+            }
+            if let Some(between) = self.between {
+                return Err(
+                    crate::geom::GeometryError::new("no boolean tells").with_between(between)
+                );
             }
             Ok(self.common_volume)
         }
@@ -2656,6 +2677,36 @@ mod tests {
         let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
         let report = check_collisions(&d, &g, &mut b);
         assert_eq!(report.pairs[0].status, Status::Indeterminate);
+    }
+
+    // Value: protects=a pair whose shared volume is only known to lie between two values is clear or collides
+    // only where both say so, and the report names the two; fails_when=their middle is held against the
+    // allowance, or shown as if it had been measured; why_new=no measurement had a range before;
+    // seam=decided in finish_pair; no_claim=how it is measured
+    #[test]
+    fn a_volume_between_two_values_is_a_verdict_only_where_both_agree() {
+        for (program, between, want, shown) in [
+            (GEAR_PAIR, [0.992, 1.004], Status::Indeterminate, None),
+            (GEAR_PAIR, [0.2, 0.21], Status::Pass, Some(0.21)),
+            (GEAR_PAIR, [1.5, 1.52], Status::Fail, Some(1.5)),
+            (COAXIAL_PRESS_FIT, [0.9, 1.2], Status::Pass, Some(0.9)),
+        ] {
+            let d = design_of(program);
+            let g = build_graph(&d);
+            let mut b = FakeBackend::with_common_volume(0.0);
+            b.between = Some(between);
+            let pair = &check_collisions(&d, &g, &mut b).pairs[0];
+            assert_eq!(pair.status, want, "{between:?}");
+            assert_eq!(pair.measured, shown, "{}", pair.detail);
+            let [low, high] = between;
+            let both = format!("common volume between {low} and {high}mm³");
+            assert_eq!(
+                pair.detail.contains(&both),
+                shown.is_some(),
+                "{}",
+                pair.detail
+            );
+        }
     }
 
     #[test]
@@ -2970,7 +3021,7 @@ mod tests {
         for p in &report.pairs {
             assert_eq!(p.status, Status::Pass);
             assert_eq!(p.measured, Some(0.0));
-            assert_eq!(p.detail, detail_line(Status::Pass, 0.0));
+            assert_eq!(p.detail, detail_line(Status::Pass, [0.0; 2]));
         }
         let mut touching = FakeBackend {
             separation: Some(APART_EPS / 2.0),

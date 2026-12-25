@@ -1,5 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! BRep_Tool::CurveOnPlane of an offset curve: the points of the 2D curve lie on the 3D curve, at its parameters.
+//! BRep_Tool::CurveOnPlane of an offset curve: the points of the 2D curve lie on the 3D curve, at its parameters. As
+//! in OCCT it is a B-spline within the tolerance of ProjLib.
 
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Curve, Ellipse, GeomCurve, GeomSurface, HCurve, OffsetCurve, Plane, Surface, TrimmedCurve};
@@ -30,7 +31,7 @@ fn an_offset_curve_on_planes_of_both_senses() {
                     let u = f + (l - f) * f64::from(i) / 20.;
                     let q = p.d0(u).unwrap();
                     let d = s.d0(q.x(), q.y()).unwrap().distance(&c.d0(u).unwrap());
-                    assert!(d < 1e-12, "offset {offset}, turned {turned}, at {u}: {d}");
+                    assert!(d < 1e-7, "offset {offset}, turned {turned}, at {u}: {d}");
                 }
             }
         }

@@ -370,6 +370,11 @@ pub struct ProjectPointOnCurve2d {
 }
 
 impl ProjectPointOnCurve2d {
+    /// Init(P, Curve): on the whole curve.
+    pub fn new(p: &Pnt2d, curve: &HCurve2d) -> Result<Self> {
+        use occt_geom::geom2d::GeomCurve2d;
+        Self::init(p, curve, curve.first_parameter(), curve.last_parameter())
+    }
     /// Init(P, Curve, Umin, Usup)
     pub fn init(p: &Pnt2d, curve: &HCurve2d, umin: f64, usup: f64) -> Result<Self> {
         let c = Geom2dAdaptorCurve::with_bounds(curve, umin, usup)?;
@@ -405,17 +410,6 @@ impl ProjectPointOnCurve2d {
             0
         }
     }
-    fn found(&self, i: i32) -> Result<&POnCurv2d> {
-        usize::try_from(i - 1).ok().and_then(|i| self.points.get(i)).ok_or(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::Point"))
-    }
-    /// Point(Index), from 1.
-    pub fn point(&self, i: i32) -> Result<Pnt2d> {
-        Ok(self.found(i)?.value())
-    }
-    /// Parameter(Index).
-    pub fn parameter(&self, i: i32) -> Result<f64> {
-        Ok(self.found(i)?.parameter())
-    }
     pub fn nearest_point(&self) -> Result<Pnt2d> {
         if self.index < 1 {
             return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::NearestPoint"));
@@ -428,10 +422,27 @@ impl ProjectPointOnCurve2d {
         }
         Ok(self.sq_dist[self.index as usize - 1].sqrt())
     }
+    /// LowerDistanceParameter()
     pub fn lower_distance_parameter(&self) -> Result<f64> {
-        if self.index < 1 {
-            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistanceParameter"));
+        self.parameter(self.index)
+    }
+    /// The place of the projection `i`, from 1.
+    fn at(&self, i: i32) -> Result<usize> {
+        if i < 1 || i > self.nb_points() {
+            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve"));
         }
-        Ok(self.points[self.index as usize - 1].parameter())
+        Ok(i as usize - 1)
+    }
+    /// Point(Index)
+    pub fn point(&self, i: i32) -> Result<Pnt2d> {
+        Ok(self.points[self.at(i)?].value())
+    }
+    /// Parameter(Index)
+    pub fn parameter(&self, i: i32) -> Result<f64> {
+        Ok(self.points[self.at(i)?].parameter())
+    }
+    /// Distance(Index)
+    pub fn distance(&self, i: i32) -> Result<f64> {
+        Ok(self.sq_dist[self.at(i)?].sqrt())
     }
 }

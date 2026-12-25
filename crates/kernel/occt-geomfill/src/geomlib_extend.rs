@@ -12,7 +12,7 @@ use occt_geom::{BSplineSurface, GeomAdaptorSurface, GeomSurface, RectangularTrim
 use occt_gp::precision::{confusion, p_confusion};
 use occt_gp::{Pnt, Vec3};
 
-use crate::geom_convert_approx_surface::GeomConvertApproxSurface;
+use occt_convert::approx_surface::ApproxSurface;
 use crate::{Error, Result};
 
 /// `ExtendKPart` in `GeomLib.cxx`: a trimmed plane, cylinder or extrusion only gets other bounds.
@@ -186,7 +186,7 @@ pub fn extend_surf_by_length(surface: &Surface, length: f64, continuity: usize, 
         Surface::BSpline(b) => b.clone(),
         _ => {
             let adaptor = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(surface.clone()))?);
-            let approx = GeomConvertApproxSurface::new(&adaptor, confusion(), [Shape::C1; 2], [14; 2], 16, 1)?;
+            let approx = ApproxSurface::of_adaptor(&adaptor, confusion(), [Shape::C1; 2], [14; 2], 16, 1)?;
             match approx.surface() {
                 Some(s) => s.clone(),
                 None => surface_to_bspline_surface(surface)?,

@@ -14,6 +14,7 @@ use occt_convert::geom_convert::CompCurveToBSplineCurve;
 use occt_convert::ParameterisationType::TgtThetaOver2;
 use occt_geom::geom2d::{Circle2d, Line2d, TrimmedCurve2d};
 use occt_geom::{Circle, CurveType, Geom2dAdaptorCurve, Line, SurfaceType, TrimmedCurve};
+use occt_gce::gce::MakeCirc;
 use occt_gp::{elclib, Ax2, Dir, Dir2d};
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
@@ -457,8 +458,8 @@ impl UnifySameDomain {
                 new_edge.set_orientation(fe.orientation());
             } else {
                 // A circle that begins where the chain does.
-                let circ = occt_extrema2::gc::make_circ(&adef.d0(fp)?, &adef.d0((fp + lp) * 0.5)?, &adef.d0(lp)?)?;
-                let Ok(circ) = circ else { return Ok(None) };
+                let (p1, p2, p3) = (adef.d0(fp)?, adef.d0((fp + lp) * 0.5)?, adef.d0(lp)?);
+                let Ok(circ) = MakeCirc::pnt_pnt_pnt(&p1, &p2, &p3) else { return Ok(None) };
                 new_edge = b.make_edge(Some(Arc::new(Curve::Circle(Circle::from_circ(&circ)))), CONFUSION);
                 b.add(&new_edge, &v[0])?;
                 b.add(&new_edge, &v[1])?;

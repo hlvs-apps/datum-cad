@@ -1,1302 +1,990 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 1993-2014 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_Delaun.{hxx,cxx}.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
-
-//! Port of `BRepMesh_Delaun` (Watson constrained Delaunay triangulation).
-
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::f64::consts::PI;
-
-use occt_bnd::{BndB2d, BndBox2d};
-use occt_gp::{precision, Pnt2d, Vec2d, XY};
+//! BRepMesh_Delaun (ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_Delaun.hxx, .cxx): the Delaunay triangulation of points
+//! in the plane by Watson's algorithm, with links that have to be in it.
+//!
+//! UseEdge is left out: OCCT's does nothing. The recursion of killTrianglesOnIntersectingLinks runs on a stack of its
+//! own, so that a large mesh does not use up the one of the thread.
 
 use crate::circle_tool::CircleTool;
-use crate::ds::{DataStructureOfDelaun, MeshEdge, MeshTriangle};
+use crate::containers::{heap_sort, Cursor, IntBoolMap, Marks, PackedMap};
+use crate::ds::{DataStructureOfDelaun, MeshEdge, MeshTriangle, Selector};
+use crate::error::Result;
 use crate::geom_tool::{int_seg_seg, IntFlag};
 use crate::vertex_tool::{DegreeOfFreedom, MeshVertex};
+use occt_bnd::{BndB2d, BndBox2d};
+use occt_gp::{precision, Pnt2d, Vec2d, XY};
+use std::collections::VecDeque;
+use std::f64::consts::PI;
 
-const ANG_DEV_1_DEG: f64 = PI / 180.0;
-const ANG_DEV_90_DEG: f64 = 90.0 * ANG_DEV_1_DEG;
+const ANG_DEVIATION_90_DEG: f64 = 90.0 * (PI / 180.0);
 const ANGLE_2PI: f64 = 2.0 * PI;
+const PRECISION: f64 = precision::p_confusion();
+const PRECISION2: f64 = PRECISION * PRECISION;
 
-#[inline]
-fn prec() -> f64 {
-    precision::p_confusion()
-}
-
-#[inline]
-fn prec2() -> f64 {
-    let p = precision::p_confusion();
-    p * p
-}
-
-#[inline]
-fn update_bnd_box(p1: &XY, p2: &XY, b: &mut BndB2d) {
+/// UpdateBndBox
+fn box_of(p1: &XY, p2: &XY) -> BndB2d {
+    let mut b = BndB2d::new();
     b.add_xy(p1);
     b.add_xy(p2);
-    b.enlarge(prec());
+    b.enlarge(PRECISION);
+    b
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The number of a link without its direction.
+#[inline]
+fn id(info: i32) -> usize {
+    info.unsigned_abs() as usize
+}
+
+#[inline]
+fn oriented(link: usize, forward: bool) -> i32 {
+    if forward {
+        link as i32
+    } else {
+        -(link as i32)
+    }
+}
+
+/// ComparatorOfIndexedVertexOfDelaun: along the direction (1, 1).
+fn sort_vertices(ds: &DataStructureOfDelaun, indices: &mut [usize]) {
+    let mut keyed: Vec<(f64, usize)> = indices
+        .iter()
+        .map(|&i| {
+            let p = ds.get_node(i).coord();
+            (p.x() + p.y(), i)
+        })
+        .collect();
+    heap_sort(&mut keyed, |a, b| a.0 < b.0);
+    for (to, (_, i)) in indices.iter_mut().zip(keyed) {
+        *to = i;
+    }
+}
+
+/// ReplaceFlag: where createAndReplacePolygonLink puts the new link.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplaceFlag {
     Replace,
     InsertAfter,
 }
 
-struct Frame {
-    current: usize,
-    end: usize,
+/// A closed row of links, each with its sign, and the box of each.
+#[derive(Clone, Default)]
+struct Polygon {
+    links: Vec<i32>,
+    boxes: Vec<BndB2d>,
 }
 
-/// Faithful port of `ComparatorOfIndexedVertexOfDelaun` using heap-sort
-/// matching libstdc++ `std::make_heap` + `std::sort_heap` order.
-fn heap_sort_vertices(ds: &DataStructureOfDelaun, indices: &mut [usize]) {
-    let less = |l: usize, r: usize| -> bool {
-        let a = ds.get_node(l).coord();
-        let b = ds.get_node(r).coord();
-        (a.x() + a.y()) < (b.x() + b.y())
-    };
-    let n = indices.len();
-    if n <= 1 {
-        return;
+impl Polygon {
+    fn len(&self) -> usize {
+        self.links.len()
     }
-    let sift_down = |arr: &mut [usize], mut hole: usize, len: usize, value: usize| {
-        let mut second_child = 2 * (hole + 1);
-        while second_child < len {
-            if less(arr[second_child], arr[second_child - 1]) {
-                second_child -= 1;
-            }
-            arr[hole] = arr[second_child];
-            hole = second_child;
-            second_child = 2 * (hole + 1);
-        }
-        if second_child == len {
-            arr[hole] = arr[second_child - 1];
-            hole = second_child - 1;
-        }
-        // Push heap
-        let mut parent = hole.wrapping_sub(1) / 2;
-        while hole > 0 && less(arr[parent], value) {
-            arr[hole] = arr[parent];
-            hole = parent;
-            if hole == 0 {
-                break;
-            }
-            parent = (hole - 1) / 2;
-        }
-        arr[hole] = value;
-    };
-    // make_heap
-    let mut parent = (n - 2) / 2;
-    loop {
-        let val = indices[parent];
-        sift_down(indices, parent, n, val);
-        if parent == 0 {
-            break;
-        }
-        parent -= 1;
+    fn push(&mut self, link: i32, b: BndB2d) {
+        self.links.push(link);
+        self.boxes.push(b);
     }
-    // sort_heap
-    let mut end = n;
-    while end > 1 {
-        end -= 1;
-        let val = indices[end];
-        indices[end] = indices[0];
-        sift_down(indices, 0, end, val);
+    fn clear(&mut self) {
+        self.links.clear();
+        self.boxes.clear();
     }
-    let _ = Ordering::Equal;
 }
 
-/// `BRepMesh_Delaun`.
+/// The links that killTrianglesAroundVertex works on.
+struct Kill<'a> {
+    polygon: &'a Polygon,
+    vertices: Vec<usize>,
+    is_vertex: Marks,
+    survived: Marks,
+    loop_edges: IntBoolMap,
+}
+
+/// BRepMesh_Delaun
 pub struct Delaun {
     pub mesh_data: DataStructureOfDelaun,
     pub circles: CircleTool,
     sup_vert: Vec<usize>,
     init_circles: bool,
     sup_trian: MeshTriangle,
+    /// Hanging ends, and links that are left out for a while: meshLeftPolygonOf's.
+    dead_links: Marks,
+    leprous_links: Marks,
 }
 
 impl Delaun {
-    /// Construct and triangulate a standalone array of vertices (`BRepMesh_Delaun(Array1OfVertex)`).
-    pub fn from_vertices(vertices: &[MeshVertex]) -> Self {
-        let mut ds = DataStructureOfDelaun::new(vertices.len());
-        let mut idxs = Vec::with_capacity(vertices.len());
+    fn over(mesh_data: DataStructureOfDelaun, reserved: usize) -> Self {
+        Delaun {
+            mesh_data,
+            circles: CircleTool::new(reserved),
+            sup_vert: Vec::with_capacity(3),
+            init_circles: false,
+            sup_trian: MeshTriangle::default(),
+            dead_links: Marks::default(),
+            leprous_links: Marks::default(),
+        }
+    }
+    /// BRepMesh_Delaun(OldMesh, CellsCountU, CellsCountV, FillCircles): a mesh that is there already.
+    pub fn from_mesh(ds: DataStructureOfDelaun, cells_u: i32, cells_v: i32, fill_circles: bool) -> Result<Self> {
+        let mut d = Self::over(ds, 0);
+        if fill_circles {
+            d.init_circles_tool(cells_u, cells_v)?;
+        }
+        Ok(d)
+    }
+    /// BRepMesh_Delaun(Vertices)
+    pub fn from_vertices(vertices: &[MeshVertex]) -> Result<Self> {
+        Self::with_vertices(DataStructureOfDelaun::new(vertices.len()), vertices)
+    }
+    /// BRepMesh_Delaun(OldMesh, Vertices)
+    pub fn with_vertices(ds: DataStructureOfDelaun, vertices: &[MeshVertex]) -> Result<Self> {
+        let mut d = Self::over(ds, vertices.len());
         if vertices.len() > 2 {
-            for &v in vertices {
-                idxs.push(ds.add_node(v, false));
-            }
+            let mut indices: Vec<usize> = vertices.iter().map(|v| d.mesh_data.add_node(*v, false)).collect();
+            d.perform(&mut indices, -1, -1)?;
         }
-        let mut d = Delaun {
-            mesh_data: ds,
-            circles: CircleTool::new(vertices.len()),
-            sup_vert: Vec::with_capacity(3),
-            init_circles: false,
-            sup_trian: MeshTriangle::default(),
-        };
-        if idxs.len() > 2 {
-            d.perform(&mut idxs, -1, -1);
+        Ok(d)
+    }
+    /// BRepMesh_Delaun(OldMesh, VertexIndices, CellsCountU, CellsCountV)
+    pub fn with_ds(ds: DataStructureOfDelaun, vertex_indices: &mut [usize], cells_u: i32, cells_v: i32) -> Result<Self> {
+        let mut d = Self::over(ds, vertex_indices.len());
+        d.perform(vertex_indices, cells_u, cells_v)?;
+        Ok(d)
+    }
+    /// Circles
+    pub fn circles_mut(&mut self) -> &mut CircleTool {
+        &mut self.circles
+    }
+    /// SetAuxVertices
+    pub fn set_aux_vertices(&mut self, vertices: Vec<usize>) {
+        self.sup_vert = vertices;
+    }
+    #[inline]
+    fn coord(&self, node: usize) -> XY {
+        *self.mesh_data.get_node(node).coord()
+    }
+    /// InitCirclesTool: the circles of the triangles that are there.
+    pub fn init_circles_tool(&mut self, cells_u: i32, cells_v: i32) -> Result<()> {
+        let mut b = BndBox2d::new();
+        for i in 1..=self.mesh_data.nb_nodes() {
+            b.add_pnt(&Pnt2d::from_xy(self.coord(i)));
         }
-        d
+        b.enlarge(PRECISION);
+        self.init_circles_tool_in(&b, cells_u, cells_v)?;
+        let elements: Vec<usize> = self.mesh_data.elements_of_domain().iter().collect();
+        for i in elements {
+            let [a, b, c] = self.mesh_data.element_nodes(self.mesh_data.get_element(i));
+            let (a, b, c) = (self.coord(a), self.coord(b), self.coord(c));
+            self.circles.bind_triangle(i, &a, &b, &c);
+        }
+        Ok(())
     }
-
-    /// Construct from an existing `DataStructureOfDelaun` and vertex indices.
-    pub fn with_ds(
-        ds: DataStructureOfDelaun,
-        vertex_indices: &mut [usize],
-        cells_u: i32,
-        cells_v: i32,
-    ) -> Self {
-        let mut d = Delaun {
-            mesh_data: ds,
-            circles: CircleTool::new(vertex_indices.len()),
-            sup_vert: Vec::with_capacity(3),
-            init_circles: false,
-            sup_trian: MeshTriangle::default(),
-        };
-        d.perform(vertex_indices, cells_u, cells_v);
-        d
-    }
-
-    fn init_circles_tool(&mut self, b: &BndBox2d, cells_u: i32, cells_v: i32) {
-        let (min_x, min_y, max_x, max_y) = b.get().unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let delta_x = max_x - min_x;
-        let delta_y = max_y - min_y;
-
-        // Faithful OCCT quirk (BRepMesh_Delaun.cxx:290-297): `> 1000` branch is unreachable.
+    /// initCirclesTool
+    fn init_circles_tool_in(&mut self, b: &BndBox2d, cells_u: i32, cells_v: i32) -> Result<()> {
+        let (min_x, min_y, max_x, max_y) = b.get()?;
+        // (OCCT means to take 7 for more than 1000 nodes, but asks for more than 100 first.)
         let scaler = if self.mesh_data.nb_nodes() > 100 { 5 } else { 2 };
-
         self.circles.set_min_max_size(XY::new(min_x, min_y), XY::new(max_x, max_y));
-        self.circles.set_cell_size(
-            delta_x / cells_u.max(scaler) as f64,
-            delta_y / cells_v.max(scaler) as f64,
-        );
+        self.circles
+            .set_cell_size((max_x - min_x) / cells_u.max(scaler) as f64, (max_y - min_y) / cells_v.max(scaler) as f64);
         self.init_circles = true;
+        Ok(())
     }
-
-    fn perform(&mut self, vertex_indices: &mut [usize], cells_u: i32, cells_v: i32) {
+    /// perform: the first triangle is large enough to hold all.
+    fn perform(&mut self, vertex_indices: &mut [usize], cells_u: i32, cells_v: i32) -> Result<()> {
         if vertex_indices.len() <= 2 {
-            return;
+            return Ok(());
         }
-        let mut box2d = BndBox2d::new();
-        for &vid in vertex_indices.iter() {
-            let c = *self.mesh_data.get_node(vid).coord();
-            box2d.add_pnt(&Pnt2d::from_xy(c));
+        let mut b = BndBox2d::new();
+        for &i in vertex_indices.iter() {
+            b.add_pnt(&Pnt2d::from_xy(self.coord(i)));
         }
-        box2d.enlarge(prec());
-
-        self.init_circles_tool(&box2d, cells_u, cells_v);
-        self.super_mesh(&box2d);
-
-        heap_sort_vertices(&self.mesh_data, vertex_indices);
-        self.compute(vertex_indices);
+        b.enlarge(PRECISION);
+        self.init_circles_tool_in(&b, cells_u, cells_v)?;
+        self.super_mesh(&b)?;
+        sort_vertices(&self.mesh_data, vertex_indices);
+        self.compute(vertex_indices)
     }
-
-    fn super_mesh(&mut self, box2d: &BndBox2d) {
-        let (min_x, min_y, max_x, max_y) = box2d.get().unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let delta_x = max_x - min_x;
-        let delta_y = max_y - min_y;
-        let delta_min = delta_x.min(delta_y);
-        let delta_max = delta_x.max(delta_y);
+    /// superMesh
+    fn super_mesh(&mut self, b: &BndBox2d) -> Result<()> {
+        let (min_x, min_y, max_x, max_y) = b.get()?;
+        let (delta_x, delta_y) = (max_x - min_x, max_y - min_y);
+        let (delta_min, delta_max) = (delta_x.min(delta_y), delta_x.max(delta_y));
         let delta = delta_x + delta_y;
-
-        self.sup_vert.push(self.mesh_data.add_node(
-            MeshVertex::new(XY::new((min_x + max_x) / 2.0, max_y + delta_max), 0, DegreeOfFreedom::Free),
-            false,
-        ));
-        self.sup_vert.push(self.mesh_data.add_node(
-            MeshVertex::new(XY::new(min_x - delta, min_y - delta_min), 0, DegreeOfFreedom::Free),
-            false,
-        ));
-        self.sup_vert.push(self.mesh_data.add_node(
-            MeshVertex::new(XY::new(max_x + delta, min_y - delta_min), 0, DegreeOfFreedom::Free),
-            false,
-        ));
-
-        let mut e = [0usize; 3];
-        let mut o = [false; 3];
-        for i in 0..3 {
-            let n0 = self.sup_vert[i];
-            let n1 = self.sup_vert[(i + 1) % 3];
-            let link_idx = self.mesh_data.add_link(MeshEdge::new(n0, n1, DegreeOfFreedom::Free));
-            e[i] = link_idx.unsigned_abs() as usize;
-            o[i] = link_idx > 0;
+        for p in [
+            XY::new((min_x + max_x) / 2.0, max_y + delta_max),
+            XY::new(min_x - delta, min_y - delta_min),
+            XY::new(max_x + delta, min_y - delta_min),
+        ] {
+            let node = self.mesh_data.add_node(MeshVertex::new(p, 0, DegreeOfFreedom::Free), false);
+            self.sup_vert.push(node);
         }
-        self.sup_trian = MeshTriangle::new(e, o, DegreeOfFreedom::Free);
+        let v = [self.sup_vert[0], self.sup_vert[1], self.sup_vert[2]];
+        let info: [i32; 3] =
+            std::array::from_fn(|i| self.mesh_data.add_link(MeshEdge::new(v[i], v[(i + 1) % 3], DegreeOfFreedom::Free)));
+        self.sup_trian = MeshTriangle::new(info.map(id), info.map(|i| i > 0), DegreeOfFreedom::Free);
+        Ok(())
     }
-
-    fn is_sup_vertex(&self, vid: usize) -> bool {
-        self.sup_vert.contains(&vid)
-    }
-
-    fn delete_triangle(&mut self, index: usize, loop_edges: &mut BTreeMap<usize, bool>) {
+    /// deleteTriangle: its links go into `loop_edges`. One that comes there a second time is deleted.
+    fn delete_triangle(&mut self, index: usize, loop_edges: &mut IntBoolMap) {
         if self.init_circles {
             self.circles.delete(index);
         }
-        let elem = *self.mesh_data.get_element(index);
+        let element = *self.mesh_data.get_element(index);
         self.mesh_data.remove_element(index);
-        for i in 0..3 {
-            let e = elem.edges[i];
-            let o = elem.orientations[i];
-            if let std::collections::btree_map::Entry::Vacant(vac) = loop_edges.entry(e) {
-                vac.insert(o);
-            } else {
-                loop_edges.remove(&e);
+        for (e, o) in element.edges().into_iter().zip(element.orientations) {
+            if !loop_edges.bind(e, o) {
+                loop_edges.unbind(e);
                 self.mesh_data.remove_link(e, false);
             }
         }
     }
-
-    fn compute(&mut self, vertex_indices: &[usize]) {
-        let mut loop_edges = BTreeMap::new();
-        for &e in &self.sup_trian.edges {
-            loop_edges.insert(e, true);
+    /// compute
+    fn compute(&mut self, vertex_indices: &[usize]) -> Result<()> {
+        let mut loop_edges = IntBoolMap::new();
+        for e in self.sup_trian.edges() {
+            loop_edges.bind(e, true);
         }
-        if !vertex_indices.is_empty() {
-            self.create_triangles(vertex_indices[0], &mut loop_edges);
-            self.create_triangles_on_new_vertices(vertex_indices);
+        if let Some(&first) = vertex_indices.first() {
+            // Three triangles with the first node and the links of the super triangle.
+            self.create_triangles(first, &mut loop_edges)?;
+            self.create_triangles_on_new_vertices(vertex_indices)?;
         }
         self.remove_aux_elements();
+        Ok(())
     }
-
+    /// RemoveAuxElements: the triangles at the corners of the super triangle, and these.
     pub fn remove_aux_elements(&mut self) {
-        let mut loop_edges = BTreeMap::new();
-        let mut free_tris = BTreeSet::new();
-        for &sv in &self.sup_vert {
-            self.mesh_data.neighbours_of_node(sv, &mut free_tris);
+        let mut loop_edges = IntBoolMap::new();
+        let mut selector = Selector::new();
+        for &v in &self.sup_vert {
+            selector.neighbours_of_node(&self.mesh_data, v);
         }
-        for tid in free_tris {
-            self.delete_triangle(tid, &mut loop_edges);
+        for t in selector.elements().iter() {
+            self.delete_triangle(t, &mut loop_edges);
         }
-        for &lid in loop_edges.keys() {
-            if self.mesh_data.elements_connected_to(lid).is_empty() {
-                self.mesh_data.remove_link(lid, false);
+        self.remove_free_links(&loop_edges);
+        for i in 0..self.sup_vert.len() {
+            self.mesh_data.remove_node(self.sup_vert[i], false);
+        }
+    }
+    /// Removes those of `links` that have no triangle any more.
+    fn remove_free_links(&mut self, links: &IntBoolMap) {
+        for e in links.keys() {
+            if self.mesh_data.elements_connected_to(e).is_empty() {
+                self.mesh_data.remove_link(e, false);
             }
         }
-        let svs = self.sup_vert.clone();
-        for sv in svs {
-            self.mesh_data.remove_node(sv, false);
-        }
     }
-
-    pub fn add_vertices(&mut self, vertices: &mut [usize]) {
-        heap_sort_vertices(&self.mesh_data, vertices);
-        self.create_triangles_on_new_vertices(vertices);
-    }
-
-    pub fn process_constraints(&mut self) {
-        self.insert_internal_edges();
-        self.frontier_adjust();
-    }
-
-    fn add_triangle(&mut self, edges_id: [usize; 3], edges_ori: [bool; 3], nodes_id: [usize; 3]) {
-        let new_tid = self.mesh_data.add_element(MeshTriangle::new(
-            edges_id,
-            edges_ori,
-            DegreeOfFreedom::Free,
-        ));
-        let mut is_added = true;
-        if self.init_circles {
-            let p0 = *self.mesh_data.get_node(nodes_id[0]).coord();
-            let p1 = *self.mesh_data.get_node(nodes_id[1]).coord();
-            let p2 = *self.mesh_data.get_node(nodes_id[2]).coord();
-            is_added = self.circles.bind_triangle(new_tid, &p0, &p1, &p2);
-        }
-        if !is_added {
-            self.mesh_data.remove_element(new_tid);
-        }
-    }
-
-    fn create_triangles(&mut self, vertex_index: usize, poly: &mut BTreeMap<usize, bool>) {
+    /// createTriangles: between a node and the links of a polygon.
+    fn create_triangles(&mut self, vertex_index: usize, poly: &mut IntBoolMap) -> Result<()> {
         let mut loop_edges: VecDeque<i32> = VecDeque::new();
         let mut external_edges: VecDeque<usize> = VecDeque::new();
-        let vertex_coord = *self.mesh_data.get_node(vertex_index).coord();
-        let p = prec();
-
-        let poly_snapshot: Vec<(usize, bool)> = poly.iter().map(|(&k, &v)| (k, v)).collect();
-        for (edge_id, is_positive) in poly_snapshot {
+        let vertex_coord = self.coord(vertex_index);
+        for (edge_id, is_positive) in poly.iter() {
             let edge = *self.mesh_data.get_link(edge_id);
-            let nodes = if is_positive {
-                [edge.first_node(), vertex_index, edge.last_node()]
+            let (first, last) = if is_positive {
+                (edge.first_node(), edge.last_node())
             } else {
-                [edge.last_node(), vertex_index, edge.first_node()]
+                (edge.last_node(), edge.first_node())
             };
-
-            let first_coord = *self.mesh_data.get_node(nodes[0]).coord();
-            let last_coord = *self.mesh_data.get_node(nodes[2]).coord();
-            let mut edge_dir = last_coord.subtracted(first_coord);
+            let nodes = [first, vertex_index, last];
+            let (first_vertex, last_vertex) = (self.coord(first), self.coord(last));
+            let edge_dir = last_vertex.subtracted(first_vertex);
             let edge_len = edge_dir.modulus();
-            if edge_len < p {
+            if edge_len < PRECISION {
                 continue;
             }
-            edge_dir = XY::new(edge_dir.x() / edge_len, edge_dir.y() / edge_len);
-
-            let first_link_dir = first_coord.subtracted(vertex_coord);
-            let last_link_dir = vertex_coord.subtracted(last_coord);
+            let edge_dir = XY::new(edge_dir.x() / edge_len, edge_dir.y() / edge_len);
+            let first_link_dir = first_vertex.subtracted(vertex_coord);
+            let last_link_dir = vertex_coord.subtracted(last_vertex);
             let dist12 = first_link_dir.crossed(edge_dir);
             let dist23 = edge_dir.crossed(last_link_dir);
-            if dist12.abs() < p || dist23.abs() < p {
+            if dist12.abs() < PRECISION || dist23.abs() < PRECISION {
                 continue;
             }
-
-            let e0 = self.mesh_data.add_link(MeshEdge::new(nodes[1], nodes[0], DegreeOfFreedom::Free));
-            let e1 = if is_positive { edge_id as i32 } else { -(edge_id as i32) };
-            let e2 = self.mesh_data.add_link(MeshEdge::new(nodes[2], nodes[1], DegreeOfFreedom::Free));
-            let info = [e0, e1, e2];
-
+            let edge_info = oriented(edge_id, is_positive);
+            let info = [
+                self.mesh_data.add_link(MeshEdge::new(nodes[1], nodes[0], DegreeOfFreedom::Free)),
+                edge_info,
+                self.mesh_data.add_link(MeshEdge::new(nodes[2], nodes[1], DegreeOfFreedom::Free)),
+            ];
             if dist12 > 0.0 && dist23 > 0.0 {
-                let ids = [
-                    info[0].unsigned_abs() as usize,
-                    info[1].unsigned_abs() as usize,
-                    info[2].unsigned_abs() as usize,
-                ];
-                let ori = [info[0] > 0, info[1] > 0, info[2] > 0];
-                self.add_triangle(ids, ori, nodes);
+                self.add_triangle(info, nodes)?;
             } else {
-                loop_edges.push_back(if is_positive { edge_id as i32 } else { -(edge_id as i32) });
-                if first_link_dir.square_modulus() > last_link_dir.square_modulus() {
-                    external_edges.push_back(info[0].unsigned_abs() as usize);
-                } else {
-                    external_edges.push_back(info[2].unsigned_abs() as usize);
-                }
+                loop_edges.push_back(edge_info);
+                let longer = first_link_dir.square_modulus() > last_link_dir.square_modulus();
+                external_edges.push_back(id(if longer { info[0] } else { info[2] }));
             }
         }
 
         poly.clear();
-        while let Some(ext_e) = external_edges.pop_front() {
-            let pair = *self.mesh_data.elements_connected_to(ext_e);
+        while let Some(e) = external_edges.pop_front() {
+            let pair = *self.mesh_data.elements_connected_to(e);
             if !pair.is_empty() {
                 self.delete_triangle(pair.first_index() as usize, poly);
             }
         }
-
-        for &eid in poly.keys() {
-            if self.mesh_data.elements_connected_to(eid).is_empty() {
-                self.mesh_data.remove_link(eid, false);
+        self.remove_free_links(poly);
+        while let Some(info) = loop_edges.pop_front() {
+            if self.mesh_data.get_link(id(info)).movability() != DegreeOfFreedom::Deleted {
+                self.mesh_left_polygon_of(id(info), info > 0, None)?;
             }
         }
-
-        while let Some(edge_info) = loop_edges.pop_front() {
-            let eid = edge_info.unsigned_abs() as usize;
-            if self.mesh_data.get_link(eid).movability() != DegreeOfFreedom::Deleted {
-                self.mesh_left_polygon_of(eid, edge_info > 0, None);
-            }
-        }
+        Ok(())
     }
-
-    fn create_triangles_on_new_vertices(&mut self, vertex_indices: &[usize]) {
+    /// createTrianglesOnNewVertices
+    fn create_triangles_on_new_vertices(&mut self, vertex_indices: &[usize]) -> Result<()> {
         let (tol_u, tol_v) = self.mesh_data.data().get_tolerance();
         let sq_tol = tol_u * tol_u + tol_v * tol_v;
+        let mut loop_edges = IntBoolMap::new();
+        let mut circles: Vec<usize> = Vec::new();
+        for &vertex_index in vertex_indices {
+            loop_edges.reset();
+            let vertex = *self.mesh_data.get_node(vertex_index);
+            circles.clear();
+            circles.extend_from_slice(self.circles.select(vertex.coord()));
 
-        for &vidx in vertex_indices {
-            let mut loop_edges = BTreeMap::new();
-            let vertex = *self.mesh_data.get_node(vidx);
-            let mut circles_list = self.circles.select(vertex.coord());
-
-            let mut tri_id = 0usize;
-            let mut found_pos = None;
-            for (pos, &cid) in circles_list.iter().enumerate() {
-                if self.mesh_data.get_element(cid).movability == DegreeOfFreedom::Deleted {
+            // A node comes into the mesh where it lies in a triangle, and all triangles that go for it have to hang
+            // together with that one.
+            let mut found = None;
+            for (at, &circle) in circles.iter().enumerate() {
+                let Some(on_edge) = self.contains(circle, &vertex, sq_tol) else { continue };
+                // A free node too close to a frontier edge can be left out.
+                if on_edge != 0
+                    && self.mesh_data.get_link(on_edge).movability() != DegreeOfFreedom::Free
+                    && vertex.movability() == DegreeOfFreedom::Free
+                {
                     continue;
                 }
-                let mut on_edge_id = 0usize;
-                if self.contains(cid, &vertex, sq_tol, &mut on_edge_id) {
-                    if on_edge_id != 0
-                        && self.mesh_data.get_link(on_edge_id).movability() != DegreeOfFreedom::Free
-                        && vertex.movability() == DegreeOfFreedom::Free
-                    {
-                        continue;
-                    }
-                    tri_id = cid;
-                    found_pos = Some(pos);
-                    break;
-                }
+                found = Some(at);
+                break;
             }
-
-            if let Some(pos) = found_pos {
-                circles_list.remove(pos);
+            let Some(at) = found else { continue };
+            let triangle = circles.remove(at);
+            self.delete_triangle(triangle, &mut loop_edges);
+            while let Some(at) = circles.iter().position(|&c| {
+                let e = self.mesh_data.get_element(c).edges();
+                e.into_iter().any(|e| loop_edges.is_bound(e))
+            }) {
+                let triangle = circles.remove(at);
+                self.delete_triangle(triangle, &mut loop_edges);
             }
-
-            if tri_id > 0 {
-                self.delete_triangle(tri_id, &mut loop_edges);
-
-                let mut is_modify = true;
-                while is_modify && !circles_list.is_empty() {
-                    is_modify = false;
-                    let mut remove_pos = None;
-                    for (pos, &cid) in circles_list.iter().enumerate() {
-                        let elem = self.mesh_data.get_element(cid);
-                        if elem.movability == DegreeOfFreedom::Deleted {
-                            continue;
-                        }
-                        if loop_edges.contains_key(&elem.edges[0])
-                            || loop_edges.contains_key(&elem.edges[1])
-                            || loop_edges.contains_key(&elem.edges[2])
-                        {
-                            is_modify = true;
-                            self.delete_triangle(cid, &mut loop_edges);
-                            remove_pos = Some(pos);
-                            break;
-                        }
-                    }
-                    if let Some(pos) = remove_pos {
-                        circles_list.remove(pos);
-                    }
-                }
-
-                self.create_triangles(vidx, &mut loop_edges);
-            }
+            self.create_triangles(vertex_index, &mut loop_edges)?;
         }
-
-        self.process_constraints();
+        self.process_constraints()
     }
-
-    fn get_edges_by_type(&self, edge_type: DegreeOfFreedom) -> BTreeSet<usize> {
-        let mut res = BTreeSet::new();
-        for &e in self.mesh_data.links_of_domain() {
-            let add = if edge_type == DegreeOfFreedom::Free {
-                self.mesh_data.elements_connected_to(e).extent() <= 1
-            } else {
-                self.mesh_data.get_link(e).movability() == edge_type
-            };
-            if add {
-                res.insert(e);
-            }
-        }
-        res
+    /// ProcessConstraints
+    pub fn process_constraints(&mut self) -> Result<()> {
+        self.insert_internal_edges()?;
+        self.frontier_adjust()
     }
-
-    fn insert_internal_edges(&mut self) {
-        let internal_edges = self.get_edges_by_type(DegreeOfFreedom::Fixed);
-        for link_idx in internal_edges {
-            let pair = *self.mesh_data.elements_connected_to(link_idx);
+    /// insertInternalEdges: triangles that cross an internal link make room for it.
+    fn insert_internal_edges(&mut self) -> Result<()> {
+        for link in self.get_edges_by_type(DegreeOfFreedom::Fixed).iter() {
+            // On which sides of the link there is a triangle yet to come.
             let mut is_go = [true, true];
-            for t in 1..=pair.extent() {
-                let elem = self.mesh_data.get_element(pair.index(t) as usize);
-                for i in 0..3 {
-                    if elem.edges[i] == link_idx {
-                        is_go[if elem.orientations[i] { 0 } else { 1 }] = false;
-                        break;
-                    }
+            for t in self.mesh_data.elements_connected_to(link).iter() {
+                let element = self.mesh_data.get_element(t);
+                if let Some(i) = element.edges().into_iter().position(|e| e == link) {
+                    is_go[if element.orientations[i] { 0 } else { 1 }] = false;
                 }
             }
             if is_go[0] {
-                self.mesh_left_polygon_of(link_idx, true, None);
+                self.mesh_left_polygon_of(link, true, None)?;
             }
             if is_go[1] {
-                self.mesh_left_polygon_of(link_idx, false, None);
+                self.mesh_left_polygon_of(link, false, None)?;
             }
         }
+        Ok(())
     }
-
-    fn is_bound_to_frontier(&self, ref_node_id: usize, ref_link_id: usize) -> bool {
-        let mut stack = vec![ref_link_id];
-        let mut visited = BTreeSet::new();
-        while let Some(cur_link) = stack.pop() {
-            let pair = self.mesh_data.elements_connected_to(cur_link);
+    /// isBoundToFrontier: whether the triangles around the node lead from the link to one that is not free.
+    fn is_bound_to_frontier(&self, ref_node: usize, ref_link: usize) -> bool {
+        let mut stack = vec![ref_link];
+        let mut visited: Vec<usize> = Vec::new();
+        while let Some(current) = stack.pop() {
+            let pair = self.mesh_data.elements_connected_to(current);
             if pair.is_empty() {
                 return false;
             }
-            for e_it in 1..=pair.extent() {
-                let tid = pair.index(e_it);
-                if tid < 0 {
-                    continue;
-                }
-                let edges = self.mesh_data.get_element(tid as usize).edges;
-                for &eid in &edges {
-                    if eid == cur_link {
+            for t in pair.iter() {
+                for e in self.mesh_data.get_element(t).edges() {
+                    if e == current {
                         continue;
                     }
-                    let edge = self.mesh_data.get_link(eid);
-                    if edge.first_node() != ref_node_id && edge.last_node() != ref_node_id {
+                    let edge = self.mesh_data.get_link(e);
+                    if edge.first_node() != ref_node && edge.last_node() != ref_node {
                         continue;
                     }
                     if edge.movability() != DegreeOfFreedom::Free {
                         return true;
                     }
-                    if visited.insert(eid) {
-                        stack.push(eid);
+                    if !visited.contains(&e) {
+                        visited.push(e);
+                        stack.push(e);
                     }
                 }
             }
         }
         false
     }
-
+    /// Whether a triangle on a free link is hemmed in by others, which have nothing to do with the super triangle.
+    fn is_surrounded(&self, triangle: usize, free_edge: usize) -> bool {
+        let edges = self.mesh_data.get_element(triangle).edges();
+        let Some(at) = edges.iter().position(|&e| e == free_edge) else { return true };
+        [1, 2].into_iter().all(|k| {
+            let pair = self.mesh_data.elements_connected_to(edges[(at + k) % 3]);
+            pair.extent() == 2
+                && pair.iter().filter(|&t| t != triangle).all(|t| {
+                    let nodes = self.mesh_data.element_nodes(self.mesh_data.get_element(t));
+                    !nodes.iter().any(|n| self.sup_vert.contains(n))
+                })
+        })
+    }
+    /// cleanupMesh: takes away free triangles from outside.
     fn cleanup_mesh(&mut self) {
         loop {
-            let mut loop_edges = BTreeMap::new();
-            let mut del_tris = BTreeSet::new();
-            let free_edges = self.get_edges_by_type(DegreeOfFreedom::Free);
-            for free_eid in free_edges {
-                let edge = *self.mesh_data.get_link(free_eid);
+            let mut loop_edges = IntBoolMap::new();
+            let mut del_triangles = PackedMap::new();
+            for free_edge in self.get_edges_by_type(DegreeOfFreedom::Free).iter() {
+                let edge = *self.mesh_data.get_link(free_edge);
                 if edge.movability() == DegreeOfFreedom::Frontier {
                     continue;
                 }
-                let pair = *self.mesh_data.elements_connected_to(free_eid);
+                let pair = self.mesh_data.elements_connected_to(free_edge);
                 if pair.is_empty() {
-                    loop_edges.insert(free_eid, true);
+                    loop_edges.bind(free_edge, true);
                     continue;
                 }
-                let tri_id = pair.first_index() as usize;
-                let edges = self.mesh_data.get_element(tri_id).edges;
-
-                let mut cannot_remove = true;
-                for cur_idx in 0..3 {
-                    if edges[cur_idx] != free_eid {
-                        continue;
-                    }
-                    for other_it in 1..=2 {
-                        if !cannot_remove {
-                            break;
-                        }
-                        let other_eid = edges[(cur_idx + other_it) % 3];
-                        let other_pair = self.mesh_data.elements_connected_to(other_eid);
-                        if other_pair.extent() < 2 {
-                            cannot_remove = false;
-                        } else {
-                            for t_idx in 1..=other_pair.extent() {
-                                if !cannot_remove {
-                                    break;
-                                }
-                                let otid = other_pair.index(t_idx) as usize;
-                                if otid == tri_id {
-                                    continue;
-                                }
-                                let cur_tri = self.mesh_data.get_element(otid);
-                                let v = self.mesh_data.element_nodes(cur_tri);
-                                for &nv in &v {
-                                    if self.is_sup_vertex(nv) {
-                                        cannot_remove = false;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-                if cannot_remove {
+                let triangle = pair.first_index() as usize;
+                if self.is_surrounded(triangle, free_edge) {
                     continue;
                 }
-                let c0 = self.is_bound_to_frontier(edge.first_node(), free_eid);
-                let c1 = self.is_bound_to_frontier(edge.last_node(), free_eid);
-                if !c0 || !c1 {
-                    del_tris.insert(tri_id);
+                let first = self.is_bound_to_frontier(edge.first_node(), free_edge);
+                let last = self.is_bound_to_frontier(edge.last_node(), free_edge);
+                if !first || !last {
+                    del_triangles.add(triangle);
                 }
             }
-
-            let deleted_nb = del_tris.len();
-            for tid in del_tris {
-                self.delete_triangle(tid, &mut loop_edges);
+            for t in del_triangles.iter() {
+                self.delete_triangle(t, &mut loop_edges);
             }
-            for &lid in loop_edges.keys() {
-                if self.mesh_data.elements_connected_to(lid).is_empty() {
-                    self.mesh_data.remove_link(lid, false);
-                }
-            }
-            if deleted_nb == 0 {
+            self.remove_free_links(&loop_edges);
+            if del_triangles.is_empty() {
                 break;
             }
         }
     }
-
-    fn frontier_adjust(&mut self) {
-        let frontier = self.get_edges_by_type(DegreeOfFreedom::Frontier);
+    /// frontierAdjust
+    fn frontier_adjust(&mut self) -> Result<()> {
+        let frontier: Vec<usize> = self.get_edges_by_type(DegreeOfFreedom::Frontier).iter().collect();
         let mut failed_frontiers = Vec::new();
-        let mut loop_edges = BTreeMap::new();
-        let mut int_frontier_edges = BTreeSet::new();
-
+        let mut loop_edges = IntBoolMap::new();
+        let mut int_frontier_edges = Marks::default();
+        int_frontier_edges.clear();
+        // The first pass finds triangles outside of the frontier links, the second those that came up when others were
+        // replaced.
         for pass in 1..=2 {
-            for &fid in &frontier {
-                let pair = *self.mesh_data.elements_connected_to(fid);
-                let mut found_tri = None;
-                for elem_it in 1..=pair.extent() {
-                    let prior_id = pair.index(elem_it);
-                    if prior_id < 0 {
-                        continue;
-                    }
-                    let elem = self.mesh_data.get_element(prior_id as usize);
-                    for n in 0..3 {
-                        if fid == elem.edges[n] && !elem.orientations[n] {
-                            found_tri = Some(prior_id as usize);
-                            break;
-                        }
-                    }
-                    if found_tri.is_some() {
-                        break;
-                    }
-                }
-                if let Some(tid) = found_tri {
-                    self.delete_triangle(tid, &mut loop_edges);
+            for &link in &frontier {
+                let outer = self.mesh_data.elements_connected_to(link).iter().find(|&t| {
+                    let element = self.mesh_data.get_element(t);
+                    element.edges().into_iter().zip(element.orientations).any(|(e, o)| e == link && !o)
+                });
+                if let Some(t) = outer {
+                    self.delete_triangle(t, &mut loop_edges);
                 }
             }
-
-            for &lid in loop_edges.keys() {
-                if self.mesh_data.elements_connected_to(lid).is_empty() {
-                    self.mesh_data.remove_link(lid, false);
-                }
-            }
-
-            for &fid in &frontier {
-                if !self.mesh_data.elements_connected_to(fid).is_empty() {
-                    continue;
-                }
-                let ok = self.mesh_left_polygon_of(fid, true, Some(&mut int_frontier_edges));
-                if pass == 2 && !ok {
-                    failed_frontiers.push(fid);
+            self.remove_free_links(&loop_edges);
+            // Triangles that cross the frontier make room for it.
+            for &link in &frontier {
+                if self.mesh_data.elements_connected_to(link).is_empty() {
+                    let is_success = self.mesh_left_polygon_of(link, true, Some(&mut int_frontier_edges))?;
+                    if pass == 2 && !is_success {
+                        failed_frontiers.push(link);
+                    }
                 }
             }
         }
-
         self.cleanup_mesh();
-
-        for fid in failed_frontiers {
-            if !self.mesh_data.elements_connected_to(fid).is_empty() {
-                continue;
-            }
-            self.mesh_left_polygon_of(fid, true, Some(&mut int_frontier_edges));
-        }
-    }
-
-    fn fill_bnd_box(&self, boxes: &mut Vec<BndB2d>, v1: &MeshVertex, v2: &MeshVertex) {
-        let mut b = BndB2d::new();
-        update_bnd_box(v1.coord(), v2.coord(), &mut b);
-        boxes.push(b);
-    }
-
-    fn mesh_left_polygon_of(
-        &mut self,
-        start_edge_id: usize,
-        is_forward: bool,
-        skipped: Option<&mut BTreeSet<usize>>,
-    ) -> bool {
-        if let Some(ref sk) = skipped {
-            if sk.contains(&start_edge_id) {
-                return true;
+        // Once more, for a frontier link whose triangle on the right side has free links across other ones.
+        for link in failed_frontiers {
+            if self.mesh_data.elements_connected_to(link).is_empty() {
+                self.mesh_left_polygon_of(link, true, Some(&mut int_frontier_edges))?;
             }
         }
-        let ref_edge = *self.mesh_data.get_link(start_edge_id);
-        let mut polygon: Vec<i32> = Vec::new();
-        let (mut start_node, mut pivot_node) = if is_forward {
-            polygon.push(start_edge_id as i32);
-            (ref_edge.first_node(), ref_edge.last_node())
-        } else {
-            polygon.push(-(start_edge_id as i32));
-            (ref_edge.last_node(), ref_edge.first_node())
-        };
-
-        let start_v = *self.mesh_data.get_node(start_node);
-        let mut pivot_v = *self.mesh_data.get_node(pivot_node);
-        let mut ref_link_dir = Vec2d::from_xy(pivot_v.coord().subtracted(*start_v.coord()));
-        if ref_link_dir.square_magnitude() < prec2() {
-            return true;
+        Ok(())
+    }
+    /// meshLeftPolygonOf: collects the polygon on the left of the link, where the material is, and fills it.
+    fn mesh_left_polygon_of(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&mut Marks>) -> Result<bool> {
+        if skipped.as_ref().is_some_and(|s| s.contains(start_edge)) {
+            return Ok(true);
         }
-
-        let mut boxes = Vec::new();
-        self.fill_bnd_box(&mut boxes, &start_v, &pivot_v);
-
-        let mut dead_links = BTreeSet::new();
-        let mut leprous_links = BTreeSet::new();
-        leprous_links.insert(start_edge_id);
-
+        let mut polygon = Polygon::default();
+        let [first_node, mut pivot_node] = self.oriented_nodes(oriented(start_edge, is_forward));
+        let mut pivot = self.coord(pivot_node);
+        let start = self.coord(first_node);
+        let mut ref_link_dir = Vec2d::from_xy(pivot.subtracted(start));
+        if ref_link_dir.square_magnitude() < PRECISION2 {
+            return Ok(true);
+        }
+        polygon.push(oriented(start_edge, is_forward), box_of(&start, &pivot));
+        self.dead_links.clear();
+        self.leprous_links.clear();
+        self.leprous_links.add(start_edge);
         let mut is_skip_leprous = true;
-        let first_node = start_node;
         while pivot_node != first_node {
-            let found = self.find_next_polygon_link(
-                first_node,
-                pivot_node,
-                &pivot_v,
-                &ref_link_dir,
-                &boxes,
-                &polygon,
-                skipped.as_deref(),
-                is_skip_leprous,
-                &mut leprous_links,
-                &mut dead_links,
-            );
-            if let Some((next_link_id, next_pivot, next_dir, next_box)) = found {
-                start_node = pivot_node;
-                ref_link_dir = next_dir;
-                pivot_node = next_pivot;
-                pivot_v = *self.mesh_data.get_node(next_pivot);
-                boxes.push(next_box);
-                polygon.push(next_link_id);
+            let next =
+                self.find_next_polygon_link(first_node, pivot_node, &pivot, &ref_link_dir, &polygon, skipped.as_deref(), is_skip_leprous)?;
+            if let Some((link, node, dir, b)) = next {
+                ref_link_dir = dir;
+                pivot_node = node;
+                pivot = self.coord(node);
+                polygon.push(link, b);
                 is_skip_leprous = true;
             } else {
                 if polygon.len() == 1 {
-                    return false;
+                    return Ok(false);
                 }
-                let dead_id = polygon.pop().unwrap().unsigned_abs() as usize;
-                dead_links.insert(dead_id);
-                leprous_links.remove(&dead_id);
-                boxes.pop();
-
-                let prev_info = *polygon.last().unwrap();
-                let prev_link = self.mesh_data.get_link(prev_info.unsigned_abs() as usize);
-                if prev_info > 0 {
-                    start_node = prev_link.first_node();
-                    pivot_node = prev_link.last_node();
-                } else {
-                    start_node = prev_link.last_node();
-                    pivot_node = prev_link.first_node();
-                }
-                pivot_v = *self.mesh_data.get_node(pivot_node);
-                ref_link_dir = Vec2d::from_xy(
-                    pivot_v.coord().subtracted(*self.mesh_data.get_node(start_node).coord()),
-                );
+                // Back to the point before.
+                let dead = id(polygon.links.pop().unwrap_or(0));
+                polygon.boxes.pop();
+                self.dead_links.add(dead);
+                self.leprous_links.remove(dead);
+                let [start_node, node] = self.oriented_nodes(polygon.links[polygon.len() - 1]);
+                pivot_node = node;
+                pivot = self.coord(node);
+                ref_link_dir = Vec2d::from_xy(pivot.subtracted(self.coord(start_node)));
                 is_skip_leprous = false;
             }
         }
-
         if polygon.len() < 3 {
-            return false;
+            return Ok(false);
         }
-        self.cleanup_polygon(&polygon, &boxes);
-        self.mesh_polygon(&mut polygon, &mut boxes, skipped);
-        let _ = start_node;
-        true
+        self.cleanup_polygon(&polygon)?;
+        self.mesh_polygon(&mut polygon, skipped)?;
+        Ok(true)
     }
-
+    /// findNextPolygonLink: the link at the pivot node with the greatest angle to the one before. All others there are
+    /// marked as leprous and left out until a hanging end comes up. Gives the link, its other node, direction and box.
     #[allow(clippy::too_many_arguments)]
     fn find_next_polygon_link(
-        &self,
+        &mut self,
         first_node: usize,
         pivot_node: usize,
-        pivot_vertex: &MeshVertex,
+        pivot: &XY,
         ref_link_dir: &Vec2d,
-        boxes: &[BndB2d],
-        polygon: &[i32],
-        skipped: Option<&BTreeSet<usize>>,
+        polygon: &Polygon,
+        skipped: Option<&Marks>,
         is_skip_leprous: bool,
-        leprous_links: &mut BTreeSet<usize>,
-        dead_links: &mut BTreeSet<usize>,
-    ) -> Option<(i32, usize, Vec2d, BndB2d)> {
-        let mut max_angle = -f64::MAX;
-        let mut result: Option<(i32, usize, Vec2d, BndB2d)> = None;
-        let p2 = prec2();
-
-        for &n_link_id in self.mesh_data.links_connected_to(pivot_node) {
-            if dead_links.contains(&n_link_id)
-                || skipped.is_some_and(|s| s.contains(&n_link_id))
-            {
+    ) -> Result<Option<(i32, usize, Vec2d, BndB2d)>> {
+        let mut max_angle = f64::MIN;
+        let mut next = None;
+        for link_id in self.mesh_data.links_connected_to(pivot_node) {
+            if self.dead_links.contains(link_id) || skipped.is_some_and(|s| s.contains(link_id)) {
                 continue;
             }
-            let is_leprous = leprous_links.contains(&n_link_id);
+            let is_leprous = self.leprous_links.contains(link_id);
             if is_skip_leprous && is_leprous {
                 continue;
             }
-            let n_link = self.mesh_data.get_link(n_link_id);
-            if n_link.movability() == DegreeOfFreedom::Free
-                && self.mesh_data.elements_connected_to(n_link_id).is_empty()
-            {
-                dead_links.insert(n_link_id);
+            let link = self.mesh_data.get_link(link_id);
+            // Does the link belong to the mesh?
+            if link.movability() == DegreeOfFreedom::Free && self.mesh_data.elements_connected_to(link_id).is_empty() {
+                self.dead_links.add(link_id);
                 continue;
             }
-            let other_node = if n_link.first_node() == pivot_node {
-                n_link.last_node()
-            } else {
-                n_link.first_node()
-            };
-            let cur_dir = Vec2d::from_xy(
-                self.mesh_data.get_node(other_node).coord().subtracted(*pivot_vertex.coord()),
-            );
-            if cur_dir.square_magnitude() < p2 {
-                dead_links.insert(n_link_id);
+            let other_node = link.other_node(pivot_node);
+            let link_dir = Vec2d::from_xy(self.mesh_data.get_node(other_node).coord().subtracted(*pivot));
+            if link_dir.square_magnitude() < PRECISION2 {
+                self.dead_links.add(link_id);
                 continue;
             }
             if !is_leprous {
-                leprous_links.insert(n_link_id);
+                self.leprous_links.add(link_id);
             }
-            let Ok(mut angle) = ref_link_dir.angle(&cur_dir) else {
-                continue;
-            };
-            let is_frontier = n_link.movability() == DegreeOfFreedom::Frontier;
-            let mut check_point_on_edge = true;
-            if is_frontier && (angle.abs() - PI).abs() < precision::angular() {
-                check_point_on_edge = false;
+            let mut angle = ref_link_dir.angle(&link_dir)?;
+            let mut is_check_point_on_edge = true;
+            if link.movability() == DegreeOfFreedom::Frontier && (angle.abs() - PI).abs() < precision::angular() {
+                // Glued constraints: not to be tested for a crossing.
+                is_check_point_on_edge = false;
                 angle = angle.abs();
             }
             if angle <= max_angle {
                 continue;
             }
-            let check_end_points = other_node != first_node;
-            if let Some(b) = self.check_intersection(
-                n_link,
-                polygon,
-                boxes,
-                check_end_points,
-                check_point_on_edge,
-                true,
-            ) {
+            let is_check_end_points = other_node != first_node;
+            let (is_not_intersect, b) = self.check_intersection(link, polygon, is_check_end_points, is_check_point_on_edge, true);
+            if is_not_intersect {
                 max_angle = angle;
-                let signed = if n_link.first_node() == pivot_node {
-                    n_link_id as i32
-                } else {
-                    -(n_link_id as i32)
-                };
-                result = Some((signed, other_node, cur_dir, b));
+                next = Some((oriented(link_id, link.first_node() == pivot_node), other_node, link_dir, b));
             }
         }
-        result
+        Ok(next)
     }
-
+    /// checkIntersection: true where the link does not cross the polygon. Also gives the box of the link.
     fn check_intersection(
         &self,
         link: &MeshEdge,
-        polygon: &[i32],
-        poly_boxes: &[BndB2d],
-        consider_end_point_touch: bool,
-        consider_point_on_edge: bool,
-        skip_last_edge: bool,
-    ) -> Option<BndB2d> {
-        let mut link_box = BndB2d::new();
-        update_bnd_box(
-            self.mesh_data.get_node(link.first_node()).coord(),
-            self.mesh_data.get_node(link.last_node()).coord(),
-            &mut link_box,
-        );
-        let poly_len = if skip_last_edge && !polygon.is_empty() {
-            polygon.len() - 1
-        } else {
-            polygon.len()
-        };
+        polygon: &Polygon,
+        is_consider_end_point_touch: bool,
+        is_consider_point_on_edge: bool,
+        is_skip_last_edge: bool,
+    ) -> (bool, BndB2d) {
+        let b = box_of(self.mesh_data.get_node(link.first_node()).coord(), self.mesh_data.get_node(link.last_node()).coord());
+        let len = polygon.len() - is_skip_last_edge as usize;
         let is_frontier = link.movability() == DegreeOfFreedom::Frontier;
-        for i in 0..poly_len {
-            if !link_box.is_out(&poly_boxes[i]) {
-                let poly_link = self.mesh_data.get_link(polygon[i].unsigned_abs() as usize);
-                if poly_link.movability() == DegreeOfFreedom::Frontier && is_frontier {
-                    continue;
-                }
-                let (flag, _) = self.int_seg_seg(
-                    link,
-                    poly_link,
-                    consider_end_point_touch,
-                    consider_point_on_edge,
-                );
-                if flag != IntFlag::NoIntersection {
-                    return None;
+        for (&info, poly_box) in polygon.links.iter().zip(&polygon.boxes).take(len) {
+            if b.is_out(poly_box) {
+                continue;
+            }
+            let poly_link = self.mesh_data.get_link(id(info));
+            // Not between two frontier links.
+            if poly_link.movability() == DegreeOfFreedom::Frontier && is_frontier {
+                continue;
+            }
+            let (flag, _) = self.int_seg_seg(link, poly_link, is_consider_end_point_touch, is_consider_point_on_edge);
+            if flag != IntFlag::NoIntersection {
+                return (false, b);
+            }
+        }
+        (true, b)
+    }
+    /// addTriangle: from its links with their signs. Not where no circle goes through its corners.
+    fn add_triangle(&mut self, edges_info: [i32; 3], nodes: [usize; 3]) -> Result<()> {
+        let triangle = MeshTriangle::new(edges_info.map(id), edges_info.map(|i| i > 0), DegreeOfFreedom::Free);
+        let new = self.mesh_data.add_element(triangle)?;
+        if self.init_circles {
+            let [a, b, c] = nodes.map(|n| self.coord(n));
+            if !self.circles.bind_triangle(new, &a, &b, &c) {
+                self.mesh_data.remove_element(new);
+            }
+        }
+        Ok(())
+    }
+    /// cleanupPolygon: removes the triangles inside of it.
+    fn cleanup_polygon(&mut self, polygon: &Polygon) -> Result<()> {
+        if polygon.len() < 3 {
+            return Ok(());
+        }
+        let mut ignored = Marks::default();
+        ignored.clear();
+        let mut kill = Kill {
+            polygon,
+            vertices: Vec::with_capacity(polygon.len() + 2),
+            is_vertex: Marks::default(),
+            survived: Marks::default(),
+            loop_edges: IntBoolMap::new(),
+        };
+        kill.is_vertex.clear();
+        for (i, &info) in polygon.links.iter().enumerate() {
+            let link = id(info);
+            ignored.add(link);
+            let inner = self.mesh_data.elements_connected_to(link).iter().find(|&t| {
+                let element = self.mesh_data.get_element(t);
+                element.edges().into_iter().zip(element.orientations).any(|(e, o)| e == link && o == (info > 0))
+            });
+            if let Some(t) = inner {
+                self.delete_triangle(t, &mut kill.loop_edges);
+            }
+            // Every second link has two new vertices.
+            if i % 2 == 0 {
+                for n in self.oriented_nodes(info) {
+                    kill.is_vertex.add(n);
+                    kill.vertices.push(n);
                 }
             }
         }
-        Some(link_box)
+        // A closed row.
+        if kill.vertices.first() != kill.vertices.last() {
+            kill.vertices.push(kill.vertices[0]);
+        }
+        kill.survived = ignored.clone();
+        let mut frames: Vec<(usize, usize)> = Vec::new();
+        for i in 0..kill.vertices.len() - 1 {
+            // Frames of nodes: the last frame goes first, but within a frame the first node.
+            let mut nodes: Vec<usize> = Vec::new();
+            let mut victim = Some(kill.vertices[i]);
+            while let Some(v) = victim {
+                let before = nodes.len();
+                self.kill_triangles_around_vertex(v, &mut kill, &mut nodes)?;
+                if nodes.len() > before {
+                    frames.push((before, nodes.len()));
+                }
+                victim = frames.last_mut().map(|(at, _)| {
+                    *at += 1;
+                    nodes[*at - 1]
+                });
+                if frames.last().is_some_and(|(at, end)| at == end) {
+                    frames.pop();
+                }
+            }
+        }
+        for e in kill.loop_edges.keys() {
+            if !ignored.contains(e) && self.mesh_data.elements_connected_to(e).is_empty() {
+                self.mesh_data.remove_link(e, false);
+            }
+        }
+        Ok(())
     }
-
-    fn cleanup_polygon(&mut self, polygon: &[i32], poly_boxes: &[BndB2d]) {
-        if polygon.len() < 3 {
+    /// killTrianglesAroundVertex: removes the triangles and links that lie inside the polygon or cross it.
+    fn kill_triangles_around_vertex(&mut self, zombie: usize, kill: &mut Kill, victims: &mut Vec<usize>) -> Result<()> {
+        // (Links leave the list while it is walked.)
+        let mut at = self.mesh_data.links_from(zombie);
+        while let Some(link_id) = self.mesh_data.link_at(at) {
+            self.kill_link_at_vertex(link_id, zombie, kill, victims)?;
+            at = self.mesh_data.link_after(at);
+        }
+        Ok(())
+    }
+    fn kill_link_at_vertex(&mut self, link_id: usize, zombie: usize, kill: &mut Kill, victims: &mut Vec<usize>) -> Result<()> {
+        if kill.survived.contains(link_id) {
+            return Ok(());
+        }
+        let link = *self.mesh_data.get_link(link_id);
+        if link.movability() == DegreeOfFreedom::Frontier {
+            // It stays, but if it lies on the polygon its triangles go.
+            if self.check_intersection(&link, kill.polygon, false, true, false).0 {
+                kill.survived.add(link_id);
+                return Ok(());
+            }
+        } else {
+            let other_node = link.other_node(zombie);
+            if !kill.is_vertex.contains(other_node) {
+                if self.is_vertex_inside_polygon(other_node, &kill.vertices)? {
+                    victims.push(other_node);
+                } else {
+                    // It is outside, but the link may cross the polygon.
+                    self.kill_triangles_on_intersecting_links(link_id, other_node, kill);
+                    return Ok(());
+                }
+            }
+        }
+        kill.survived.add(link_id);
+        self.kill_link_triangles(link_id, &mut kill.loop_edges);
+        Ok(())
+    }
+    /// isVertexInsidePolygon: by the sum of the angles.
+    fn is_vertex_inside_polygon(&self, vertex: usize, polygon_vertices: &[usize]) -> Result<bool> {
+        if polygon_vertices.len() < 3 {
+            return Ok(false);
+        }
+        let center = self.coord(vertex);
+        let dir_to = |v: usize| Vec2d::from_xy(self.coord(v).subtracted(center));
+        let mut prev_dir = dir_to(polygon_vertices[0]);
+        if prev_dir.square_magnitude() < PRECISION2 {
+            return Ok(true);
+        }
+        let mut total = 0.0;
+        for &v in &polygon_vertices[1..] {
+            let dir = dir_to(v);
+            if dir.square_magnitude() < PRECISION2 {
+                return Ok(true);
+            }
+            total += dir.angle(&prev_dir)?;
+            prev_dir = dir;
+        }
+        Ok((f64::abs(total) - ANGLE_2PI).abs() <= precision::angular())
+    }
+    /// killTrianglesOnIntersectingLinks: if the link crosses the polygon its triangles go, and the links at its end are
+    /// looked at in the same way.
+    fn kill_triangles_on_intersecting_links(&mut self, link: usize, end_point: usize, kill: &mut Kill) {
+        if !self.kill_if_intersecting(link, kill) {
             return;
         }
-        let mut loop_edges = BTreeMap::new();
-        let mut ignored_edges = BTreeSet::new();
-        let mut poly_verts_set = BTreeSet::new();
-        let mut poly_verts = Vec::new();
-
-        for (idx, &edge_info) in polygon.iter().enumerate() {
-            let eid = edge_info.unsigned_abs() as usize;
-            ignored_edges.insert(eid);
-            let is_forward = edge_info > 0;
-            let pair = *self.mesh_data.elements_connected_to(eid);
-            for elem_it in 1..=pair.extent() {
-                let elem_id = pair.index(elem_it);
-                if elem_id < 0 {
-                    continue;
-                }
-                let elem = self.mesh_data.get_element(elem_id as usize);
-                let mut found = false;
-                for i in 0..3 {
-                    if elem.edges[i] == eid && elem.orientations[i] == is_forward {
-                        found = true;
-                        break;
-                    }
-                }
-                if found {
-                    self.delete_triangle(elem_id as usize, &mut loop_edges);
-                    break;
-                }
+        let mut stack: Vec<(usize, Cursor, bool)> = vec![(end_point, self.mesh_data.links_from(end_point), true)];
+        while let Some((node, at, is_first)) = stack.last_mut() {
+            if !std::mem::take(is_first) {
+                *at = self.mesh_data.link_after(*at);
             }
-            // Note: OCCT `aPolyIt` is 1-based, so `(aPolyIt % 2) != 0` corresponds to `(idx % 2) == 0`.
-            if idx % 2 == 0 {
-                let pe = self.mesh_data.get_link(eid);
-                let (n0, n1) = (pe.first_node(), pe.last_node());
-                poly_verts_set.insert(n0);
-                poly_verts_set.insert(n1);
-                if edge_info > 0 {
-                    poly_verts.push(n0);
-                    poly_verts.push(n1);
-                } else {
-                    poly_verts.push(n1);
-                    poly_verts.push(n0);
-                }
-            }
-        }
-        if !poly_verts.is_empty() && poly_verts[0] != *poly_verts.last().unwrap() {
-            poly_verts.push(poly_verts[0]);
-        }
-        let mut survived_links = ignored_edges.clone();
-        for i in 0..poly_verts.len().saturating_sub(1) {
-            let mut frames: Vec<Frame> = Vec::new();
-            let mut stack_data: Vec<usize> = Vec::new();
-            let mut current = Some(poly_verts[i]);
-            while let Some(victim) = current {
-                let prev_len = stack_data.len();
-                self.kill_triangles_around_vertex(
-                    victim,
-                    &poly_verts,
-                    &poly_verts_set,
-                    polygon,
-                    poly_boxes,
-                    &mut survived_links,
-                    &mut loop_edges,
-                    &mut stack_data,
-                );
-                let new_len = stack_data.len();
-                if new_len > prev_len {
-                    frames.push(Frame { current: prev_len, end: new_len });
-                }
-                current = if let Some(top) = frames.last_mut() {
-                    let elem = stack_data[top.current];
-                    top.current += 1;
-                    if top.current == top.end {
-                        frames.pop();
-                    }
-                    Some(elem)
-                } else {
-                    None
-                };
-            }
-        }
-        for &lid in loop_edges.keys() {
-            if ignored_edges.contains(&lid) {
+            let (node, at) = (*node, *at);
+            let Some(link) = self.mesh_data.link_at(at) else {
+                stack.pop();
                 continue;
-            }
-            if self.mesh_data.elements_connected_to(lid).is_empty() {
-                self.mesh_data.remove_link(lid, false);
+            };
+            let other_node = self.mesh_data.get_link(link).other_node(node);
+            if self.kill_if_intersecting(link, kill) {
+                stack.push((other_node, self.mesh_data.links_from(other_node), true));
             }
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn kill_triangles_around_vertex(
-        &mut self,
-        zombie_node_id: usize,
-        poly_verts: &[usize],
-        poly_verts_set: &BTreeSet<usize>,
-        polygon: &[i32],
-        poly_boxes: &[BndB2d],
-        survived_links: &mut BTreeSet<usize>,
-        loop_edges: &mut BTreeMap<usize, bool>,
-        victim_nodes: &mut Vec<usize>,
-    ) {
-        let neighbors: Vec<usize> = self.mesh_data.links_connected_to(zombie_node_id).to_vec();
-        for n_link_id in neighbors {
-            if survived_links.contains(&n_link_id) {
-                continue;
-            }
-            let n_link = *self.mesh_data.get_link(n_link_id);
-            if n_link.movability() == DegreeOfFreedom::Frontier {
-                if self
-                    .check_intersection(&n_link, polygon, poly_boxes, false, true, false)
-                    .is_some()
-                {
-                    survived_links.insert(n_link_id);
-                    continue;
-                }
-            } else {
-                let other_node = if n_link.first_node() == zombie_node_id {
-                    n_link.last_node()
-                } else {
-                    n_link.first_node()
-                };
-                if !poly_verts_set.contains(&other_node) {
-                    if self.is_vertex_inside_polygon(other_node, poly_verts) {
-                        victim_nodes.push(other_node);
-                    } else {
-                        self.kill_triangles_on_intersecting_links(
-                            n_link_id,
-                            &n_link,
-                            other_node,
-                            polygon,
-                            poly_boxes,
-                            survived_links,
-                            loop_edges,
-                        );
-                        continue;
-                    }
-                }
-            }
-            survived_links.insert(n_link_id);
-            self.kill_link_triangles(n_link_id, loop_edges);
-        }
-    }
-
-    fn is_vertex_inside_polygon(&self, vertex_id: usize, poly_verts: &[usize]) -> bool {
-        if poly_verts.len() < 3 {
+    /// Whether the link, looked at for the first time, crosses the polygon. Then its triangles are gone.
+    fn kill_if_intersecting(&mut self, link: usize, kill: &mut Kill) -> bool {
+        if kill.survived.contains(link) {
             return false;
         }
-        let center = *self.mesh_data.get_node(vertex_id).coord();
-        let mut prev_dir = Vec2d::from_xy(
-            self.mesh_data.get_node(poly_verts[0]).coord().subtracted(center),
-        );
-        let p2 = prec2();
-        if prev_dir.square_magnitude() < p2 {
-            return true;
+        let is_not_intersect = self.check_intersection(self.mesh_data.get_link(link), kill.polygon, false, false, false).0;
+        kill.survived.add(link);
+        if !is_not_intersect {
+            self.kill_link_triangles(link, &mut kill.loop_edges);
         }
-        let mut total_ang = 0.0;
-        for &pv in &poly_verts[1..] {
-            let cur_dir = Vec2d::from_xy(self.mesh_data.get_node(pv).coord().subtracted(center));
-            if cur_dir.square_magnitude() < p2 {
-                return true;
-            }
-            if let Ok(a) = cur_dir.angle(&prev_dir) {
-                total_ang += a;
-            }
-            prev_dir = cur_dir;
-        }
-        (total_ang.abs() - ANGLE_2PI).abs() <= precision::angular()
+        !is_not_intersect
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn kill_triangles_on_intersecting_links(
-        &mut self,
-        link_id: usize,
-        link: &MeshEdge,
-        end_point: usize,
-        polygon: &[i32],
-        poly_boxes: &[BndB2d],
-        survived_links: &mut BTreeSet<usize>,
-        loop_edges: &mut BTreeMap<usize, bool>,
-    ) {
-        if survived_links.contains(&link_id) {
-            return;
-        }
-        let not_intersect = self
-            .check_intersection(link, polygon, poly_boxes, false, false, false)
-            .is_some();
-        survived_links.insert(link_id);
-        if not_intersect {
-            return;
-        }
-        self.kill_link_triangles(link_id, loop_edges);
-        let neighbors: Vec<usize> = self.mesh_data.links_connected_to(end_point).to_vec();
-        for n_id in neighbors {
-            let n_link = *self.mesh_data.get_link(n_id);
-            let other = if n_link.first_node() == end_point {
-                n_link.last_node()
-            } else {
-                n_link.first_node()
-            };
-            self.kill_triangles_on_intersecting_links(
-                n_id,
-                &n_link,
-                other,
-                polygon,
-                poly_boxes,
-                survived_links,
-                loop_edges,
-            );
+    /// killLinkTriangles
+    fn kill_link_triangles(&mut self, link: usize, loop_edges: &mut IntBoolMap) {
+        for _ in 0..self.mesh_data.elements_connected_to(link).extent() {
+            let first = self.mesh_data.elements_connected_to(link).first_index();
+            if first >= 0 {
+                self.delete_triangle(first as usize, loop_edges);
+            }
         }
     }
-
-    fn kill_link_triangles(&mut self, link_id: usize, loop_edges: &mut BTreeMap<usize, bool>) {
-        let nb = self.mesh_data.elements_connected_to(link_id).extent();
-        for _ in 0..nb {
-            let eid = self.mesh_data.elements_connected_to(link_id).first_index();
-            if eid < 0 {
-                continue;
-            }
-            self.delete_triangle(eid as usize, loop_edges);
-        }
-    }
-
-    fn get_oriented_nodes(edge: &MeshEdge, is_forward: bool) -> [usize; 2] {
-        if is_forward {
-            [edge.first_node(), edge.last_node()]
+    /// getOrientedNodes: the start and the end of a link with its sign.
+    #[inline]
+    fn oriented_nodes(&self, info: i32) -> [usize; 2] {
+        let link = self.mesh_data.get_link(id(info));
+        if info > 0 {
+            [link.first_node(), link.last_node()]
         } else {
-            [edge.last_node(), edge.first_node()]
+            [link.last_node(), link.first_node()]
         }
     }
-
-    fn process_loop(&mut self, link_from: usize, link_to: usize, polygon: &[i32], poly_boxes: &[BndB2d]) {
-        if link_to <= link_from + 1 {
-            return;
+    /// processLoop: meshes the links between two of the polygon as a polygon of their own. (Places count from 0.)
+    fn process_loop(&mut self, link_from: usize, link_to: usize, polygon: &Polygon) -> Result<()> {
+        if link_to < link_from + 4 {
+            return Ok(());
         }
-        let nb = link_to - link_from - 1;
-        if nb < 3 {
-            return;
-        }
-        let mut sub_poly = polygon[link_from + 1..link_to].to_vec();
-        let mut sub_boxes = poly_boxes[link_from + 1..link_to].to_vec();
-        self.mesh_polygon(&mut sub_poly, &mut sub_boxes, None);
+        let mut part = Polygon {
+            links: polygon.links[link_from + 1..link_to].to_vec(),
+            boxes: polygon.boxes[link_from + 1..link_to].to_vec(),
+        };
+        self.mesh_polygon(&mut part, None)
     }
-
+    /// createAndReplacePolygonLink
     fn create_and_replace_polygon_link(
         &mut self,
         nodes: [usize; 2],
-        pnts: [Pnt2d; 2],
-        root_idx: usize,
+        points: [XY; 2],
+        at: usize,
         flag: ReplaceFlag,
-        polygon: &mut Vec<i32>,
-        poly_boxes: &mut Vec<BndB2d>,
-    ) -> i32 {
-        let new_eid = self
-            .mesh_data
-            .add_link(MeshEdge::new(nodes[0], nodes[1], DegreeOfFreedom::Free));
-        let mut new_box = BndB2d::new();
-        update_bnd_box(&pnts[0].xy(), &pnts[1].xy(), &mut new_box);
+        polygon: &mut Polygon,
+    ) {
+        let new = self.mesh_data.add_link(MeshEdge::new(nodes[0], nodes[1], DegreeOfFreedom::Free));
+        let b = box_of(&points[0], &points[1]);
         match flag {
             ReplaceFlag::Replace => {
-                polygon[root_idx] = new_eid;
-                poly_boxes[root_idx] = new_box;
+                polygon.links[at] = new;
+                polygon.boxes[at] = b;
             }
             ReplaceFlag::InsertAfter => {
-                polygon.insert(root_idx + 1, new_eid);
-                poly_boxes.insert(root_idx + 1, new_box);
+                polygon.links.insert(at + 1, new);
+                polygon.boxes.insert(at + 1, b);
             }
         }
-        new_eid
     }
-
-    fn mesh_polygon(
-        &mut self,
-        polygon: &mut Vec<i32>,
-        poly_boxes: &mut Vec<BndB2d>,
-        mut skipped: Option<&mut BTreeSet<usize>>,
-    ) {
-        if self.mesh_elementary_polygon(polygon) {
-            return;
+    /// meshPolygon: straightens out crossings of the frontier links in it, then fills it with triangles.
+    fn mesh_polygon(&mut self, polygon: &mut Polygon, skipped: Option<&mut Marks>) -> Result<()> {
+        if self.mesh_elementary_polygon(polygon)? {
+            return Ok(());
         }
-
-        let mut poly_len = polygon.len();
-        let poly_area = self.poly_area(polygon, 0, poly_len).abs();
-        let small_loop_area = 0.001 * poly_area;
-        let p = prec();
-
-        let mut poly_it = 0usize;
-        while poly_it + 1 < poly_len {
-            let cur_info = polygon[poly_it];
-            let cur_eid = cur_info.unsigned_abs() as usize;
-            let cur_edge = *self.mesh_data.get_link(cur_eid);
-            if cur_edge.movability() != DegreeOfFreedom::Frontier {
-                poly_it += 1;
+        if !self.correct_boundary(polygon, skipped)? {
+            return Ok(());
+        }
+        let mut parts: VecDeque<Polygon> = VecDeque::new();
+        let mut current = std::mem::take(polygon);
+        loop {
+            let cut = self.decompose_simple_polygon(&mut current)?;
+            if cut.len() > 0 {
+                parts.push_back(cut);
+            }
+            if current.len() == 0 {
+                match parts.pop_front() {
+                    Some(p) => current = p,
+                    None => return Ok(()),
+                }
+            }
+        }
+    }
+    /// The first half of meshPolygon. False where the polygon is dealt with already. (Places count from 0.)
+    fn correct_boundary(&mut self, polygon: &mut Polygon, mut skipped: Option<&mut Marks>) -> Result<bool> {
+        let small_loop_area = 0.001 * self.poly_area(polygon, 0, polygon.len() - 1).abs();
+        let is_frontier = |ds: &DataStructureOfDelaun, info: i32| ds.get_link(id(info)).movability() == DegreeOfFreedom::Frontier;
+        let mut at = 0;
+        'links: while at + 1 < polygon.len() {
+            let info = polygon.links[at];
+            if !is_frontier(&self.mesh_data, info) {
+                at += 1;
                 continue;
             }
-            let mut cur_nodes = Self::get_oriented_nodes(&cur_edge, cur_info > 0);
-            let mut cur_pnts = [
-                Pnt2d::from_xy(*self.mesh_data.get_node(cur_nodes[0]).coord()),
-                Pnt2d::from_xy(*self.mesh_data.get_node(cur_nodes[1]).coord()),
-            ];
-
-            let mut next_it = poly_it + 1;
-            while next_it < poly_len {
-                let next_info = polygon[next_it];
-                let next_eid = next_info.unsigned_abs() as usize;
-                let next_edge = *self.mesh_data.get_link(next_eid);
-                if next_edge.movability() != DegreeOfFreedom::Frontier {
-                    next_it += 1;
+            let mut cur_edge = *self.mesh_data.get_link(id(info));
+            let mut cur_nodes = self.oriented_nodes(info);
+            let mut cur_pnts = cur_nodes.map(|n| self.coord(n));
+            let mut next_at = at + 1;
+            while next_at < polygon.len() {
+                let next_info = polygon.links[next_at];
+                if !is_frontier(&self.mesh_data, next_info) {
+                    next_at += 1;
                     continue;
                 }
-                let mut next_nodes = Self::get_oriented_nodes(&next_edge, next_info > 0);
-                let mut next_pnts = [
-                    Pnt2d::from_xy(*self.mesh_data.get_node(next_nodes[0]).coord()),
-                    Pnt2d::from_xy(*self.mesh_data.get_node(next_nodes[1]).coord()),
-                ];
-
-                let (int_flag, int_pnt) = self.int_seg_seg(&cur_edge, &next_edge, false, true);
-                if int_flag == IntFlag::NoIntersection {
-                    next_it += 1;
-                    continue;
-                }
-
+                let next_edge = *self.mesh_data.get_link(id(next_info));
+                let mut next_nodes = self.oriented_nodes(next_info);
+                let mut next_pnts = next_nodes.map(|n| self.coord(n));
+                let (flag, int_pnt) = self.int_seg_seg(&cur_edge, &next_edge, false, true);
                 let mut is_remove_from_first = false;
                 let mut is_add_replacing_edge = true;
-                let mut idx_to_remove_to = next_it;
-
-                match int_flag {
+                let mut remove_to = next_at;
+                match flag {
                     IntFlag::Cross => {
-                        let mut loop_area = self.poly_area(polygon, poly_it + 1, next_it + 1);
-                        let v1 = Vec2d::from_points(&int_pnt, &cur_pnts[1]);
-                        let v2 = Vec2d::from_points(&int_pnt, &next_pnts[0]);
-                        loop_area += v1.crossed(&v2) / 2.0;
+                        let mut loop_area = self.poly_area(polygon, at + 1, next_at);
+                        let vec1 = cur_pnts[1].subtracted(int_pnt);
+                        let vec2 = next_pnts[0].subtracted(int_pnt);
+                        loop_area += vec1.crossed(vec2) / 2.0;
                         if loop_area.abs() > small_loop_area {
                             next_nodes[1] = cur_nodes[0];
                             next_pnts[1] = cur_pnts[0];
-                            self.create_and_replace_polygon_link(
-                                next_nodes,
-                                next_pnts,
-                                next_it,
-                                ReplaceFlag::Replace,
-                                polygon,
-                                poly_boxes,
-                            );
-                            self.process_loop(poly_it, next_it, polygon, poly_boxes);
-                            return;
+                            self.create_and_replace_polygon_link(next_nodes, next_pnts, next_at, ReplaceFlag::Replace, polygon);
+                            self.process_loop(at, next_at, polygon)?;
+                            return Ok(false);
                         }
-                        let d1 = int_pnt.square_distance(&next_pnts[0]);
-                        let d2 = int_pnt.square_distance(&next_pnts[1]);
-                        let close_to_start = d1 < d2;
-                        let end_idx = if close_to_start { 0 } else { 1 };
-                        cur_nodes[1] = next_nodes[end_idx];
-                        cur_pnts[1] = next_pnts[end_idx];
-                        if close_to_start {
-                            idx_to_remove_to -= 1;
+                        // The nearer end.
+                        let square_distance = |p: &XY| Pnt2d::from_xy(int_pnt).square_distance(&Pnt2d::from_xy(*p));
+                        let is_close_to_start = square_distance(&next_pnts[0]) < square_distance(&next_pnts[1]);
+                        let end = if is_close_to_start { 0 } else { 1 };
+                        cur_nodes[1] = next_nodes[end];
+                        cur_pnts[1] = next_pnts[end];
+                        if is_close_to_start {
+                            remove_to -= 1;
                         }
-                        if let Some(ref mut sk) = skipped {
-                            for &item in &polygon[poly_it..=idx_to_remove_to] {
-                                sk.insert(item.unsigned_abs() as usize);
+                        // Here only frontier links can cross one another.
+                        if let Some(skipped) = skipped.as_deref_mut() {
+                            for &l in &polygon.links[at..=remove_to] {
+                                skipped.add(id(l));
                             }
                         }
                     }
                     IntFlag::PointOnSegment => {
-                        let mut is_first_chopping = false;
-                        let mut check_pt = 0usize;
-                        for (ci, &rp) in cur_pnts.iter().enumerate() {
-                            let v1 = Vec2d::from_points(&rp, &next_pnts[0]);
-                            let v2 = Vec2d::from_points(&rp, &next_pnts[1]);
-                            if v1.crossed(&v2).abs() < p {
-                                is_first_chopping = true;
-                                check_pt = ci;
-                                break;
-                            }
-                        }
-                        if is_first_chopping {
+                        // Which of the two is touched by the other's end?
+                        let touching = (0..2).find(|&k| {
+                            let vec1 = next_pnts[0].subtracted(cur_pnts[k]);
+                            let vec2 = next_pnts[1].subtracted(cur_pnts[k]);
+                            vec1.crossed(vec2).abs() < PRECISION
+                        });
+                        if let Some(k) = touching {
+                            // Split the second link.
                             is_add_replacing_edge = false;
-                            is_remove_from_first = check_pt == 0;
-                            let sn = [next_nodes[0], cur_nodes[check_pt], next_nodes[1]];
-                            let sp = [next_pnts[0], cur_pnts[check_pt], next_pnts[1]];
-                            self.create_and_replace_polygon_link(
-                                [sn[0], sn[1]],
-                                [sp[0], sp[1]],
-                                next_it,
-                                ReplaceFlag::Replace,
-                                polygon,
-                                poly_boxes,
-                            );
-                            self.create_and_replace_polygon_link(
-                                [sn[1], sn[2]],
-                                [sp[1], sp[2]],
-                                next_it,
-                                ReplaceFlag::InsertAfter,
-                                polygon,
-                                poly_boxes,
-                            );
-                            self.process_loop(poly_it + check_pt, idx_to_remove_to, polygon, poly_boxes);
+                            is_remove_from_first = k == 0;
+                            let split = [next_nodes[0], cur_nodes[k], next_nodes[1]];
+                            let split_pnts = [next_pnts[0], cur_pnts[k], next_pnts[1]];
+                            for (i, flag) in [ReplaceFlag::Replace, ReplaceFlag::InsertAfter].into_iter().enumerate() {
+                                self.create_and_replace_polygon_link(
+                                    [split[i], split[i + 1]],
+                                    [split_pnts[i], split_pnts[i + 1]],
+                                    next_at,
+                                    flag,
+                                    polygon,
+                                );
+                            }
+                            self.process_loop(at + k, remove_to, polygon)?;
                         } else {
+                            // Split the first link.
                             self.create_and_replace_polygon_link(
                                 [next_nodes[1], cur_nodes[1]],
                                 [next_pnts[1], cur_pnts[1]],
-                                poly_it,
+                                at,
                                 ReplaceFlag::InsertAfter,
                                 polygon,
-                                poly_boxes,
                             );
                             cur_nodes[1] = next_nodes[1];
                             cur_pnts[1] = next_pnts[1];
-                            idx_to_remove_to += 1;
-                            self.process_loop(poly_it + 1, idx_to_remove_to, polygon, poly_boxes);
+                            remove_to += 1;
+                            self.process_loop(at + 1, remove_to, polygon)?;
                         }
                     }
                     IntFlag::Glued => {
@@ -1306,334 +994,233 @@ impl Delaun {
                         }
                     }
                     IntFlag::Same => {
-                        self.process_loop(poly_it, next_it, polygon, poly_boxes);
+                        self.process_loop(at, next_at, polygon)?;
                         is_remove_from_first = true;
                         is_add_replacing_edge = false;
                     }
-                    _ => {
-                        next_it += 1;
+                    IntFlag::NoIntersection | IntFlag::EndPointTouch => {
+                        next_at += 1;
                         continue;
                     }
                 }
-
                 if is_add_replacing_edge {
-                    self.create_and_replace_polygon_link(
-                        cur_nodes,
-                        cur_pnts,
-                        poly_it,
-                        ReplaceFlag::Replace,
-                        polygon,
-                        poly_boxes,
-                    );
+                    self.create_and_replace_polygon_link(cur_nodes, cur_pnts, at, ReplaceFlag::Replace, polygon);
+                    cur_edge = *self.mesh_data.get_link(id(polygon.links[at]));
                 }
-
-                let rem_from = if is_remove_from_first { poly_it } else { poly_it + 1 };
-                if rem_from <= idx_to_remove_to && idx_to_remove_to < polygon.len() {
-                    polygon.drain(rem_from..=idx_to_remove_to);
-                    poly_boxes.drain(rem_from..=idx_to_remove_to);
+                let remove_from = if is_remove_from_first { at } else { at + 1 };
+                if remove_from <= remove_to {
+                    polygon.links.drain(remove_from..=remove_to);
+                    polygon.boxes.drain(remove_from..=remove_to);
                 }
-                poly_len = polygon.len();
                 if is_remove_from_first {
-                    break;
+                    // The link that is at this place now.
+                    continue 'links;
                 }
-                next_it = poly_it + 1;
+                next_at = at + 1;
             }
-            if poly_it + 1 < poly_len {
-                // Only advance if we didn't remove from first; wait, preserve OCCT's exact loop step:
-                poly_it += 1;
-            } else {
-                break;
-            }
+            at += 1;
         }
-
-        let mut stack: Vec<(Vec<i32>, Vec<BndB2d>)> = Vec::new();
-        let mut cur_poly = std::mem::take(polygon);
-        let mut cur_boxes = std::mem::take(poly_boxes);
-        loop {
-            let mut cut_poly = Vec::new();
-            let mut cut_boxes = Vec::new();
-            self.decompose_simple_polygon(&mut cur_poly, &mut cur_boxes, &mut cut_poly, &mut cut_boxes);
-            if !cut_poly.is_empty() {
-                stack.push((cut_poly, cut_boxes));
-            }
-            if cur_poly.is_empty() {
-                if let Some((p_next, b_next)) = stack.pop() {
-                    cur_poly = p_next;
-                    cur_boxes = b_next;
-                } else {
-                    break;
-                }
-            }
-        }
+        Ok(true)
     }
-
-    fn mesh_elementary_polygon(&mut self, polygon: &[i32]) -> bool {
-        if polygon.len() < 3 {
-            return true;
+    /// meshElementaryPolygon: false where the polygon has more than three links.
+    fn mesh_elementary_polygon(&mut self, polygon: &Polygon) -> Result<bool> {
+        if polygon.len() != 3 {
+            return Ok(polygon.len() < 3);
         }
-        if polygon.len() > 3 {
-            return false;
-        }
-        let mut edges = [0usize; 3];
-        let mut ori = [false; 3];
-        for i in 0..3 {
-            let info = polygon[i];
-            edges[i] = info.unsigned_abs() as usize;
-            ori[i] = info > 0;
-        }
-        let e1 = self.mesh_data.get_link(edges[0]);
-        let e2 = self.mesh_data.get_link(edges[1]);
-        let mut nodes = [e1.first_node(), e1.last_node(), e2.first_node()];
+        let info = [polygon.links[0], polygon.links[1], polygon.links[2]];
+        let edge1 = self.mesh_data.get_link(id(info[0]));
+        let edge2 = self.mesh_data.get_link(id(info[1]));
+        let mut nodes = [edge1.first_node(), edge1.last_node(), edge2.first_node()];
         if nodes[2] == nodes[0] || nodes[2] == nodes[1] {
-            nodes[2] = e2.last_node();
+            nodes[2] = edge2.last_node();
         }
-        self.add_triangle(edges, ori, nodes);
-        true
+        self.add_triangle(info, nodes)?;
+        Ok(true)
     }
-
-    fn decompose_simple_polygon(
-        &mut self,
-        polygon: &mut Vec<i32>,
-        poly_boxes: &mut Vec<BndB2d>,
-        poly_cut: &mut Vec<i32>,
-        boxes_cut: &mut Vec<BndB2d>,
-    ) {
-        if self.mesh_elementary_polygon(polygon) {
+    /// decomposeSimplePolygon: cuts the best triangle on the first link off. What is on the other side of it is given
+    /// back, what is left stays in `polygon`. (`it` counts from 1, as in OCCT.)
+    fn decompose_simple_polygon(&mut self, polygon: &mut Polygon) -> Result<Polygon> {
+        let mut cut = Polygon::default();
+        if self.mesh_elementary_polygon(polygon)? {
             polygon.clear();
-            poly_boxes.clear();
-            return;
+            return Ok(cut);
         }
-
-        let first_info = polygon[0];
-        let first_edge = *self.mesh_data.get_link(first_info.unsigned_abs() as usize);
-        let [n0, n1] = Self::get_oriented_nodes(&first_edge, first_info > 0);
-        let mut nodes = [n0, n1, 0usize];
-        let ref_v0 = Pnt2d::from_xy(*self.mesh_data.get_node(n0).coord());
-        let ref_v1 = Pnt2d::from_xy(*self.mesh_data.get_node(n1).coord());
-        let mut ref_dir = Vec2d::from_points(&ref_v0, &ref_v1);
-        let ref_len = ref_dir.magnitude();
-        if ref_len < prec() {
+        let first_info = polygon.links[0];
+        let [n0, n1] = self.oriented_nodes(first_info);
+        let (v0, v1) = (self.coord(n0), self.coord(n1));
+        let mut ref_edge_dir = Vec2d::from_xy(v1.subtracted(v0));
+        let ref_edge_len = ref_edge_dir.magnitude();
+        if ref_edge_len < PRECISION {
             polygon.clear();
-            poly_boxes.clear();
-            return;
+            return Ok(cut);
         }
-        ref_dir.divide(ref_len);
+        ref_edge_dir = ref_edge_dir.divided(ref_edge_len);
 
-        let mut used_link_idx: Option<usize> = None;
-        let mut opt_angle = 0.0;
-        let mut min_dist = f64::MAX;
-        let mut ref_v2 = Pnt2d::new(0.0, 0.0);
-        let poly_len = polygon.len();
-
-        for link_it in 2..poly_len {
-            let info = polygon[link_it];
-            let next_edge = self.mesh_data.get_link(info.unsigned_abs() as usize);
-            let pivot_node = if info > 0 {
-                next_edge.first_node()
-            } else {
-                next_edge.last_node()
-            };
+        // The point nearest to the end of the first link.
+        let mut used: Option<(usize, usize, XY)> = None;
+        let (mut opt_angle, mut min_dist) = (0.0, f64::MAX);
+        let len = polygon.len();
+        for it in 3..=len {
+            let info = polygon.links[it - 1];
+            let pivot_node = self.oriented_nodes(info)[0];
+            // The ends touch here.
             if pivot_node == n1 {
                 continue;
             }
-            let pivot_v = Pnt2d::from_xy(*self.mesh_data.get_node(pivot_node).coord());
-            let dist_dir = Vec2d::from_points(&ref_v1, &pivot_v);
-            let dist = ref_dir.crossed(&dist_dir);
-            let Ok(ang_raw) = ref_dir.angle(&dist_dir) else {
-                continue;
-            };
-            let angle = ang_raw.abs();
+            let pivot = self.coord(pivot_node);
+            let distance_dir = Vec2d::from_xy(pivot.subtracted(v1));
+            let dist = ref_edge_dir.crossed(&distance_dir);
+            let angle = ref_edge_dir.angle(&distance_dir)?.abs();
             let abs_dist = dist.abs();
-            if abs_dist < prec() || dist < 0.0 {
+            if abs_dist < PRECISION || dist < 0.0 {
                 continue;
             }
-            if abs_dist >= min_dist && (angle <= opt_angle || angle > ANG_DEV_90_DEG) {
+            if abs_dist >= min_dist && (angle <= opt_angle || angle > ANG_DEVIATION_90_DEG) {
                 continue;
             }
-
-            let mut is_intersect = false;
-            for &(ref_n, ref_p) in &[(n0, ref_v0), (n1, ref_v1)] {
-                let mut b = BndB2d::new();
-                update_bnd_box(&ref_p.xy(), &pivot_v.xy(), &mut b);
-                let check_link = MeshEdge::new(ref_n, pivot_node, DegreeOfFreedom::Free);
-                for check_it in 1..poly_len {
-                    if check_it == link_it {
-                        continue;
-                    }
-                    if !b.is_out(&poly_boxes[check_it]) {
-                        let poly_link = self.mesh_data.get_link(polygon[check_it].unsigned_abs() as usize);
-                        if check_link.is_equal(poly_link) {
-                            continue;
-                        }
-                        let (flag, _) = self.int_seg_seg(&check_link, poly_link, false, false);
-                        if flag != IntFlag::NoIntersection {
-                            is_intersect = true;
-                            break;
-                        }
-                    }
-                }
-                if is_intersect {
-                    break;
-                }
-            }
-            if is_intersect {
+            let crosses = [(n0, v0), (n1, v1)].into_iter().any(|(node, vertex)| {
+                let b = box_of(&vertex, &pivot);
+                let check_link = MeshEdge::new(node, pivot_node, DegreeOfFreedom::Free);
+                (2..=len).filter(|&k| k != it && !b.is_out(&polygon.boxes[k - 1])).any(|k| {
+                    let poly_link = self.mesh_data.get_link(id(polygon.links[k - 1]));
+                    !check_link.is_equal(poly_link)
+                        && self.int_seg_seg(&check_link, poly_link, false, false).0 != IntFlag::NoIntersection
+                })
+            });
+            if crosses {
                 continue;
             }
             opt_angle = angle;
             min_dist = abs_dist;
-            nodes[2] = pivot_node;
-            ref_v2 = pivot_v;
-            used_link_idx = Some(link_it);
+            used = Some((it, pivot_node, pivot));
         }
-
-        let Some(used_idx) = used_link_idx else {
+        let Some((used_link, n2, v2)) = used else {
             polygon.clear();
-            poly_boxes.clear();
-            return;
+            return Ok(cut);
         };
-
-        let new_e0 = self
-            .mesh_data
-            .add_link(MeshEdge::new(nodes[1], nodes[2], DegreeOfFreedom::Free));
-        let new_e1 = self
-            .mesh_data
-            .add_link(MeshEdge::new(nodes[2], nodes[0], DegreeOfFreedom::Free));
-        let info = [first_info, new_e0, new_e1];
-        let edges = [
-            info[0].unsigned_abs() as usize,
-            info[1].unsigned_abs() as usize,
-            info[2].unsigned_abs() as usize,
-        ];
-        let ori = [info[0] > 0, info[1] > 0, info[2] > 0];
-        self.add_triangle(edges, ori, nodes);
-
-        // `used_idx` is 0-based (OCCT's `aUsedLinkId` is `used_idx + 1`).
-        if used_idx == 2 {
-            polygon.remove(0);
-            poly_boxes.remove(0);
-            polygon[0] = -info[2];
-            let mut b = BndB2d::new();
-            update_bnd_box(&ref_v0.xy(), &ref_v2.xy(), &mut b);
-            poly_boxes[0] = b;
+        let new1 = self.mesh_data.add_link(MeshEdge::new(n1, n2, DegreeOfFreedom::Free));
+        let new2 = self.mesh_data.add_link(MeshEdge::new(n2, n0, DegreeOfFreedom::Free));
+        self.add_triangle([first_info, new1, new2], [n0, n1, n2])?;
+        if used_link == 3 {
+            polygon.links.remove(0);
+            polygon.boxes.remove(0);
+            polygon.links[0] = -new2;
+            polygon.boxes[0] = box_of(&v0, &v2);
         } else {
-            if used_idx + 1 < poly_len {
-                *poly_cut = polygon.split_off(used_idx);
-                poly_cut.insert(0, -info[2]);
-                *boxes_cut = poly_boxes.split_off(used_idx);
-                let mut b = BndB2d::new();
-                update_bnd_box(&ref_v0.xy(), &ref_v2.xy(), &mut b);
-                boxes_cut.insert(0, b);
+            // On both sides of the triangle there is a part.
+            if used_link < len {
+                cut.push(-new2, box_of(&v0, &v2));
+                cut.links.extend(polygon.links.drain(used_link - 1..));
+                cut.boxes.extend(polygon.boxes.drain(used_link - 1..));
             } else {
-                polygon.pop();
-                poly_boxes.pop();
+                polygon.links.pop();
+                polygon.boxes.pop();
             }
-            polygon[0] = -info[1];
-            let mut b = BndB2d::new();
-            update_bnd_box(&ref_v1.xy(), &ref_v2.xy(), &mut b);
-            poly_boxes[0] = b;
+            polygon.links[0] = -new1;
+            polygon.boxes[0] = box_of(&v1, &v2);
         }
+        Ok(cut)
     }
-
-    fn calculate_dist(
-        v_edges: &[XY; 3],
-        points: &[XY; 3],
-        vertex: &MeshVertex,
-        distance: &mut [f64; 3],
-        sq_mod: &mut [f64; 3],
-        edge_on: &mut usize,
-    ) -> f64 {
-        let p2 = prec2();
-        let mut min_dist = f64::MAX;
-        for i in 0..3 {
-            sq_mod[i] = v_edges[i].square_modulus();
-            if sq_mod[i] <= p2 {
-                return -1.0;
+    /// RemoveVertex
+    pub fn remove_vertex(&mut self, vertex: &MeshVertex) -> Result<()> {
+        let mut selector = Selector::new();
+        selector.neighbours_of_vertex(&mut self.mesh_data, vertex);
+        let mut loop_edges = IntBoolMap::new();
+        for t in selector.elements().iter() {
+            self.delete_triangle(t, &mut loop_edges);
+        }
+        let mut count = loop_edges.len() as i32;
+        let Some((mut edge_id, is_positive)) = loop_edges.iter().next() else { return Ok(()) };
+        let mut polygon = Polygon::default();
+        let [last_node, mut pivot_node] = self.oriented_nodes(oriented(edge_id, is_positive));
+        polygon.push(oriented(edge_id, is_positive), box_of(&self.coord(last_node), &self.coord(pivot_node)));
+        loop_edges.unbind(edge_id);
+        while pivot_node != last_node {
+            let next = self.mesh_data.links_connected_to(pivot_node).find(|&l| l != edge_id && loop_edges.is_bound(l));
+            if let Some(link) = next {
+                edge_id = link;
+                let edge = *self.mesh_data.get_link(link);
+                let is_last = edge.last_node() == pivot_node;
+                // (That is the pivot node again, whichever end it is: OCCT goes no further, and leaves the hole.)
+                let node = if is_last { edge.last_node() } else { edge.first_node() };
+                polygon.push(oriented(link, is_last), box_of(&self.coord(node), &self.coord(pivot_node)));
+                pivot_node = node;
+                loop_edges.unbind(link);
             }
-            distance[i] = v_edges[i].crossed(vertex.coord().subtracted(points[i]));
-            let mut d = distance[i] * distance[i];
-            d /= sq_mod[i];
-            if d < min_dist {
-                *edge_on = i;
-                min_dist = d;
+            if count <= 0 {
+                break;
+            }
+            count -= 1;
+        }
+        self.mesh_polygon(&mut polygon, None)
+    }
+    /// AddVertices
+    pub fn add_vertices(&mut self, vertices: &mut [usize]) -> Result<()> {
+        sort_vertices(&self.mesh_data, vertices);
+        self.create_triangles_on_new_vertices(vertices)
+    }
+    /// getEdgesByType: for `Free` all links with less than two triangles.
+    pub fn get_edges_by_type(&self, edge_type: DegreeOfFreedom) -> PackedMap {
+        let mut result = PackedMap::new();
+        for e in self.mesh_data.links_of_domain().iter() {
+            let is_to_add = if edge_type == DegreeOfFreedom::Free {
+                self.mesh_data.elements_connected_to(e).extent() <= 1
+            } else {
+                self.mesh_data.get_link(e).movability() == edge_type
+            };
+            if is_to_add {
+                result.add(e);
             }
         }
-        min_dist
+        result
     }
-
-    pub fn contains(
-        &self,
-        triangle_id: usize,
-        vertex: &MeshVertex,
-        sq_tol: f64,
-        edge_on: &mut usize,
-    ) -> bool {
-        *edge_on = 0;
-        let elem = self.mesh_data.get_element(triangle_id);
-        let p = self.mesh_data.element_nodes(elem);
-        let pts = [
-            *self.mesh_data.get_node(p[0]).coord(),
-            *self.mesh_data.get_node(p[1]).coord(),
-            *self.mesh_data.get_node(p[2]).coord(),
-        ];
-        let v_edges = [
-            pts[1].subtracted(pts[0]),
-            pts[2].subtracted(pts[1]),
-            pts[0].subtracted(pts[2]),
-        ];
+    /// Contains: whether the triangle holds the vertex. Gives the link on which that lies, 0 for none.
+    fn contains(&self, triangle: usize, vertex: &MeshVertex, sq_tolerance: f64) -> Option<usize> {
+        let element = self.mesh_data.get_element(triangle);
+        let e = element.edges();
+        let points = self.mesh_data.element_nodes(element).map(|n| self.coord(n));
+        // calculateDist
         let mut distance = [0.0; 3];
-        let mut sq_mod = [0.0; 3];
-        let mut edge_on_id = 0usize;
-        let sq_min_dist =
-            Self::calculate_dist(&v_edges, &pts, vertex, &mut distance, &mut sq_mod, &mut edge_on_id);
-        if sq_min_dist < 0.0 {
-            return false;
-        }
-        let is_not_free =
-            self.mesh_data.get_link(elem.edges[edge_on_id]).movability() != DegreeOfFreedom::Free;
-        if sq_min_dist <= sq_tol {
-            if is_not_free {
-                return false;
+        let (mut sq_min_dist, mut nearest) = (f64::MAX, 0);
+        for i in 0..3 {
+            let edge = points[(i + 1) % 3].subtracted(points[i]);
+            let sq_modulus = edge.square_modulus();
+            if sq_modulus <= PRECISION2 {
+                return None;
             }
-            *edge_on = elem.edges[edge_on_id];
+            distance[i] = edge.crossed(vertex.coord().subtracted(points[i]));
+            let dist = distance[i] * distance[i] / sq_modulus;
+            if dist < sq_min_dist {
+                nearest = i;
+                sq_min_dist = dist;
+            }
         }
-        distance[0] >= 0.0 && distance[1] >= 0.0 && distance[2] >= 0.0
+        let mut on_edge = 0;
+        if sq_min_dist <= sq_tolerance {
+            if self.mesh_data.get_link(e[nearest]).movability() != DegreeOfFreedom::Free {
+                return None;
+            }
+            on_edge = e[nearest];
+        }
+        distance.iter().all(|&d| d >= 0.0).then_some(on_edge)
     }
-
-    fn int_seg_seg(
-        &self,
-        e1: &MeshEdge,
-        e2: &MeshEdge,
-        consider_end_point_touch: bool,
-        consider_point_on_edge: bool,
-    ) -> (IntFlag, Pnt2d) {
-        int_seg_seg(
-            self.mesh_data.get_node(e1.first_node()).coord(),
-            self.mesh_data.get_node(e1.last_node()).coord(),
-            self.mesh_data.get_node(e2.first_node()).coord(),
-            self.mesh_data.get_node(e2.last_node()).coord(),
-            consider_end_point_touch,
-            consider_point_on_edge,
-        )
+    /// intSegSeg
+    fn int_seg_seg(&self, a: &MeshEdge, b: &MeshEdge, end_point_touch: bool, point_on_edge: bool) -> (IntFlag, XY) {
+        let p = |n: usize| self.mesh_data.get_node(n).coord();
+        let (flag, at) =
+            int_seg_seg(p(a.first_node()), p(a.last_node()), p(b.first_node()), p(b.last_node()), end_point_touch, point_on_edge);
+        (flag, at.xy())
     }
-
-    /// `start_idx` inclusive, `end_idx` exclusive (0-based slice of `polygon`).
-    fn poly_area(&self, polygon: &[i32], start_idx: usize, end_idx: usize) -> f64 {
+    /// polyArea: of the loop between two links. (Places count from 0.)
+    fn poly_area(&self, polygon: &Polygon, start: usize, end: usize) -> f64 {
+        if start >= end || start >= polygon.len() {
+            return 0.0;
+        }
+        let ref_pnt = self.coord(self.oriented_nodes(polygon.links[start])[0]);
         let mut area = 0.0;
-        if start_idx + 1 >= end_idx || start_idx >= polygon.len() {
-            return area;
-        }
-        let cur_info = polygon[start_idx];
-        let cur_edge = self.mesh_data.get_link(cur_info.unsigned_abs() as usize);
-        let nodes0 = Self::get_oriented_nodes(cur_edge, cur_info > 0);
-        let ref_pnt = Pnt2d::from_xy(*self.mesh_data.get_node(nodes0[0]).coord());
-
-        let stop = end_idx.min(polygon.len());
-        for &info in &polygon[start_idx + 1..stop] {
-            let e = self.mesh_data.get_link(info.unsigned_abs() as usize);
-            let n = Self::get_oriented_nodes(e, info > 0);
-            let v1 = Vec2d::from_points(&ref_pnt, &Pnt2d::from_xy(*self.mesh_data.get_node(n[0]).coord()));
-            let v2 = Vec2d::from_points(&ref_pnt, &Pnt2d::from_xy(*self.mesh_data.get_node(n[1]).coord()));
-            area += v1.crossed(&v2);
+        for &info in &polygon.links[start + 1..=end] {
+            let [a, b] = self.oriented_nodes(info).map(|n| self.coord(n).subtracted(ref_pnt));
+            area += a.crossed(b);
         }
         area / 2.0
     }

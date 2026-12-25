@@ -1,18 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `Contap_Contour.{hxx,lxx,cxx}`.
+//! Port of `Contap_Contour.{hxx,lxx,cxx}`: the outline of a face seen from a direction or an eye.
 
-use crate::contap::{
-    hcont_tool, surf_props, ArcFunction, ContAna, ContapLine, ContapPoint, IType, Search,
-    SearchInside, SurfFunction, TFunction,
-};
+use crate::brep_top_adaptor::TopolTool;
+use crate::contap::{hcont_tool, surf_props, ArcFunction, ContAna, ContapLine, ContapPoint, IType, SurfFunction, View};
 use crate::{Error, Result};
-use occt_bnd::BndBox;
 use occt_classify::top_trans::CurveTransition;
 use occt_geom::{CurveType, SurfaceType};
-use occt_gp::precision;
-use occt_gp::{elclib, elslib, gp, Circ, Dir, Lin, Pnt, Pnt2d, Vec2d, Vec3};
-use occt_intss::adaptor::topol_tool::TopolTool;
-use occt_intss::adaptor::{HCurve2d, Surface};
+use occt_gp::{elclib, elslib, gp, precision, Circ, Dir, Lin, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_intss::adaptor::{ArcDomain, Surface};
+use occt_intss::intstart::search_inside::SearchInside;
+use occt_intss::intstart::search_on_boundaries::SearchOnBoundaries;
 use occt_intss::intsurf::interior_point::InteriorPoint;
 use occt_intss::intsurf::path_point::PathPoint;
 use occt_intss::intsurf::util::make_transition;
@@ -21,194 +18,98 @@ use occt_intss::intwalk::IWalking;
 use occt_math::function::FunctionSetWithDerivatives;
 use occt_math::{FunctionSetRoot, Matrix, Vector};
 use occt_topo::top_abs::{Orientation, State};
+use occt_topo::Vertex;
 use std::f64::consts::PI;
 
+type Search = SearchOnBoundaries<Vertex>;
+
+/// For squared distances.
 const TOL_PETIT: f64 = 1.0e-10;
 const TOLE: f64 = 5.0e-6;
+/// A bisection that is not done after this many steps never ends in OCCT.
+const MAX_HALVINGS: i32 = 10_000;
 
 /// `Contap_Contour`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Contour {
+    view: View,
     done: bool,
-    modeset: bool,
-    mode_dir: Option<Vec3>,
-    mode_angle: Option<f64>,
-    mode_eye: Option<Pnt>,
     slin: Vec<ContapLine>,
-    solrst: Search,
-    solins: SearchInside,
 }
 
 impl Contour {
-    pub fn new() -> Self {
-        Self::default()
+    /// Init(Direction), Init(Eye), Init(Direction, Angle)
+    pub fn new(view: View) -> Self {
+        Contour { view, done: false, slin: Vec::new() }
+    }
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slin.is_empty()
+    }
+    /// Line(1), Line(2), ...
+    pub fn lines(&self) -> &[ContapLine] {
+        &self.slin
     }
 
-    pub fn with_direction(dir: Vec3) -> Self {
-        Self {
-            mode_dir: Some(dir),
-            modeset: true,
-            ..Self::default()
-        }
-    }
-
-    pub fn with_direction_angle(dir: Vec3, angle: f64) -> Self {
-        Self {
-            mode_dir: Some(dir),
-            mode_angle: Some(angle),
-            modeset: true,
-            ..Self::default()
-        }
-    }
-
-    pub fn with_eye(eye: Pnt) -> Self {
-        Self {
-            mode_eye: Some(eye),
-            modeset: true,
-            ..Self::default()
-        }
-    }
-
-    pub fn init_direction(&mut self, dir: Vec3) {
-        self.done = false;
-        self.modeset = true;
-        self.mode_dir = Some(dir);
-        self.mode_angle = None;
-        self.mode_eye = None;
-    }
-
-    pub fn init_direction_angle(&mut self, dir: Vec3, angle: f64) {
-        self.done = false;
-        self.modeset = true;
-        self.mode_dir = Some(dir);
-        self.mode_angle = Some(angle);
-        self.mode_eye = None;
-    }
-
-    pub fn init_eye(&mut self, eye: Pnt) {
-        self.done = false;
-        self.modeset = true;
-        self.mode_dir = None;
-        self.mode_angle = None;
-        self.mode_eye = Some(eye);
-    }
-
-    #[inline] pub fn is_done(&self) -> bool { self.done }
-    #[inline] pub fn is_empty(&self) -> bool { self.slin.is_empty() }
-    #[inline] pub fn nb_lines(&self) -> usize { self.slin.len() }
-    #[inline] pub fn line(&self, index_1based: usize) -> &ContapLine { &self.slin[index_1based - 1] }
-    #[inline] pub fn lines(&self) -> &[ContapLine] { &self.slin }
-
-    fn setup_funcs<'a>(&self, surf: &'a Surface) -> (SurfFunction<'a>, ArcFunction<'a>) {
-        let mut sfunc = SurfFunction::new();
-        let mut afunc = ArcFunction::new();
-        if let Some(eye) = self.mode_eye {
-            sfunc.set_eye(eye);
-            afunc.set_eye(eye);
-        } else if let Some(dir) = self.mode_dir {
-            if let Some(ang) = self.mode_angle {
-                sfunc.set_dir_angle(&dir, ang);
-                afunc.set_dir_angle(&dir, ang);
-            } else {
-                sfunc.set_dir(&dir);
-                afunc.set_dir(&dir);
-            }
-        }
-        sfunc.set_surface(surf);
-        afunc.set_surface(surf);
-        (sfunc, afunc)
-    }
-
+    /// Perform(Surf, Domain)
     pub fn perform(&mut self, surf: &Surface, domain: &mut TopolTool) -> Result<()> {
-        if !self.modeset {
-            return Err(Error::ConstructionError("Contap_Contour::Perform"));
-        }
-        let (mut sfunc, mut afunc) = self.setup_funcs(surf);
-        match surf.get_type()? {
-            SurfaceType::Plane
-            | SurfaceType::Sphere
-            | SurfaceType::Cylinder
-            | SurfaceType::Cone => self.perform_ana(surf, domain, &mut sfunc, &mut afunc),
-            _ => self.perform_general(surf, domain, &mut sfunc, &mut afunc),
-        }
-    }
-
-    fn perform_ana(
-        &mut self,
-        surf: &Surface,
-        domain: &mut TopolTool,
-        sfunc: &mut SurfFunction,
-        afunc: &mut ArcFunction,
-    ) -> Result<()> {
         self.done = false;
         self.slin.clear();
+        let mut sfunc = SurfFunction::new(surf, self.view)?;
+        let mut afunc = ArcFunction::new(surf, self.view, sfunc.mean());
+        match surf.get_type()? {
+            SurfaceType::Plane | SurfaceType::Sphere | SurfaceType::Cylinder | SurfaceType::Cone => {
+                self.perform_ana(domain, &mut sfunc, &mut afunc)
+            }
+            _ => self.perform_general(domain, &mut sfunc, &mut afunc),
+        }
+    }
+
+    /// PerformAna(Domain)
+    fn perform_ana(&mut self, domain: &mut TopolTool, sfunc: &mut SurfFunction, afunc: &mut ArcFunction) -> Result<()> {
         let tol_arc = 1.0e-5;
+        let surf = sfunc.surface();
         let mut contana = ContAna::new();
-        let typ_func = sfunc.function_type();
         let mut perform_sol_rst = true;
         let typ_s = surf.get_type()?;
-
         match typ_s {
             SurfaceType::Plane => {
                 let pl = surf.plane()?;
-                match typ_func {
-                    TFunction::ContourStd => {
-                        if sfunc.direction().dot(pl.axis().direction()).abs() > precision::angular() {
-                            perform_sol_rst = false;
-                        }
-                    }
-                    TFunction::ContourPrs => {
-                        if pl.distance(&sfunc.eye()) > precision::confusion() {
-                            perform_sol_rst = false;
-                        }
-                    }
-                    TFunction::DraftStd => {
-                        let sina = sfunc.angle().sin();
-                        if (sfunc.direction().dot(pl.axis().direction()) + sina).abs()
-                            > precision::angular()
-                        {
-                            perform_sol_rst = false;
-                        }
-                    }
-                    TFunction::DraftPrs => {}
-                }
+                let dirpln = *pl.axis().direction();
+                // Where no point of the plane is a solution, none on a restriction is.
+                perform_sol_rst = match &self.view {
+                    View::Direction(d) => d.dot(&dirpln).abs() <= precision::angular(),
+                    View::Eye(eye) => pl.distance(eye) <= precision::confusion(),
+                    View::Draft(d, angle, _) => (d.dot(&dirpln) + angle.sin()).abs() <= precision::angular(),
+                };
             }
             SurfaceType::Sphere => {
-                let sp = surf.sphere()?;
-                match typ_func {
-                    TFunction::ContourStd => contana.perform_sphere_dir(&sp, &sfunc.direction()),
-                    TFunction::ContourPrs => contana.perform_sphere_eye(&sp, &sfunc.eye()),
-                    TFunction::DraftStd => {
-                        contana.perform_sphere_dir_angle(&sp, &sfunc.direction(), sfunc.angle())
-                    }
-                    TFunction::DraftPrs => {}
+                let s = surf.sphere()?;
+                match &self.view {
+                    View::Direction(d) => contana.perform_sphere_dir(&s, d)?,
+                    View::Eye(eye) => contana.perform_sphere_eye(&s, eye)?,
+                    View::Draft(d, angle, _) => contana.perform_sphere_dir_angle(&s, d, *angle)?,
                 }
             }
             SurfaceType::Cylinder => {
-                let cy = surf.cylinder()?;
-                match typ_func {
-                    TFunction::ContourStd => contana.perform_cylinder_dir(&cy, &sfunc.direction()),
-                    TFunction::ContourPrs => contana.perform_cylinder_eye(&cy, &sfunc.eye()),
-                    TFunction::DraftStd => {
-                        contana.perform_cylinder_dir_angle(&cy, &sfunc.direction(), sfunc.angle())
-                    }
-                    TFunction::DraftPrs => {}
+                let c = surf.cylinder()?;
+                match &self.view {
+                    View::Direction(d) => contana.perform_cylinder_dir(&c, d)?,
+                    View::Eye(eye) => contana.perform_cylinder_eye(&c, eye)?,
+                    View::Draft(d, angle, _) => contana.perform_cylinder_dir_angle(&c, d, *angle)?,
                 }
             }
-            SurfaceType::Cone => {
-                let co = surf.cone()?;
-                match typ_func {
-                    TFunction::ContourStd => contana.perform_cone_dir(&co, &sfunc.direction()),
-                    TFunction::ContourPrs => contana.perform_cone_eye(&co, &sfunc.eye()),
-                    TFunction::DraftStd => {
-                        contana.perform_cone_dir_angle(&co, &sfunc.direction(), sfunc.angle())
-                    }
-                    TFunction::DraftPrs => {}
+            _ => {
+                let c = surf.cone()?;
+                match &self.view {
+                    View::Direction(d) => contana.perform_cone_dir(&c, d)?,
+                    View::Eye(eye) => contana.perform_cone_eye(&c, eye)?,
+                    View::Draft(d, angle, _) => contana.perform_cone_dir_angle(&c, d, *angle)?,
                 }
             }
-            _ => {}
         }
-
         if typ_s != SurfaceType::Plane {
             if !contana.is_done() {
                 return Ok(());
@@ -223,8 +124,7 @@ impl Contour {
                     let circ = contana.circle()?;
                     let mut line = ContapLine::new();
                     line.set_circle(&circ);
-                    let trans = compute_transition_on_gp_circle(sfunc, surf, &circ);
-                    line.set_transition_on_s(trans);
+                    line.set_transition_on_s(compute_transition_on_gp_circle(sfunc, &circ)?);
                     self.slin.push(line);
                 }
                 CurveType::Line => {
@@ -232,663 +132,613 @@ impl Contour {
                         let lin = contana.line(i)?;
                         let mut line = ContapLine::new();
                         line.set_line(&lin);
-                        let trans = compute_transition_on_gp_line(sfunc, surf, &lin);
-                        line.set_transition_on_s(trans);
+                        line.set_transition_on_s(compute_transition_on_gp_line(sfunc, &lin)?);
                         self.slin.push(line);
                     }
                 }
                 _ => {}
             }
         }
-
         if perform_sol_rst {
-            self.solrst.perform(afunc, domain, tol_arc, tol_arc, false)?;
-            if !self.solrst.is_done() {
+            let mut solrst = Search::new();
+            solrst.perform(afunc, domain, tol_arc, tol_arc, false)?;
+            if !solrst.is_done() {
                 return Ok(());
             }
-            if self.solrst.nb_points() != 0 {
-                put_points_on_line(&self.solrst, surf, &mut self.slin)?;
+            if solrst.nb_points() != 0 {
+                put_points_on_line(&solrst, surf, &mut self.slin)?;
             }
-            if self.solrst.nb_segments() != 0 {
-                process_segments(&self.solrst, &mut self.slin, tol_arc, sfunc, surf, domain)?;
+            if solrst.nb_segments() != 0 {
+                process_segments(&solrst, &mut self.slin, tol_arc, sfunc, domain)?;
             }
+            // Every line but the restrictions is replaced by its parts inside the face, which go to the end.
             let nblinto = self.slin.len();
-            let mut to_remove = Vec::new();
+            let mut to_destroy = Vec::new();
             for i in 0..nblinto {
                 if self.slin[i].type_contour() != IType::Restriction {
                     let l = self.slin[i].clone();
-                    line_constructor(&mut self.slin, domain, &l, surf)?;
-                    to_remove.push(i);
+                    line_constructor(&mut self.slin, domain, l, surf)?;
+                    to_destroy.push(i);
                 }
             }
-            for idx in to_remove.into_iter().rev() {
-                self.slin.remove(idx);
+            for i in to_destroy.into_iter().rev() {
+                self.slin.remove(i);
             }
         }
         self.done = true;
         Ok(())
     }
 
-    fn perform_general<'a>(
-        &mut self,
-        surf: &'a Surface,
-        domain: &mut TopolTool,
-        sfunc: &mut SurfFunction<'a>,
-        afunc: &mut ArcFunction<'a>,
-    ) -> Result<()> {
-        self.done = false;
-        self.slin.clear();
+    /// Perform(Domain)
+    fn perform_general(&mut self, domain: &mut TopolTool, sfunc: &mut SurfFunction, afunc: &mut ArcFunction) -> Result<()> {
+        let surf = sfunc.surface();
         let mut tol_arc = precision::confusion();
         let eps_u = surf.u_resolution(precision::confusion())?;
         let eps_v = surf.v_resolution(precision::confusion())?;
-        let preci = eps_u.min(eps_v);
+        let preci = if eps_v < eps_u { eps_v } else { eps_u };
         let mut fleche = 0.01;
         let pas = 0.005;
-
-        let uinf = surf.first_u_parameter();
-        let usup = surf.last_u_parameter();
-        let vinf = surf.first_v_parameter();
-        let vsup = surf.last_v_parameter();
-
-        let dx = if precision::is_negative_infinite(uinf)
+        let (uinf, usup) = (surf.first_u_parameter(), surf.last_u_parameter());
+        let (vinf, vsup) = (surf.first_v_parameter(), surf.last_v_parameter());
+        let infinite = precision::is_negative_infinite(uinf)
             || precision::is_positive_infinite(usup)
             || precision::is_negative_infinite(vinf)
-            || precision::is_positive_infinite(vsup)
-        {
-            1.0
-        } else {
-            let mut b1 = BndBox::new();
-            let nu = 10usize;
-            let nv = 10usize;
-            for iu in 0..=nu {
-                let u = uinf + (usup - uinf) * (iu as f64 / nu as f64);
-                for iv in 0..=nv {
-                    let v = vinf + (vsup - vinf) * (iv as f64 / nv as f64);
-                    if let Ok(p) = surf.value(u, v) {
-                        b1.update_point(p.x(), p.y(), p.z());
+            || precision::is_positive_infinite(vsup);
+        let mut dx = 1.0;
+        if !infinite {
+            let b = occt_extrema2::bnd_surface::surface_box(surf, uinf, usup, vinf, vsup, 1e-8)?;
+            let (x0, y0, z0, x1, y1, z1) = b.get().map_err(|_| Error::ConstructionError("Bnd_Box is void"))?;
+            dx = x1 - x0;
+            for d in [y1 - y0, z1 - z0] {
+                if dx < d {
+                    dx = d;
+                }
+            }
+            if dx > 10000.0 {
+                dx = 10000.0;
+            }
+        }
+        fleche *= dx;
+        tol_arc *= dx;
+        sfunc.set_tolerance(precision::confusion());
+
+        let mut solrst = Search::new();
+        solrst.perform(afunc, domain, tol_arc, tol_arc, true)?;
+        if !solrst.is_done() {
+            return Ok(());
+        }
+        let nb_point_rst = solrst.nb_points();
+        let mut seqpdep: Vec<PathPoint> = Vec::new();
+        // Destination(1) is the first; 0 when the point is not taken yet.
+        let mut destination = vec![0i32; nb_point_rst + 1];
+        if nb_point_rst != 0 {
+            compute_tangency(&solrst, domain, sfunc, &mut seqpdep, &mut destination)?;
+        }
+
+        let mut solins = SearchInside::new();
+        solins.perform(sfunc, surf, domain, precision::confusion())?;
+        let mut seqpins: Vec<InteriorPoint> = Vec::new();
+        if !solins.points().is_empty() {
+            let mut keep_all = false;
+            if solrst.nb_segments() == 0 {
+                if let View::Direction(proj) = &self.view {
+                    if surf.get_type()? == SurfaceType::Torus {
+                        keep_all = surf.torus()?.axis().direction().dot(proj) < precision::confusion();
                     }
                 }
             }
-            if b1.is_void() {
-                1.0
-            } else if let Ok((x0, y0, z0, x1, y1, z1)) = b1.get() {
-                (x1 - x0).max(y1 - y0).max(z1 - z0).clamp(1.0, 10000.0)
-            } else {
-                1.0
-            }
-        };
-        fleche *= dx;
-        tol_arc *= dx;
-
-        sfunc.set_tolerance(precision::confusion());
-        self.solrst.perform(afunc, domain, tol_arc, tol_arc, true)?;
-        if !self.solrst.is_done() {
-            return Ok(());
-        }
-
-        let nb_point_rst = self.solrst.nb_points();
-        let mut seqpdep: Vec<PathPoint> = Vec::new();
-        let mut destination = vec![0i32; nb_point_rst + 2];
-        if nb_point_rst != 0 {
-            compute_tangency(&self.solrst, domain, sfunc, surf, &mut seqpdep, &mut destination)?;
-        }
-
-        self.solins.perform(sfunc, surf, domain, precision::confusion())?;
-        let nb_point_ins = self.solins.nb_points();
-        let mut seqpins: Vec<InteriorPoint> = Vec::new();
-        if nb_point_ins != 0 {
-            let mut keep_all = false;
-            if self.solrst.nb_segments() == 0
-                && sfunc.function_type() == TFunction::ContourStd
-                && surf.get_type()? == SurfaceType::Torus
-            {
-                let tor = surf.torus()?;
-                if tor.axis().direction().dot(&sfunc.direction()) < precision::confusion() {
-                    keep_all = true;
-                }
-            }
             if keep_all {
-                for i in 1..=nb_point_ins {
-                    seqpins.push(*self.solins.value(i));
-                }
+                seqpins.extend(solins.points());
             } else {
-                keep_inside_points(&self.solins, &self.solrst, surf, &mut seqpins);
+                keep_inside_points(&solins, &solrst, surf, &mut seqpins)?;
             }
         }
 
         if !seqpdep.is_empty() || !seqpins.is_empty() {
             let mut iwalk = IWalking::new(preci, fleche, pas, true);
-            iwalk
-                .perform(&seqpdep, &seqpins, sfunc, surf, false)
-                .map_err(|_| Error::NotDone("Contap_TheIWalking"))?;
+            iwalk.perform(&seqpdep, &seqpins, sfunc, surf, false)?;
             if !iwalk.is_done() {
                 return Ok(());
             }
-
-            let nb_lines = iwalk.nb_lines().map_err(|_| Error::NotDone("Contap_TheIWalking::NbLines"))?;
-            for j in 1..=nb_lines {
-                let iwline = iwalk.value(j)?.clone();
-                let nb_pts = iwline.nb_points();
+            for j in 1..=iwalk.nb_lines()? {
+                let iwline = iwalk.value(j)?;
+                let nbpts = iwline.nb_points();
                 let mut theline = ContapLine::new();
                 theline.set_line_on_2s(iwline.line().clone());
                 let (tgline, k) = iwline.tangent_vector();
-                let (_, _, u, v) = iwline.line().value(k).parameters();
-                let trans = compute_transition_on_line(sfunc, surf, u, v, &tgline);
-                theline.set_transition_on_s(trans);
-
-                if iwline.has_first_point() {
-                    let indfirst = iwline.first_point_index().unwrap_or(1) as usize;
-                    let pp = &seqpdep[indfirst - 1];
-                    let mut themult = pp.multiplicity();
+                let (u, v) = on_s2(iwline.line(), k)?;
+                theline.set_transition_on_s(compute_transition_on_line(sfunc, u, v, &tgline)?);
+                let ends = [
+                    (iwline.has_first_point().then(|| iwline.first_point_index()), iwline.is_tangent_at_begining(), 1),
+                    (iwline.has_last_point().then(|| iwline.last_point_index()), iwline.is_tangent_at_end(), nbpts),
+                ];
+                let mut tline = Transition::default();
+                let mut tarc = Transition::default();
+                for (end, (index, tangent, at)) in ends.into_iter().enumerate() {
+                    let Some(index) = index else {
+                        let (u, v) = on_s2(iwline.line(), at)?;
+                        let mut pt = ContapPoint::from_pnt(*theline.point(at as usize)?.value(), u, v);
+                        pt.set_parameter(at as f64);
+                        theline.add_vertex(pt);
+                        continue;
+                    };
+                    let index = index?;
+                    let ppoint = seqpdep.get(index as usize - 1).ok_or(Error::OutOfRange("Contap_Contour: seqpdep"))?;
+                    let mut themult = ppoint.multiplicity();
                     for i in (1..=nb_point_rst).rev() {
-                        if destination[i] == indfirst as i32 {
-                            let (pu, pv) = pp.parameters(themult).unwrap_or((0.0, 0.0));
-                            let mut ptdeb = ContapPoint::from_pnt(*pp.value(), pu, pv);
-                            ptdeb.set_parameter(1.0);
-                            let pstart = self.solrst.point(i);
-                            let cur_arc = pstart.arc().clone();
-                            let cur_param = pstart.parameter();
-                            let (tline, tarc) = if !iwline.is_tangent_at_begining() {
-                                let c1 = cur_arc.d1(cur_param)?; let (p2d, d2d) = (c1.p, c1.d1);
-                                let (_, d1u, d1v, normale) =
-                                    surf_props::deriv_and_norm(surf, p2d.x(), p2d.y())?;
-                                let tgtrst = d1u * d2d.x() + d1v * d2d.y();
-                                let mut tl = Transition::default();
-                                let mut ta = Transition::default();
-                                if let Ok(nd) = Dir::from_xyz(normale.xyz()) { make_transition(&pp.direction_3d()?, &tgtrst, &nd, &mut tl, &mut ta); }
-                                (tl, ta)
-                            } else {
-                                (Transition::default(), Transition::default())
-                            };
-                            ptdeb.set_arc(cur_arc, cur_param, tline, tarc);
-                            if !pstart.is_new() {
-                                if let Ok(v) = pstart.vertex() {
-                                    ptdeb.set_vertex(v.clone());
-                                }
-                            }
-                            theline.add_vertex(ptdeb);
-                            themult = themult.saturating_sub(1);
+                        if destination[i] != index {
+                            continue;
                         }
-                    }
-                } else {
-                    let (_, _, u1, v1) = iwline.value(1).parameters();
-                    let mut ptdeb = ContapPoint::from_pnt(*theline.point(1).value(), u1, v1);
-                    ptdeb.set_parameter(1.0);
-                    theline.add_vertex(ptdeb);
-                }
-
-                if iwline.has_last_point() {
-                    let indlast = iwline.last_point_index().unwrap_or(1) as usize;
-                    let pp = &seqpdep[indlast - 1];
-                    let mut themult = pp.multiplicity();
-                    for i in (1..=nb_point_rst).rev() {
-                        if destination[i] == indlast as i32 {
-                            let (pu, pv) = pp.parameters(themult).unwrap_or((0.0, 0.0));
-                            let mut ptfin = ContapPoint::from_pnt(*pp.value(), pu, pv);
-                            ptfin.set_parameter(nb_pts as f64);
-                            let pstart = self.solrst.point(i);
-                            let cur_arc = pstart.arc().clone();
-                            let cur_param = pstart.parameter();
-                            let (tline, tarc) = if !iwline.is_tangent_at_end() {
-                                let c1 = cur_arc.d1(cur_param)?; let (p2d, d2d) = (c1.p, c1.d1);
-                                let (_, d1u, d1v, normale) =
-                                    surf_props::deriv_and_norm(surf, p2d.x(), p2d.y())?;
-                                let tgtrst = d1u * d2d.x() + d1v * d2d.y();
-                                let mut tl = Transition::default();
-                                let mut ta = Transition::default();
-                                if let Ok(nd) = Dir::from_xyz(normale.xyz()) { make_transition(&pp.direction_3d()?.reversed(), &tgtrst, &nd, &mut tl, &mut ta); }
-                                (tl, ta)
-                            } else {
-                                (Transition::default(), Transition::default())
-                            };
-                            ptfin.set_arc(cur_arc, cur_param, tline, tarc);
-                            if !pstart.is_new() {
-                                if let Ok(v) = pstart.vertex() {
-                                    ptfin.set_vertex(v.clone());
-                                }
+                        let (u, v) = ppoint.parameters(themult)?;
+                        let mut pt = ContapPoint::from_pnt(*ppoint.value(), u, v);
+                        pt.set_parameter(at as f64);
+                        let pstart = solrst.point(i)?;
+                        if !tangent {
+                            let c = pstart.arc().d1(pstart.parameter())?;
+                            let mut dir = ppoint.direction_3d()?;
+                            if end == 1 {
+                                dir.reverse();
                             }
-                            theline.add_vertex(ptfin);
-                            themult = themult.saturating_sub(1);
+                            arc_transition(surf, &c.p, &c.d1, &dir, &mut tline, &mut tarc)?;
+                        } else {
+                            tline.set_undecided();
+                            tarc.set_undecided();
                         }
+                        pt.set_arc(pstart.arc().clone(), pstart.parameter(), tline, tarc);
+                        if !pstart.is_new() {
+                            pt.set_vertex(pstart.vertex()?.clone());
+                        }
+                        theline.add_vertex(pt);
+                        themult -= 1;
                     }
-                } else {
-                    let (_, _, un, vn) = iwline.value(nb_pts).parameters();
-                    let mut ptfin = ContapPoint::from_pnt(*theline.point(nb_pts as usize).value(), un, vn);
-                    ptfin.set_parameter(nb_pts as f64);
-                    theline.add_vertex(ptfin);
                 }
-
-                compute_internal_points(&mut theline, sfunc, surf, eps_u, eps_v);
-                line_constructor(&mut self.slin, domain, &theline, surf)?;
+                compute_internal_points(&mut theline, sfunc, eps_u, eps_v)?;
+                line_constructor(&mut self.slin, domain, theline, surf)?;
             }
-
-            let nbl = self.slin.len();
-            for j in 0..nbl.saturating_sub(1) {
-                let nbv1 = self.slin[j].nb_vertex();
-                for iv1 in 1..=nbv1 {
-                    if !self.slin[j].vertex(iv1).is_on_arc() {
-                        let p1 = self.slin[j].vertex(iv1).value();
-                        for k in (j + 1)..nbl {
-                            let nbv2 = self.slin[k].nb_vertex();
-                            for iv2 in 1..=nbv2 {
-                                if !self.slin[k].vertex(iv2).is_on_arc() {
-                                    let p2 = self.slin[k].vertex(iv2).value();
-                                    if p1.distance(&p2) <= tol_arc {
-                                        self.slin[j].vertex_mut(iv1).set_multiple();
-                                        self.slin[k].vertex_mut(iv2).set_multiple();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            self.mark_common_ends(tol_arc);
         }
 
-        if self.solrst.nb_segments() != 0 {
-            process_segments(&self.solrst, &mut self.slin, tol_arc, sfunc, surf, domain)?;
+        if solrst.nb_segments() != 0 {
+            process_segments(&solrst, &mut self.slin, tol_arc, sfunc, domain)?;
+            self.put_ends_on_restrictions(surf, preci)?;
         }
-
         self.done = true;
+        Ok(())
+    }
+
+    /// Ends of two lines inside the face that lie on each other are multiple.
+    fn mark_common_ends(&mut self, tol_arc: f64) {
+        let nblines = self.slin.len();
+        for j in 0..nblines.saturating_sub(1) {
+            for iv1 in 0..self.slin[j].svtx.len() {
+                if self.slin[j].svtx[iv1].is_on_arc() {
+                    continue;
+                }
+                let p1 = self.slin[j].svtx[iv1].value();
+                for k in j + 1..nblines {
+                    for iv2 in 0..self.slin[k].svtx.len() {
+                        let v2 = &mut self.slin[k].svtx[iv2];
+                        if !v2.is_on_arc() && p1.distance(&v2.value()) <= tol_arc {
+                            v2.set_multiple();
+                            self.slin[j].svtx[iv1].set_multiple();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The end of a walked line that lies on a restriction of the outline without knowing it is set on its arc.
+    fn put_ends_on_restrictions(&mut self, surf: &Surface, preci: f64) -> Result<()> {
+        let nblines = self.slin.len();
+        let mut tline = Transition::default();
+        let mut tarc = Transition::default();
+        for j in 0..nblines {
+            if self.slin[j].type_contour() != IType::Walking {
+                continue;
+            }
+            for iv1 in 0..self.slin[j].svtx.len() {
+                let ptvt = self.slin[j].svtx[iv1].clone();
+                if ptvt.is_on_arc() || ptvt.is_multiple() {
+                    continue;
+                }
+                let (up, vp) = ptvt.parameters();
+                let toproj = Pnt2d::new(up, vp);
+                for k in 0..nblines {
+                    if self.slin[k].type_contour() != IType::Restriction {
+                        continue;
+                    }
+                    let thearc = self.slin[k].arc()?.clone();
+                    let Some((paramproj, proj)) = hcont_tool::project(&thearc, &toproj)? else { continue };
+                    if proj.distance(&toproj) > preci {
+                        continue;
+                    }
+                    let c = thearc.d1(paramproj)?;
+                    let theli = &self.slin[j];
+                    let paraml = ptvt.parameter_on_line() as usize;
+                    let tgline = if paraml == theli.nb_pnts() {
+                        Vec3::from_points(theli.point(paraml - 1)?.value(), &ptvt.value())
+                    } else {
+                        Vec3::from_points(&ptvt.value(), theli.point(paraml + 1)?.value())
+                    };
+                    let ptonsurf = arc_transition(surf, &c.p, &c.d1, &tgline, &mut tline, &mut tarc)?;
+                    let v = &mut self.slin[j].svtx[iv1];
+                    v.set_arc(thearc, paramproj, tline, tarc);
+                    v.set_multiple();
+                    let mut ptdeb = ContapPoint::from_pnt(ptonsurf, c.p.x(), c.p.y());
+                    ptdeb.set_parameter(paramproj);
+                    ptdeb.set_multiple();
+                    self.slin[k].add_vertex(ptdeb);
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 }
 
-fn recadre(surf: &Surface, u1: &mut f64, v1: &mut f64) {
-    let Ok(st) = surf.get_type() else { return };
-    let (up, vp) = match st {
+/// ParametersOnS2 of a point of the line, 1-based.
+fn on_s2(l: &LineOn2S, k: i32) -> Result<(f64, f64)> {
+    let p = usize::try_from(k - 1).ok().and_then(|k| l.points().get(k));
+    Ok(p.ok_or(Error::OutOfRange("IntSurf_LineOn2S::Value"))?.parameters_on_s2())
+}
+
+/// IntSurf::MakeTransition between the outline (`tgline`) and the arc at `p` with the derivative `d2d`; the point on
+/// the surface.
+fn arc_transition(
+    surf: &Surface,
+    p: &Pnt2d,
+    d2d: &Vec2d,
+    tgline: &Vec3,
+    tline: &mut Transition,
+    tarc: &mut Transition,
+) -> Result<Pnt> {
+    let (ptonsurf, d1u, d1v, normale) = surf_props::deriv_and_norm(surf, p.x(), p.y())?;
+    let tgtrst = d1u.multiplied(d2d.x()).added(&d1v.multiplied(d2d.y()));
+    make_transition(tgline, &tgtrst, &Dir::from_xyz(normale.xyz())?, tline, tarc);
+    Ok(ptonsurf)
+}
+
+/// Recadre: the parameters of a round surface moved into its range.
+fn recadre(surf: &Surface, u1: &mut f64, v1: &mut f64) -> Result<()> {
+    let (up, vp) = match surf.get_type()? {
         SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere => (true, false),
         SurfaceType::Torus => (true, true),
         _ => (false, false),
     };
-    let lmf = PI + PI;
+    let into = |x: &mut f64, f: f64, l: f64| -> Result<()> {
+        if !x.is_finite() {
+            return Err(Error::DomainError("Contap_Contour: Recadre"));
+        }
+        while *x < f {
+            *x += PI + PI;
+        }
+        while *x > l {
+            *x -= PI + PI;
+        }
+        Ok(())
+    };
     if up {
-        let f = surf.first_u_parameter();
-        let l = surf.last_u_parameter();
-        while *u1 < f { *u1 += lmf; }
-        while *u1 > l { *u1 -= lmf; }
+        into(u1, surf.first_u_parameter(), surf.last_u_parameter())?;
     }
     if vp {
-        let f = surf.first_v_parameter();
-        let l = surf.last_v_parameter();
-        while *v1 < f { *v1 += lmf; }
-        while *v1 > l { *v1 -= lmf; }
+        into(v1, surf.first_v_parameter(), surf.last_v_parameter())?;
     }
+    Ok(())
 }
 
-fn line_constructor(
-    slin: &mut Vec<ContapLine>,
-    domain: &mut TopolTool,
-    l: &ContapLine,
-    surf: &Surface,
-) -> Result<()> {
-    let tol = precision::p_confusion();
+/// The parameters of `p` on a cylinder, cone or sphere.
+fn parameters_on(surf: &Surface, p: &Pnt) -> Result<(f64, f64)> {
+    Ok(match surf.get_type()? {
+        SurfaceType::Cylinder => elslib::parameters_cylinder(&surf.cylinder()?, p),
+        SurfaceType::Cone => elslib::parameters_cone(&surf.cone()?, p),
+        SurfaceType::Sphere => elslib::parameters_sphere(&surf.sphere()?, p),
+        _ => (0.0, 0.0),
+    })
+}
+
+/// LineConstructor: the parts of `l` between two vertices that are not outside the face.
+fn line_constructor(slin: &mut Vec<ContapLine>, domain: &mut TopolTool, l: ContapLine, surf: &Surface) -> Result<()> {
+    let mut is_inside = |mut u: f64, mut v: f64| -> Result<bool> {
+        recadre(surf, &mut u, &mut v)?;
+        Ok(domain.classify_point(&Pnt2d::new(u, v), precision::p_confusion(), true)? != State::Out)
+    };
+    let nbvtx = l.nb_vertex();
     match l.type_contour() {
         IType::Walking => {
-            let nbvtx = l.nb_vertex();
             for i in 1..nbvtx {
-                let firstp = l.vertex(i).parameter_on_line() as usize;
-                let lastp = l.vertex(i + 1).parameter_on_line() as usize;
-                if firstp != lastp && firstp >= 1 && lastp <= l.nb_pnts() {
-                    let pmid = (firstp + lastp) / 2;
-                    let (_, _, mut u2, mut v2) = l.point(pmid).parameters();
-                    recadre(surf, &mut u2, &mut v2);
-                    let st = domain.classify(&Pnt2d::new(u2, v2), tol, false);
-                    if st != State::Out {
-                        let mut l2s = LineOn2S::new();
-                        l2s.add(l.point(firstp));
-                        for j in (firstp + 1)..=lastp {
-                            let sqd = l.point(j).value().square_distance(l.point(j - 1).value());
-                            if sqd > gp::resolution() {
-                                l2s.add(l.point(j));
-                            }
-                        }
-                        if l2s.nb_points() < 2 {
-                            continue;
-                        }
-                        let mut line = ContapLine::new();
-                        let np = l2s.nb_points();
-                        line.set_line_on_2s(l2s);
-                        let mut v1 = l.vertex(i).clone();
-                        v1.set_parameter(1.0);
-                        line.add_vertex(v1);
-                        let mut v2 = l.vertex(i + 1).clone();
-                        v2.set_parameter(np as f64);
-                        line.add_vertex(v2);
-                        line.set_transition_on_s(l.transition_on_s());
-                        slin.push(line);
+                let firstp = l.vertex(i).parameter_on_line() as i32;
+                let lastp = l.vertex(i + 1).parameter_on_line() as i32;
+                if firstp == lastp {
+                    continue;
+                }
+                let (u2, v2) = l.point(((firstp + lastp) / 2) as usize)?.parameters_on_s2();
+                if !is_inside(u2, v2)? {
+                    continue;
+                }
+                let mut line_on_2s = LineOn2S::new();
+                line_on_2s.add(l.point(firstp as usize)?);
+                for j in firstp + 1..=lastp {
+                    let p = l.point(j as usize)?;
+                    if p.value().square_distance(l.point(j as usize - 1)?.value()) > gp::resolution() {
+                        line_on_2s.add(p);
                     }
                 }
+                let nb = line_on_2s.nb_points();
+                if nb < 2 {
+                    continue;
+                }
+                let mut line = ContapLine::new();
+                line.set_line_on_2s(line_on_2s);
+                for (vtx, at) in [(l.vertex(i), 1), (l.vertex(i + 1), nb)] {
+                    let mut pvtx = vtx.clone();
+                    pvtx.set_parameter(at as f64);
+                    line.add_vertex(pvtx);
+                }
+                line.set_transition_on_s(l.transition_on_s());
+                slin.push(line);
             }
         }
         IType::Lin => {
             let lin = l.line()?;
-            let nbvtx = l.nb_vertex();
             for i in 1..nbvtx {
                 let firstp = l.vertex(i).parameter_on_line();
                 let lastp = l.vertex(i + 1).parameter_on_line();
-                if firstp != lastp {
-                    let pmid = (firstp + lastp) * 0.5;
-                    let pnt_mid = elclib::value_lin(pmid, &lin);
-                    let (mut u2, mut v2) = match surf.get_type()? {
-                        SurfaceType::Cylinder => elslib::parameters_cylinder(&surf.cylinder()?, &pnt_mid),
-                        SurfaceType::Cone => elslib::parameters_cone(&surf.cone()?, &pnt_mid),
-                        _ => (0.0, 0.0),
-                    };
-                    recadre(surf, &mut u2, &mut v2);
-                    let st = domain.classify(&Pnt2d::new(u2, v2), tol, false);
-                    if st != State::Out {
-                        let mut line = ContapLine::new();
-                        line.set_line(&lin);
-                        line.add_vertex(l.vertex(i).clone());
-                        line.add_vertex(l.vertex(i + 1).clone());
-                        line.set_transition_on_s(l.transition_on_s());
-                        slin.push(line);
-                    }
+                if firstp == lastp {
+                    continue;
+                }
+                let pmid = elclib::value_lin((firstp + lastp) * 0.5, &lin);
+                let (u2, v2) = parameters_on(surf, &pmid)?;
+                if is_inside(u2, v2)? {
+                    let mut line = ContapLine::new();
+                    line.set_line(&lin);
+                    line.add_vertex(l.vertex(i).clone());
+                    line.add_vertex(l.vertex(i + 1).clone());
+                    line.set_transition_on_s(l.transition_on_s());
+                    slin.push(line);
                 }
             }
         }
         IType::Circle => {
             let circ = l.circle()?;
-            let nbvtx = l.nb_vertex();
-            let mut novtx = nbvtx == 0;
-            let mut i = 1usize;
-            while i < nbvtx || novtx {
-                let (firstp, lastp) = if novtx {
-                    (0.0, PI + PI)
-                } else {
-                    (l.vertex(i).parameter_on_line(), l.vertex(i + 1).parameter_on_line())
-                };
-                if (firstp - lastp).abs() > 1e-9 {
-                    let pmid = (firstp + lastp) * 0.5;
-                    let pnt_mid = elclib::value_circ(pmid, &circ);
-                    let (mut u2, mut v2) = match surf.get_type()? {
-                        SurfaceType::Cylinder => elslib::parameters_cylinder(&surf.cylinder()?, &pnt_mid),
-                        SurfaceType::Cone => elslib::parameters_cone(&surf.cone()?, &pnt_mid),
-                        SurfaceType::Sphere => elslib::parameters_sphere(&surf.sphere()?, &pnt_mid),
-                        _ => (0.0, 0.0),
-                    };
-                    recadre(surf, &mut u2, &mut v2);
-                    let st = domain.classify(&Pnt2d::new(u2, v2), tol, false);
-                    if st != State::Out {
-                        let mut line = ContapLine::new();
-                        line.set_circle(&circ);
-                        if !novtx {
-                            line.add_vertex(l.vertex(i).clone());
-                            line.add_vertex(l.vertex(i + 1).clone());
-                        }
-                        line.set_transition_on_s(l.transition_on_s());
-                        slin.push(line);
+            let mut part = |firstp: f64, lastp: f64, ends: Vec<ContapPoint>| -> Result<()> {
+                let pmid = elclib::value_circ((firstp + lastp) * 0.5, &circ);
+                let (u2, v2) = parameters_on(surf, &pmid)?;
+                if is_inside(u2, v2)? {
+                    let mut line = ContapLine::new();
+                    line.set_circle(&circ);
+                    for v in ends {
+                        line.add_vertex(v);
                     }
+                    line.set_transition_on_s(l.transition_on_s());
+                    slin.push(line);
                 }
-                novtx = false;
-                i += 1;
+                Ok(())
+            };
+            if nbvtx == 0 {
+                part(0.0, PI + PI, Vec::new())?;
             }
-            if nbvtx > 0 {
+            for i in 1..nbvtx {
+                let firstp = l.vertex(i).parameter_on_line();
+                let lastp = l.vertex(i + 1).parameter_on_line();
+                if (firstp - lastp).abs() > 0.000000001 {
+                    part(firstp, lastp, vec![l.vertex(i).clone(), l.vertex(i + 1).clone()])?;
+                }
+            }
+            if nbvtx != 0 {
                 let firstp = l.vertex(nbvtx).parameter_on_line();
                 let lastp = l.vertex(1).parameter_on_line() + PI + PI;
-                if (firstp - lastp).abs() > 1e-10 {
-                    let pmid = (firstp + lastp) * 0.5;
-                    let pnt_mid = elclib::value_circ(pmid, &circ);
-                    let (mut u2, mut v2) = match surf.get_type()? {
-                        SurfaceType::Cylinder => elslib::parameters_cylinder(&surf.cylinder()?, &pnt_mid),
-                        SurfaceType::Cone => elslib::parameters_cone(&surf.cone()?, &pnt_mid),
-                        SurfaceType::Sphere => elslib::parameters_sphere(&surf.sphere()?, &pnt_mid),
-                        _ => (0.0, 0.0),
-                    };
-                    recadre(surf, &mut u2, &mut v2);
-                    let st = domain.classify(&Pnt2d::new(u2, v2), tol, false);
-                    if st != State::Out {
-                        let mut line = ContapLine::new();
-                        line.set_circle(&circ);
-                        line.add_vertex(l.vertex(nbvtx).clone());
-                        let mut pv = l.vertex(1).clone();
-                        pv.set_parameter(pv.parameter_on_line() + PI + PI);
-                        line.add_vertex(pv);
-                        line.set_transition_on_s(l.transition_on_s());
-                        slin.push(line);
-                    }
+                if (firstp - lastp).abs() > 0.0000000001 {
+                    let mut pvtx = l.vertex(1).clone();
+                    pvtx.set_parameter(pvtx.parameter_on_line() + PI + PI);
+                    part(firstp, lastp, vec![l.vertex(nbvtx).clone(), pvtx])?;
                 }
             }
         }
-        IType::Restriction => {
-            slin.push(l.clone());
+        IType::Restriction => slin.push(l),
+    }
+    Ok(())
+}
+
+/// KeepInsidePoints: the interior points that do not lie on a restriction of the outline.
+fn keep_inside_points(solins: &SearchInside, solrst: &Search, surf: &Surface, seqpins: &mut Vec<InteriorPoint>) -> Result<()> {
+    for pti in solins.points() {
+        let (u, v) = pti.parameters();
+        if !on_solution_arc(solrst, surf, &Pnt2d::new(u, v), pti.value())? {
+            seqpins.push(*pti);
         }
     }
     Ok(())
 }
 
-fn keep_inside_points(
-    solins: &SearchInside,
-    solrst: &Search,
-    surf: &Surface,
-    seqpins: &mut Vec<InteriorPoint>,
-) {
-    let nba = solrst.nb_segments();
-    for indp in 1..=solins.nb_points() {
-        let pti = solins.value(indp);
-        let (u, v) = pti.parameters();
-        let toproj = Pnt2d::new(u, v);
-        let mut tokeep = true;
-        for inda in 1..=nba {
-            let arc = solrst.segment(inda).curve();
-            if let Some((_, ptproj)) = hcont_tool::project(arc, &toproj) {
-                if let Ok(pproj) = surf.value(ptproj.x(), ptproj.y()) {
-                    if pti.value().distance(&pproj) <= precision::confusion() {
-                        tokeep = false;
-                        break;
-                    }
-                }
+/// Does `p`, at `toproj` on the surface, lie on a restriction that is part of the outline?
+fn on_solution_arc(solrst: &Search, surf: &Surface, toproj: &Pnt2d, p: &Pnt) -> Result<bool> {
+    for seg in solrst.segments() {
+        if let Some((_, proj)) = hcont_tool::project(seg.curve(), toproj)? {
+            if p.distance(&surf.value(proj.x(), proj.y())?) <= precision::confusion() {
+                return Ok(true);
             }
         }
-        if tokeep {
-            seqpins.push(*pti);
-        }
     }
+    Ok(false)
 }
 
+/// ComputeTangency: from the points on the edges the start points of the walk, points on one vertex as one, with the
+/// direction that leads into the face.
 fn compute_tangency(
     solrst: &Search,
     domain: &mut TopolTool,
     func: &mut SurfFunction,
-    surf: &Surface,
     seqpdep: &mut Vec<PathPoint>,
     destination: &mut [i32],
 ) -> Result<()> {
     let nb_points = solrst.nb_points();
-    let mut seqlength = 0i32;
+    let surf = func.surface();
     let mut x = Vector::new(1, 2);
     let mut f = Vector::new(1, 1);
     let mut d = Matrix::new(1, 1, 1, 2);
-
+    let mut ppoint = PathPoint::default();
+    let within = |o: Orientation| o == Orientation::Internal || o == Orientation::External;
+    let bidnorm = Dir::new(1.0, 1.0, 1.0)?;
+    // The transition of an arc at the vertex, and the arc's tangent as it leaves it.
+    let transition = |test: f64, arcorien: Orientation, tg3drst: &mut Vec3, tobeverified: &mut bool| {
+        if test.abs() <= TOLE {
+            *tobeverified = true;
+            return Orientation::External;
+        }
+        if arcorien == Orientation::Reversed {
+            tg3drst.reverse();
+        }
+        if (test > 0.0 && arcorien == Orientation::Forward) || (test < 0.0 && arcorien == Orientation::Reversed) {
+            Orientation::Forward
+        } else {
+            Orientation::Reversed
+        }
+    };
     for i in 1..=nb_points {
         if destination[i] != 0 {
             continue;
         }
-        let pstart = solrst.point(i);
-        let thearc = pstart.arc().clone();
+        let pstart = solrst.point(i)?;
+        let thearc = pstart.arc();
         let theparam = pstart.parameter();
-        let ptoproj = thearc.value(theparam)?;
-        let mut on_sol_rst = false;
-        for r in 1..=solrst.nb_segments() {
-            let arcsol = solrst.segment(r).curve();
-            if let Some((_, pproj)) = hcont_tool::project(arcsol, &ptoproj) {
-                if let Ok(pp) = surf.value(pproj.x(), pproj.y()) {
-                    if pstart.value().distance(&pp) <= precision::confusion() {
-                        on_sol_rst = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if on_sol_rst {
+        if on_solution_arc(solrst, surf, &thearc.value(theparam)?, pstart.value())? {
             continue;
         }
-
-        let arcorien = domain.orientation_arc(&thearc);
-        let mut ispassing = arcorien == Orientation::Internal || arcorien == Orientation::External;
-        let c1 = thearc.d1(theparam)?; let (pt2d, tg2drst) = (c1.p, c1.d1);
-        x[1] = pt2d.x();
-        x[2] = pt2d.y();
-        let mut ppoint = PathPoint::new(pstart.value(), x[1], x[2]);
+        let arcorien = domain.orientation_arc(thearc);
+        let mut ispassing = within(arcorien);
+        let c = thearc.d1(theparam)?;
+        let mark = seqpdep.len() as i32 + 1;
+        x[1] = c.p.x();
+        x[2] = c.p.y();
+        ppoint.set_value(*pstart.value(), x[1], x[2]);
         func.values(&x, &mut f, &mut d);
-
-        if func.is_tangent().unwrap_or(true) {
-            ppoint.set_tangency(true);
-            destination[i] = seqlength + 1;
-            if !pstart.is_new() {
-                let vtx = pstart.vertex()?.clone();
-                for k in (i + 1)..=nb_points {
-                    if destination[k] == 0 {
-                        let ps2 = solrst.point(k);
-                        if !ps2.is_new() && domain.identical(&vtx, ps2.vertex()?) {
-                            let arc2 = ps2.arc();
-                            let p2 = arc2.value(ps2.parameter())?;
-                            let o2 = domain.orientation_arc(arc2);
-                            ispassing = ispassing && (o2 == Orientation::Internal || o2 == Orientation::External);
-                            ppoint.add_uv(p2.x(), p2.y());
-                            destination[k] = seqlength + 1;
-                        }
-                    }
+        func.check()?;
+        // The other points on the same vertex.
+        let mut same = Vec::new();
+        if !pstart.is_new() {
+            for k in i + 1..=nb_points {
+                let p2 = solrst.point(k)?;
+                if destination[k] == 0 && !p2.is_new() && domain.identical(pstart.vertex()?, p2.vertex()?) {
+                    same.push(k);
                 }
+            }
+        }
+        if func.is_tangent()? {
+            ppoint.set_tangency(true);
+            destination[i] = mark;
+            for k in same {
+                let p2 = solrst.point(k)?;
+                ispassing = ispassing && within(domain.orientation_arc(p2.arc()));
+                let q = p2.arc().value(p2.parameter())?;
+                ppoint.add_uv(q.x(), q.y());
+                destination[k] = mark;
             }
             ppoint.set_passing(ispassing);
-            seqpdep.push(ppoint);
-            seqlength += 1;
-        } else {
-            let mut vectg = func.direction_3d()?;
-            let mut dirtg = func.direction_2d()?;
-            let (_, v1, v2, normale) = surf_props::deriv_and_norm(surf, x[1], x[2])?;
-            let mut tg3drst = v1 * tg2drst.x() + v2 * tg2drst.y();
-            if normale.square_magnitude() < gp::resolution() {
-                continue;
-            }
-            let mut test = vectg.dot(&normale.crossed(&tg3drst));
-            if pstart.is_new() {
-                let tbis = vectg.normalized()?.dot(&tg3drst.normalized()?);
-                if tbis.abs() < 1.0 - TOLE {
-                    if (test < 0.0 && arcorien == Orientation::Forward)
-                        || (test > 0.0 && arcorien == Orientation::Reversed)
-                    {
-                        vectg.reverse();
-                        dirtg.reverse();
-                    }
-                    ppoint.set_directions(vectg, dirtg);
-                } else {
-                    ppoint.set_tangency(true);
+            seqpdep.push(ppoint.clone());
+            continue;
+        }
+        let mut vectg = func.direction_3d()?;
+        let mut dirtg = func.direction_2d()?;
+        let (_, v1, v2, normale) = surf_props::deriv_and_norm(surf, x[1], x[2])?;
+        let on_surface = |t: &Vec2d| v1.multiplied(t.x()).added(&v2.multiplied(t.y()));
+        let mut tg3drst = on_surface(&c.d1);
+        if normale.square_magnitude() < precision::REAL_EPSILON {
+            continue;
+        }
+        let mut test = vectg.dot(&normale.crossed(&tg3drst));
+        if pstart.is_new() {
+            let tbis = vectg.normalized()?.dot(&tg3drst.normalized()?);
+            if tbis.abs() < 1.0 - TOLE {
+                if (test < 0.0 && arcorien == Orientation::Forward) || (test > 0.0 && arcorien == Orientation::Reversed) {
+                    vectg.reverse();
+                    dirtg.reverse();
                 }
-                ppoint.set_passing(ispassing);
-                destination[i] = seqlength + 1;
-                seqpdep.push(ppoint);
-                seqlength += 1;
+                ppoint.set_directions(vectg, dirtg);
             } else {
-                let bidnorm = Dir::new(1.0, 1.0, 1.0)?;
-                let mut tobeverified = false;
-                let mut comptrans = CurveTransition::default();
-                comptrans.reset_full(Dir::from_xyz(vectg.xyz())?, bidnorm, 0.0);
-                if arcorien != Orientation::Internal && arcorien != Orientation::External {
-                    let vtxorien = domain.orientation_vertex(pstart.vertex()?);
-                    test /= vectg.magnitude();
-                    test /= normale.crossed(&tg3drst).magnitude();
-                    let loc_trans = if test.abs() <= TOLE {
-                        tobeverified = true;
-                        Orientation::External
-                    } else {
-                        let lt = if (test > 0.0 && arcorien == Orientation::Forward)
-                            || (test < 0.0 && arcorien == Orientation::Reversed)
-                        {
-                            Orientation::Forward
-                        } else {
-                            Orientation::Reversed
-                        };
-                        if arcorien == Orientation::Reversed {
-                            tg3drst.reverse();
-                        }
-                        lt
-                    };
-                    comptrans.compare(
-                        TOLE,
-                        &Dir::from_xyz(tg3drst.xyz())?,
-                        &bidnorm,
-                        0.0,
-                        loc_trans,
-                        vtxorien,
-                    );
-                }
-                destination[i] = seqlength + 1;
-                for k in (i + 1)..=nb_points {
-                    if destination[k] == 0 {
-                        let ps2 = solrst.point(k);
-                        if !ps2.is_new() && domain.identical(pstart.vertex()?, ps2.vertex()?) {
-                            let arc2 = ps2.arc();
-                            let o2 = domain.orientation_arc(arc2);
-                            let c1 = arc2.d1(ps2.parameter())?; let (p2, tg2d2) = (c1.p, c1.d1);
-                            ppoint.add_uv(p2.x(), p2.y());
-                            if o2 != Orientation::Internal && o2 != Orientation::External {
-                                ispassing = false;
-                                let mut tg3d2 = v1 * tg2d2.x() + v2 * tg2d2.y();
-                                let mut t2 = vectg.dot(&normale.crossed(&tg3d2));
-                                t2 /= vectg.magnitude();
-                                t2 /= normale.crossed(&tg3d2).magnitude();
-                                let vtxorien2 = domain.orientation_vertex(ps2.vertex()?);
-                                let lt = if t2.abs() <= TOLE {
-                                    tobeverified = true;
-                                    Orientation::External
-                                } else {
-                                    let lt = if (t2 > 0.0 && o2 == Orientation::Forward)
-                                        || (t2 < 0.0 && o2 == Orientation::Reversed)
-                                    {
-                                        Orientation::Forward
-                                    } else {
-                                        Orientation::Reversed
-                                    };
-                                    if o2 == Orientation::Reversed {
-                                        tg3d2.reverse();
-                                    }
-                                    lt
-                                };
-                                comptrans.compare(
-                                    TOLE,
-                                    &Dir::from_xyz(tg3d2.xyz())?,
-                                    &bidnorm,
-                                    0.0,
-                                    lt,
-                                    vtxorien2,
-                                );
-                            }
-                            destination[k] = seqlength + 1;
-                        }
-                    }
-                }
-                let mut fairpt = true;
-                if !ispassing {
-                    let before = comptrans.state_before();
-                    let after = comptrans.state_after();
-                    if before == State::Unknown || after == State::Unknown {
-                        fairpt = false;
-                    } else if before == State::In {
-                        if after == State::In {
-                            ispassing = true;
-                        } else {
-                            vectg.reverse();
-                            dirtg.reverse();
-                        }
-                    } else if after != State::In {
-                        fairpt = false;
-                    }
-                }
-                let _ = tobeverified;
-                if fairpt {
-                    ppoint.set_directions(vectg, dirtg);
-                    ppoint.set_passing(ispassing);
-                    seqpdep.push(ppoint);
-                    seqlength += 1;
+                // The point stays as one to stop at.
+                ppoint.set_tangency(true);
+            }
+            ppoint.set_passing(ispassing);
+            destination[i] = mark;
+            seqpdep.push(ppoint.clone());
+            continue;
+        }
+        let mut tobeverified = false;
+        let mut comptrans = CurveTransition::default();
+        comptrans.reset_full(Dir::from_xyz(vectg.xyz())?, bidnorm, 0.0);
+        if !within(arcorien) {
+            let vtxorien = domain.orientation_vertex(pstart.vertex()?);
+            test /= vectg.magnitude();
+            test /= normale.crossed(&tg3drst).magnitude();
+            let loc = transition(test, arcorien, &mut tg3drst, &mut tobeverified);
+            comptrans.compare(TOLE, &Dir::from_xyz(tg3drst.xyz())?, &bidnorm, 0.0, loc, vtxorien);
+        }
+        destination[i] = mark;
+        for k in same {
+            let p2 = solrst.point(k)?;
+            let arcorien = domain.orientation_arc(p2.arc());
+            let c2 = p2.arc().d1(p2.parameter())?;
+            ppoint.add_uv(c2.p.x(), c2.p.y());
+            if !within(arcorien) {
+                ispassing = false;
+                let mut tg3drst = on_surface(&c2.d1);
+                let mut test = vectg.dot(&normale.crossed(&tg3drst));
+                test /= vectg.magnitude();
+                test /= normale.crossed(&tg3drst).magnitude();
+                let vtxorien = domain.orientation_vertex(p2.vertex()?);
+                let loc = transition(test, arcorien, &mut tg3drst, &mut tobeverified);
+                comptrans.compare(TOLE, &Dir::from_xyz(tg3drst.xyz())?, &bidnorm, 0.0, loc, vtxorien);
+            }
+            destination[k] = mark;
+        }
+        let mut fairpt = true;
+        if !ispassing {
+            let before = comptrans.state_before();
+            let after = comptrans.state_after();
+            if before == State::Unknown || after == State::Unknown {
+                fairpt = false;
+            } else if before == State::In {
+                if after == State::In {
+                    ispassing = true;
                 } else {
-                    for d_i in &mut destination[i..=nb_points] {
-                        if *d_i == seqlength + 1 {
-                            *d_i = -*d_i;
-                        }
-                    }
+                    vectg.reverse();
+                    dirtg.reverse();
+                }
+            } else if after != State::In {
+                fairpt = false;
+            }
+        }
+        // Not to start along an edge that is part of the outline.
+        if fairpt && tobeverified {
+            for k in (i..=nb_points).filter(|&k| destination[k] == mark) {
+                let p2 = solrst.point(k)?;
+                let arcorien = domain.orientation_arc(p2.arc());
+                if within(arcorien) {
+                    continue;
+                }
+                let c2 = p2.arc().d1(p2.parameter())?;
+                let mut tg3drst = on_surface(&c2.d1);
+                let vtxorien = domain.orientation_vertex(p2.vertex()?);
+                if (arcorien == Orientation::Forward && vtxorien == Orientation::Reversed)
+                    || (arcorien == Orientation::Reversed && vtxorien == Orientation::Forward)
+                {
+                    tg3drst.reverse();
+                }
+                if vectg.normalized()?.dot(&tg3drst.normalized()?) >= 1.0 - TOLE {
+                    fairpt = false;
+                    break;
+                }
+            }
+        }
+        if fairpt {
+            ppoint.set_directions(vectg, dirtg);
+            ppoint.set_passing(ispassing);
+            seqpdep.push(ppoint.clone());
+        } else {
+            for dest in &mut destination[i..=nb_points] {
+                if *dest == mark {
+                    *dest = -mark;
                 }
             }
         }
@@ -896,520 +746,372 @@ fn compute_tangency(
     Ok(())
 }
 
-fn compute_transition_on_line(
-    sfunc: &mut SurfFunction,
-    surf: &Surface,
-    u: f64,
-    v: f64,
-    tgline: &Vec3,
-) -> TypeTrans {
-    let Ok(sd) = surf.d1(u, v) else {
-        return TypeTrans::Undecided;
-    };
-    let (d1u, d1v) = (sd.d1u, sd.d1v);
-    let d1u_t = d1u.dot(tgline);
-    let d1v_t = d1v.dot(tgline);
-    let normu2 = d1u.dot(&d1u);
-    let normv2 = d1v.dot(&d1v);
-    let d1ud1v = d1u.dot(&d1v);
-    let det = normu2 * normv2 - d1ud1v * d1ud1v;
+/// ComputeTransitionOnLine: on which side of the line the surface looks at the observer.
+fn compute_transition_on_line(sfunc: &mut SurfFunction, u: f64, v: f64, tgline: &Vec3) -> Result<TypeTrans> {
+    let sd = sfunc.surface().d1(u, v)?;
+    let d1ut = sd.d1u.dot(tgline);
+    let d1vt = sd.d1v.dot(tgline);
+    let normu2 = sd.d1u.dot(&sd.d1u);
+    let normv2 = sd.d1v.dot(&sd.d1v);
+    let d1ud1v = sd.d1u.dot(&sd.d1v);
+    let mut det = normu2 * normv2 - d1ud1v * d1ud1v;
     if det < precision::REAL_EPSILON {
-        return TypeTrans::Undecided;
+        return Ok(TypeTrans::Undecided);
     }
-    let alpha = (d1u_t * normv2 - d1v_t * d1ud1v) / det;
-    let beta = (normu2 * d1v_t - d1ud1v * d1u_t) / det;
+    let alpha = (d1ut * normv2 - d1vt * d1ud1v) / det;
+    let beta = (normu2 * d1vt - d1ud1v * d1ut) / det;
     let mut x = Vector::new(1, 2);
     let mut df = Matrix::new(1, 1, 1, 2);
     x[1] = u;
     x[2] = v;
     sfunc.derivatives(&x, &mut df);
-    let det2 = -df[(1, 1)] * beta + df[(1, 2)] * alpha;
-    if det2 < precision::REAL_EPSILON {
-        return TypeTrans::Undecided;
+    sfunc.check()?;
+    det = -df[(1, 1)] * beta + df[(1, 2)] * alpha;
+    if det < precision::REAL_EPSILON {
+        return Ok(TypeTrans::Undecided);
     }
-    if det2 > 0.0 { TypeTrans::Out } else { TypeTrans::In }
+    Ok(if det > 0.0 { TypeTrans::Out } else { TypeTrans::In })
 }
 
-fn compute_transition_on_gp_line(sfunc: &mut SurfFunction, surf: &Surface, l: &Lin) -> TypeTrans {
+fn compute_transition_on_gp_line(sfunc: &mut SurfFunction, l: &Lin) -> Result<TypeTrans> {
     let (p, t) = elclib::d1_lin(0.0, l);
-    let Ok(st) = surf.get_type() else { return TypeTrans::Undecided };
-    let (u, v) = match st {
-        SurfaceType::Cylinder => surf.cylinder().map(|c| elslib::parameters_cylinder(&c, &p)).unwrap_or((0.0, 0.0)),
-        SurfaceType::Cone => surf.cone().map(|c| elslib::parameters_cone(&c, &p)).unwrap_or((0.0, 0.0)),
-        SurfaceType::Sphere => surf.sphere().map(|c| elslib::parameters_sphere(&c, &p)).unwrap_or((0.0, 0.0)),
-        _ => (0.0, 0.0),
-    };
-    compute_transition_on_line(sfunc, surf, u, v, &t)
+    let (u, v) = parameters_on(sfunc.surface(), &p)?;
+    compute_transition_on_line(sfunc, u, v, &t)
 }
 
-fn compute_transition_on_gp_circle(sfunc: &mut SurfFunction, surf: &Surface, c: &Circ) -> TypeTrans {
+fn compute_transition_on_gp_circle(sfunc: &mut SurfFunction, c: &Circ) -> Result<TypeTrans> {
     let (p, t) = elclib::d1_circ(0.0, c);
-    let Ok(st) = surf.get_type() else { return TypeTrans::Undecided };
-    let (u, v) = match st {
-        SurfaceType::Cylinder => surf.cylinder().map(|s| elslib::parameters_cylinder(&s, &p)).unwrap_or((0.0, 0.0)),
-        SurfaceType::Cone => surf.cone().map(|s| elslib::parameters_cone(&s, &p)).unwrap_or((0.0, 0.0)),
-        SurfaceType::Sphere => surf.sphere().map(|s| elslib::parameters_sphere(&s, &p)).unwrap_or((0.0, 0.0)),
-        _ => (0.0, 0.0),
-    };
-    compute_transition_on_line(sfunc, surf, u, v, &t)
+    let (u, v) = parameters_on(sfunc.surface(), &p)?;
+    compute_transition_on_line(sfunc, u, v, &t)
 }
 
-fn find_line(
-    line: &ContapLine,
-    surf: &Surface,
-    pt2d: &Pnt2d,
-) -> Result<(bool, Pnt, f64, Vec3, Vec3)> {
-    let (ptref, norm) = surf_props::normale(surf, pt2d.x(), pt2d.y())?;
-    let (para, pt, tg) = match line.type_contour() {
-        IType::Lin => {
-            let lin = line.line()?;
-            let para = elclib::line_parameter(&occt_gp::Ax1::new(*lin.location(), *lin.direction()), &ptref);
-            let (pt, tg) = elclib::d1_lin(para, &lin);
-            (para, pt, tg)
-        }
-        IType::Circle => {
-            let cir = line.circle()?;
-            let para = elclib::circle_parameter(cir.position(), &ptref);
-            let (pt, tg) = elclib::d1_circ(para, &cir);
-            (para, pt, tg)
-        }
-        _ => return Ok((false, ptref, 0.0, Vec3::new(0.0, 0.0, 0.0), norm)),
-    };
-    Ok((pt.square_distance(&ptref) <= TOL_PETIT, ptref, para, tg, norm))
-}
-
+/// PutPointsOnLine: the points found on the edges that lie on a line or circle become its vertices.
 fn put_points_on_line(solrst: &Search, surf: &Surface, slin: &mut [ContapLine]) -> Result<()> {
-    let nb_points = solrst.nb_points();
-    for line in slin.iter_mut() {
-        for i in 1..=nb_points {
-            let pstart = solrst.point(i);
-            let thearc = pstart.arc().clone();
+    let mut tline = Transition::default();
+    let mut tarc = Transition::default();
+    for line in slin {
+        for pstart in solrst.points() {
+            let thearc = pstart.arc();
             let theparam = pstart.parameter();
-            let c1 = thearc.d1(theparam)?; let (pt2d, d2d) = (c1.p, c1.d1);
-            let (goon, ptonsurf, paramlin, vectg, normale) = find_line(line, surf, &pt2d)?;
-            if goon {
-                let sd = surf.d1(pt2d.x(), pt2d.y())?; let (d1u, d1v) = (sd.d1u, sd.d1v);
-                let mut pp = ContapPoint::from_pnt(ptonsurf, pt2d.x(), pt2d.y());
-                let mut tl = Transition::default();
-                let mut ta = Transition::default();
-                if normale.magnitude() >= precision::REAL_EPSILON {
-                    let mut tgtrst = if d2d.y().abs() <= precision::confusion() {
-                        let mut v = d1v.crossed(&normale);
-                        if d2d.x() < 0.0 {
-                            v.reverse();
-                        }
-                        v
-                    } else {
-                        d1u * d2d.x() + d1v * d2d.y()
-                    };
-                    let _ = &mut tgtrst;
-                    if let Ok(nd) = Dir::from_xyz(normale.xyz()) { make_transition(&vectg, &tgtrst, &nd, &mut tl, &mut ta); }
-                }
-                pp.set_arc(thearc, theparam, tl, ta);
-                pp.set_parameter(paramlin);
-                if !pstart.is_new() {
-                    if let Ok(v) = pstart.vertex() {
-                        pp.set_vertex(v.clone());
-                    }
-                }
-                line.add_vertex(pp);
+            let c = thearc.d1(theparam)?;
+            // FindLine
+            let (ptonsurf, normale) = surf_props::normale(surf, c.p.x(), c.p.y())?;
+            let (paramlin, pt, vectg) = if line.type_contour() == IType::Lin {
+                let lin = line.line()?;
+                let para = elclib::parameter_lin(&lin, &ptonsurf);
+                let (pt, tg) = elclib::d1_lin(para, &lin);
+                (para, pt, tg)
+            } else {
+                let cir = line.circle()?;
+                let para = elclib::parameter_circ(&cir, &ptonsurf);
+                let (pt, tg) = elclib::d1_circ(para, &cir);
+                (para, pt, tg)
+            };
+            if pt.square_distance(&ptonsurf) > TOL_PETIT {
+                continue;
             }
+            let mut ppoint = ContapPoint::from_pnt(ptonsurf, c.p.x(), c.p.y());
+            if normale.magnitude() < precision::REAL_EPSILON {
+                tline.set_undecided();
+                tarc.set_undecided();
+            } else {
+                let sd = surf.d1(c.p.x(), c.p.y())?;
+                let d2d = c.d1;
+                // The apex of a cone and the poles of a sphere: the edge there runs along U and has no length.
+                let mut tgtrst;
+                if d2d.y().abs() <= precision::confusion() {
+                    tgtrst = sd.d1v.crossed(&normale);
+                    if d2d.x() < 0.0 {
+                        tgtrst.reverse();
+                    }
+                } else {
+                    tgtrst = Vec3::default();
+                    tgtrst.set_linear_form_a2(d2d.x(), &sd.d1u, d2d.y(), &sd.d1v);
+                }
+                make_transition(&vectg, &tgtrst, &Dir::from_xyz(normale.xyz())?, &mut tline, &mut tarc);
+            }
+            ppoint.set_arc(thearc.clone(), theparam, tline, tarc);
+            ppoint.set_parameter(paramlin);
+            if !pstart.is_new() {
+                ppoint.set_vertex(pstart.vertex()?.clone());
+            }
+            line.add_vertex(ppoint);
         }
     }
     Ok(())
 }
 
+/// ProcessSegments: the edges, or parts of edges, that belong to the outline as lines of their own.
 fn process_segments(
     solrst: &Search,
     slin: &mut Vec<ContapLine>,
     tol_arc: f64,
     sfunc: &mut SurfFunction,
-    surf: &Surface,
     domain: &mut TopolTool,
 ) -> Result<()> {
-    for i in 1..=solrst.nb_segments() {
-        let seg = solrst.segment(i);
+    let surf = sfunc.surface();
+    for seg in solrst.segments() {
         let mut theline = ContapLine::new();
         theline.set_arc(seg.curve().clone());
-        let mut dofirst = seg.has_first_point();
-        let mut dolast = seg.has_last_point();
-        let pf = if dofirst { Some(seg.first_point()?.clone()) } else { None };
-        let pl = if dolast { Some(seg.last_point()?.clone()) } else { None };
-        let paramf = pf.as_ref().map_or(0.0, |p| p.parameter());
-        let paraml = pl.as_ref().map_or(0.0, |p| p.parameter());
-        let u = match (dofirst, dolast) {
-            (true, true) => (paramf + paraml) * 0.5,
-            (true, false) => paramf + 1.0,
-            (false, true) => paraml - 1.0,
-            (false, false) => 0.0,
+        // The ends that are not on another line yet.
+        let mut open = [(seg.first.as_ref(), false), (seg.last.as_ref(), false)];
+        let paramf = seg.first.as_ref().map(|p| p.parameter());
+        let paraml = seg.last.as_ref().map(|p| p.parameter());
+        let u = match (paramf, paraml) {
+            (Some(f), Some(l)) => (f + l) / 2.0,
+            (Some(f), None) => f + 1.0,
+            (None, Some(l)) => l - 1.0,
+            (None, None) => 0.0,
         };
-        let c1 = seg.curve().d1(u)?; let (p2d, d2d) = (c1.p, c1.d1);
-        let sd = surf.d1(p2d.x(), p2d.y())?; let (d1u, d1v) = (sd.d1u, sd.d1v);
-        let tgline = d1u * d2d.x() + d1v * d2d.y();
-        let tral = compute_transition_on_line(sfunc, surf, p2d.x(), p2d.y(), &tgline);
-        theline.set_transition_on_s(tral);
-
-        if dofirst || dolast {
-            for line in slin.iter_mut() {
-                let mut procf = false;
-                let mut procl = false;
-                for k in 1..=line.nb_vertex() {
-                    if dofirst {
-                        if let Some(ref pstart) = pf {
-                            if line.vertex(k).value().distance(&pstart.value()) <= tol_arc {
-                                line.vertex_mut(k).set_multiple();
-                                let mut pv = line.vertex(k).clone();
-                                pv.set_parameter(paramf);
-                                theline.add_vertex(pv);
-                                procf = true;
-                            }
-                        }
-                    }
-                    if dolast {
-                        if let Some(ref pstart) = pl {
-                            if line.vertex(k).value().distance(&pstart.value()) <= tol_arc {
-                                line.vertex_mut(k).set_multiple();
-                                let mut pv = line.vertex(k).clone();
-                                pv.set_parameter(paraml);
-                                theline.add_vertex(pv);
-                                procl = true;
-                            }
+        let c = seg.curve().d1(u)?;
+        let sd = surf.d1(c.p.x(), c.p.y())?;
+        let mut tgline = Vec3::default();
+        tgline.set_linear_form_a2(c.d1.x(), &sd.d1u, c.d1.y(), &sd.d1v);
+        theline.set_transition_on_s(compute_transition_on_line(sfunc, c.p.x(), c.p.y(), &tgline)?);
+        for line in slin.iter_mut() {
+            for vtx in &mut line.svtx {
+                for (end, found) in &mut open {
+                    if let Some(p) = end {
+                        if vtx.value().distance(p.value()) <= tol_arc {
+                            vtx.set_multiple();
+                            let mut ptvtx = vtx.clone();
+                            ptvtx.set_parameter(p.parameter());
+                            theline.add_vertex(ptvtx);
+                            *found = true;
                         }
                     }
                 }
-                if procf { dofirst = false; }
-                if procl { dolast = false; }
             }
-        }
-        if dofirst {
-            if let Some(ref pstart) = pf {
-                let p = seg.curve().value(paramf)?;
-                let mut pv = ContapPoint::from_pnt(pstart.value(), p.x(), p.y());
-                pv.set_parameter(paramf);
-                if !pstart.is_new() {
-                    if let Ok(v) = pstart.vertex() {
-                        pv.set_vertex(v.clone());
-                    }
+            for (end, found) in &mut open {
+                if *found {
+                    *end = None;
                 }
-                theline.add_vertex(pv);
             }
         }
-        if dolast {
-            if let Some(ref pstart) = pl {
-                let p = seg.curve().value(paraml)?;
-                let mut pv = ContapPoint::from_pnt(pstart.value(), p.x(), p.y());
-                pv.set_parameter(paraml);
-                if !pstart.is_new() {
-                    if let Ok(v) = pstart.vertex() {
-                        pv.set_vertex(v.clone());
-                    }
-                }
-                theline.add_vertex(pv);
+        for p in open.iter().filter_map(|(end, _)| *end) {
+            let p2d = seg.curve().value(p.parameter())?;
+            let mut ptvtx = ContapPoint::from_pnt(*p.value(), p2d.x(), p2d.y());
+            ptvtx.set_parameter(p.parameter());
+            if !p.is_new() {
+                ptvtx.set_vertex(p.vertex()?.clone());
             }
+            theline.add_vertex(ptvtx);
         }
-        if seg.has_first_point() && seg.has_last_point() {
-            compute_internal_points_on_rstr(&mut theline, paramf, paraml, sfunc, surf);
+        if let (Some(f), Some(l)) = (paramf, paraml) {
+            compute_internal_points_on_rstr(&mut theline, f, l, sfunc)?;
         }
-        line_constructor(slin, domain, &theline, surf)?;
+        line_constructor(slin, domain, theline, surf)?;
     }
     Ok(())
 }
 
-fn compute_internal_points_on_rstr(
-    line: &mut ContapLine,
-    paramf: f64,
-    paraml: f64,
-    sfunc: &SurfFunction,
-    surf: &Surface,
-) {
+/// ComputeInternalPointsOnRstr: the points where the edge runs along the line of sight, by the change of sign of the
+/// product of the two and bisection.
+fn compute_internal_points_on_rstr(line: &mut ContapLine, paramf: f64, paraml: f64, sfunc: &SurfFunction) -> Result<()> {
     if line.type_contour() != IType::Restriction {
-        return;
+        return Ok(());
     }
-    let thearc: HCurve2d = match line.arc() {
-        Ok(a) => a.clone(),
-        Err(_) => return,
-    };
-    let nbpnts = hcont_tool::nb_samples_on_arc(&thearc);
-    if nbpnts < 2 {
-        return;
-    }
-    let typ = sfunc.function_type();
+    let thearc = line.arc()?.clone();
+    let surf = sfunc.surface();
+    let nbpnts = hcont_tool::nb_samples_on_arc(&thearc)?;
     let toler = thearc.resolution(precision::confusion());
-    let mut vecregard = Vec3::from_dir(&sfunc.direction());
-    let mut vecref = Vec3::new(0.0, 0.0, 0.0);
-    let mut indexinf = 1usize;
-    let mut found = false;
-    let mut paraminf = paramf;
-
-    while indexinf <= nbpnts && !found {
-        paraminf = ((nbpnts - indexinf) as f64 * paramf + (indexinf - 1) as f64 * paraml)
-            / (nbpnts - 1) as f64;
-        if let Ok(c1) = thearc.d1(paraminf) {
-            let (p2d, d2d) = (c1.p, c1.d1);
-            if let Ok(sd) = surf.d1(p2d.x(), p2d.y()) {
-                let (pcour, d1u, d1v) = (sd.p, sd.d1u, sd.d1v);
-                let tgt = d1u * d2d.x() + d1v * d2d.y();
-                if tgt.magnitude() > gp::resolution() {
-                    if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                        vecregard = Vec3::from_points(&sfunc.eye(), &pcour);
+    let at = |index: i32| {
+        ((nbpnts - index) as f64 * paramf + (index - 1) as f64 * paraml) / (nbpnts - 1) as f64
+    };
+    // The product of the line of sight and the tangent, None where one of them vanishes, with the point.
+    let test_at = |param: f64| -> Result<(Option<Vec3>, Pnt, Pnt2d)> {
+        let c = thearc.d1(param)?;
+        let sd = surf.d1(c.p.x(), c.p.y())?;
+        let mut tgt = Vec3::default();
+        tgt.set_linear_form_a2(c.d1.x(), &sd.d1u, c.d1.y(), &sd.d1v);
+        let mut t = None;
+        if tgt.magnitude() > gp::resolution() {
+            t = Some(sfunc.regard(&sd.p).crossed(&tgt)).filter(|t| t.magnitude() > gp::resolution());
+        }
+        Ok((t, sd.p, c.p))
+    };
+    let mut indexinf = 1;
+    let mut vecref = None;
+    let mut paraminf = 0.0;
+    while indexinf <= nbpnts && vecref.is_none() {
+        paraminf = at(indexinf);
+        vecref = test_at(paraminf)?.0;
+        if vecref.is_none() {
+            indexinf += 1;
+        }
+    }
+    let Some(mut vecref) = vecref else { return Ok(()) };
+    for indexsup in indexinf + 1..=nbpnts {
+        let mut paramsup = at(indexsup);
+        let Some(vectest) = test_at(paramsup)?.0 else { continue };
+        if vectest.dot(&vecref) < 0.0 {
+            let mut solution = None;
+            for _ in 0..MAX_HALVINGS {
+                let paramp = (paraminf + paramsup) / 2.0;
+                let (t, p, uv) = test_at(paramp)?;
+                match t {
+                    Some(t) if (paramp - paraminf).abs() > toler && (paramp - paramsup).abs() > toler => {
+                        if t.dot(&vecref) < 0.0 {
+                            paramsup = paramp;
+                        } else {
+                            paraminf = paramp;
+                        }
                     }
-                    vecref = vecregard.crossed(&tgt);
-                    if vecref.magnitude() > gp::resolution() {
-                        found = true;
+                    _ => {
+                        solution = Some((paramp, p, uv));
                         break;
                     }
                 }
             }
-        }
-        indexinf += 1;
-    }
-    if !found {
-        return;
-    }
-
-    let mut indexsup = indexinf + 1;
-    while indexsup <= nbpnts {
-        let paramsup_val = ((nbpnts - indexsup) as f64 * paramf + (indexsup - 1) as f64 * paraml)
-            / (nbpnts - 1) as f64;
-        let mut vectest = Vec3::new(0.0, 0.0, 0.0);
-        if let Ok(c1) = thearc.d1(paramsup_val) {
-            let (p2d, d2d) = (c1.p, c1.d1);
-            if let Ok(sd) = surf.d1(p2d.x(), p2d.y()) {
-                let (pcour, d1u, d1v) = (sd.p, sd.d1u, sd.d1v);
-                let tgt = d1u * d2d.x() + d1v * d2d.y();
-                if tgt.magnitude() > gp::resolution() {
-                    if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                        vecregard = Vec3::from_points(&sfunc.eye(), &pcour);
-                    }
-                    vectest = vecregard.crossed(&tgt);
+            let (paramp, p, uv) = solution.ok_or(Error::NotDone("Contap_Contour: ComputeInternalPointsOnRstr"))?;
+            let mut known = false;
+            for v in &mut line.svtx {
+                if (v.parameter_on_line() - paramp).abs() <= toler {
+                    v.set_internal();
+                    known = true;
                 }
             }
-        }
-        if vectest.magnitude() <= gp::resolution() {
-            indexsup += 1;
-            continue;
-        }
-        if vectest.dot(&vecref) < 0.0 {
-            let mut pinf = paraminf;
-            let mut psup = paramsup_val;
-            let mut paramp = 0.0;
-            let mut p2d_sol = Pnt2d::new(0.0, 0.0);
-            let mut pcour_sol = Pnt::new(0.0, 0.0, 0.0);
-            for _ in 0..64 {
-                paramp = (pinf + psup) * 0.5;
-                let Ok(c1) = thearc.d1(paramp) else { break }; let (p2d, d2d) = (c1.p, c1.d1);
-                let Ok(sd) = surf.d1(p2d.x(), p2d.y()) else { break }; let (pcour, d1u, d1v) = (sd.p, sd.d1u, sd.d1v);
-                p2d_sol = p2d;
-                pcour_sol = pcour;
-                let tgt = d1u * d2d.x() + d1v * d2d.y();
-                let vtestb = if tgt.magnitude() > gp::resolution() {
-                    if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                        vecregard = Vec3::from_points(&sfunc.eye(), &pcour);
-                    }
-                    vecregard.crossed(&tgt)
-                } else {
-                    Vec3::new(0.0, 0.0, 0.0)
-                };
-                if vtestb.magnitude() <= gp::resolution()
-                    || (paramp - pinf).abs() <= toler
-                    || (paramp - psup).abs() <= toler
-                {
-                    break;
-                } else if vtestb.dot(&vecref) < 0.0 {
-                    psup = paramp;
-                } else {
-                    pinf = paramp;
-                }
-            }
-            let mut ok = true;
-            for i in 1..=line.nb_vertex() {
-                if (line.vertex(i).parameter_on_line() - paramp).abs() <= toler {
-                    line.vertex_mut(i).set_internal();
-                    ok = false;
-                }
-            }
-            if ok {
-                let mut internalp = ContapPoint::from_pnt(pcour_sol, p2d_sol.x(), p2d_sol.y());
+            if !known {
+                let mut internalp = ContapPoint::from_pnt(p, uv.x(), uv.y());
                 internalp.set_parameter(paramp);
                 internalp.set_internal();
                 line.add_vertex(internalp);
             }
+            paramsup = at(indexsup);
         }
         vecref = vectest;
-        paraminf = paramsup_val;
-        indexsup += 1;
+        paraminf = paramsup;
     }
+    Ok(())
 }
 
-fn compute_internal_points(
-    line: &mut ContapLine,
-    sfunc: &mut SurfFunction,
-    surf: &Surface,
-    ureso: f64,
-    vreso: f64,
-) {
+/// ComputeInternalPoints: the points where a walked line runs along the line of sight.
+fn compute_internal_points(line: &mut ContapLine, sfunc: &mut SurfFunction, ureso: f64, vreso: f64) -> Result<()> {
     if line.type_contour() != IType::Walking {
-        return;
+        return Ok(());
     }
     let mut nbpnts = line.nb_pnts();
-    if nbpnts < 2 {
-        return;
-    }
-    let typ = sfunc.function_type();
-    let mut toler = Vector::new(1, 2);
-    toler[1] = ureso;
-    toler[2] = vreso;
-    let mut infb = Vector::new(1, 2);
-    let mut supb = Vector::new(1, 2);
-    infb[1] = surf.first_u_parameter();
-    infb[2] = surf.first_v_parameter();
-    supb[1] = surf.last_u_parameter();
-    supb[2] = surf.last_v_parameter();
-    let mut xinf = Vector::new(1, 2);
-    let mut xsup = Vector::new(1, 2);
-    let mut x = Vector::new(1, 2);
+    let surf = sfunc.surface();
+    let toler = Vector::from_xy([ureso, vreso]);
+    let infb = Vector::from_xy([surf.first_u_parameter(), surf.first_v_parameter()]);
+    let supb = Vector::from_xy([surf.last_u_parameter(), surf.last_v_parameter()]);
+    let mut rsnld = FunctionSetRoot::with_tolerance(&*sfunc, &toler, 30);
     let mut f = Vector::new(1, 1);
     let mut df = Matrix::new(1, 1, 1, 2);
-    let mut rsnld = FunctionSetRoot::new(sfunc, 30);
-    rsnld.set_tolerance(&toler);
-
-    let mut vecregard = Vec3::from_dir(&sfunc.direction());
-    let mut vecref = Vec3::new(0.0, 0.0, 0.0);
-    let mut indexinf = 1usize;
-    let mut found = false;
-    while indexinf <= nbpnts && !found {
-        let (_, _, u, v) = line.point(indexinf).parameters();
-        xinf[1] = u;
-        xinf[2] = v;
-        sfunc.values(&xinf, &mut f, &mut df);
-        if !sfunc.is_tangent().unwrap_or(true) {
-            if let Ok(tgt) = sfunc.direction_3d() {
-                if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                    vecregard = Vec3::from_points(&sfunc.eye(), line.point(indexinf).value());
-                }
-                vecref = vecregard.crossed(&tgt);
-                if vecref.magnitude() > gp::resolution() {
-                    found = true;
-                    break;
-                }
-            }
+    // The product of the line of sight and the tangent where `values` was just called; None where one vanishes.
+    let test_here = |sfunc: &mut SurfFunction, p: Option<&Pnt>| -> Result<Option<Vec3>> {
+        if sfunc.is_tangent()? {
+            return Ok(None);
         }
-        indexinf += 1;
+        let tgt = sfunc.direction_3d()?;
+        let p = p.copied().unwrap_or(sfunc.point());
+        Ok(Some(sfunc.regard(&p).crossed(&tgt)).filter(|t| t.magnitude() > gp::resolution()))
+    };
+    let mut test_at = |sfunc: &mut SurfFunction, line: &ContapLine, index: usize| -> Result<(Option<Vec3>, Vector)> {
+        let p = line.point(index)?;
+        let (u, v) = p.parameters_on_s2();
+        let x = Vector::from_xy([u, v]);
+        sfunc.values(&x, &mut f, &mut df);
+        sfunc.check()?;
+        Ok((test_here(sfunc, Some(p.value()))?, x))
+    };
+    let mut indexinf = 1;
+    let mut start = None;
+    while indexinf <= nbpnts && start.is_none() {
+        let (t, x) = test_at(sfunc, line, indexinf)?;
+        start = t.map(|t| (t, x));
+        if start.is_none() {
+            indexinf += 1;
+        }
     }
-    if !found {
-        return;
-    }
-
+    let Some((mut vecref, mut xinf)) = start else { return Ok(()) };
     let mut indexsup = indexinf + 1;
+    let mut paramp = 0.0;
     while indexsup <= nbpnts {
-        let (_, _, u, v) = line.point(indexsup).parameters();
-        xsup[1] = u;
-        xsup[2] = v;
-        sfunc.values(&xsup, &mut f, &mut df);
-        let vectest = if !sfunc.is_tangent().unwrap_or(true) {
-            if let Ok(tgt) = sfunc.direction_3d() {
-                if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                    vecregard = Vec3::from_points(&sfunc.eye(), line.point(indexsup).value());
-                }
-                vecregard.crossed(&tgt)
-            } else {
-                Vec3::new(0.0, 0.0, 0.0)
-            }
-        } else {
-            Vec3::new(0.0, 0.0, 0.0)
-        };
-        if vectest.magnitude() <= gp::resolution() {
+        let (t, mut xsup) = test_at(sfunc, line, indexsup)?;
+        let Some(vectest) = t else {
             indexsup += 1;
             continue;
-        }
+        };
         if vectest.dot(&vecref) < 0.0 {
-            let mut ok = false;
-            for _ in 0..40 {
-                let coef = 2.0 / 3.0;
-                x[1] = xinf[1] + coef * (xsup[1] - xinf[1]);
-                x[2] = xinf[2] + coef * (xsup[2] - xinf[2]);
+            let mut solution = None;
+            for turn in 0.. {
+                if turn == MAX_HALVINGS {
+                    return Err(Error::NotDone("Contap_Contour: ComputeInternalPoints"));
+                }
+                // The middle can leave X where it was: two thirds.
+                const COEF: f64 = 2.0 / 3.0;
+                let mut x = Vector::from_xy([xinf[1] + COEF * (xsup[1] - xinf[1]), xinf[2] + COEF * (xsup[2] - xinf[2])]);
                 rsnld.perform_bounded(sfunc, &x, &infb, &supb, false);
+                sfunc.check()?;
                 if !rsnld.is_done() {
                     break;
                 }
-                match rsnld.root() {
-                    Ok(sol) => {
-                        x[1] = sol[1];
-                        x[2] = sol[2];
-                    }
-                    Err(_) => break,
-                }
+                x = rsnld.root()?.clone();
+                let (mut f, mut df) = (Vector::new(1, 1), Matrix::new(1, 1, 1, 2));
                 sfunc.values(&x, &mut f, &mut df);
+                sfunc.check()?;
                 if f[1].abs() > sfunc.tolerance() {
                     break;
                 }
-                let vtestb = if !sfunc.is_tangent().unwrap_or(true) {
-                    if let Ok(tgt) = sfunc.direction_3d() {
-                        if typ == TFunction::ContourPrs || typ == TFunction::DraftPrs {
-                            vecregard = Vec3::from_points(&sfunc.eye(), &sfunc.point());
+                let near = |a: &Vector| (x[1] - a[1]).abs() <= toler[1] && (x[2] - a[2]).abs() <= toler[2];
+                match test_here(sfunc, None)? {
+                    Some(t) if !near(&xinf) && !near(&xsup) => {
+                        if t.dot(&vecref) < 0.0 {
+                            xsup = x;
+                        } else {
+                            xinf = x;
                         }
-                        vecregard.crossed(&tgt)
-                    } else {
-                        Vec3::new(0.0, 0.0, 0.0)
                     }
-                } else {
-                    Vec3::new(0.0, 0.0, 0.0)
-                };
-                if vtestb.magnitude() <= gp::resolution()
-                    || ((x[1] - xinf[1]).abs() <= toler[1] && (x[2] - xinf[2]).abs() <= toler[2])
-                    || ((x[1] - xsup[1]).abs() <= toler[1] && (x[2] - xsup[2]).abs() <= toler[2])
-                {
-                    ok = true;
-                    break;
-                } else if vtestb.dot(&vecref) < 0.0 {
-                    xsup[1] = x[1];
-                    xsup[2] = x[2];
-                } else {
-                    xinf[1] = x[1];
-                    xinf[2] = x[2];
+                    _ => {
+                        solution = Some(x);
+                        break;
+                    }
                 }
             }
-            if ok {
-                let mut paramp = indexinf as f64;
+            if let Some(x) = solution {
+                let to = |p: &PntOn2S| {
+                    let (u, v) = p.parameters_on_s2();
+                    Vec2d::new(x[1] - u, x[2] - v)
+                };
+                let null = |v: &Vec2d| v.x().abs() <= toler[1] && v.y().abs() <= toler[2];
                 let mut newpoint = false;
-                let (_, _, u0, v0) = line.point(indexinf).parameters();
-                let mut vinf = Vec2d::new(x[1] - u0, x[2] - v0);
-                if vinf.x().abs() > toler[1] || vinf.y().abs() > toler[2] {
-                    let mut index = indexinf + 1;
-                    while index <= indexsup {
-                        let (_, _, ui, vi) = line.point(index).parameters();
-                        let vsup = Vec2d::new(x[1] - ui, x[2] - vi);
-                        if vsup.x().abs() <= toler[1] && vsup.y().abs() <= toler[2] {
+                let mut vinf = to(line.point(indexinf)?);
+                if null(&vinf) {
+                    paramp = indexinf as f64;
+                } else {
+                    let last = indexsup;
+                    for index in indexinf + 1..=last {
+                        let vsup = to(line.point(index)?);
+                        if null(&vsup) {
                             paramp = index as f64;
                             break;
                         } else if vinf.dot(&vsup) < 0.0 {
+                            // Between the two points: one more point, and the vertices behind it move on.
                             paramp = index as f64;
                             let mut pt2s = PntOn2S::new();
                             pt2s.set_value_on(&sfunc.point(), false, x[1], x[2]);
-                            if let Some(ref mut c) = line.curv {
+                            if let Some(c) = &mut line.curv {
                                 c.insert_before(index as i32, &pt2s);
                             }
-                            for v in 1..=line.nb_vertex() {
-                                let vp = line.vertex(v).parameter_on_line();
-                                if vp >= index as f64 {
-                                    line.vertex_mut(v).set_parameter(vp + 1.0);
+                            for v in &mut line.svtx {
+                                if v.parameter_on_line() >= paramp {
+                                    v.set_parameter(v.parameter_on_line() + 1.0);
                                 }
                             }
                             nbpnts += 1;
                             indexsup += 1;
                             newpoint = true;
                             break;
-                        } else {
-                            vinf = vsup;
                         }
-                        index += 1;
+                        vinf = vsup;
                     }
                 }
                 if !newpoint {
                     newpoint = true;
-                    for v in 1..=line.nb_vertex() {
-                        if line.vertex(v).parameter_on_line() == paramp {
-                            line.vertex_mut(v).set_internal();
+                    for v in &mut line.svtx {
+                        if v.parameter_on_line() == paramp {
+                            v.set_internal();
                             newpoint = false;
                         }
                     }
@@ -1421,14 +1123,13 @@ fn compute_internal_points(
                     line.add_vertex(internalp);
                 }
             }
-            let (_, _, us, vs) = line.point(indexsup).parameters();
-            xsup[1] = us;
-            xsup[2] = vs;
+            let (u, v) = line.point(indexsup)?.parameters_on_s2();
+            xsup = Vector::from_xy([u, v]);
         }
         vecref = vectest;
         indexinf = indexsup;
         indexsup += 1;
-        xinf[1] = xsup[1];
-        xinf[2] = xsup[2];
+        xinf = xsup;
     }
+    Ok(())
 }
