@@ -2,10 +2,12 @@
 //
 //   step_caf FIRST LAST [odd]      documents made by chance from the seeds FIRST..LAST; odd: some components are scaled or
 //                                  mirrored
+//   step_caf FIRST LAST some       only some labels are written, and only the last root of the file is read
 //   step_caf read FILE ...         only reads these files
 //
 // A document is a list of steps that the Rust test repeats: {"shapes":BREP,"steps":[...],"params":{...}}. "text" is what was
 // written, "files" the files beside it, "tree" what the reader makes of the text.
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -229,6 +231,8 @@ static std::string tree(const occ::handle<TDocStd_Document>& doc) {
   return t.text();
 }
 
+static bool some = false;
+
 static std::string read(const std::string& name, const std::string& text, double unit) {
   std::istringstream in(text);
   STEPCAFControl_Reader reader;
@@ -243,7 +247,8 @@ static std::string read(const std::string& name, const std::string& text, double
   try {
     if (reader.ReadStream(name.c_str(), in) == IFSelect_RetDone) {
       if (unit > 0) XCAFDoc_DocumentTool::SetLengthUnit(doc, unit, UnitsMethods_LengthUnit_Millimeter);
-      reader.Transfer(doc);
+      if (some) reader.TransferOneRoot(reader.NbRootsForTransfer(), doc);
+      else reader.Transfer(doc);
       out = tree(doc);
     }
   } catch (const Standard_Failure& e) {
@@ -495,10 +500,19 @@ static std::string make(uint64_t seed) {
   writer.SetMaterialMode(false);
   writer.SetPropsMode(false);
   writer.SetMetadataMode(false);
-  std::string text = "null", files, error = "null";
+  std::string text = "null", files, error = "null", only;
+  Labels chosen;
+  for (int n = some ? 1 + c.below(2) : 0; n > 0; --n) {
+    int k;
+    do k = c.below(static_cast<int>(labels.size()));
+    while (std::find(parts.begin(), parts.end(), k) != parts.end());
+    chosen.Append(labels[k]);
+    only += (only.empty() ? "" : ",") + std::to_string(k);
+  }
   try {
     if (only_steps) throw Standard_Failure("crashed");
-    writer.Transfer(doc, params, STEPControl_AsIs, multi ? "of_" : nullptr);
+    if (some) writer.Transfer(chosen, params, STEPControl_AsIs, multi ? "of_" : nullptr);
+    else writer.Transfer(doc, params, STEPControl_AsIs, multi ? "of_" : nullptr);
     // The links are counted for as long as the program runs, and the time is what the clock says.
     const auto pin = [](const occ::handle<StepData_StepModel>& model) {
       int lowest = 0;
@@ -529,7 +543,7 @@ static std::string make(uint64_t seed) {
   std::string line = "{\"seed\":" + std::to_string(seed) + ",\"shapes\":" + json(brep) + ",\"steps\":[" + join(steps) +
                      "],\"schema\":" + std::to_string(params.WriteSchema) + ",\"unit\":" + std::to_string(params.WriteUnit) +
                      ",\"names\":" + (params.WriteSubshapeNames ? "true" : "false") +
-                     ",\"pcurves\":" + (params.WriteSurfaceCurMode ? "true" : "false") + ",\"multi\":" + (multi ? "true" : "false") +
+                     ",\"pcurves\":" + (params.WriteSurfaceCurMode ? "true" : "false") + ",\"multi\":" + (multi ? "true" : "false") + (some ? ",\"only\":[" + only + "]" : std::string()) +
                      ",\"document\":" + tree(doc) + ",\"error\":" + error + ",\"text\":" + json(text) + ",\"files\":{" + files + "}";
   XCAFApp_Application::GetApplication()->Close(doc);
   Interface_Static::SetIVal("read.stepcaf.subshapes.name", params.WriteSubshapeNames ? 1 : 0);
@@ -575,7 +589,8 @@ int main(int argc, char** argv) {
     }
   } else {
     const int first = argc > 1 ? std::atoi(argv[1]) : 1, last = argc > 2 ? std::atoi(argv[2]) : 60;
-    odd = argc > 3;
+    odd = argc > 3 && std::strcmp(argv[3], "odd") == 0;
+    some = argc > 3 && !odd;
     for (int seed = first; seed <= last; ++seed) {
       const std::string name = "seed " + std::to_string(seed);
       if (apart(out, name, [&] { return make(seed); })) continue;

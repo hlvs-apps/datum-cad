@@ -165,7 +165,8 @@ fn location(v: &Value) -> Location {
     Location::new(&Trsf::from_parts_unchecked(v[0], form, matrix, XYZ::new(v[11], v[12], v[13])))
 }
 
-fn document(case: &Value) -> Document {
+/// The document of a case, and the labels of its steps.
+fn document(case: &Value) -> (Document, Vec<Label>) {
     let all = occt_shapediff::read_text(case["shapes"].as_str().unwrap()).unwrap();
     let pool: Vec<Shape> = Children::of(&all).collect();
     let mut doc = Document::default();
@@ -211,10 +212,10 @@ fn document(case: &Value) -> Document {
             other => panic!("{other}"),
         }
     }
-    doc
+    (doc, labels)
 }
 
-fn write(case: &Value, doc: &Document) -> Result<(String, BTreeMap<String, String>)> {
+fn write(case: &Value, doc: &Document, labels: &[Label]) -> Result<(String, BTreeMap<String, String>)> {
     let parameters = Parameters {
         write_schema: match case["schema"].as_u64().unwrap() {
             1 => StepSchema::Ap214Cd,
@@ -235,7 +236,12 @@ fn write(case: &Value, doc: &Document) -> Result<(String, BTreeMap<String, Strin
     let time = "2026-12-25T12:00:00";
     writer.writer.time_stamp = time.into();
     let multi = case["multi"].as_bool().unwrap().then_some("of_");
-    writer.transfer(doc, &parameters, StepModelType::AsIs, multi)?;
+    if let Some(only) = case["only"].as_array() {
+        let only: Vec<Label> = only.iter().map(|k| labels[k.as_u64().unwrap() as usize]).collect();
+        writer.transfer_labels(doc, &only, &parameters, StepModelType::AsIs, multi)?;
+    } else {
+        writer.transfer(doc, &parameters, StepModelType::AsIs, multi)?;
+    }
     let text = |t: Vec<u8>| String::from_utf8(t).unwrap();
     let mut files = BTreeMap::new();
     for (name, file) in std::mem::take(&mut writer.files) {
@@ -245,11 +251,17 @@ fn write(case: &Value, doc: &Document) -> Result<(String, BTreeMap<String, Strin
     Ok((text(writer.write_text()?.0), files))
 }
 
-fn read(name: &str, text: Vec<u8>, names: bool) -> Result<Value> {
+/// `only_last`: the last root of the file only.
+fn read(name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value> {
     let mut reader = Reader { shuo_mode: true, ..Reader::default() };
     reader.read(name, text, Parameters { read_subshape_names: names, ..Parameters::from_static() })?;
     let mut doc = Document::default();
-    reader.transfer(&mut doc)?;
+    if only_last {
+        let last = reader.reader.roots_for_transfer()?.len();
+        reader.transfer_one_root(last, &mut doc)?;
+    } else {
+        reader.transfer(&mut doc)?;
+    }
     let tree = Tree::new(&doc).json();
     Ok(tree)
 }
@@ -307,17 +319,18 @@ impl Wrong {
 fn compare(name: &str) {
     let mut wrong = Wrong::default();
     for case in golden(name) {
-        let doc = document(&case);
+        let (doc, labels) = document(&case);
+        let some = !case["only"].is_null();
         wrong.add("document", &case, difference(&Tree::new(&doc).json(), &case["document"], ""));
         if case["error"] == "crashed" {
             // OCCT cannot write it. What this crate writes holds all products and links.
-            let (text, _) = write(&case, &doc).unwrap();
-            let tree = read("main.stp", text.into(), false).unwrap();
+            let (text, _) = write(&case, &doc, &labels).unwrap();
+            let tree = read("main.stp", text.into(), false, false).unwrap();
             let nb = |t: &Value| t["top"].as_array().unwrap().iter().filter(|p| !p["components"].is_null()).count();
-            wrong.add("crashed", &case, (nb(&tree) < nb(&case["document"])).then(|| tree.to_string()));
+            wrong.add("crashed", &case, (!some && nb(&tree) < nb(&case["document"])).then(|| tree.to_string()));
             continue;
         }
-        match write(&case, &doc) {
+        match write(&case, &doc, &labels) {
             Ok((text, files)) => {
                 wrong.add("text", &case, text_difference(&text, case["text"].as_str().unwrap(), !files.is_empty()));
                 let occt = case["files"].as_object().unwrap();
@@ -330,7 +343,11 @@ fn compare(name: &str) {
             }
             Err(e) => wrong.add("text", &case, Some(e.to_string())),
         }
-        let tree = read("main.stp", case["text"].as_str().unwrap().into(), case["names"].as_bool().unwrap());
+        let tree = read("main.stp", case["text"].as_str().unwrap().into(), case["names"].as_bool().unwrap(), some);
+        // OCCT throws at the style of a component whose assembly it did not read.
+        if some && tree.is_ok() && case["tree"] == "A null Label has no attribute." {
+            continue;
+        }
         wrong.add("tree", &case, tree.map_or_else(|e| Some(e.to_string()), |t| difference(&t, &case["tree"], "")));
     }
     wrong.assert();
@@ -344,7 +361,7 @@ fn files_read_as_occt_does() {
     for case in golden("step_caf_files") {
         let text = case["text"].as_str().unwrap().chars().map(|c| c as u8).collect();
         // OCCT has no tree of a file that it cannot read.
-        let tree = match read("main.stp", text, true) {
+        let tree = match read("main.stp", text, true, false) {
             Err(StepError::Syntax(_)) => Ok(Value::Null),
             tree => tree,
         };
@@ -361,7 +378,7 @@ fn odd_files_give_a_tree_or_an_error() {
     for (i, case) in golden("step_rewrite_all").iter().enumerate().filter(|(_, c)| !c.is_null()) {
         let text: Vec<u8> = case["input"].as_str().unwrap().chars().map(|c| c as u8).collect();
         let start = std::time::Instant::now();
-        let done = std::panic::catch_unwind(|| read("main.stp", text, true).map(|_| ()));
+        let done = std::panic::catch_unwind(|| read("main.stp", text, true, false).map(|_| ()));
         if done.is_err() || start.elapsed().as_secs() > 5 {
             wrong.push((i, done.is_err(), start.elapsed().as_secs()));
         }
@@ -385,4 +402,11 @@ fn same_as_occt_for_many_trees() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_as_occt_for_odd_trees() {
     compare("step_caf_odd");
+}
+
+/// Only some products and components are written, and only the last root is read.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn same_as_occt_for_some_labels() {
+    compare("step_caf_some");
 }
