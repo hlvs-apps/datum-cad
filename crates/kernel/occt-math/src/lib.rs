@@ -21,6 +21,7 @@ mod buf;
 pub mod eigen;
 pub mod error;
 pub mod function;
+pub mod function_all_roots;
 pub mod function_roots;
 pub mod function_set_root;
 pub mod integration;

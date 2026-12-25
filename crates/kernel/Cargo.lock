@@ -181,6 +181,7 @@ dependencies = [
 name = "occt-brepbuilder"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-classify",
@@ -403,7 +404,9 @@ dependencies = [
  "occt-gp",
  "occt-math",
  "occt-projapprox",
+ "occt-shapediff",
  "occt-testkit",
+ "occt-topo",
  "serde_json",
 ]
 
@@ -503,6 +506,7 @@ dependencies = [
 name = "occt-intss"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-bspl",
@@ -669,6 +673,7 @@ dependencies = [
  "occt-approx",
  "occt-bnd",
  "occt-bop",
+ "occt-bopds",
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
@@ -681,6 +686,7 @@ dependencies = [
  "occt-gp",
  "occt-gprop",
  "occt-hlr",
+ "occt-inttools",
  "occt-io",
  "occt-mesh",
  "occt-offset",

@@ -6,6 +6,7 @@
 // Kept as OCCT writes them: constants with OCCT's digits, index loops over parallel arrays, OCCT's argument lists.
 #![allow(clippy::excessive_precision, clippy::needless_range_loop, clippy::too_many_arguments)]
 
+pub mod bvh;
 pub mod util;
 pub mod error;
 pub mod bndlib;
