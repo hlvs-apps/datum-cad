@@ -351,7 +351,8 @@ impl<'a> Search<'a> {
         // (A pair of two parts leads to their first pieces.)
         let wait = if pair.whole { TRY_NOW } else { pair.wait.saturating_sub(1) };
         // The flat pieces are far enough apart, only their bends are not: the one that is bent more is cut. Else the larger.
-        let bent = pair.flat >= self.limit();
+        let limit = self.limit();
+        let bent = pair.flat >= limit && pair.flat - pair.a.off - pair.b.off < limit;
         let (a, b) = (pair.a, pair.b);
         let rank = |n: &Node| match n.what {
             What::Piece(_) if bent => n.off,
@@ -506,8 +507,10 @@ impl Gap {
         let mut s = [0.0; 6];
         let mut least: f64 = 0.0;
         let mut flat = f64::INFINITY;
-        for round in 0..40 {
-            let mut moved: f64 = 0.0;
+        for round in 0..30 {
+            // Step by step along the axes, and then at once along all that are not at their ends: axes that lie nearly along
+            // one line need many small steps.
+            let mut moved = if round > 0 { self.all_at_once(&mut s) } else { 0.0 };
             for i in 0..n {
                 let own = self.products[i][i];
                 if own <= 0.0 {
@@ -531,6 +534,50 @@ impl Gap {
             }
         }
         (least, flat, s)
+    }
+
+    /// Moves `s` to where the way is shortest over all axes that may still move, or towards there until one ends. How far.
+    fn all_at_once(&self, s: &mut [f64; 6]) -> f64 {
+        let n = self.count;
+        let mut free = [0; 6];
+        let mut count = 0;
+        let mut slope = [0.0; 6];
+        for i in 0..n {
+            if self.products[i][i] <= 0.0 {
+                continue;
+            }
+            slope[i] = self.towards[i] + (0..n).map(|j| self.products[i][j] * s[j]).sum::<f64>();
+            if !(s[i] >= 1.0 && slope[i] <= 0.0 || s[i] <= -1.0 && slope[i] >= 0.0) {
+                free[count] = i;
+                count += 1;
+            }
+        }
+        let size = |i: usize| self.products[i][i].sqrt();
+        let mut m = [[0.0; 7]; 6];
+        for (r, &i) in free[..count].iter().enumerate() {
+            for (c, &j) in free[..count].iter().enumerate() {
+                m[r][c] = self.products[i][j] / (size(i) * size(j));
+            }
+            m[r][r] += 1e-9;
+            m[r][6] = -slope[i] / size(i);
+        }
+        let Some(step) = solve(m, count) else { return 0.0 };
+        let step = |r: usize| step[r] / size(free[r]);
+        // Up to the first end.
+        let mut part: f64 = 1.0;
+        for (r, &i) in free[..count].iter().enumerate() {
+            let to = s[i] + step(r);
+            if to.abs() > 1.0 {
+                part = part.min((to.signum() - s[i]) / step(r)).max(0.0);
+            }
+        }
+        let mut moved: f64 = 0.0;
+        for (r, &i) in free[..count].iter().enumerate() {
+            let to = (s[i] + part * step(r)).clamp(-1.0, 1.0);
+            moved = moved.max((to - s[i]).abs());
+            s[i] = to;
+        }
+        moved
     }
 
     /// Where the way stands square on every axis. Nothing where that is no one place.

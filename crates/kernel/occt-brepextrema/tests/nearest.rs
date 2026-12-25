@@ -270,6 +270,39 @@ fn within_reach_or_not() {
     }
 }
 
+/// Two that nearly touch, anywhere on them, are told from two that do. (Of long pieces that lie nearly in one plane the
+/// search once never saw the end.)
+#[test]
+fn a_thousandth_apart() {
+    let mut r = Random(33);
+    let mut told = 0;
+    for k in 0..400 {
+        let (a, b) = (r.solid(4.0), r.solid(14.0));
+        let far = measured(&a, &b);
+        let gap = [1e-3, 2e-4][k % 2];
+        if far.distance < 2.0 * gap {
+            continue;
+        }
+        let [p, q] = far.points.map(point);
+        let way = [0, 1, 2].map(|i| (p[i] - q[i]) * (1.0 - gap / far.distance));
+        let near = Solid { place: Trsf::translation(&Vec3::new(way[0], way[1], way[2])).multiplied(&b.place), ..b };
+        let d = measured(&a, &near).distance;
+        assert!(d <= gap * (1.0 + 1e-6), "{k}: {d}");
+        if d < 0.1 * gap {
+            continue;
+        }
+        let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&near.shape()).unwrap());
+        let start = Instant::now();
+        for (part, want) in [(0.5, false), (0.95, false), (1.05, true)] {
+            let said = within(&x, &y, &Trsf::default(), part * d).unwrap();
+            assert_eq!(said.is_some(), want, "{k}: {d} apart, asked for {part} of it\n{a:?}\n{near:?}");
+        }
+        assert!(start.elapsed().as_secs_f64() < 2.0, "{k}: {:?}\n{a:?}\n{near:?}", start.elapsed());
+        told += 1;
+    }
+    assert!(told > 200, "{told}");
+}
+
 /// Two solids that cross have a place where they do, with material of both around it; two that touch or are apart have none.
 #[test]
 fn a_crossing_or_none() {
