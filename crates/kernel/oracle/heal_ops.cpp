@@ -1,6 +1,6 @@
 // heal_ops <operation> <out folder> <in.brep> ...: runs one healing operation on each body; writes <out>/<name>.brep
 // and <out>/<name>.txt (what the operation reports). Every body in a process of its own.
-// heal_ops --json <name> <operation>:<in.brep> ...: the same as a golden, bodies included.
+// heal_ops --json <name> <operation>:<in.brep> ...: the same as a golden, each body in it once.
 #include <BRepTools_History.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
@@ -8,6 +8,9 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Message.hxx>
+#include <Message_Messenger.hxx>
+#include <Message_PrinterOStream.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
@@ -66,6 +69,8 @@
 #include <TopoDS_Iterator.hxx>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <set>
 
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -310,11 +315,13 @@ static void say_place(const gp_Ax3 &a) {
   said << oracle::arr({p.X(), p.Y(), p.Z(), d.X(), d.Y(), d.Z(), x.X(), x.Y(), x.Z()});
 }
 
-// canonical: ShapeAnalysis_CanonicalRecognition on shells, faces, wires and edges, and the converters below it
-static TopoDS_Shape canonical(const TopoDS_Shape &s) {
+// canonical, canonicaledges: ShapeAnalysis_CanonicalRecognition on shells and faces, or on wires and edges, and the
+// converters below it
+static TopoDS_Shape canonical(const std::string &op, const TopoDS_Shape &s) {
   for (TopAbs_ShapeEnum k : {TopAbs_SHELL, TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE}) {
+    if ((k == TopAbs_WIRE || k == TopAbs_EDGE) != (op == "canonicaledges")) continue;
     int n = 0;
-    for (TopExp_Explorer e(s, k); e.More() && n < 12; e.Next(), ++n) {
+    for (TopExp_Explorer e(s, k); e.More() && n < (k == TopAbs_FACE ? 12 : 4); e.Next(), ++n) {
       ShapeAnalysis_CanonicalRecognition c(e.Current());
       const double tol = n % 2 ? 1e-3 : 1e-1;
       gp_Pln p;
@@ -370,7 +377,7 @@ static TopoDS_Shape canonical(const TopoDS_Shape &s) {
 // in-<operation>: what the operation leaves of the body it was given
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
   if (op.rfind("in-", 0) == 0) { run(op.substr(3), s); return s; }
-  if (op == "canonical") return canonical(s);
+  if (op == "canonical" || op == "canonicaledges") return canonical(op, s);
   if (op == "faceconnect" || op == "faceconnect2") {
     // the first faces, each copied so that nothing is shared, joined with the next ones
     BRep_Builder b;
@@ -714,15 +721,20 @@ static std::string in_quotes(const std::string &s) {
 }
 
 int main(int argc, char **argv) {
+  Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Message_PrinterOStream));
   std::string first = argv[1];
   if (first == "--json") {
     oracle::Out out;
     out.begin(argv[2]);
+    std::set<std::string> bodies;
     for (int i = 3; i < argc; ++i) {
       std::string a = argv[i], op = a.substr(0, a.find(':')), file = a.substr(a.find(':') + 1), in = heal::slurp(file);
+      std::string name = file.substr(file.rfind('/') + 1);
+      name = in_quotes(name.substr(0, name.rfind('.')));
+      if (bodies.insert(name).second) out.case_("{\"body\":" + name + ",\"text\":" + in_quotes(in) + "}");
       said.str("");
-      std::string r = safe(op, heal::read(in)), name = file.substr(file.rfind('/') + 1);
-      out.case_("{\"op\":" + in_quotes(op) + ",\"name\":" + in_quotes(name.substr(0, name.rfind('.'))) + ",\"in\":" + in_quotes(in) + ",\"out\":" + in_quotes(r) + ",\"says\":" + in_quotes(said.str()) + "}");
+      std::string r = safe(op, heal::read(in));
+      out.case_("{\"op\":" + in_quotes(op) + ",\"on\":" + name + ",\"out\":" + in_quotes(r) + ",\"says\":" + in_quotes(said.str()) + "}");
     }
     out.end();
     return 0;
@@ -734,7 +746,7 @@ int main(int argc, char **argv) {
     std::string to = dir + "/" + name.substr(0, name.rfind('.'));
     pid_t p = fork();
     if (p == 0) {
-      alarm(20);
+      alarm(std::getenv("SECS") ? std::atoi(std::getenv("SECS")) : 20);
       std::string r = safe(first, heal::read(heal::slurp(argv[i])));
       heal::save(to + ".brep", r);
       heal::save(to + ".txt", said.str() + "\n");

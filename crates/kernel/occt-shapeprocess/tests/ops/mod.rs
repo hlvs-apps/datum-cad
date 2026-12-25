@@ -4,6 +4,7 @@
 use std::fmt::Write;
 
 use occt_shapeanalysis::prelude::*;
+use occt_shapediff::{compare, read_text, Category, Difference, Options, Verdict};
 use occt_topo::Compound;
 use occt_shapeanalysis::shape_analysis as sa;
 use occt_brepbuilder2::modifier::Copy;
@@ -476,13 +477,14 @@ fn place(a: &occt_gp::Ax3) -> String {
     arr(&[p.x(), p.y(), p.z(), d.x(), d.y(), d.z(), x.x(), x.y(), x.z()])
 }
 
-fn canonical(s: &Shape, said: &mut String) -> R {
+fn canonical(op: &str, s: &Shape, said: &mut String) -> R {
     use occt_gp::{Ax3, Cone, Cylinder, Dir, Pln, Sphere};
     use sa::curve_to_ana_curve::{curve_to_ana_curve, Goal};
     use sa::surf_to_ana_surf::{is_same, surf_to_ana_surf};
     let from = Ax3::from_pnt_dir(Pnt::new(0.1, -0.2, 0.3), Dir::DZ);
-    for k in [ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge] {
-        for (n, e) in Explorer::find(s, k).take(12).enumerate() {
+    let kinds = if op == "canonical" { [ShapeEnum::Shell, ShapeEnum::Face] } else { [ShapeEnum::Wire, ShapeEnum::Edge] };
+    for k in kinds {
+        for (n, e) in Explorer::find(s, k).take(if k == ShapeEnum::Face { 12 } else { 4 }).enumerate() {
             let mut c = sa::CanonicalRecognition::new(&e);
             let tol = if n % 2 == 1 { 1e-3 } else { 1e-1 };
             let mut p = Pln::default();
@@ -662,7 +664,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         "analyze" => analyze(s, said),
-        "canonical" => canonical(s, said),
+        "canonical" | "canonicaledges" => canonical(op, s, said),
         "faceconnect" | "faceconnect2" => {
             let b = Builder;
             let sh = b.make_shell();
@@ -743,4 +745,58 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
     }
+}
+
+/// "same" when the port gave what OCCT gave: the same B-rep text, or one whose tolerances and ranges differ in the last
+/// of the 15 digits that OCCT writes of them, and the same report. Otherwise the first difference.
+pub fn judge(want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> String {
+    let says_differ = if says == said { String::new() } else { format!(" SAYS {}", first_difference(says, said)) };
+    match (got, want.is_empty()) {
+        (Err(_), true) => "same: both fail".into(),
+        (Ok(s), true) if s.is_null() => format!("same: null{says_differ}"),
+        (Err(e), false) => format!("ERR {e}"),
+        (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
+        (Ok(s), false) => {
+            let text = occt_topo::brep_tools::write(s);
+            if without_checked(&text) == without_checked(want) {
+                return format!("same{says_differ}");
+            }
+            // Both are read back, so that a direction is normalised as often in one as in the other.
+            match (read_text(want), read_text(&text)) {
+                (Err(e), _) | (_, Err(e)) => format!("INPUT {e}"),
+                (Ok(w), Ok(s)) => {
+                let r = compare(&w, &s, &Options::default());
+                // Distances and areas are measured on what was read back, so they follow the written digits.
+                let written = |d: &Difference| match d.category {
+                    Category::Tolerance | Category::Range | Category::Vertex => d.ulps <= 60,
+                    Category::Hausdorff | Category::Measure => true,
+                    _ => false,
+                };
+                let first = r.differences.iter().find(|d| !written(d)).map(|d| d.line()).unwrap_or_default();
+                match r.verdict {
+                    Verdict::Different => format!("DIFF {first}{says_differ}"),
+                    Verdict::Equivalent if !first.is_empty() => format!("close {first}{says_differ}"),
+                    _ => format!("same{says_differ}"),
+                }
+                }
+            }
+        }
+    }
+}
+
+/// A B-rep text without the flag Checked, which stands third in the seven flags of a shape.
+fn without_checked(t: &str) -> Vec<String> {
+    let is_flags = |l: &str| l.len() == 7 && l.bytes().all(|c| c == b'0' || c == b'1');
+    t.lines().map(|l| if is_flags(l.trim()) { format!("{}{}", &l.trim()[..2], &l.trim()[3..]) } else { l.trim_end().to_string() }).collect()
+}
+
+/// The first words that differ, with what stands before them.
+fn first_difference(want: &str, got: &str) -> String {
+    let split = |s: &str| s.replace('\n', " / ").split([' ', ',']).map(String::from).collect::<Vec<_>>();
+    let (a, b) = (split(want), split(got));
+    let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+    let from = i.saturating_sub(12);
+    let show = |v: &[String]| v[i.min(v.len())..(i + 6).min(v.len())].join(" ");
+    let n = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    format!("({n} words) after [{}] occt[{}] port[{}]", a[from..i].join(" "), show(&a), show(&b))
 }
