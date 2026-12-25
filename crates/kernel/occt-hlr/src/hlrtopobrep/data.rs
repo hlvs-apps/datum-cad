@@ -2,9 +2,9 @@
 //! Port of `HLRTopoBRep_Data`, `HLRTopoBRep_FaceData` and `HLRTopoBRep_VData`: what the outliner and the iso liner
 //! found, by face and by edge.
 
+use super::is_at;
 use crate::Result;
 use occt_gp::Pnt;
-use occt_topo::brep::tool as brep_tool;
 use occt_topo::top_abs::Orientation;
 use occt_topo::{Builder, Edge, Face, IndexedDataMapOfShape, MapOfShape, Shape, Vertex};
 
@@ -124,7 +124,7 @@ impl Data {
         let list = self.edges_vertices.change_from_index(i);
         let mut at = list.len();
         for (k, (cur_p, cur_v)) in list.iter().enumerate() {
-            if p.distance(&brep_tool::pnt(cur_v)) <= brep_tool::tolerance_vertex(cur_v) {
+            if is_at(p, cur_v)? {
                 return Ok(cur_v.clone());
             }
             if par < *cur_p {

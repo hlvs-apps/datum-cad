@@ -8,3 +8,16 @@ pub mod outliner;
 
 pub use data::Data;
 pub use outliner::OutLiner;
+
+use crate::{Error, Result};
+use occt_gp::Pnt;
+use occt_topo::brep::tool as brep_tool;
+use occt_topo::Vertex;
+
+/// P.IsEqual(BRep_Tool::Pnt(V), BRep_Tool::Tolerance(V)). An edge without ends has no vertex to ask.
+fn is_at(p: &Pnt, v: &Vertex) -> Result<bool> {
+    if v.is_null() {
+        return Err(Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
+    }
+    Ok(p.distance(&brep_tool::pnt(v)) <= brep_tool::tolerance_vertex(v))
+}

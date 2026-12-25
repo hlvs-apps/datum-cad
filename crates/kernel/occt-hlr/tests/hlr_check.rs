@@ -21,7 +21,7 @@ const KINDS: [Kind; 5] = [Kind::IsoLine, Kind::OutLine, Kind::Rg1Line, Kind::RgN
 /// A compound as the golden has it: the number of its edges and a sum over its text.
 fn line_of(s: Option<&Shape>) -> (String, String) {
     let Some(s) = s else { return ("0".into(), String::new()) };
-    let text = occt_shapediff::brep_write::write(s);
+    let text = occt_topo::brep_tools::write(s);
     let sum = text.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
     (format!("{} {sum:016x}", Explorer::find(s, ShapeEnum::Edge).count()), text)
 }

@@ -1,8 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRTopoBRep_DSFiller`: the outlines of every face as edges, and the edges they end on split there.
 
-use super::face_iso_liner;
-use super::Data;
+use super::{face_iso_liner, is_at, Data};
 use crate::brep_top_adaptor::{MapOfShapeTool, TopolTool};
 use crate::contap::{ContapLine, ContapPoint, Contour, IType};
 use crate::{Error, Result};
@@ -51,9 +50,8 @@ fn insert_face(f: &Face, fo: &Contour, domain: &TopolTool, ds: &mut Data) -> Res
             let e = domain.edge_of(line.arc()?).ok_or(Error::NoSuchObject("HLRTopoBRep_DSFiller: the edge of an arc"))?;
             ds.face_data(f).out_l.push(e.clone());
             let (vf, vl) = top_exp::vertices(e, false);
-            let at = |p: &Pnt, v: &Vertex| p.distance(&brep_tool::pnt(v)) <= brep_tool::tolerance_vertex(v);
             for p in &line.svtx {
-                if p.is_internal() && at(&p.value(), &vf) && at(&p.value(), &vl) {
+                if p.is_internal() && is_at(&p.value(), &vf)? && is_at(&p.value(), &vl)? {
                     let v = if p.is_vertex() {
                         p.vertex()?.clone()
                     } else {
