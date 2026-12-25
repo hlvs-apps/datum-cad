@@ -3,10 +3,12 @@
 //! shape (`oracle/step_write.cpp`).
 
 use occt_step::destep::*;
+use occt_gp::Pnt;
+use occt_step::step_construct::ValidationProps;
 use occt_step::step_control::{ReturnStatus, Writer};
 use occt_step::transfer::BinderResult;
 use occt_testkit::golden;
-use occt_topo::{top_exp, IndexedMapOfShape, Shape};
+use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::Value;
 
 fn parameters(set: &Value) -> Parameters {
@@ -44,6 +46,7 @@ fn parameters(set: &Value) -> Parameters {
             "angle" => p.angle_unit = [AngleUnit::File, AngleUnit::Rad, AngleUnit::Deg][v as usize],
             "scaling" => p.write_scaling_trsf = v != 0.,
             "clean" => p.clean_duplicates = v != 0.,
+            "validation" => {}
             _ => panic!("no setting {name}"),
         }
     }
@@ -93,6 +96,9 @@ fn write(case: &Value) -> Written {
     if parameters.clean_duplicates {
         writer.clean_duplicate_entities();
     }
+    for _ in 0..case["set"]["validation"].as_f64().unwrap_or(0.) as usize {
+        status.extend(add_validation(&mut writer, first.as_ref().unwrap()));
+    }
     let text = String::from_utf8(writer.write_text().unwrap().0).unwrap();
     let mut map = IndexedMapOfShape::new();
     top_exp::map_shapes_all(&first.unwrap(), &mut map, true, true);
@@ -103,6 +109,26 @@ fn write(case: &Value) -> Written {
         messages.extend(binder.check.fails.iter().map(|m| format!("fail on {:?}: {m}", shape.shape_type())));
     }
     Written { status, text, parts, messages }
+}
+
+/// Numbers for a check beside the first two parts of each kind. What was written: 1 a volume, 2 an area, 4 a centre.
+fn add_validation(writer: &mut Writer, shape: &Shape) -> Vec<i64> {
+    let ws = &mut writer.ws;
+    ws.compute_graph();
+    let mut props = ValidationProps::default();
+    let mut out = Vec::new();
+    for kind in [ShapeEnum::Compound, ShapeEnum::Solid, ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Edge] {
+        let mut of = IndexedMapOfShape::new();
+        top_exp::map_shapes(shape, kind, &mut of);
+        for (i, part) in (1..).zip(of.iter().take(2)) {
+            let i = f64::from(i);
+            let volume = props.add_volume(ws, part, 1.5 * i).unwrap();
+            let area = props.add_area(ws, part, 2.5 * i).unwrap();
+            let centre = ValidationProps::add_centroid(ws, part, &Pnt::new(i, 2., 3.), false).unwrap();
+            out.push(i64::from(volume) + 2 * i64::from(area) + 4 * i64::from(centre));
+        }
+    }
+    out
 }
 
 fn results(writer: &Writer, s: &Shape) -> String {
@@ -250,4 +276,10 @@ fn files_of_a_folder() {
     if let Ok(path) = std::env::var("STEP_WRITE_GOLDEN") {
         compare(path.trim_end_matches(".json"), false);
     }
+}
+
+/// `STEPConstruct_ValidationProps`.
+#[test]
+fn validation_properties_as_occt() {
+    compare("step_validation", true);
 }

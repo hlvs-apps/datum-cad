@@ -36,6 +36,7 @@ pub struct TrimEdgeTool {
     bis: Geom2dAdaptorCurve,
     only_nearest: bool,
     only_met: bool,
+    exact: bool,
 }
 
 /// The distance of a point from a curve or point.
@@ -82,6 +83,22 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
     Ok(params)
 }
 
+/// Points of two curves that are so near are one.
+const TOL: f64 = 10. * precision::confusion();
+
+/// The parameter at which a curve goes through a place: `u` if it does it there.
+fn param_at(place: &Pnt2d, c: &Geom2dAdaptorCurve, u: f64) -> Result<Option<f64>> {
+    if c.value(u)?.is_equal(place, TOL) {
+        return Ok(Some(u));
+    }
+    let Some(curve) = c.curve() else { return Ok(None) };
+    let projector = ProjectPointOnCurve2d::init(place, curve, c.first_parameter(), c.last_parameter())?;
+    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(place, TOL) {
+        return Ok(Some(projector.lower_distance_parameter()?));
+    }
+    Ok(None)
+}
+
 /// The curve of a parallel edge, which is its only pcurve, with its range.
 pub(crate) fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
     let (c, _, _, f, l) = bt::curve_on_surface_first(e);
@@ -120,7 +137,7 @@ impl TrimEdgeTool {
     /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
     pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
         let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
-        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false, only_met: false })
+        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false, only_met: false, exact: false })
     }
 
     /// The parallel of a curve that bends more than the offset allows turns back on itself. From now on only those of
@@ -133,6 +150,13 @@ impl TrimEdgeTool {
     /// From now on parallels that pass each other closely do not cross.
     pub fn only_met(mut self, yes: bool) -> TrimEdgeTool {
         self.only_met = yes;
+        self
+    }
+
+    /// From now on the crossings are where the parallels themselves cross, not only where a bisector does that is known to
+    /// about 1e-3.
+    pub fn exact(mut self, yes: bool) -> TrimEdgeTool {
+        self.exact = yes;
         self
     }
 
@@ -219,9 +243,23 @@ impl TrimEdgeTool {
                 for p in list.iter() {
                     if self.bis.value(p.on_bisector)?.distance(&ac.value(p.on_first)?) < FAR {
                         near.push(*p);
+                    } else if let Some(touch) = self.touch_near(ac, p)? {
+                        near.push(touch);
                     }
                 }
                 *list = near;
+            }
+            // On large parts a touch is missed on one of the parallels or on both.
+            let (from, to) = (self.bis.first_parameter(), self.bis.last_parameter());
+            let is_finite = !precision::is_infinite(from) && !precision::is_infinite(to);
+            if is_finite && (params.len() != points2.len() || params.is_empty()) {
+                if let Some(on_bisector) = self.touch_between(from, to)? {
+                    let place = self.bis.value(on_bisector)?;
+                    for (list, ac) in [(&mut params, &ac1), (&mut points2, &ac2)] {
+                        let at = param_at(&place, ac, ac.first_parameter())?;
+                        *list = at.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }).into_iter().collect();
+                    }
+                }
             }
         }
 
@@ -232,9 +270,10 @@ impl TrimEdgeTool {
         }
 
         // Keep the crossings that both parallels have at the same place of the bisector.
-        const TOL: f64 = 4. * 100. * precision::p_confusion();
+        const SAME: f64 = 4. * 100. * precision::p_confusion();
         if params.len() == 1 && points2.len() == 1 {
             params[0].on_second = points2[0].on_first;
+            self.settle(&ac1, &ac2, &mut params)?;
             self.refine(&ac1, &ac2, &mut params)?;
             return Ok(params);
         }
@@ -242,7 +281,7 @@ impl TrimEdgeTool {
         while i < params.len().min(points2.len()) {
             let (x1, x2) = (params[i].on_bisector, points2[i].on_bisector);
             let d = (x1 - x2).abs();
-            if d > TOL && d <= tol_init {
+            if d > SAME && d <= tol_init {
                 if x1 < x2 {
                     params.remove(i);
                 } else {
@@ -276,14 +315,100 @@ impl TrimEdgeTool {
         for (p, q) in params.iter_mut().zip(&points2) {
             p.on_second = q.on_first;
         }
+        self.settle(&ac1, &ac2, &mut params)?;
         self.refine(&ac1, &ac2, &mut params)?;
         Ok(params)
     }
 
-    /// The crossings lie on a bisector that is computed to about 1e-3 only. Beyond the bend radius, where the parallels
-    /// themselves cross there, Newton's method finds the exact place.
+    /// Where between two parameters the bisector touches the parallels: the place nearest to the elements, if it has the
+    /// offset for its distance.
+    fn touch_between(&self, from: f64, to: f64) -> Result<Option<f64>> {
+        const N: i32 = 16;
+        let distance = |u: f64| self.distance(&self.bis.value(u)?);
+        let step = (to - from) / f64::from(N);
+        let (mut best, mut gap) = ((f64::MAX, from), 0f64);
+        let mut last: Option<Pnt2d> = None;
+        for i in 0..=N {
+            let u = from + step * f64::from(i);
+            let p = self.bis.value(u)?;
+            let d = self.distance(&p)?;
+            if d < best.0 {
+                best = (d, u);
+            }
+            gap = last.map_or(gap, |q| gap.max(q.distance(&p)));
+            last = Some(p);
+        }
+        // The distance changes by no more than the way that the point goes.
+        if best.0 - gap > self.offset.abs() {
+            return Ok(None);
+        }
+        let (mut from, mut to) = (from.max(best.1 - step), to.min(best.1 + step));
+        for _ in 0..60 {
+            let (a, b) = (from + (to - from) / 3., to - (to - from) / 3.);
+            if distance(a)? < distance(b)? {
+                to = b;
+            } else {
+                from = a;
+            }
+        }
+        let u = (from + to) / 2.;
+        Ok(((distance(u)? - self.offset.abs()).abs() < precision::confusion()).then_some(u))
+    }
+
+    /// The touch near a crossing that was found with a large tolerance: its places may be far beside it.
+    fn touch_near(&self, ac: &Geom2dAdaptorCurve, p: &Crossing) -> Result<Option<Crossing>> {
+        let half = 0.25 * self.offset.abs() / self.bis.d1(p.on_bisector)?.d1.magnitude();
+        let from = (p.on_bisector - half).max(self.bis.first_parameter());
+        let to = (p.on_bisector + half).min(self.bis.last_parameter());
+        let Some(on_bisector) = self.touch_between(from, to)? else { return Ok(None) };
+        let on_first = param_at(&self.bis.value(on_bisector)?, ac, p.on_first)?;
+        Ok(on_first.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }))
+    }
+
+    /// Where a bisector only touches the parallels, the tolerance of the search lets each of the three places be up to 0.2
+    /// beside the others. If one of them is on all three curves it is the crossing. And the parallel of a curve meets the
+    /// circle about the end of the curve in its own end, without an angle. OCCT leaves the places as they are.
+    fn settle(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
+        for p in params {
+            let (first, second) = (ac1.value(p.on_first)?, ac2.value(p.on_second)?);
+            let mut is_settled = false;
+            for place in [self.bis.value(p.on_bisector)?, first, second] {
+                let on_bisector = param_at(&place, &self.bis, p.on_bisector)?;
+                let (on_first, on_second) = (param_at(&place, ac1, p.on_first)?, param_at(&place, ac2, p.on_second)?);
+                if let (Some(on_bisector), Some(on_first), Some(on_second)) = (on_bisector, on_first, on_second) {
+                    *p = Crossing { on_bisector, on_first, on_second };
+                    is_settled = true;
+                    break;
+                }
+            }
+            if is_settled || first.is_equal(&second, TOL) {
+                continue;
+            }
+            for end in [ac1.first_parameter(), ac1.last_parameter()] {
+                let place = ac1.value(end)?;
+                if place.distance(&first) < 0.05 * self.offset.abs() {
+                    if let Some(at) = param_at(&place, ac2, p.on_second)? {
+                        (p.on_first, p.on_second) = (end, at);
+                    }
+                }
+            }
+            for end in [ac2.first_parameter(), ac2.last_parameter()] {
+                let place = ac2.value(end)?;
+                if place.distance(&second) < 0.05 * self.offset.abs() {
+                    if let Some(at) = param_at(&place, ac1, p.on_first)? {
+                        (p.on_first, p.on_second) = (at, end);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The crossings lie on a bisector that is computed to about 1e-3 only, unless both elements are lines, circles or
+    /// points. Newton's method finds the exact place.
     fn refine(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
-        if !self.only_nearest {
+        let simple = |a: &Geom2dAdaptorCurve| matches!(a.get_type(), CurveType::Circle | CurveType::Line);
+        if !self.exact || (simple(ac1) && simple(ac2)) {
             return Ok(());
         }
         for p in params {
@@ -313,22 +438,15 @@ impl TrimEdgeTool {
 
     /// AddOrConfuse: an end of the bisector that lies on the parallels joins the crossings, unless it is there already.
     pub fn add_or_confuse(&self, start: bool, edge1: &Edge, edge2: &Edge, params: &mut Vec<Crossing>) -> Result<()> {
-        const TOL: f64 = 10. * precision::confusion();
         let (c1, f, l) = pcurve(edge1)?;
         let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
         let (c2, f2, l2) = pcurve(edge2)?;
+        let ac2 = Geom2dAdaptorCurve::with_bounds(&c2, f2, l2)?;
         let u_bis = if start { self.bis.first_parameter() } else { self.bis.last_parameter() };
         let p_bis = self.bis.value(u_bis)?;
         if let Some(p) = if start { params.first_mut() } else { params.last_mut() } {
             if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
-                // A bisector that leaves the second parallel at no angle is found on it up to 1e-3 beside its end. OCCT
-                // does not look.
-                if !c2.d0(p.on_second)?.is_equal(&p_bis, TOL) {
-                    let projector = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
-                    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(&p_bis, TOL) {
-                        p.on_second = projector.lower_distance_parameter()?;
-                    }
-                }
+                p.on_second = param_at(&p_bis, &ac2, p.on_second)?.unwrap_or(p.on_second);
                 return Ok(());
             }
         }
@@ -368,6 +486,12 @@ impl TrimEdgeTool {
             from = to;
         }
         Ok(true)
+    }
+
+    /// Whether the bisector leaves the parallels between two crossings. If it does not, they are one touch.
+    pub fn is_apart(&self, a: &Crossing, b: &Crossing) -> Result<bool> {
+        let middle = self.bis.value((a.on_bisector + b.on_bisector) * 0.5)?;
+        Ok(self.distance(&middle)? >= self.offset.abs() + precision::confusion())
     }
 
     /// The distance of a point of the bisector from the elements.

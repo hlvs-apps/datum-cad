@@ -19,9 +19,9 @@ occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-sewing = { path = "../occt-sewing" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-gprop = { path = "../occt-gprop" }
 occt-check = { path = "../occt-check" }
-occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

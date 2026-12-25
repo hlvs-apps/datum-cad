@@ -232,16 +232,6 @@ impl ValidationProps {
         found
     }
 
-    /// `GetPropShape` for a product.
-    pub fn shape_of_product(ws: &WorkSession, pd: Ref<ProductDefinition>) -> Option<Shape> {
-        ws.tp.shape_result(pd).cloned()
-    }
-
-    /// `GetPropShape` for a property.
-    pub fn shape_of_prop(ws: &WorkSession, pd: Ref<PropertyDefinition>) -> Option<Shape> {
-        Self::shape_of_product(ws, Self::prop_pd(ws, pd)?)
-    }
-
     /// `GetPropReal`: the number, and whether it is an area (else a volume).
     pub fn prop_real(model: &StepModel, item: Ref<RepresentationItem>, factors: &StepFactors) -> Result<Option<(f64, bool)>> {
         let Some(measure) = model.get::<MeasureRepresentationItem>(item) else { return Ok(None) };

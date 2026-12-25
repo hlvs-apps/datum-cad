@@ -7,19 +7,10 @@
 //
 // Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
-//! Private helpers porting `CSLib::Normal` (D1 and D2 overloads) and `GeomLib::NormEstim`.
+//! `CSLib::Normal` with second derivatives and `GeomLib::NormEstim`; the first-order `Normal` is in `occt_geom::cslib`.
 
 use occt_geom::{GeomSurface, Surface};
-use occt_gp::{gp, Dir, Pnt, Pnt2d, Vec3};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DerivativeStatus {
-    Done,
-    D1uIsNull,
-    D1vIsNull,
-    D1IsNull,
-    D1uIsParallelD1v,
-}
+use occt_gp::{Dir, Pnt, Pnt2d, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NormalStatus {
@@ -32,29 +23,6 @@ pub enum NormalStatus {
     D1NuNvRatioIsNull,
     D1NvNuRatioIsNull,
     D1NuIsParallelD1Nv,
-}
-
-/// `CSLib::Normal(D1U, D1V, SinTol, Status, Normal)`.
-pub fn normal_d1(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> (DerivativeStatus, Option<Dir>) {
-    let d1u_mag = d1u.square_magnitude();
-    let d1v_mag = d1v.square_magnitude();
-    let cross = d1u.crossed(d1v);
-    let res = gp::resolution();
-
-    if d1u_mag <= res && d1v_mag <= res {
-        (DerivativeStatus::D1IsNull, None)
-    } else if d1u_mag <= res {
-        (DerivativeStatus::D1uIsNull, None)
-    } else if d1v_mag <= res {
-        (DerivativeStatus::D1vIsNull, None)
-    } else {
-        let sin2 = cross.square_magnitude() / (d1u_mag * d1v_mag);
-        if sin2 < sin_tol * sin_tol {
-            (DerivativeStatus::D1uIsParallelD1v, None)
-        } else {
-            (DerivativeStatus::Done, Dir::from_vec(cross).ok())
-        }
-    }
 }
 
 /// `CSLib::Normal(D1U, D1V, D2U, D2V, D2UV, SinTol, Done, Status, Normal)`.

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
 //! Whole calls of `MakeFillet` and `MakeChamfer` against `oracle/fillet_calls.cpp`: the shape has the same text, and
-//! `Generated`, `Modified` and `IsDeleted` say the same of every shape of the body. `goldens/fillet_calls.txt` holds the
+//! `Generated`, `Modified` and `IsDeleted` say the same of every shape of the body. `fillet_calls.txt` (in `OCCT_GOLDENS`) holds the
 //! calls: the edges with their radii or distances, and the body.
 
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet, Result};
@@ -123,8 +123,11 @@ fn compare(answers: &str, mut rest: &str) -> Value {
 
 /// The calls of the other tests of this crate.
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn whole_calls() {
-    compare(include_str!("../../goldens/fillet_calls.json"), include_str!("../../goldens/fillet_calls.txt"));
+    let all = std::path::PathBuf::from(std::env::var_os("OCCT_GOLDENS").expect("OCCT_GOLDENS"));
+    let read = |name| std::fs::read_to_string(all.join(name)).unwrap();
+    compare(&read("fillet_calls.json"), &read("fillet_calls.txt"));
 }
 
 /// The calls of OCCT's own tests (`oracle/fillet_calls_gtest.cpp`), with the areas those tests name.

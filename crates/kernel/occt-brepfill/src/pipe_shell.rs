@@ -26,7 +26,7 @@ use occt_topo::topods::{self, Builder, Edge, Shape, Vertex, Wire};
 use crate::brep_fill;
 use crate::compatible_wires::CompatibleWires;
 use crate::enums::{TransitionStyle, TypeOfContact};
-use crate::helpers::{bound, children, not_null, orient_closed_solid_shell};
+use crate::helpers::{bound, children, not_null, orient_closed_solid_shell, point};
 use crate::location_law::LocationLaw;
 use crate::section::Section;
 use crate::section_law::{NSections, SectionLaw, ShapeLaw};
@@ -297,8 +297,8 @@ impl PipeShell {
                 (d.p, d.d1)
             } else {
                 let (vf, vl) = top_exp::wire_vertices(&self.my_spine);
-                let mut sp_or = tool::pnt(&vf);
-                let p = tool::pnt(&vl);
+                let mut sp_or = point(&vf)?;
+                let p = point(&vl)?;
                 let v = Vec3::from_points(&p, &sp_or);
                 sp_or.bary_center(0.5, &p, 0.5);
                 (sp_or, v)
@@ -341,7 +341,7 @@ impl PipeShell {
     }
 
     pub fn add_at(&mut self, profile: &Shape, location: &Vertex, with_contact: bool, with_correction: bool) -> Result<()> {
-        self.delete_profile(profile);
+        self.delete_profile(profile)?;
         let mut s = Section::new(profile, location, with_contact, with_correction)?;
         if self.my_is_automatic_law {
             self.my_seq.clear();
@@ -411,12 +411,12 @@ impl PipeShell {
         self.reset_loc()
     }
 
-    pub fn delete_profile(&mut self, profile: &Shape) {
+    pub fn delete_profile(&mut self, profile: &Shape) -> Result<()> {
         if let Some(i) = self.my_seq.iter().position(|sec| profile.is_same(sec.original_shape())) {
             self.my_seq.remove(i);
             self.my_section = None;
         }
-        let _ = self.reset_loc();
+        self.reset_loc()
     }
 
     /// `ResetLoc`: the laws of location forget the sections.
@@ -978,19 +978,25 @@ fn rail(an_u_edges: &ShapeGrid, u: usize, ve_map: &IndexedDataMapOfShapeListOfSh
     }
     let first_edge = topods::edge(an_u_edges.get(u, 1))?;
     let (first_vertex, mut cur_vertex) = top_exp::vertices(&first_edge, false);
-    let mut list = vec![first_edge.into_shape()];
+    // In a wire, as in OCCT: an edge that is part of something can no longer be changed (`TopoDS_TShape::Free`).
+    let wire = Builder.make_wire();
+    Builder.add(wire.as_shape(), first_edge.as_shape())?;
     let mut cur_edge = Edge::default();
     for jj in 2..=an_u_edges.nb_cols() {
         cur_edge = topods::edge(an_u_edges.get(u, jj))?;
         let (vfirst, vlast) = top_exp::vertices(&cur_edge, false);
         if !cur_vertex.is_same(vfirst.as_shape()) {
-            list.extend(bridge(&vfirst, &cur_vertex, &cur_edge)?);
+            if let Some(e) = bridge(&vfirst, &cur_vertex, &cur_edge)? {
+                Builder.add(wire.as_shape(), &e)?;
+            }
         }
         cur_vertex = vlast;
-        list.push(cur_edge.as_shape().clone());
+        Builder.add(wire.as_shape(), cur_edge.as_shape())?;
     }
     if path_closed && !cur_vertex.is_same(first_vertex.as_shape()) {
-        list.extend(bridge(&cur_vertex, &first_vertex, &cur_edge)?);
+        if let Some(e) = bridge(&cur_vertex, &first_vertex, &cur_edge)? {
+            Builder.add(wire.as_shape(), &e)?;
+        }
     }
-    Ok(Some(list))
+    Ok(Some(children(wire.as_shape())))
 }

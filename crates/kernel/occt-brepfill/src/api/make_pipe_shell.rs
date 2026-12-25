@@ -102,8 +102,8 @@ impl MakePipeShell {
             .set_law_at(profile, law, location, with_contact, with_correction)
     }
 
-    pub fn delete(&mut self, profile: &Shape) {
-        self.my_pipe.delete_profile(profile);
+    pub fn delete(&mut self, profile: &Shape) -> Result<()> {
+        self.my_pipe.delete_profile(profile)
     }
 
     pub fn is_ready(&self) -> bool {

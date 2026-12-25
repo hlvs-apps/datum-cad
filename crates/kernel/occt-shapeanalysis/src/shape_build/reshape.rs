@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use occt_brepbuilder2::reshape::ReShape;
+use occt_brepbuilder2::reshape::{status_by, ReShape};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::Explorer;
 use occt_topo::topods::Iterator as TIter;
@@ -66,8 +66,12 @@ impl ShapeBuildReShape {
         self.base.value(s)
     }
 
+    /// Status(shape, newsh, last), with the Apply of this class: a wire that loses its edges stays as an empty one.
     pub fn status_shape(&mut self, shape: &Shape, last: bool) -> (i32, Shape) {
-        self.base.status(shape, last).unwrap_or((0, shape.clone()))
+        let (recorded, by_location) = (self.base.recorded_result(shape), self.consider_location);
+        let apply = |s: &Shape| Ok::<_, std::convert::Infallible>(self.apply(s, ShapeEnum::Shape));
+        let Ok(r) = status_by(shape, last, by_location, recorded, apply);
+        r
     }
 
     pub fn status(&self, status: Status) -> bool {

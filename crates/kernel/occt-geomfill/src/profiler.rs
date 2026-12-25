@@ -171,6 +171,10 @@ impl GeomFillProfiler {
         } else {
             unify_by_setting_middle_knots(&mut self.sequence)?;
         }
+        // OCCT reads beyond the end of the shorter curves then.
+        if self.sequence.iter().any(|c| c.nb_poles() != self.sequence[0].nb_poles()) {
+            return Err(Error::Construction("GeomFill_Profiler::Perform: the sections have different numbers of poles"));
+        }
         self.is_done = true;
         Ok(())
     }

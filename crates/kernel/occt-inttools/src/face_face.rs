@@ -574,10 +574,6 @@ impl FaceFace {
         let sa2 = SurfaceAdaptor::Geom(hs2.clone());
         let face1 = self.my_face1.clone().unwrap();
         let face2 = self.my_face2.clone().unwrap();
-        let same_hs = match (hs1.surface(), hs2.surface()) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
 
         'reapprox: loop {
             let mut tol_pc = self.my_tol_approx;
@@ -975,6 +971,9 @@ impl FaceFace {
                             (self.my_l_construct.nb_parts()?, 0.0)
                         };
 
+                        // One for all parts, as in OCCT: once the surfaces are not used for a part, the tangents are
+                        // not kept for those after it.
+                        let mut app = WLApprox::new();
                         for i in 0..nb_iter {
                             let (ifprm, ilprm) = if is_decomposed {
                                 if let PatchLine::W(ref dwl) = seq_of_l[i] {
@@ -1001,13 +1000,8 @@ impl FaceFace {
 
                             let par_type: ParametrizationType =
                                 define_par_type(&wl, ifprm, ilprm, an_approx, an_approx1, an_approx2);
-                            let mut app = WLApprox::new();
-                            if same_hs {
-                                app.set_parameters(
-                                    self.my_tol_approx, tol2d, 4, 8, 0, 30, false, par_type,
-                                );
-                                reject_surface = true;
-                            } else if re_approx && !reject_surface {
+                            // (OCCT asks whether both adaptors are one object. They never are, also for faces on one surface.)
+                            if re_approx && !reject_surface {
                                 app.set_parameters(
                                     self.my_tol_approx, tol2d, 4, 8, 0, 30, false, par_type,
                                 );
@@ -1042,16 +1036,8 @@ impl FaceFace {
                                     ilprm,
                                 )?;
                             } else {
-                                if !same_hs
-                                    && matches!(
-                                        typs1,
-                                        SurfaceType::BezierSurface | SurfaceType::BSplineSurface
-                                    )
-                                    && matches!(
-                                        typs2,
-                                        SurfaceType::BezierSurface | SurfaceType::BSplineSurface
-                                    )
-                                {
+                                let free = |t| matches!(t, SurfaceType::BezierSurface | SurfaceType::BSplineSurface);
+                                if free(typs1) && free(typs2) {
                                     app.set_parameters(
                                         self.my_tol_approx, tol2d, 4, 8, 0, 30, true, par_type,
                                     );

@@ -60,7 +60,7 @@ impl<'a> ShapeVisitor<'a> {
         occt_brepbuilder::tools::update(face);
         let face_idx = self.model.add_face(face.clone());
         // The outer wire is the first one in the model.
-        let outer = outer_wire(face);
+        let outer = outer_wire(face).map_err(|e| crate::Error::Geom(e.to_string()))?;
         if !self.add_wire(&outer, face_idx)? {
             self.model.faces[face_idx].set_status(STATUS_FAILURE);
             return Ok(());
@@ -82,7 +82,7 @@ impl<'a> ShapeVisitor<'a> {
         let (wire_data, _) = ExtendWireData::from_wire(wire, true, false);
         let mut wire_tool = ShapeAnalysisWire::new();
         wire_tool.load(wire_data.clone());
-        wire_tool.set_face(&self.model.faces[face_idx].face);
+        wire_tool.set_face(&self.model.faces[face_idx].face).map_err(|e| crate::Error::Geom(e.to_string()))?;
         wire_tool.set_precision(precision::confusion());
         let mut order_tool = WireOrder::new();
         // An edge without vertices has no place in the order.

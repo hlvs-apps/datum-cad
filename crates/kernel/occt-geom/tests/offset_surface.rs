@@ -116,6 +116,7 @@ fn offset_surface() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn some_osculating() {
     run("geom_osculating_small", ops, |_| 0);
 }

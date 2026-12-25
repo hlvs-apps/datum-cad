@@ -9,8 +9,7 @@ use occt_topo::{Face, Orientation};
 use crate::error::{Error, Result};
 
 /// `Draft::Angle`: the draft angle of the face in the direction `d`. The face must lie on a plane, or on a cylinder or
-/// a
-/// cone whose axis has that direction.
+/// a cone whose axis has that direction.
 pub fn angle(f: &Face, d: &Dir) -> Result<f64> {
     const NAME: &str = "Draft::Angle";
     let (surface, lo) = bt::surface(f);

@@ -133,8 +133,7 @@ impl Image {
     }
 
     /// `links`: how many links may still follow. A chain has no more of them than the map has entries, unless it runs
-    /// in
-    /// a circle.
+    /// in a circle.
     fn last_image_within(&self, s: &Shape, l: &mut Vec<Shape>, links: usize) {
         match self.down.seek(s) {
             None => l.push(s.clone()),

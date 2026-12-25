@@ -21,6 +21,7 @@ use occt_topo::topods::{self, Builder, Edge, Face, Shape, Vertex};
 
 use super::{box_of_section, build_face, geomlib_same_range, ShapeGrid, Sweep};
 use crate::enums::TransitionStyle;
+use crate::helpers::{point, vertex_tolerance};
 use crate::trim_shell_corner::TrimShellCorner;
 use crate::{Error, Result};
 
@@ -62,8 +63,8 @@ fn set_vertex_tolerance(v: &Vertex, tol: f64) {
 #[allow(clippy::too_many_arguments)]
 fn build_edge(c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, vf: &Vertex, vl: &Vertex, f: f64, l: f64, tol3d: f64) -> Result<Edge> {
     let bb = Builder;
-    let (p1, p2) = (tool::pnt(vf), tool::pnt(vl));
-    let (tol1, tol2) = (tool::tolerance_vertex(vf), tool::tolerance_vertex(vl));
+    let (p1, p2) = (point(vf)?, point(vl)?);
+    let (tol1, tol2) = (vertex_tolerance(vf)?, vertex_tolerance(vl)?);
     let mut tol = tol1.max(tol2);
     let flat = |tol: f64, a: &Vertex, b: &Vertex| -> Result<Edge> {
         let e = bb.make_edge_empty();
@@ -193,7 +194,7 @@ fn filling(
         Ok(surf.d0(uv.x(), uv.y())?)
     };
     let (p1, p2) = (on(&c2, p_f1)?, on(&c2, p_l1)?);
-    let p = tool::pnt(&v1);
+    let p = point(&v1)?;
     if p.distance(&p2) + tol < p.distance(&p1) {
         c2 = Arc::new(c2.reversed());
         std::mem::swap(&mut v1, &mut v2);

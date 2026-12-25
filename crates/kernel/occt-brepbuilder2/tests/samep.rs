@@ -109,6 +109,7 @@ fn corners(name: &str) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn some_corners() {
     corners("brepb2_c0samep_small");
 }

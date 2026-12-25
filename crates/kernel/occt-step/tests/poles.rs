@@ -3,9 +3,10 @@
 //! is known from the formulas of the bodies, not from OCCT, which reads many of these as the other part of the surface.
 
 use occt_bop::{BooleanOperation, Operation};
+use occt_brepbuilder2::modifier::nurbs_convert::gtransform;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{Circle, Curve};
-use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf, Vec3};
+use occt_gp::{Ax1, Ax2, Dir, GTrsf, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_step::for_datum::{import_step, write_step};
 use occt_topo::top_exp::Explorer;
@@ -105,6 +106,8 @@ fn wrong(s: &Shape, points: &[([f64; 3], bool)]) -> usize {
 #[derive(Clone, Copy, Debug)]
 enum Turned {
     Ball,
+    /// A ball that is twice as wide along y as it is high. Its surface is a spline.
+    Egg,
     /// With its tip at the top or, if turned round, at the bottom.
     Cone { up: bool },
     /// A circle, `away` from the axis, turned about it. Its surface goes on behind the axis.
@@ -115,6 +118,11 @@ impl Turned {
     fn shape(self, size: f64) -> Shape {
         let mut made = match self {
             Turned::Ball => MakeOneAxis::sphere(size),
+            Turned::Egg => {
+                let mut wider = GTrsf::new();
+                wider.set_value(2, 2, 2.).unwrap();
+                return gtransform(&Turned::Ball.shape(0.5 * size), &wider).unwrap();
+            }
             Turned::Cone { up } => {
                 let (low, high) = if up { (size, 0.) } else { (0., size) };
                 let cone = MakeOneAxis::cone(low, high, 2. * size).unwrap().solid().unwrap().into_shape();
@@ -134,6 +142,8 @@ impl Turned {
         let r = x.hypot(y);
         match self {
             Turned::Ball => size - r.hypot(z),
+            // At least so deep.
+            Turned::Egg => 0.5 * size - x.hypot(0.5 * y).hypot(z),
             Turned::Cone { up } => {
                 let to_tip = if up { size - z } else { size + z };
                 (0.5 * to_tip - r).min(2. * size - to_tip)
@@ -186,6 +196,11 @@ fn read_again(kind: Turned, nb: usize) {
 #[test]
 fn balls() {
     read_again(Turned::Ball, 34);
+}
+
+#[test]
+fn eggs() {
+    read_again(Turned::Egg, 34);
 }
 
 #[test]

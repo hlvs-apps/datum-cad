@@ -124,9 +124,9 @@ fn short_edge(c: &Curve, adaptor: &BRepAdaptorCurve, first: &Vertex, last: &Vert
     let dpar = forward(u2 - u1, period);
 
     let shared: HCurve = Arc::new(c.clone());
-    let project = |v| ShapeAnalysisCurve::new().project(&shared, &bt::pnt(v), TOLERANCE, false).2;
-    let p1 = project(first);
-    let du = forward(project(last) - p1, period);
+    let project = |v| -> Result<f64> { Ok(ShapeAnalysisCurve::new().project(&shared, &bt::pnt(v), TOLERANCE, false)?.2) };
+    let p1 = project(first)?;
+    let du = forward(project(last)? - p1, period);
     let is_short = |d: f64| d > precision::p_confusion() && d <= 0.1 * period;
     let swap = (is_short(du) && dpar > 0.5 * period) || (is_short(dpar) && du > 0.5 * period);
 

@@ -93,6 +93,7 @@ fn volumes_as_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn some_volumes_as_occt() {
     compare("bop_maker_volume_small");
 }

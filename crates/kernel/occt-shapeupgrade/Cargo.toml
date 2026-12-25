@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
-occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
@@ -28,14 +27,12 @@ occt-gce = { path = "../occt-gce" }
 occt-intss = { path = "../occt-intss" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-projapprox = { path = "../occt-projapprox" }
-occt-check = { path = "../occt-check" }
 
 [dev-dependencies]
+occt-check = { path = "../occt-check" }
 occt-bop = { path = "../occt-bop" }
 occt-prim = { path = "../occt-prim" }
-occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

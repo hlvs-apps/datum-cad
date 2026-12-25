@@ -148,8 +148,8 @@ pub fn curve_to_periodic(curve: &HCurve, preci: f64) -> Result<Option<HCurve>> {
 pub fn surface_to_periodic(surface: &HSurface, preci: f64) -> Result<Option<HSurface>> {
     let Surface::BSpline(s) = &**surface else { return Ok(None) };
     let mut s = s.clone();
-    let mut sas = ShapeAnalysisSurface::new(surface.clone());
-    let (u_closed, v_closed) = (sas.is_u_closed(preci), sas.is_v_closed(preci));
+    let mut sas = ShapeAnalysisSurface::new(surface.clone())?;
+    let (u_closed, v_closed) = (sas.is_u_closed(preci)?, sas.is_v_closed(preci)?);
     let mut converted = false;
     let rebuilt = |s: &BSplineSurface, uk: &[f64], um: &[i32], vk: &[f64], vm: &[i32]| {
         BSplineSurface::new_rational(s.poles(), s.weights(), s.nb_v_poles() as usize, uk, vk, um, vm, s.u_degree(), s.v_degree(), s.is_u_periodic(), s.is_v_periodic())

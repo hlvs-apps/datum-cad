@@ -208,7 +208,7 @@ impl UnifySameDomain {
                     Builder.update_edge_pcurve_face(&e, Some(c), &face, bt::tolerance_edge(&e))?;
                 }
             }
-            let mut sff = ShapeFixFace::from_face(&face);
+            let mut sff = ShapeFixFace::from_face(&face)?;
             if self.safe_input_mode {
                 sff.set_context(Some(ctx.clone()));
             }

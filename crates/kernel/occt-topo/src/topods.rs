@@ -796,9 +796,9 @@ impl Builder {
 
     /// TopoDS_Builder::Remove: removes the first child equal (IsEqual) to the component expressed relative to
     /// `shape`. Err(FrozenShape) when `shape` is not Free (a check that release OCCT compiles out: it removes
-    /// anyway). Removing a shape that is not a child does nothing.
+    /// anyway). Removing a shape that is not a child, or a null shape, does nothing.
     pub fn remove(&self, shape: &Shape, component: &Shape) -> Result<()> {
-        if shape.is_null() || component.is_null() {
+        if shape.is_null() {
             return Err(Error::NullObject("TopoDS_Builder::Remove"));
         }
         let ts = shape.ts();

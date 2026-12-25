@@ -44,7 +44,7 @@ use occt_topo::top_loc::Location;
 use occt_topo::topods::{self, Builder, Edge, Face, Iterator as TIterator, Shape, Shell, Vertex, Wire};
 
 use crate::enums::TransitionStyle;
-use crate::helpers::bind;
+use crate::helpers::{bind, point, vertex_tolerance};
 use crate::location_law::LocationLaw;
 use crate::section_law::SectionLaw;
 use crate::{Error, Result};
@@ -330,10 +330,10 @@ fn update_edge_on_plane(f: &Face, e: &Edge) -> Result<()> {
     bb.update_edge_tol(e, tol)?;
     tol *= 1.01;
     let (vf, vl) = top_exp::vertices(e, false);
-    if !vf.is_null() && tool::tolerance_vertex(&vf) < tol {
+    if !vf.is_null() && vertex_tolerance(&vf)? < tol {
         bb.update_vertex_tol(&vf, tol)?;
     }
-    if !vl.is_null() && tool::tolerance_vertex(&vl) < tol {
+    if !vl.is_null() && vertex_tolerance(&vl)? < tol {
         bb.update_vertex_tol(&vl, tol)?;
     }
     Ok(())
@@ -500,13 +500,13 @@ fn build_edge_iso(
     });
     let mut sing = false;
     if v_first.as_shape().is_same(v_last.as_shape()) {
-        let mut t = tool::tolerance_vertex(v_first);
+        let mut t = vertex_tolerance(v_first)?;
         if tol > t {
             t = tol;
         }
         let mid = (iso.first_parameter() + iso.last_parameter()) / 2.0;
         let p = iso.value(mid)?;
-        if p.distance(&tool::pnt(v_first)) < t {
+        if p.distance(&point(v_first)?) < t {
             let ac = GeomAdaptorCurve::new(&iso)?;
             sing = AbscissaPoint::length_all(&ac, Some(t / 4.0))? < t;
         }
@@ -521,10 +521,10 @@ fn build_edge_iso(
         let p2 = iso.last_parameter();
         let pt1 = iso.value(p1)?;
         let pt2 = iso.value(p2)?;
-        let t1 = tool::tolerance_vertex(v_first);
-        let t2 = tool::tolerance_vertex(v_last);
-        let pf = tool::pnt(v_first);
-        let pl = tool::pnt(v_last);
+        let t1 = vertex_tolerance(v_first)?;
+        let t2 = vertex_tolerance(v_last)?;
+        let pf = point(v_first)?;
+        let pl = point(v_last)?;
         let p11 = pt1.distance(&pf);
         let p22 = pt2.distance(&pl);
         let p12 = pt1.distance(&pl);
@@ -593,10 +593,10 @@ fn update_edge_iso(e: &mut Edge, s: &HSurface, is_u_iso: bool, val_iso: f64) -> 
     let mut sing = false;
     let (vf, vl) = top_exp::vertices(e, false);
     if !vf.is_null() && vf.as_shape().is_same(vl.as_shape()) {
-        let t = tool::tolerance_vertex(&vf);
+        let t = vertex_tolerance(&vf)?;
         let mid = (iso.first_parameter() + iso.last_parameter()) / 2.0;
         let pmid = iso.value(mid)?;
-        if pmid.distance(&tool::pnt(&vf)) < t {
+        if pmid.distance(&point(&vf)?) < t {
             let ac = GeomAdaptorCurve::new(&iso)?;
             sing = AbscissaPoint::length_all(&ac, Some(t / 4.0))? < t;
         }
@@ -625,7 +625,7 @@ fn update_edge_iso(e: &mut Edge, s: &HSurface, is_u_iso: bool, val_iso: f64) -> 
     if !vf.is_null() && !vf.as_shape().is_same(vl.as_shape()) {
         let p2d = cl.value(f2d)?;
         let p_on_s = s.value(p2d.x(), p2d.y())?;
-        reverse = p_on_s.distance(&tool::pnt(&vl)) < p_on_s.distance(&tool::pnt(&vf));
+        reverse = p_on_s.distance(&point(&vl)?) < p_on_s.distance(&point(&vf)?);
     } else if !sing {
         let dc3d = BRepAdaptorCurve::new(e)?.d1(first)?;
         let dcl = cl.d1(f2d)?;
@@ -665,12 +665,12 @@ fn update_edge_iso(e: &mut Edge, s: &HSurface, is_u_iso: bool, val_iso: f64) -> 
     if !vf2.is_null() {
         let p2d = cl.value(first)?;
         let p_on_s = s.value(p2d.x(), p2d.y())?;
-        bb.update_vertex_tol(&vf2, p_on_s.distance(&tool::pnt(&vf2)))?;
+        bb.update_vertex_tol(&vf2, p_on_s.distance(&point(&vf2)?))?;
     }
     if !vl2.is_null() {
         let p2d = cl.value(last)?;
         let p_on_s = s.value(p2d.x(), p2d.y())?;
-        bb.update_vertex_tol(&vl2, p_on_s.distance(&tool::pnt(&vl2)))?;
+        bb.update_vertex_tol(&vl2, p_on_s.distance(&point(&vl2)?))?;
     }
 
     if !sing {
@@ -745,9 +745,9 @@ fn is_degen(s: &HSurface, tol: f64) -> Result<bool> {
 }
 
 /// `ReverseEdgeInFirstOrLastWire` in `BRepFill_Sweep.cxx`.
-fn reverse_edge_in_wire(wire: &mut Wire, edge: &Shape) {
+fn reverse_edge_in_wire(wire: &mut Wire, edge: &Shape) -> Result<()> {
     if wire.as_shape().is_null() {
-        return;
+        return Ok(());
     }
     let mut found = None;
     let mut it = TIterator::of(wire.as_shape());
@@ -761,15 +761,16 @@ fn reverse_edge_in_wire(wire: &mut Wire, edge: &Shape) {
     if let Some(e) = found {
         let bb = Builder;
         wire.as_shape().set_free(true);
-        let _ = bb.remove(wire.as_shape(), &e);
-        let _ = bb.add(wire.as_shape(), &e.reversed());
+        bb.remove(wire.as_shape(), &e)?;
+        bb.add(wire.as_shape(), &e.reversed())?;
     }
+    Ok(())
 }
 
 /// `ReverseModifiedEdges` in `BRepFill_Sweep.cxx`.
-fn reverse_modified_edges(wire: &mut Wire, emap: &MapOfShape) {
+fn reverse_modified_edges(wire: &mut Wire, emap: &MapOfShape) -> Result<()> {
     if wire.as_shape().is_null() || emap.is_empty() {
-        return;
+        return Ok(());
     }
     let bb = Builder;
     let mut ledges = Vec::new();
@@ -780,14 +781,15 @@ fn reverse_modified_edges(wire: &mut Wire, emap: &MapOfShape) {
     }
     wire.as_shape().set_free(true);
     for e in &ledges {
-        let _ = bb.remove(wire.as_shape(), e);
+        bb.remove(wire.as_shape(), e)?;
     }
     for mut e in ledges {
         if emap.contains(&e) {
             e = e.reversed();
         }
-        let _ = bb.add(wire.as_shape(), &e);
+        bb.add(wire.as_shape(), &e)?;
     }
+    Ok(())
 }
 
 /// `Substitute` in `BRepFill_Sweep.cxx`.
@@ -960,16 +962,16 @@ impl<'a> Sweep<'a> {
         Ok(())
     }
 
-    fn merge_vertex(&self, v1: &Vertex, v2: &mut Vertex) -> bool {
-        let mut tol = tool::tolerance_vertex(v1).max(tool::tolerance_vertex(v2));
+    fn merge_vertex(&self, v1: &Vertex, v2: &mut Vertex) -> Result<bool> {
+        let mut tol = vertex_tolerance(v1)?.max(vertex_tolerance(v2)?);
         if tol < self.my_tol3d {
             tol = self.my_tol3d;
         }
-        if tool::pnt(v1).distance(&tool::pnt(v2)) <= tol {
+        if point(v1)?.distance(&point(v2)?) <= tol {
             *v2 = v1.clone();
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     fn update_vertex(
@@ -983,10 +985,10 @@ impl<'a> Sweep<'a> {
         let sv = self.sec.vertex(isec, param)?;
         let stol = self.sec.vertex_tol(isec - 1, param)?;
         let vv = self.loc.perform_vertex(ipath, &sv, err_app + stol, 0)?;
-        let p1 = tool::pnt(&vv);
-        let p2 = tool::pnt(v);
-        let tol = tool::tolerance_vertex(&vv) + p1.distance(&p2);
-        if tol > tool::tolerance_vertex(v) {
+        let p1 = point(&vv)?;
+        let p2 = point(v)?;
+        let tol = vertex_tolerance(&vv)? + p1.distance(&p2);
+        if tol > vertex_tolerance(v)? {
             Builder.update_vertex_tol(v, tol)?;
         }
         Ok(())
@@ -1015,9 +1017,9 @@ impl<'a> Sweep<'a> {
                     if v1_id.as_shape().is_same(nv2.as_shape()) {
                         to_reverse = true;
                     } else {
-                        let p1 = tool::pnt(&v1_id);
-                        let np1 = tool::pnt(&nv1);
-                        let tol_sum = tool::tolerance_vertex(&v1_id) + tool::tolerance_vertex(&nv1);
+                        let p1 = point(&v1_id)?;
+                        let np1 = point(&nv1)?;
+                        let tol_sum = vertex_tolerance(&v1_id)? + vertex_tolerance(&nv1)?;
                         if !p1.is_equal(&np1, tol_sum) {
                             to_reverse = true;
                         }
@@ -1035,7 +1037,6 @@ impl<'a> Sweep<'a> {
             }
         }
 
-        let _ = an_edge.located(id.clone());
         *an_edge = an_edge.located(id.clone());
         force_edge_tol(an_edge, tool::tolerance_edge(a_new_edge));
         let bb = Builder;
@@ -1085,8 +1086,8 @@ impl<'a> Sweep<'a> {
         an_edge.as_shape().set_free(true);
         let (mut v1, mut v2) = top_exp::vertices(an_edge, false);
         let e_fwd = an_edge.oriented(Orientation::Forward);
-        let _ = bb.remove(e_fwd.as_shape(), v1.as_shape());
-        let _ = bb.remove(e_fwd.as_shape(), v2.as_shape());
+        bb.remove(e_fwd.as_shape(), v1.as_shape())?;
+        bb.remove(e_fwd.as_shape(), v2.as_shape())?;
         v1 = v1.located(id.clone());
         v2 = v2.located(id);
         if to_reverse {
@@ -1223,10 +1224,8 @@ impl<'a> Sweep<'a> {
             }
             a_sub.build(&shell_shape)?;
             if a_sub.is_copied(&shell_shape) {
-                if let Ok(list) = a_sub.copy(&shell_shape) {
-                    if let Some(first) = list.first() {
-                        shell_shape = first.clone();
-                    }
+                if let Some(first) = a_sub.copy(&shell_shape)?.first() {
+                    shell_shape = first.clone();
                 }
             }
             for grid in [&mut self.my_faces, &mut self.my_v_edges, &mut self.my_u_edges] {
@@ -1234,10 +1233,8 @@ impl<'a> Sweep<'a> {
                     for c in 1..=grid.nb_cols() {
                         let s = grid.get(r, c).clone();
                         if !s.is_null() && a_sub.is_copied(&s) {
-                            if let Ok(list) = a_sub.copy(&s) {
-                                if let Some(first) = list.first() {
-                                    grid.set(r, c, first.clone());
-                                }
+                            if let Some(first) = a_sub.copy(&s)?.first() {
+                                grid.set(r, c, first.clone());
                             }
                         }
                     }
@@ -1380,7 +1377,7 @@ impl<'a> Sweep<'a> {
                 }
                 self.my_v_edges.set(1, ipath + 1, v.as_shape().clone());
                 let p1 = iso.value(last)?;
-                let t = p1.distance(&tool::pnt(&v));
+                let t = p1.distance(&point(&v)?);
                 bb.update_vertex_tol(&v, t)?;
             } else if !self.last_shape.as_shape().is_null() {
                 self.my_v_edges
@@ -1393,7 +1390,7 @@ impl<'a> Sweep<'a> {
             if ipath > 1 {
                 let p1 = iso.value(first)?;
                 if let Ok(v) = topods::vertex(self.my_v_edges.get(1, ipath)) {
-                    let t = p1.distance(&tool::pnt(&v));
+                    let t = p1.distance(&point(&v)?);
                     bb.update_vertex_tol(&v, t)?;
                 }
             }
@@ -1529,8 +1526,8 @@ impl<'a> Sweep<'a> {
         }
 
         // (2) Construction of edges
-        reverse_modified_edges(&mut self.first_shape, reversed_edges);
-        reverse_modified_edges(&mut self.last_shape, reversed_edges);
+        reverse_modified_edges(&mut self.first_shape, reversed_edges)?;
+        reverse_modified_edges(&mut self.last_shape, reversed_edges)?;
 
         let mut is_built = vec![false; nb_law];
         let mut start_edges = vec![Edge::default(); nb_law];
@@ -1789,7 +1786,7 @@ impl<'a> Sweep<'a> {
                         };
                         let v1 = topods::vertex(vertex.get(1, ipath))?;
                         let mut v2 = vv;
-                        if self.merge_vertex(&v1, &mut v2) {
+                        if self.merge_vertex(&v1, &mut v2)? {
                             u_edge.set(1, ipath, null_edge(&v1)?.into_shape());
                         }
                         vertex.set(1, ipath + 1, v2.into_shape());
@@ -1814,7 +1811,7 @@ impl<'a> Sweep<'a> {
                         };
                         let v1 = topods::vertex(vertex.get(isec, 1))?;
                         let mut v2 = vv;
-                        if self.merge_vertex(&v1, &mut v2) {
+                        if self.merge_vertex(&v1, &mut v2)? {
                             v_edge.set(isec, 1, null_edge(&v1)?.into_shape());
                         }
                         vertex.set(isec + 1, 1, v2.into_shape());
@@ -1845,8 +1842,8 @@ impl<'a> Sweep<'a> {
                 let mut v_cur = topods::vertex(vertex.get(isec + 1, ipath + 1))?;
                 let v_prev_u = topods::vertex(vertex.get(isec, ipath + 1))?;
                 let v_prev_v = topods::vertex(vertex.get(isec + 1, ipath))?;
-                let singv = self.merge_vertex(&v_prev_u, &mut v_cur);
-                let singu = self.merge_vertex(&v_prev_v, &mut v_cur);
+                let singv = self.merge_vertex(&v_prev_u, &mut v_cur)?;
+                let singu = self.merge_vertex(&v_prev_v, &mut v_cur)?;
                 vertex.set(isec + 1, ipath + 1, v_cur.into_shape());
 
                 if singu || singv {
@@ -1880,7 +1877,7 @@ impl<'a> Sweep<'a> {
                         let v1 = topods::vertex(vertex.get(1, ipath))?;
                         let v2 = topods::vertex(vertex.get(1, ipath + 1))?;
                         let v2_use = if !v1.as_shape().is_same(v2.as_shape())
-                            && tool::pnt(&v1).distance(&tool::pnt(&v2)) <= self.my_tol3d
+                            && point(&v1)?.distance(&point(&v2)?) <= self.my_tol3d
                         {
                             vertex.set(1, ipath + 1, v1.as_shape().clone());
                             v1.clone()
@@ -1937,7 +1934,7 @@ impl<'a> Sweep<'a> {
                                 reversed_edges,
                             )?;
                             if reversed_edges.contains(ve.as_shape()) {
-                                reverse_edge_in_wire(&mut self.first_shape, ve.as_shape());
+                                reverse_edge_in_wire(&mut self.first_shape, ve.as_shape())?;
                                 start_edges[isec - 1] = start_edges[isec - 1].reversed();
                             }
                             v_edge.set(isec, ipath, ve.into_shape());
@@ -1984,7 +1981,7 @@ impl<'a> Sweep<'a> {
                             reversed_edges,
                         )?;
                         if reversed_edges.contains(ve.as_shape()) {
-                            reverse_edge_in_wire(&mut self.last_shape, ve.as_shape());
+                            reverse_edge_in_wire(&mut self.last_shape, ve.as_shape())?;
                         }
                         v_edge.set(isec, ipath + 1, ve.into_shape());
                     }
@@ -2051,7 +2048,7 @@ impl<'a> Sweep<'a> {
                     }
                 }
             }
-            let _ = encode_regularity(comp.as_shape(), self.my_tol_angular);
+            encode_regularity(comp.as_shape(), self.my_tol_angular)?;
         } else {
             for isec in 1..=nb_law + 1 {
                 let is_g1 = if isec > 1 {
@@ -2075,7 +2072,7 @@ impl<'a> Sweep<'a> {
                             topods::face(self.my_faces.get(isec - 1, i_path)),
                             topods::face(ff_s),
                         ) {
-                            let _ = bb.continuity_faces(&ue, &fp, &ff, occt_geom::Shape::G1);
+                            bb.continuity_faces(&ue, &fp, &ff, occt_geom::Shape::G1)?;
                         }
                     }
                 }
@@ -2105,7 +2102,7 @@ impl<'a> Sweep<'a> {
                             topods::face(self.my_faces.get(isec, i_path - 1)),
                             topods::face(ff_s),
                         ) {
-                            let _ = encode_regularity_edge(&ve, &ff, &fp, self.my_tol_angular);
+                            encode_regularity_edge(&ve, &ff, &fp, self.my_tol_angular)?;
                         }
                     }
                 }

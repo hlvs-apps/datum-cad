@@ -372,10 +372,10 @@ impl std::ops::Neg for Dir {
 }
 
 impl Dir {
-    /// OCCT's arithmetic without the zero-norm check (what a `No_Exception` build computes). For internal callers
-    /// whose inputs cannot be null.
+    /// gp_Dir(X, Y, Z) without the zero check (what library code compiled with `No_Exception` does): the direction of a
+    /// null vector is no number, and every comparison with it is false.
     #[inline]
-    pub(crate) fn new_nc(x: f64, y: f64, z: f64) -> Dir {
+    pub fn new_nc(x: f64, y: f64, z: f64) -> Dir {
         let sq = x * x + y * y + z * z;
         if sq >= (1.0 - RESOLUTION) && sq <= (1.0 + RESOLUTION) {
             return Dir(XYZ::new(x, y, z));

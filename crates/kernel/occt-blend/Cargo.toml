@@ -9,7 +9,6 @@ description = "Port of OCCT 8.0.2 ModelingAlgorithms/TKFillet/{Blend, BlendFunc,
 [dependencies]
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
-occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-convert = { path = "../occt-convert" }
 occt-gce = { path = "../occt-gce" }
@@ -18,9 +17,7 @@ occt-topopebrep = { path = "../occt-topopebrep" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-extrema = { path = "../occt-extrema" }
-occt-extrema2 = { path = "../occt-extrema2" }
 occt-intana = { path = "../occt-intana" }
-occt-approx2 = { path = "../occt-approx2" }
 occt-geomfill = { path = "../occt-geomfill" }
 occt-projapprox = { path = "../occt-projapprox" }
 

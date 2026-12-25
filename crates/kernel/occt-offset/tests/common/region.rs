@@ -121,39 +121,42 @@ impl Contour {
                 }
                 continue;
             }
-            let mut near = (f64::MAX, 0);
-            for (i, w) in piece.points.windows(2).enumerate() {
-                let (ab, ap) = (sub(w[1], w[0]), sub(p, w[0]));
-                let l2 = dot(ab, ab);
-                let t = if l2 > 0. { (dot(ap, ab) / l2).clamp(0., 1.) } else { 0. };
-                let d = norm(sub(ap, [ab[0] * t, ab[1] * t]));
-                if d < near.0 {
-                    near = (d, i);
-                }
-            }
-            let (d, i) = near;
+            let chords: Vec<f64> = piece
+                .points
+                .windows(2)
+                .map(|w| {
+                    let (ab, ap) = (sub(w[1], w[0]), sub(p, w[0]));
+                    let l2 = dot(ab, ab);
+                    let t = if l2 > 0. { (dot(ap, ab) / l2).clamp(0., 1.) } else { 0. };
+                    norm(sub(ap, [ab[0] * t, ab[1] * t]))
+                })
+                .collect();
             if piece.straight {
-                best = best.min(d);
+                best = best.min(chords[0]);
                 continue;
             }
-            if d > best + norm(sub(piece.points[i + 1], piece.points[i])) {
-                continue;
-            }
-            let n = piece.points.len() - 1;
+            let n = chords.len();
             let at = |x: f64| {
                 let u = piece.first + (piece.last - piece.first) * x / n as f64;
                 norm(sub(p, project(&self.plane, &piece.curve.d0(u).unwrap())))
             };
-            let (mut a, mut b) = ((i as f64 - 1.).max(0.), (i as f64 + 2.).min(n as f64));
-            for _ in 0..30 {
-                let (x, y) = (a + (b - a) / 3., b - (b - a) / 3.);
-                if at(x) < at(y) {
-                    b = y;
-                } else {
-                    a = x;
+            // Beside every chord that is nearer than its neighbours, unless it is too far to count.
+            for i in 0..n {
+                let is_nearest = (i == 0 || chords[i] <= chords[i - 1]) && (i + 1 == n || chords[i] <= chords[i + 1]);
+                if !is_nearest || chords[i] > best + norm(sub(piece.points[i + 1], piece.points[i])) {
+                    continue;
                 }
+                let (mut a, mut b) = ((i as f64 - 1.).max(0.), (i as f64 + 2.).min(n as f64));
+                for _ in 0..30 {
+                    let (x, y) = (a + (b - a) / 3., b - (b - a) / 3.);
+                    if at(x) < at(y) {
+                        b = y;
+                    } else {
+                        a = x;
+                    }
+                }
+                best = best.min(at((a + b) / 2.));
             }
-            best = best.min(at((a + b) / 2.));
         }
         best
     }
@@ -168,6 +171,12 @@ impl Contour {
             }
         }
         inside
+    }
+
+    /// Whether the edges go round anything.
+    pub fn has_area(&self) -> bool {
+        let h = 1e-3 * self.size;
+        self.beside().iter().any(|(p, n)| [h, -h].iter().any(|h| self.contains([p[0] + h * n[0], p[1] + h * n[1]])))
     }
 
     /// Whether all edges are segments and arcs.

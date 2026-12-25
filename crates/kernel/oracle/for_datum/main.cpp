@@ -7,6 +7,7 @@
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -17,6 +18,11 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_OffsetCurve.hxx>
+#include <Geom_OffsetSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_Printer.hxx>
@@ -108,6 +114,47 @@ struct Chance {
   double size() { return 1. + below(40) * 0.25; }
 };
 
+// Faces on surfaces that are swept from the offset of a curve: extruded, turned, and offset once more. One in three curves has
+// a step between two close knots.
+static TopoDS_Shape swept_from_an_offset(Chance& c) {
+  Handle(Geom_Curve) basis;
+  if (c.one_in(3)) {
+    TColgp_Array1OfPnt poles(1, 7);
+    for (int i = 1; i <= 7; ++i) poles(i) = gp_Pnt(8. + 2.5 * i, i == 4 ? 0.01 * (1 + c.below(9)) : 0., 0);
+    TColStd_Array1OfReal knots(1, 5);
+    TColStd_Array1OfInteger times(1, 5);
+    const double narrow = 0.002 * (1 + c.below(9));
+    const double at[] = {0., 0.5 - narrow, 0.5, 0.5 + narrow, 1.};
+    for (int i = 1; i <= 5; ++i) { knots(i) = at[i - 1]; times(i) = i == 1 || i == 5 ? 4 : 1; }
+    basis = new Geom_BSplineCurve(poles, knots, times, 3);
+  } else if (c.one_in(2)) {
+    TColgp_Array1OfPnt p(1, 6);
+    for (int i = 1; i <= 6; ++i) p(i) = gp_Pnt(8. + 3. * i, (i % 2 ? 1. : -1.) + c.size() / 5., 0);
+    basis = GeomAPI_PointsToBSpline(p).Curve();
+  } else {
+    basis = new Geom_Ellipse(gp_Ax2(gp_Pnt(30, 0, 0), gp::DZ()), 10. + c.size(), 5.);
+  }
+  const Handle(Geom_Curve) line = new Geom_OffsetCurve(basis, 0.2 + 0.1 * c.below(4), gp::DZ());
+  const double first = line->FirstParameter(), last = first + (line->LastParameter() - first) * (0.5 + 0.1 * c.below(6));
+  const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(line, first, last).Edge();
+  const double turn = 0.5 * (1 + c.below(8));
+  switch (c.below(4)) {
+    case 0: return BRepPrimAPI_MakePrism(edge, gp_Vec(0, 0, 5)).Shape();
+    case 1: return BRepPrimAPI_MakeRevol(edge, gp::OY(), turn).Shape();
+    case 2: {
+      const Handle(Geom_Surface) wall = new Geom_SurfaceOfLinearExtrusion(line, gp::DZ());
+      return BRepBuilderAPI_MakeFace(new Geom_OffsetSurface(wall, 0.3), first, last, 0., 5., 1e-7).Face();
+    }
+    default: {
+      const Handle(Geom_Surface) round = new Geom_SurfaceOfRevolution(line, gp::OY());
+      return BRepBuilderAPI_MakeFace(new Geom_OffsetSurface(round, 0.3), 0., turn, first, last, 1e-7).Face();
+    }
+  }
+}
+
+// From this seed on all bodies are swept from offsets.
+static const std::uint64_t kSwept = 1000000;
+
 static TopoDS_Shape body(Chance& c) {
   switch (c.below(8)) {
     case 0: return BRepPrimAPI_MakeBox(c.size(), c.size(), c.size()).Shape();
@@ -191,7 +238,7 @@ static std::string attempt(const std::string& folder, const std::function<void(c
 static void write(oracle::Out& out, std::uint64_t seed, const std::string& folder) {
   Chance c{oracle::Rng(seed * 104729 + 7)};
   std::vector<TopoDS_Shape> pool;
-  for (int i = 1 + c.below(3); i > 0; --i) pool.push_back(body(c));
+  for (int i = 1 + c.below(3); i > 0; --i) pool.push_back(seed < kSwept ? body(c) : swept_from_an_offset(c));
   BRep_Builder b;
   TopoDS_Compound all;
   b.MakeCompound(all);

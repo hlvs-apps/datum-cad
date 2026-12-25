@@ -354,21 +354,37 @@ fn compare(name: &str) {
     wrong.assert();
 }
 
-/// Files of other programs, and files with a record of every class and random parameters.
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn files_read_as_occt_does() {
+fn compare_files(name: &str) {
     let mut wrong = Wrong::default();
-    for case in golden("step_caf_files") {
+    for case in golden(name) {
         let text = case["text"].as_str().unwrap().chars().map(|c| c as u8).collect();
         // OCCT has no tree of a file that it cannot read.
         let tree = match read("main.stp", text, true, false) {
             Err(StepError::Syntax(_)) => Ok(Value::Null),
             tree => tree,
         };
+        // OCCT throws at the style of a component that it does not find.
+        if tree.is_ok() && case["tree"] == "A null Label has no attribute." {
+            continue;
+        }
         wrong.add("tree", &case, tree.map_or_else(|e| Some(e.to_string()), |t| difference(&t, &case["tree"], "")));
     }
     wrong.assert();
+}
+
+/// Files of other programs, and files with a record of every class and random parameters.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn files_read_as_occt_does() {
+    compare_files("step_caf_files");
+}
+
+/// Components with styles of their own, and links between products, representations and styles that are mixed up
+/// (`oracle/step_style_inputs.py`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn styles_of_components_as_occt() {
+    compare_files("step_caf_styles");
 }
 
 /// Files that say anything end in a tree or an error, and soon.

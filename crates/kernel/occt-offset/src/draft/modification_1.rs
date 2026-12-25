@@ -131,8 +131,7 @@ impl DraftModification {
     }
 
     /// `Draft_Modification::InternalAdd`: computes the surface of the face and the curves of its edges to tangent
-    /// faces,
-    /// and goes on with those faces. With `flag` = false a cylinder waits for the planes beside it.
+    /// faces, and goes on with those faces. With `flag` = false a cylinder waits for the planes beside it.
     pub fn internal_add(
         &mut self,
         f: &Face,
@@ -276,8 +275,7 @@ impl DraftModification {
     }
 
     /// `Draft_Modification::Propagate`: adds the edges and vertices of the tilted faces, and the edges and faces that
-    /// meet
-    /// them.
+    /// meet them.
     pub fn propagate(&mut self) -> Result<bool> {
         if !self.bad_shape.is_null() {
             return Ok(false);
@@ -360,8 +358,7 @@ impl DraftModification {
     }
 
     /// The part of `propagate` for a free border `ek` of the face `first_face`: a surface through it that is not the
-    /// one
-    /// of the face. Nothing when it cannot be made.
+    /// one of the face. Nothing when it cannot be made.
     fn face_at_free_border(&self, ek: &Edge, first_face: &Face) -> Result<Option<HSurface>> {
         let s1 = surface_of(first_face)?;
         let c = untrimmed_curve(&curve_of(ek)?);
@@ -550,8 +547,7 @@ impl DraftModification {
     }
 
     /// The curve in which the two faces of the edge meet now, the part and the direction as before. `c`: the curve of
-    /// the
-    /// edge now.
+    /// the edge now.
     fn curve_of_intersection(&self, einf: &mut EdgeInfo, the_edge: &Edge, c: &HCurve) -> Result<Option<HCurve>> {
         let (first_face, second_face) = (einf.first_face().clone(), einf.second_face().clone());
         let s1 = self.geometry_of(&first_face)?;
@@ -666,8 +662,7 @@ impl DraftModification {
     }
 
     /// The parameter of the point on the new curve of an edge. When the point lies beyond an end of it, the curve is
-    /// made
-    /// longer.
+    /// made longer.
     fn parameter_on(&mut self, edg: &Edge, pvt: &Pnt) -> Result<f64> {
         let geometry = self.e_map.seek(edg).ok_or(MISSING)?.geometry.clone().ok_or(NULL)?;
         let (param, done) = parameter(&geometry, pvt)?;
@@ -752,8 +747,7 @@ impl DraftModification {
     }
 
     /// The end of `perform`: the new curve runs the way of the old one, and the first parameter is the smaller one.
-    /// False
-    /// when it cannot be made so.
+    /// False when it cannot be made so.
     fn check_edge(&mut self, edg: &Edge) -> Result<bool> {
         let (mut vf, mut vl) = top_exp::vertices(edg, false);
         if vf.is_null() || vl.is_null() {
@@ -1127,8 +1121,7 @@ fn nearest_line(
 }
 
 /// The part of `perform` for a crossing of B-splines: the one that begins nearest to the first vertex `pfv` of the
-/// edge,
-/// glued together with those that go on from it. `d1fv`: the tangent of the edge at `pfv`.
+/// edge, glued together with those that go on from it. `d1fv`: the tangent of the edge at `pfv`.
 fn glued_line(i2s: &IntSS, s1: &HSurface, pfv: &Pnt, d1fv: &Vec3) -> Result<Option<HCurve>> {
     let begin = |c: &HCurve| c.value(c.first_parameter());
     let end = |c: &HCurve| c.value(c.last_parameter());

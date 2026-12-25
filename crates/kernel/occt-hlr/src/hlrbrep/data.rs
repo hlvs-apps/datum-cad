@@ -17,6 +17,7 @@ use occt_brepadaptor::BRepAdaptorCurve2d;
 use occt_classify::lprop::CLPropsBase2d;
 use occt_brepextrema::ExtPF;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_extrema2::int_cs::IntersectionPoint as CSPoint;
 use occt_geom::CurveType;
 use occt_geom::SurfaceType;
 use occt_geomint::geom_int::adjust_periodic;
@@ -34,6 +35,17 @@ use std::sync::Arc;
 const CUT_LAR: f64 = 2.0e-1;
 const CUT_BIG: f64 = 1.0e-1;
 const DERIVEE_PREMIERE_NULLE: f64 = 0.000000000001;
+
+/// How a ray looks for a face without a simple form, which is known to it by triangles.
+#[derive(Clone, Copy, PartialEq)]
+enum Rays {
+    /// As OCCT does. Where the triangles are far off the face, points are missed.
+    All,
+    /// With many more triangles, for the points that `All` misses.
+    Fine,
+    /// The first point only, in much less time.
+    One,
+}
 
 /// TableauRejection: which pairs of edges do not cross, and where a pair with one crossing does.
 #[derive(Clone, Default)]
@@ -145,6 +157,7 @@ pub struct HlrData {
     classifier: Option<Rc<RefCell<Tool>>>,
     same_vertex: bool,
     intersected: bool,
+    passed_over: bool,
     nb_points: usize,
     nb_segments: usize,
     i_interf: usize,
@@ -186,6 +199,7 @@ impl HlrData {
             classifier: None,
             same_vertex: false,
             intersected: false,
+            passed_over: false,
             nb_points: 0,
             nb_segments: 0,
             i_interf: 0,
@@ -419,7 +433,7 @@ impl HlrData {
 
             let mut face_box: Option<(MinMaxIndices, MinMaxIndices)> = None;
             let mut wire_box = (MinMaxIndices::default(), MinMaxIndices::default());
-            let HlrData { edges, faces, .. } = self;
+            let HlrData { edges, faces, sur_d, .. } = self;
             let Some(fd) = &mut faces[face] else { continue };
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
@@ -446,6 +460,9 @@ impl HlrData {
             let (min, max) = face_box.unwrap_or_default();
             encode_min_max(&min, &max, &mut fd.wires.min_max);
             fd.size = size_box(&min, &max);
+            let length = |i: usize| if i < 8 { max.min[i] - min.min[i] } else { max.max[i - 8] - min.max[i - 8] };
+            // One more, for the boxes are whole numbers: a face that is nothing beside the drawing has no extent of 0.
+            fd.extent = (0..16).map(|i| (length(i) + 1) as f64 / sur_d[i]).fold(0.0, f64::max);
         }
         Ok(())
     }
@@ -602,8 +619,20 @@ impl HlrData {
         self.i_face_simp
     }
 
+    /// Is the edge one of the hiding face itself?
+    pub fn hides_itself(&self) -> bool {
+        self.i_face_test
+    }
+
+    /// May crossings be missing since `init_interference`? Edges that meet at a vertex are not asked for others, which
+    /// is right for two lines but not for a circle, and the crossing of two flat ellipses is not always found.
+    pub fn passed_over(&self) -> bool {
+        self.passed_over
+    }
+
     /// InitInterference()
     pub fn init_interference(&mut self) -> Result<()> {
+        self.passed_over = false;
         self.face_itr1 = FaceIterator::new(self.face(self.i_face)?);
         self.nb_points = 0;
         self.nb_segments = 0;
@@ -637,13 +666,20 @@ impl HlrData {
             if matches!(fe_ori, Orientation::Forward | Orientation::Reversed)
                 && !ed.vertical
                 && (!fe.double || fe.out_line)
-                && !self.reject.no_intersection(self.le.edge, fe.edge)
                 && ed.min_max.meets(&le_box)
             {
-                self.intersect_edges()?;
+                if self.reject.no_intersection(self.le.edge, fe.edge) {
+                    self.passed_over |= self.are_ellipses(self.le.edge, fe.edge);
+                } else {
+                    self.intersect_edges()?;
+                }
             }
         }
         Ok(())
+    }
+
+    fn are_ellipses(&self, a: usize, b: usize) -> bool {
+        a != b && [a, b].iter().all(|e| self.edges[*e].geometry.get_type() == CurveType::Ellipse)
     }
 
     /// The crossings of the edges LE and FE, the part of NextInterference behind the rejections.
@@ -663,11 +699,17 @@ impl HlrData {
                     *(if head2 { &mut h2 } else { &mut e2 }) = true;
                 }
             }
+        } else {
+            // A closed curve meets itself where it begins. OCCT takes that for a crossing with a border, and so never asks
+            // whether the whole curve lies behind the face.
+            self.same_vertex = self.edges[le].v_sta != 0 && self.edges[le].v_sta == self.edges[le].v_end;
         }
         self.nb_points = 0;
         self.nb_segments = 0;
         self.i_interf = 1;
         if !self.intersected {
+            let line = |e: usize| self.edges[e].geometry.get_type() == CurveType::Line;
+            self.passed_over |= !(line(le) && line(fe));
             return Ok(());
         }
         let cut = |b: bool| if b { CUT_LAR } else { 0.0 };
@@ -690,6 +732,7 @@ impl HlrData {
             self.nb_segments = self.intersector.segments().len();
             if self.nb_segments + self.nb_points == 0 {
                 self.reject.set_no_intersection(le, fe);
+                self.passed_over |= self.are_ellipses(le, fe);
             }
         }
         Ok(())
@@ -755,8 +798,9 @@ impl HlrData {
         })
     }
 
-    /// HidingStartLevel(E, ED, IL): how many times the start of the edge is hidden.
-    pub fn hiding_start_level(&mut self, e: usize, il: &[Interference]) -> Result<i32> {
+    /// HidingStartLevel(E, ED, IL): how many times the start of the edge is hidden. The place where a ray is asked goes to
+    /// `asked`, with whether the edge is behind the face there.
+    pub fn hiding_start_level(&mut self, e: usize, il: &[Interference], asked: &mut Vec<(f64, bool)>) -> Result<i32> {
         let ec = &self.edges[e].geometry;
         let mut sta = ec.parameter_3d(ec.first_parameter_2d());
         let mut end = ec.parameter_3d(ec.last_parameter_2d());
@@ -775,6 +819,7 @@ impl HlrData {
         }
         let param = 0.5 * (sta + end);
         let mut level = self.classify(e, Some(param))?.1;
+        asked.push((param, level > 0));
         for i in il {
             let p = i.intersection.parameter;
             if p < param - tolpar {
@@ -892,7 +937,79 @@ impl HlrData {
     /// Classify(E, ED, LevelFlag, Level, param): is a point of the edge behind the face, and how many times? With a
     /// parameter that point; without one the whole edge by a point in it, and the count stops at the first.
     pub fn classify(&mut self, e: usize, param: Option<f64>) -> Result<(State, i32)> {
-        let mut out = (State::Out, 0);
+        let (count, _) = self.before(e, param, Rays::All, 0.0, self.thickness(self.big_size))?;
+        Ok((if count > 0 { State::In } else { State::Out }, count))
+    }
+
+    /// How far before the edge a point of the face has to lie to count. OCCT measures it by the size of the drawing, which
+    /// is too much for the small faces of a big one.
+    fn thickness(&self, size: f64) -> f64 {
+        size * match (self.i_face_test, self.le.out_line || self.le.internal) {
+            (false, _) => 0.000001,
+            (true, false) => 0.001,
+            (true, true) => 0.01,
+        }
+    }
+
+    /// Is a point of the edge behind the face? None where it is not to be told. An outline is known only to about a
+    /// thousandth, so the ray through a point of it may meet the fold that it belongs to; then one side of the line at
+    /// least is free. An outline that lies on another face, as when two bodies are alike, meets a fold too, and is not
+    /// hidden. Of other edges a hair behind a face it is left open. When `quick`, this is many
+    /// times faster, but on a face without a simple form a narrow fold may be missed.
+    pub fn is_behind(&mut self, e: usize, param: f64, quick: bool) -> Result<Option<bool>> {
+        let size = self.face(self.i_face)?.extent;
+        let (hair, thickness) = (5e-4 * size, self.thickness(size));
+        let rays = if quick { Rays::One } else { Rays::All };
+        let (mut count, mut depth) = self.before(e, Some(param), rays, 0.0, thickness)?;
+        if count == 0 && !quick {
+            (count, depth) = self.before(e, Some(param), Rays::Fine, 0.0, thickness)?;
+        }
+        let own_outline = self.i_face_test && self.le.internal;
+        if count == 0 {
+            // Exactly behind the border of another part of the face only one side is covered.
+            if own_outline && !quick {
+                for side in [hair, -hair] {
+                    if self.before(e, Some(param), rays, side, thickness)?.1 > 0.05 * size {
+                        return Ok(None);
+                    }
+                }
+            }
+            return Ok(Some(false));
+        }
+        let other_outline = self.edges[e].outline && !self.i_face_test;
+        if depth < hair {
+            return Ok(if other_outline { Some(false) } else { None });
+        }
+        if own_outline || other_outline {
+            let mut free = false;
+            for side in [hair, -hair] {
+                free = free || self.before(e, Some(param), rays, side, thickness)?.0 == 0;
+            }
+            if free && own_outline {
+                return Ok(None);
+            }
+            if free && self.lies_in_a_fold(e, param, depth)? {
+                return Ok(Some(false));
+            }
+        }
+        Ok(Some(true))
+    }
+
+    /// Does the face lie as far behind the point of the edge as before it?
+    fn lies_in_a_fold(&mut self, e: usize, param: f64, depth: f64) -> Result<bool> {
+        let ec = &self.edges[e].geometry;
+        let page = ec.value_2d(param)?;
+        let l = self.proj.shoot(page.x(), page.y())?;
+        let w = elclib::parameter_lin(&l, &ec.value_3d(param)?);
+        let geom = &self.faces[self.i_face].as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: a face"))?.geometry;
+        let points = self.intersector.perform_ray(&l, w + 1.5 * depth, geom, false)?;
+        Ok(points.iter().any(|p| (p.w - w - depth).abs() < 0.3 * depth))
+    }
+
+    /// How many points of the face lie more than `tol_z` before a point of the edge, which is chosen as for `classify`, and
+    /// how far before it the first one is. The ray goes past the edge on the page, `beside` to the left of it.
+    fn before(&mut self, e: usize, param: Option<f64>, rays: Rays, beside: f64, tol_z: f64) -> Result<(i32, f64)> {
+        let (mut count, mut depth) = (0, 0.0f64);
         let ec = &self.edges[e].geometry;
         let tol = self.edges[e].tolerance as f64;
         let is_off = |sta: f64| -> Result<bool> {
@@ -910,33 +1027,32 @@ impl HlrData {
             None => {
                 let sta = ec.parameter_3d(ec.first_parameter_2d());
                 if is_off(sta)? {
-                    return Ok(out);
+                    return Ok((0, 0.0));
                 }
                 let end = ec.parameter_3d(ec.last_parameter_2d());
                 if is_off(end)? {
-                    return Ok(out);
+                    return Ok((0, 0.0));
                 }
                 // Dangerous if it is the middle.
                 0.4 * sta + 0.6 * end
             }
         };
         if is_off(sta)? {
-            return Ok(out);
+            return Ok((0, 0.0));
         }
-        let psta = ec.value_2d(sta)?;
+        let mut psta = ec.value_2d(sta)?;
         let plim = ec.value_3d(sta)?;
+        if beside != 0.0 {
+            let t = ec.d1_2d(sta)?.1;
+            let k = beside / t.magnitude();
+            if k.is_finite() {
+                psta = Pnt2d::new(psta.x() - k * t.y(), psta.y() + k * t.x());
+            }
+        }
         let l = self.proj.shoot(psta.x(), psta.y())?;
-        let mut w_lim = elclib::parameter_lin(&l, &plim);
+        let w_point = elclib::parameter_lin(&l, &plim);
         let geom = &self.faces[self.i_face].as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: a face"))?.geometry;
-        let points = self.intersector.perform_ray(&l, w_lim, geom)?;
-        if points.is_empty() {
-            return Ok(out);
-        }
-        let mut tol_z = self.big_size * 0.000001;
-        if self.i_face_test {
-            tol_z = self.big_size * if !self.le.out_line && !self.le.internal { 0.001 } else { 0.01 };
-        }
-        w_lim -= tol_z;
+        let w_lim = w_point - tol_z;
         let s = geom.surface();
         let range = |periodic: bool, period: occt_brepadaptor::Result<f64>, f: f64, l: f64| -> Result<Option<(f64, f64, f64)>> {
             Ok(if periodic { Some((f, l, period?)).filter(|r| r.2 > 0.0) } else { None })
@@ -945,21 +1061,30 @@ impl HlrData {
         let of_v = range(s.is_v_periodic()?, s.v_period(), s.first_v_parameter(), s.last_v_parameter())?;
         let classifier = self.classifier.as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: no classifier"))?;
         let mut classifier = classifier.borrow_mut();
-        for p in points {
+        // Is the point of the surface before the edge and on the face?
+        let mut counts = |p: &CSPoint| -> Result<bool> {
             if p.w >= w_lim {
-                continue;
+                return Ok(false);
             }
             let into = |x: f64, r: Option<(f64, f64, f64)>| r.map_or(x, |(f, l, period)| adjust_periodic(x, f, l, period, 0.0).1);
             let pnt2d = Pnt2d::new(into(p.u, of_u), into(p.v, of_v));
-            if classifier.topol_tool.classify_point(&pnt2d, precision::p_confusion(), true)? != State::Out {
-                out.0 = State::In;
-                out.1 += 1;
-                if param.is_none() {
-                    break;
-                }
+            if classifier.topol_tool.classify_point(&pnt2d, precision::p_confusion(), true)? == State::Out {
+                return Ok(false);
+            }
+            count += 1;
+            depth = depth.max(w_point - p.w);
+            Ok(true)
+        };
+        if rays == Rays::One {
+            self.intersector.any_on_ray(&l, w_point, w_lim, geom, counts)?;
+            return Ok((count, depth));
+        }
+        for p in self.intersector.perform_ray(&l, w_point, geom, rays == Rays::Fine)? {
+            if counts(&p)? && param.is_none() {
+                break;
             }
         }
-        Ok(out)
+        Ok((count, depth))
     }
 
     /// RejectedPoint(PInter, BoundOri, NumSeg): makes the interference of a crossing, or rejects it.
@@ -1094,11 +1219,13 @@ impl HlrData {
         true
     }
 
-    /// IsBadFace(): a periodic surface used over more than two periods is garbage.
+    /// IsBadFace(): a periodic surface used over more than two periods is garbage. The outline of a whole ball may lie one
+    /// period beside the face, which makes two periods and in the last digit more: with OCCT such a ball hides nothing.
     pub fn is_bad_face(&self) -> Result<bool> {
         let s = self.face(self.i_face)?.geometry.surface();
-        Ok((s.is_u_periodic()? && s.u_period()? * 2.0 < s.last_u_parameter() - s.first_u_parameter())
-            || (s.is_v_periodic()? && s.v_period()? * 2.0 < s.last_v_parameter() - s.first_v_parameter()))
+        let more = |period: f64, first: f64, last: f64| period * 2.0 + precision::p_confusion() < last - first;
+        Ok((s.is_u_periodic()? && more(s.u_period()?, s.first_u_parameter(), s.last_u_parameter()))
+            || (s.is_v_periodic()? && more(s.v_period()?, s.first_v_parameter(), s.last_v_parameter())))
     }
 }
 

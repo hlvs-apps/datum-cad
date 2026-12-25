@@ -7,10 +7,10 @@ issues	132	WRONG	volume -739.8348 for 865.4985, not valid	{"volume": 1610.0, "va
 issues	160	inexact	plain area 162906.8 for 162862.7	{"plain area": 44.1}
 issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side	{"volume": 176.0, "valid": 1.0, "points": 8.0}
 issues	162	WRONG	610.46821 for 615.67773	{"area_plain": 5.21}
-issues	165	WRONG	read back: volume 8254.469 for 7745.532, read back: 2 solids, read back: 3 of 300 points on the wron	{"read back: volume": 509.0, "read back: solids": 1.0, "read back: points": 3.0}
 issues	166	WRONG	not valid, read back: no solid	{"valid": 1.0, "read back: solid": 1.0}
 issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 762.9363 for 899.5215, read back: area 662.0659	{"points": 4.0, "read back: volume": 137.0, "read back: area": 48.6, "read back: points": 4.0}
 issues	173	WRONG	it should be refused	{"not refused": 1.0}
+issues	180	WRONG	9.0112909 for 8.925197	{"gap": 0.0861}
 issues	222-again	WRONG	volume 323744.3 for 323765.4, not valid, open	{"volume": 21.1, "valid": 1.0, "open": 1.0}
 issues	222-fused	WRONG	volume 323738.9 for 323765.4, not valid	{"volume": 26.6, "valid": 1.0}
 issues	223-common	hang	came to: nothing	{}

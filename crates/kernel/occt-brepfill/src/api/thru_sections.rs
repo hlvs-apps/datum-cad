@@ -34,7 +34,7 @@ use occt_topo::topods::{self, Builder, Edge, Face, Shape, Shell, Vertex, Wire};
 use crate::compatible_wires::CompatibleWires;
 use crate::enums::ThruSectionErrorStatus;
 use crate::generator::Generator;
-use crate::helpers::{bind, children, edge_to_bspline, orient_closed_solid_shell, wire_edges};
+use crate::helpers::{bind, children, edge_to_bspline, orient_closed_solid_shell, point, vertex_tolerance, wire_edges};
 use crate::{Error, Result};
 
 /// `PreciseUpar`: the knot next to a parameter.
@@ -652,7 +652,7 @@ impl ThruSections {
             let mut reshaper = ReShape::new();
             for (v, new_tol) in vertex_tol.iter() {
                 let v = topods::vertex(v)?;
-                if tool::tolerance_vertex(&v) < *new_tol {
+                if vertex_tolerance(&v)? < *new_tol {
                     let copy = v.empty_copied();
                     bb.update_vertex_tol(&copy, *new_tol)?;
                     reshaper.replace(v.as_shape(), copy.as_shape());
@@ -674,14 +674,14 @@ impl ThruSections {
         v_closed: bool,
     ) -> Result<Option<BSplineSurface>> {
         let mut section = GeomFillSectionGenerator::new();
-        let point = |e: &Edge| -> Result<HCurve> {
+        let of_point = |e: &Edge| -> Result<HCurve> {
             let (vl, vf) = top_exp::vertices(e, false);
-            Ok(Arc::new(Curve::BSpline(BSplineCurve::new(vec![tool::pnt(&vf), tool::pnt(&vl)], vec![0.0, 1.0], vec![2, 2], 1, false)?)))
+            Ok(Arc::new(Curve::BSpline(BSplineCurve::new(vec![point(&vf)?, point(&vl)?], vec![0.0, 1.0], vec![2, 2], 1, false)?)))
         };
         let first = usize::from(w1_point);
         let last = nb_sects - usize::from(w2_point);
         if w1_point {
-            section.add_curve(&point(&shapes[0])?)?;
+            section.add_curve(&of_point(&shapes[0])?)?;
         }
         let mut first_curve: Option<HCurve> = None;
         for j in first..last {
@@ -694,7 +694,7 @@ impl ThruSections {
             let mut comp = CompCurveToBSplineCurve::with_curve(&c, ParameterisationType::TgtThetaOver2)?;
             for e in &row[1..] {
                 let (vf, vl) = top_exp::vertices(e, false);
-                let tol = confusion().max(tool::tolerance_vertex(&vf)).max(tool::tolerance_vertex(&vl)).min(1.0e-3);
+                let tol = confusion().max(vertex_tolerance(&vf)?).max(vertex_tolerance(&vl)?).min(1.0e-3);
                 let Some(c) = edge_curve(e)? else { return Ok(None) };
                 comp.add(&c, tol, true, false, 1)?;
             }
@@ -705,7 +705,7 @@ impl ThruSections {
             }
         }
         if w2_point {
-            section.add_curve(&point(&shapes[nb_sects * nb_edges - 1])?)?;
+            section.add_curve(&of_point(&shapes[nb_sects * nb_edges - 1])?)?;
         }
 
         section.perform(p_confusion())?;

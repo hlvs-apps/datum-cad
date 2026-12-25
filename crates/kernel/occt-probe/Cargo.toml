@@ -13,7 +13,6 @@ occt-topo = { path = "../occt-topo" }
 occt-approx = { path = "../occt-approx" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
-occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepfill = { path = "../occt-brepfill" }
 occt-prim = { path = "../occt-prim" }
 occt-bop = { path = "../occt-bop" }
@@ -39,6 +38,7 @@ occt-parallel = { path = "../occt-parallel" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
+occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-testkit = { path = "../occt-testkit" }
 occt-convert = { path = "../occt-convert" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
