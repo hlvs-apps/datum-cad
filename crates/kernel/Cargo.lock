@@ -180,6 +180,7 @@ dependencies = [
 name = "occt-brepbuilder"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-classify",
@@ -504,6 +505,7 @@ dependencies = [
 name = "occt-intss"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-bspl",

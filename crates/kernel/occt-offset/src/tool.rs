@@ -9,12 +9,12 @@ use std::mem::discriminant;
 use std::sync::Arc;
 
 use occt_approx2::approx_curve::ApproxCurve3d;
-use occt_approx2::geomlib::{extend_curve_to_point, extend_surf_by_length};
+use occt_approx2::geomlib::{extend_curve_to_point, extend_surf_by_length, u_iso, v_iso};
 use occt_bnd::{BndBox, BndBox2d};
 use occt_bopds::{AlgoTools2D, PaveFiller, DS};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, WireExplorer};
 use occt_brepalgo::{HAsDes, Image};
-use occt_brepbuilder::{MakeEdge, MakeFace, MakeVertex};
+use occt_brepbuilder::{MakeEdge, MakeVertex};
 use occt_brepbuilder2::brep_lib;
 use occt_brepbuilder2::gcpnts::{AbscissaPoint, QuasiUniformDeflection};
 use occt_classify::fclass2d::FClass2d;
@@ -247,7 +247,7 @@ pub fn build_pcurves(e: &Edge, f: &Face) -> Result<()> {
     if matches!(kind.as_ref(), Surface::Bezier(_) | Surface::BSpline(_)) {
         let fpoint = ac.value(ac.first_parameter())?;
         let lpoint = ac.value(ac.last_parameter())?;
-        let the_face = MakeFace::surface(&the_surf, precision::confusion())?.face_result()?.clone();
+        let the_face = brep_lib::make_face(&the_surf, precision::confusion())?.face_result()?.clone();
         let tol_proj = 1.0e-4;
         for border in Explorer::find(&the_face, ShapeEnum::Edge) {
             let border = as_edge(&border);
@@ -1677,12 +1677,12 @@ pub fn enlarge_geometry(
             } else if surface.is_u_closed() {
                 enlarge_u = false;
             } else {
-                let viso = Arc::new(surface.v_iso(vf1)?);
+                let viso = Arc::new(v_iso(&surface, vf1)?);
                 (du_first, du_last) = lengths(viso, coeff, how.len_before_ufirst, how.len_after_ulast)?;
-                if is_point(surface.u_iso(uf1)?)? {
+                if is_point(u_iso(&surface, uf1)?)? {
                     enlarge_ufirst = false;
                 }
-                if is_point(surface.u_iso(uf2)?)? {
+                if is_point(u_iso(&surface, uf2)?)? {
                     enlarge_ulast = false;
                 }
             }
@@ -1694,13 +1694,13 @@ pub fn enlarge_geometry(
             } else if surface.is_v_closed() {
                 enlarge_v = false;
             } else {
-                let uiso = Arc::new(surface.u_iso(uf1)?);
+                let uiso = Arc::new(u_iso(&surface, uf1)?);
                 (dv_first, dv_last) = lengths(uiso, coeff, how.len_before_vfirst, how.len_after_vlast)?;
-                if is_point(surface.v_iso(vf1)?)? {
+                if is_point(v_iso(&surface, vf1)?)? {
                     enlarge_vfirst = false;
                     b.is_v1degen = true;
                 }
-                if is_point(surface.v_iso(vf2)?)? {
+                if is_point(v_iso(&surface, vf2)?)? {
                     enlarge_vlast = false;
                     b.is_v2degen = true;
                 }
@@ -1732,10 +1732,10 @@ pub fn enlarge_geometry(
             let mut enlarge_v = !surface.is_v_closed();
             let (duf, dvf) = (uf2 - uf1, vf2 - vf1);
             let (u1, u2, v1, v2) = surface.bounds();
-            let uiso1 = Arc::new(surface.u_iso(u1)?);
-            let uiso2 = Arc::new(surface.u_iso(u2)?);
-            let viso1 = Arc::new(surface.v_iso(v1)?);
-            let viso2 = Arc::new(surface.v_iso(v2)?);
+            let uiso1 = Arc::new(u_iso(&surface, u1)?);
+            let uiso2 = Arc::new(u_iso(&surface, u2)?);
+            let viso1 = Arc::new(v_iso(&surface, v1)?);
+            let viso2 = Arc::new(v_iso(&surface, v2)?);
             let point_u1 = gabarit(&uiso1)? <= tol_apex;
             let point_u2 = gabarit(&uiso2)? <= tol_apex;
             let point_v1 = gabarit(&viso1)? <= tol_apex;
