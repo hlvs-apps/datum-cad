@@ -244,7 +244,7 @@ impl MakerVolume {
                 _ => {}
             }
         }
-        tools::fill_internals(the_lsr, &lve, &self.builder.images, &mut self.builder.context);
+        tools::fill_internals(the_lsr, &lve, &self.builder.images, &mut self.builder.context)?;
         Ok(())
     }
 

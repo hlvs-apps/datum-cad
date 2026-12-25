@@ -1465,7 +1465,11 @@ impl Builder {
                             &mut self.context,
                         )
                     })
-                    .unwrap_or(State::Unknown);
+                    .unwrap_or(Ok(State::Unknown));
+                let Ok(state) = state else {
+                    self.report.add_error(BopAlertKind::BuilderFailed);
+                    return;
+                };
                 if state != State::In {
                     remaining.push(si);
                     continue;
@@ -1874,7 +1878,10 @@ impl Builder {
                     }
                 }
             }
-            tools::fill_internals(&result_solids, &in_parts, &self.images, &mut self.context);
+            if tools::fill_internals(&result_solids, &in_parts, &self.images, &mut self.context).is_err() {
+                self.report.add_error(BopAlertKind::BuilderFailed);
+                return;
+            }
         }
 
         let result = bb.make_compound().into_shape();
