@@ -22,4 +22,4 @@ pub mod translate_vertex;
 pub mod translate_vertex_loop;
 
 pub use nm_tool::NmTool;
-pub use tool::{ContinuityCounts, PointPair, Tool};
+pub use tool::{ContinuityCounts, PointPair, Tool, TopologicalRef};
