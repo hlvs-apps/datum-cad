@@ -106,7 +106,7 @@ fn numbers(edges: &IndexedMapOfShape, chain: &[(usize, bool)], c: &Value) -> Res
         z.push(f64::from(sp.is_constant_on_index(i)? as u8));
     }
     z.push(f64::from(sp.is_constant() as u8));
-    let raised = laws(&mut sp, HElSpine::new(el), a, b, &mut z).is_err();
+        let raised = laws(&mut sp, HElSpine::new(el), a, b, &mut z).is_err();
     Ok((z, raised))
 }
 
@@ -186,26 +186,25 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
         } else {
             Orientation::Forward
         };
-        sp.spine
-            .set_edges(Edge::try_from(edges.find_key(k.abs() as usize).oriented(or)).unwrap());
+        sp.set_edges(&Edge::try_from(edges.find_key(k.abs() as usize).oriented(or)).unwrap());
     }
     if closed {
-        sp.spine.set_first_status(State::Closed);
-        sp.spine.set_last_status(State::Closed);
+        sp.set_first_status(State::Closed);
+        sp.set_last_status(State::Closed);
     }
-    sp.spine.load()?;
-    let total = sp.spine.last_parameter();
+    sp.load()?;
+    let total = sp.last_parameter()?;
     let mut z = Vec::new();
     let state = |sp: &ChFiDSFilSpine, z: &mut Vec<f64>| -> Result<()> {
         z.extend([
-            sp.spine.first_parameter(),
-            sp.spine.last_parameter(),
+            sp.first_parameter(),
+            sp.last_parameter()?,
             sp.par_and_rad().len() as f64,
         ]);
         sp.par_and_rad().iter().for_each(|p| z.extend([p.x(), p.y()]));
-        z.push(flag(sp.spine.split_done()));
-        for i in 1..=n {
-            z.push(flag(sp.is_constant_on_edge(i)?));
+        z.push(flag(sp.split_done()));
+        for i in 1..=n as i32 {
+            z.push(flag(sp.is_constant_on_index(i)?));
             z.push(sp.radius_on_index(i).unwrap_or(nan));
         }
         z.push(flag(sp.is_constant()));
@@ -219,8 +218,8 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
         script.get(at - 1).copied()
     };
     while let Some(op) = take() {
-        let (op, r, x, e) = (op as i32, take().unwrap(), take().unwrap(), take().unwrap() as usize);
-        let ed = sp.spine.edges(e)?.clone();
+        let (op, r, x, e) = (op as i32, take().unwrap(), take().unwrap(), take().unwrap() as i32);
+        let ed = sp.edges(e)?.clone();
         let range = if matches!(op, 12 | 13) {
             [take().unwrap(), take().unwrap(), take().unwrap()]
         } else {
@@ -229,33 +228,33 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
         let mut stop = false;
         let mut one = || -> Result<()> {
             match op {
-                0 => sp.set_radius_const(r)?,
+                0 => sp.set_radius(r)?,
                 1 => sp.set_radius_on_edge(r, &ed)?,
                 2 if x < 0.5 => sp.set_radius_on_vertex(r, &first_vertex(&ed, false))?,
                 2 => sp.set_radius_on_vertex(r, &last_vertex(&ed, false))?,
-                3 => sp.set_radius_xy(XY::new(x, r), e)?,
+                3 => sp.set_radius_at(&XY::new(x, r), e)?,
                 4 => sp.unset_radius_on_edge(&ed)?,
                 5 => sp.unset_radius_on_vertex(&first_vertex(&ed, false))?,
-                6 => sp.reset(false),
-                7 => sp.reset(true),
+                6 => sp.reset(false)?,
+                7 => sp.reset(true)?,
                 8 | 9 if closed => {}
                 8 => {
-                    sp.spine.set_first_tgt(0.2 * r * total)?;
-                    sp.spine.set_first_parameter(-r * total);
+                    sp.set_first_tgt(0.2 * r * total)?;
+                    sp.set_first_parameter(-r * total);
                 }
                 9 => {
-                    sp.spine.set_last_tgt(total * (1.0 - 0.2 * r))?;
-                    sp.spine.set_last_parameter(total * (1.0 + r));
+                    sp.set_last_tgt(total * (1.0 - 0.2 * r))?;
+                    sp.set_last_parameter(total * (1.0 + r));
                 }
-                10 if x < 0.5 => sp.spine.set_reference_param(x * total),
-                10 => sp.spine.set_reference_index(e)?,
-                11 => sp.spine.unset_reference(),
+                10 if x < 0.5 => sp.set_reference_param(x * total)?,
+                10 => sp.set_reference_index(e)?,
+                11 => sp.unset_reference(),
                 14 => {
-                    let s = &mut sp.spine;
+                    let s = &mut sp;
                     z.extend([
                         s.index_of_edge(&ed) as f64,
                         s.absc_vertex(&last_vertex(&ed, false))?,
-                        flag(s.is_closed()),
+                        flag(s.is_closed()?),
                         flag(s.is_periodic()),
                         flag(s.has_first_tgt()),
                         flag(s.has_last_tgt()),
@@ -280,7 +279,7 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
                     }
                 }
                 _ => {
-                    sp.reset(false);
+                    sp.reset(false)?;
                     let [a, b, per] = range;
                     let mut el = ChFiDSElSpine::new();
                     el.set_first_parameter(a);
@@ -288,11 +287,10 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
                     if per != 0.0 {
                         el.set_periodic(true);
                     }
-                    #[allow(clippy::arc_with_non_send_sync)]
-                    let el = Arc::new(el);
+                                        let el = HElSpine::new(el);
                     stop = true;
-                    sp.append_el_spine(el.clone())?;
-                    sp.spine.set_split_done(true);
+                    sp.append_el_spine(&el)?;
+                    sp.set_split_done(true);
                     stop = false;
                     let l = sp.law_mut(&el).unwrap();
                     z.push(l.laws().len() as f64);
@@ -334,12 +332,12 @@ fn ops(edges: &IndexedMapOfShape, c: &Value) -> Result<Vec<f64>> {
         state(&sp, &mut z)?;
         for _ in 0..2 {
             let u = take().unwrap();
-            z.extend([sp.spine.index(u, true) as f64, sp.spine.index(u, false) as f64]);
-            let p = sp.spine.value(u)?;
+            z.extend([f64::from(sp.index(u, true)?), f64::from(sp.index(u, false)?)]);
+            let p = sp.value(u)?;
             z.extend([p.x(), p.y(), p.z()]);
-            let (p, v1) = sp.spine.d1(u)?;
+            let (p, v1) = sp.d1(u)?;
             z.extend([p.x(), p.y(), p.z(), v1.x(), v1.y(), v1.z()]);
-            let (p, v1, v2) = sp.spine.d2(u)?;
+            let (p, v1, v2) = sp.d2(u)?;
             z.extend([p.x(), p.y(), p.z(), v1.x(), v1.y(), v1.z(), v2.x(), v2.y(), v2.z()]);
         }
     }
@@ -357,34 +355,33 @@ fn pieces(edges: &IndexedMapOfShape, c: &Value, z: &mut Vec<f64>) -> Result<()> 
         } else {
             Orientation::Forward
         };
-        sp.spine
-            .set_edges(Edge::try_from(edges.find_key(k.abs() as usize).oriented(or)).unwrap());
+        sp.set_edges(&Edge::try_from(edges.find_key(k.abs() as usize).oriented(or)).unwrap());
     }
     if c["closed"] == true {
-        sp.spine.set_first_status(State::Closed);
-        sp.spine.set_last_status(State::Closed);
+        sp.set_first_status(State::Closed);
+        sp.set_last_status(State::Closed);
     }
-    sp.spine.load()?;
-    let total = sp.spine.last_parameter();
+    sp.load()?;
+    let total = sp.last_parameter()?;
     for r in fs(&c["radii"]).chunks(4) {
-        let e = r[1] as usize;
+        let e = r[1] as i32;
         match r[0] as i32 {
-            0 => sp.set_radius_const(r[2])?,
+            0 => sp.set_radius(r[2])?,
             1 => {
-                let ed = sp.spine.edges(e)?.clone();
+                let ed = sp.edges(e)?.clone();
                 sp.set_radius_on_edge(r[2], &ed)?;
             }
-            _ => sp.set_radius_xy(XY::new(r[3], r[2]), e)?,
+            _ => sp.set_radius_at(&XY::new(r[3], r[2]), e)?,
         }
     }
     if let [a, b] = fs(&c["ends"])[..] {
-        sp.spine.set_first_tgt(0.0)?;
-        sp.spine.set_last_tgt(total)?;
-        sp.spine.set_first_parameter(-a);
-        sp.spine.set_last_parameter(total + b);
+        sp.set_first_tgt(0.0)?;
+        sp.set_last_tgt(total)?;
+        sp.set_first_parameter(-a);
+        sp.set_last_parameter(total + b);
     }
     if c["again"] == true {
-        sp.reset(false);
+        sp.reset(false)?;
     }
     let mut els = Vec::new();
     for p in fs(&c["pieces"]).chunks(3) {
@@ -394,12 +391,11 @@ fn pieces(edges: &IndexedMapOfShape, c: &Value, z: &mut Vec<f64>) -> Result<()> 
         if p[2] != 0.0 {
             el.set_periodic(true);
         }
-        #[allow(clippy::arc_with_non_send_sync)]
-        els.push(Arc::new(el));
+        els.push(HElSpine::new(el));
     }
     let tell = |sp: &mut ChFiDSFilSpine, z: &mut Vec<f64>| -> Result<()> {
         for el in &els {
-            let (a, b) = (el.first_parameter(), el.last_parameter());
+            let (a, b) = (el.get().first_parameter(), el.get().last_parameter());
             let l = sp.law_mut(el).unwrap();
             z.push(l.laws().len() as f64);
             for f in l.laws_mut() {
@@ -415,14 +411,14 @@ fn pieces(edges: &IndexedMapOfShape, c: &Value, z: &mut Vec<f64>) -> Result<()> 
         Ok(())
     };
     for el in &els {
-        sp.append_el_spine(el.clone())?;
+        sp.append_el_spine(el)?;
     }
-    sp.spine.set_split_done(true);
+    sp.set_split_done(true);
     tell(&mut sp, z)?;
-    for i in 1..=used.len() {
-        let ed = sp.spine.edges(i)?.clone();
-        let h = sp.spine.el_spine_by_edge(&ed)?;
-        let at = h.as_ref().and_then(|h| els.iter().rposition(|e| Arc::ptr_eq(e, h)));
+    for i in 1..=used.len() as i32 {
+        let ed = sp.edges(i)?.clone();
+        let h = sp.el_spine_by_edge(&ed)?;
+        let at = h.as_ref().and_then(|h| els.iter().rposition(|e| HElSpine::is_same(e, h)));
         z.push(at.map_or(-1.0, |k| k as f64));
         if h.is_none() {
             continue;
@@ -434,12 +430,12 @@ fn pieces(edges: &IndexedMapOfShape, c: &Value, z: &mut Vec<f64>) -> Result<()> 
     }
     z.push(sp.radius().unwrap_or(nan));
     for r in fs(&c["late"]).chunks(4) {
-        let e = r[3] as usize;
+        let e = r[3] as i32;
         if r[0] != 0.0 {
-            let v = first_vertex(sp.spine.edges(e)?, false);
+            let v = first_vertex(sp.edges(e)?, false);
             sp.set_radius_on_vertex(r[1], &v)?;
         } else {
-            sp.set_radius_xy(XY::new(r[2], r[1]), e)?;
+            sp.set_radius_at(&XY::new(r[2], r[1]), e)?;
         }
         tell(&mut sp, z)?;
     }

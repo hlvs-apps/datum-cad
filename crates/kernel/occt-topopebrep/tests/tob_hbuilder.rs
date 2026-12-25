@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use occt_shapediff::brep_write::write;
+use occt_topo::brep_tools::write;
 use occt_shapediff::{compare_texts, read_text, Options};
 use occt_testkit::{f, golden};
 use occt_topo::brep::tool as bt;

@@ -106,7 +106,7 @@ fn compare(answers: &str, mut rest: &str) -> Value {
             Ok((r, told)) => {
                 if !done {
                     wrong.push(format!("{name}: made, OCCT does not"));
-                } else if hash(&occt_shapediff::brep_write::write(&r)) != want["text"].as_str().unwrap() {
+                } else if hash(&occt_topo::brep_tools::write(&r)) != want["text"].as_str().unwrap() {
                     wrong.push(format!("{name}: another shape"));
                 } else if text(&told, &r) != want["history"].as_str().unwrap() {
                     wrong.push(format!("{name}: another history"));

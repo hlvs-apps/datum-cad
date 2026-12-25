@@ -450,7 +450,7 @@ fn build(c: &Value, wrong: &mut Vec<String>, name: &str) -> usize {
                         wrong.push(format!("{what}: {d}"));
                     }
                 }
-                let text = occt_shapediff::brep_write::write(&made);
+                let text = occt_topo::brep_tools::write(&made);
                 let occt = s["out"].as_str().unwrap();
                 if text != occt {
                     let r = occt_shapediff::compare_texts(&text, occt, &occt_shapediff::Options::default()).unwrap();

@@ -8,7 +8,7 @@
 //! `oracle/blend_rest.cpp` adds walks along splines near an edge and walks to a curve with chance numbers.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use occt_blend::blend::{
     BlendAppFunction, BlendCSFunction, BlendCurvPointFuncInv, BlendFuncInv, BlendFunction, BlendPoint,
@@ -58,7 +58,7 @@ struct Setup {
     f2: Face,
     s1: SurfaceAdaptor,
     s2: SurfaceAdaptor,
-    el: Arc<ChFiDSElSpine>,
+    el: Rc<ChFiDSElSpine>,
     guide: CurveAdaptor,
     choix: i32,
     first: f64,
@@ -76,14 +76,13 @@ fn v_list(v: &Value) -> Option<Vec<f64>> {
     v.is_array().then(|| fs(v)).filter(|v| !v.is_empty())
 }
 
-#[allow(clippy::arc_with_non_send_sync)]
 fn setup(solid: &Solid, c: &Value) -> Setup {
     let (f1, f2) = (solid.face(&c["faces"][0]), solid.face(&c["faces"][1]));
     let e = solid.edge(&c["edge"]);
     let curve = occt_topo::brep::tool::curve_transformed(&e).unwrap().0;
     let range = fs(&c["range"]);
     let mut el = ChFiDSElSpine::new();
-    el.set_curve((*curve.unwrap()).clone()).unwrap();
+    el.set_curve(&curve.unwrap()).unwrap();
     el.set_first_parameter(range[0]);
     el.set_last_parameter(range[1]);
     if c["periodic"].as_bool().unwrap() {
@@ -121,7 +120,7 @@ fn setup(solid: &Solid, c: &Value) -> Setup {
         s2: surface(&f2),
         f1,
         f2,
-        el: Arc::new(el),
+        el: Rc::new(el),
         guide,
         choix: c["choix"].as_i64().unwrap() as i32,
         first: range[0],
@@ -817,8 +816,7 @@ fn by_a_way(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     let way = v["way"].as_str().unwrap();
     let len = s.last - s.first;
     let (mut func, mut inv) = functions(s, v);
-    #[allow(clippy::arc_with_non_send_sync)]
-    let whole = |f: &SurfaceAdaptor| Domain::from_surface(Arc::new(f.clone()));
+    let whole = |f: &SurfaceAdaptor| Domain::from_surface(f);
     let (d1, d2) = if way == "natural" {
         (whole(&s.s1)?, whole(&s.s2)?)
     } else {
@@ -970,7 +968,6 @@ fn to_curve_free(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()>
 }
 
 /// Between two faces along a spline near their edge.
-#[allow(clippy::arc_with_non_send_sync)]
 fn along_a_spline(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     let (poles, knots) = (fs(&v["poles"]), fs(&v["knots"]));
     let poles: Vec<Pnt> = poles.chunks(3).map(|p| Pnt::new(p[0], p[1], p[2])).collect();
@@ -983,7 +980,7 @@ fn along_a_spline(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         closed,
     )?;
     let mut el = ChFiDSElSpine::new();
-    el.set_curve(Curve::BSpline(curve))?;
+    el.set_curve(&std::sync::Arc::new(Curve::BSpline(curve)))?;
     el.set_first_parameter(s.first);
     el.set_last_parameter(s.last);
     if closed {
@@ -1022,7 +1019,7 @@ fn along_a_spline(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         }
     };
     let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
-    let mut walk = Walking::new(s.s1.clone(), s.s2.clone(), d1, d2, Arc::new(el));
+    let mut walk = Walking::new(s.s1.clone(), s.s2.clone(), d1, d2, Rc::new(el));
     walk.check2d(false);
     let (to, other) = if v["back"] == true { (s.first, s.last) } else { (s.last, s.first) };
     let start = vector(&fs(&v["start"]));

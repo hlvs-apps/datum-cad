@@ -7,8 +7,9 @@
 //! `ChFi3d_Builder::Compute` against OCCT (`oracle/chfi3d_compute.cpp`): whole fillets on every body, their history and
 //! their errors, and the shape that comes out.
 
-use occt_shapediff::{brep_write, compare, read_text, Options, Verdict};
+use occt_shapediff::{compare, read_text, Options, Verdict};
 use occt_topo::brep::tool as bt;
+use occt_topo::brep_tools;
 use occt_topo::{topods, Edge, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
@@ -101,7 +102,7 @@ pub(crate) fn made(mut o: L, b: &mut Builder, s: &Shape, ix: &Index, es: &[&Edge
 /// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers (OCCT raises the degree of some
 /// surfaces of the body in place, which changes the text alone). Of OCCT's text there may be only a hash.
 pub(crate) fn differs(port: &Shape, occt: &str) -> Option<String> {
-    let text = brep_write::write(port);
+    let text = brep_tools::write(port);
     if let Some(hash) = occt.strip_prefix('#') {
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3));
         return (format!("{h:016x}") != hash).then(|| "another text".into());

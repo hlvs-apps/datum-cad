@@ -11,7 +11,7 @@ use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{BezierCurve, Curve, CurveType, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
-use occt_shapediff::brep_write::write;
+use occt_topo::brep_tools::write;
 use occt_shapediff::read_text;
 use occt_testkit::{f, golden, golden_path, ulps};
 use occt_topo::brep::tool as bt;
@@ -62,6 +62,7 @@ fn curve(c: Option<&HCurve2d>, first: f64, last: f64) -> Result<Value> {
         Curve2d::BSpline(_) => "Geom2d_BSplineCurve",
         Curve2d::Trimmed(_) => "Geom2d_TrimmedCurve",
         Curve2d::Offset(_) => "Geom2d_OffsetCurve",
+        Curve2d::Other(_) => "Geom2d_Curve",
     };
     let mut r = vec![json!(name)];
     for t in [0.0, 0.3, 0.7, 1.0] {

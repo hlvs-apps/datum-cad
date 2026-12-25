@@ -13,13 +13,14 @@ use occt_blend::chfikpart::{
     in_period, make_ch_asym_pln_con, make_ch_asym_pln_cyl_circ, make_ch_asym_pln_cyl_lin, make_ch_asym_pln_pln,
     make_chamfer_pln_con, make_chamfer_pln_cyl_circ, make_chamfer_pln_cyl_lin, make_chamfer_pln_pln,
     make_fillet_pln_con, make_fillet_pln_cyl_circ, make_fillet_pln_cyl_lin, make_fillet_pln_pln, make_rotule,
-    make_sphere, ChFiKPartDS,
+    make_sphere,
 };
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::{GeomAdaptorSurface, Plane, Surface};
 use occt_gp::{gp, Ax2, Ax3, Circ, Cone, Cylinder, Lin, Pln, Pnt, Pnt2d};
 use occt_testkit::{f, fs, golden, Agreement};
 use occt_topo::Orientation;
+use occt_topopebrep::ds::DataStructure;
 use serde_json::Value;
 
 fn ori_name(o: Orientation) -> &'static str {
@@ -31,7 +32,7 @@ fn ori_name(o: Orientation) -> &'static str {
     }
 }
 
-fn check_sd(ag: &mut Agreement, c: &Value, ok: bool, ds: &ChFiKPartDS, d: &ChFiDSSurfData) {
+fn check_sd(ag: &mut Agreement, c: &Value, ok: bool, ds: &DataStructure, d: &ChFiDSSurfData) {
     let name = c["name"].as_str().unwrap();
     assert_eq!(ok, c["ok"].as_bool().unwrap(), "{name}: ok");
     if !ok {
@@ -50,8 +51,8 @@ fn check_sd(ag: &mut Agreement, c: &Value, ok: bool, ds: &ChFiKPartDS, d: &ChFiD
     );
     let c1 = d.interference_on_s1().line_index();
     let c2 = d.interference_on_s2().line_index();
-    assert_eq!(ds.curve(c1).is_some(), c["has_c1"].as_bool().unwrap(), "{name}: has_c1");
-    assert_eq!(ds.curve(c2).is_some(), c["has_c2"].as_bool().unwrap(), "{name}: has_c2");
+    assert_eq!(ds.curve(c1).curve().is_some(), c["has_c1"].as_bool().unwrap(), "{name}: has_c1");
+    assert_eq!(ds.curve(c2).curve().is_some(), c["has_c2"].as_bool().unwrap(), "{name}: has_c2");
     assert_eq!(
         d.interference_on_s1().p_curve_on_face().is_some(),
         c["has_pf1"].as_bool().unwrap(),
@@ -74,8 +75,8 @@ fn check_sd(ag: &mut Agreement, c: &Value, ok: bool, ds: &ChFiKPartDS, d: &ChFiD
     );
 
     let sj = &c["surf"];
-    let s = ds.surface(d.surf()).expect("surface in DS");
-    match (sj["type"].as_str().unwrap(), s) {
+    let s = ds.surface(d.surf()).surface().expect("surface in DS").clone();
+    match (sj["type"].as_str().unwrap(), &*s) {
         ("Plane", Surface::Plane(p)) => {
             let ax = p.position();
             ag.check_all(
@@ -224,10 +225,10 @@ fn differential_blend_chfi() {
 
     // 3. Fillet plane-plane (+ parallel error)
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_fillet_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &pl_yz,
@@ -241,10 +242,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("fil_pln_pln"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let res = make_fillet_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &pl_xy_off,
@@ -263,10 +264,10 @@ fn differential_blend_chfi() {
 
     // 4. Fillet plane-cyl (circ & lin)
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_fillet_pln_cyl_circ(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &cyl_z,
@@ -283,10 +284,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("fil_pln_cyl_circ"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_fillet_pln_cyl_lin(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &cyl_par,
@@ -306,10 +307,10 @@ fn differential_blend_chfi() {
 
     // 5. Fillet plane-cone
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_fillet_pln_con(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &con_z,
@@ -329,10 +330,10 @@ fn differential_blend_chfi() {
 
     // 6. Chamfer plane-plane (3 modes + parallel error)
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -348,10 +349,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_pln_classic"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ConstThroatChamfer,
             &pl_xy,
@@ -367,10 +368,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_pln_throat"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ConstThroatWithPenetrationChamfer,
             &pl_xy,
@@ -386,10 +387,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_pln_throatpen"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let res = make_chamfer_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -410,10 +411,10 @@ fn differential_blend_chfi() {
 
     // 7. Chamfer plane-cyl (circ & lin)
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_cyl_circ(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -432,10 +433,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_cyl_circ_classic"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_cyl_circ(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ConstThroatChamfer,
             &pl_xy,
@@ -454,10 +455,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_cyl_circ_throat"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_cyl_circ(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -476,10 +477,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("ch_pln_cyl_circ_toobig"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_cyl_lin(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -501,10 +502,10 @@ fn differential_blend_chfi() {
 
     // 8. Chamfer plane-cone
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_chamfer_pln_con(
-            &mut ds,
+            &ds,
             &mut d,
             ChamfMode::ClassicChamfer,
             &pl_xy,
@@ -526,10 +527,10 @@ fn differential_blend_chfi() {
 
     // 9. ChAsym plane-plane / plane-cyl / plane-cone (including cylinder branch)
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_ch_asym_pln_pln(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &pl_yz,
@@ -545,10 +546,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("chasym_pln_pln"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_ch_asym_pln_cyl_circ(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &cyl_z,
@@ -567,10 +568,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("chasym_pln_cyl_circ"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_ch_asym_pln_cyl_lin(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &cyl_par,
@@ -589,10 +590,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("chasym_pln_cyl_lin"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_ch_asym_pln_con(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &con_z,
@@ -611,10 +612,10 @@ fn differential_blend_chfi() {
         .unwrap();
         check_sd(&mut ag, find("chasym_pln_con"), ok, &ds, &d);
 
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_ch_asym_pln_con(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &con_z,
@@ -636,10 +637,10 @@ fn differential_blend_chfi() {
 
     // 10. MakeRotule
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let ok = make_rotule(
-            &mut ds,
+            &ds,
             &mut d,
             &pl_xy,
             &pl_yz,
@@ -656,14 +657,14 @@ fn differential_blend_chfi() {
 
     // 11. Sphere
     {
-        let mut ds = ChFiKPartDS::new();
+        let ds = DataStructure::new();
         let mut d = ChFiDSSurfData::new();
         let s1 =
             SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(Surface::Plane(Plane::from_pln(&pl_xy)))).unwrap());
         let s2 =
             SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(Surface::Plane(Plane::from_pln(&pl_yz)))).unwrap());
         let ok = make_sphere(
-            &mut ds,
+            &ds,
             &mut d,
             &s1,
             &s2,

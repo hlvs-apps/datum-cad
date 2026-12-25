@@ -8,16 +8,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use occt_blend::chfids::{ChFiDSChamfSpine, ChFiDSFaceInterference, ChFiDSFilSpine, ChFiDSSurfData, ChamfMode};
+use occt_blend::chfids::{AnySpine, ChFiDSChamfSpine, ChFiDSFaceInterference, ChFiDSFilSpine, ChFiDSSurfData, ChamfMode};
 use occt_blend::chfikpart::fil_pln_con::make_fillet_pln_con;
-use occt_blend::chfikpart::{
-    compute, compute_corner_rotule, compute_corner_sphere, compute_corner_torus, ChFiKPartDS, ComputeSpine,
-};
+use occt_blend::chfikpart::{compute, compute_corner_rotule, compute_corner_sphere, compute_corner_torus};
 use occt_blend::error::Result;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
 use occt_geom::{
-    CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, Plane, SphericalSurface, Surface, ToroidalSurface,
+    CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Plane, SphericalSurface, Surface, ToroidalSurface,
 };
 use occt_gp::{Ax3, Circ, Cone, Dir, Pln, Pnt, Pnt2d, Vec3};
 use occt_testkit::{fs, golden, Agreement};
@@ -25,6 +23,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::map_shapes;
 use occt_topo::top_tools::IndexedMapOfShape;
 use occt_topo::{Edge, Face};
+use occt_topopebrep::ds::DataStructure;
 use serde_json::Value;
 
 fn push(v: &mut Vec<f64>, p: Pnt) {
@@ -43,30 +42,38 @@ fn curve2d(v: &mut Vec<f64>, c: Option<&Curve2d>) {
     }
 }
 
-fn side(v: &mut Vec<f64>, ds: &ChFiKPartDS, i: &ChFiDSFaceInterference) {
+fn curve_in(ds: &DataStructure, i: i32) -> Option<HCurve> {
+    ds.curve(i).curve().cloned()
+}
+
+fn surface_in(ds: &DataStructure, i: i32) -> Option<HSurface> {
+    ds.surface(i).surface().cloned()
+}
+
+fn side(v: &mut Vec<f64>, ds: &DataStructure, i: &ChFiDSFaceInterference) {
     v.extend([
         f64::from(i.line_index()),
         i.transition() as i32 as f64,
         i.first_parameter(),
         i.last_parameter(),
     ]);
-    if let Some(c) = ds.curve(i.line_index()) {
+    if let Some(c) = curve_in(ds, i.line_index()) {
         for t in [0.2, 1.1] {
             let r = c.d1(t).unwrap();
             push(v, r.p);
             push_vec(v, r.d1);
         }
     }
-    curve2d(v, i.p_curve_on_face());
-    curve2d(v, i.p_curve_on_surf());
+    curve2d(v, i.p_curve_on_face().map(|c| &**c));
+    curve2d(v, i.p_curve_on_surf().map(|c| &**c));
 }
 
-fn dump(ds: &ChFiKPartDS, d: &ChFiDSSurfData, ok: bool) -> Vec<f64> {
+fn dump(ds: &DataStructure, d: &ChFiDSSurfData, ok: bool) -> Vec<f64> {
     if !ok {
         return vec![0.0];
     }
     let mut v = vec![1.0, d.orientation() as i32 as f64];
-    let s = ds.surface(d.surf()).unwrap();
+    let s = surface_in(ds, d.surf()).unwrap();
     for t in [0.3, 1.9] {
         let r = s.d1(t, 0.4 - t).unwrap();
         push(&mut v, r.p);
@@ -96,24 +103,24 @@ fn turn(b: bool) -> Orientation {
 fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
     let c = v["c"].as_u64().unwrap();
     let (o1, o2, of, what) = (c & 2 != 0, c & 4 != 0, c & 8 != 0, c >> 4);
-    let surf = |i: usize| {
+    let surf = |i: usize, or: Orientation| {
         let f = Face::try_from(faces.find_key(v["faces"][i].as_u64().unwrap() as usize).clone()).unwrap();
-        BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
+        BRepAdaptorSurface::new(&f.oriented(or), true).unwrap().to_surface()
     };
     let e = edges
         .find_key(v["edge"].as_u64().unwrap() as usize)
         .oriented(turn(v["reversed"].as_bool().unwrap()));
     let e = Edge::try_from(e).unwrap();
-    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
     let (mut fil, mut chamf) = (ChFiDSFilSpine::new(), ChFiDSChamfSpine::new());
     let sp = if what < 2 {
-        fil.spine.set_edges(e);
-        fil.spine.load()?;
-        fil.set_radius_const(if what == 0 { 0.7 } else { 1.4 })?;
-        ComputeSpine::Fillet(&mut fil)
+        fil.set_edges(&e);
+        fil.load()?;
+        fil.set_radius(if what == 0 { 0.7 } else { 1.4 })?;
+        AnySpine::Fil(fil)
     } else {
-        chamf.spine.set_edges(e);
-        chamf.spine.load()?;
+        chamf.set_edges(&e);
+        chamf.load()?;
         match what {
             2 => chamf.set_dist(0.8),
             3 => chamf.set_dists(0.6, 1.1),
@@ -128,19 +135,17 @@ fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) ->
                 chamf.set_mode(ChamfMode::ConstThroatWithPenetrationChamfer);
             }
         }
-        ComputeSpine::Chamfer(&mut chamf)
+        AnySpine::Chamf(chamf)
     };
     // The second face is turned with the first orientation, as in the oracle.
     let ok = compute(
-        &mut ds,
+        &ds,
         &mut d,
-        &surf(0),
-        &surf(1),
-        turn(of),
-        turn(o1),
+        &surf(0, turn(of)),
+        &surf(1, turn(o1)),
         turn(o1),
         turn(o2),
-        sp,
+        &sp,
         1,
     )?;
     Ok(dump(&ds, &d, ok))
@@ -148,11 +153,11 @@ fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) ->
 
 /// What needs no kernel: each border of the new surface is the same curve in space, on the face and on the new surface,
 /// and a fillet touches both faces there.
-fn sides_meet(ds: &ChFiKPartDS, d: &ChFiDSSurfData, faces: [&SurfaceAdaptor; 2], smooth: bool) -> Option<String> {
-    let new = ds.surface(d.surf())?;
+fn sides_meet(ds: &DataStructure, d: &ChFiDSSurfData, faces: [&SurfaceAdaptor; 2], smooth: bool) -> Option<String> {
+    let new = surface_in(ds, d.surf())?;
     for on in 1..=2 {
         let i = d.interference(on);
-        let (Some(c), Some(f), Some(s)) = (ds.curve(i.line_index()), i.p_curve_on_face(), i.p_curve_on_surf()) else {
+        let (Some(c), Some(f), Some(s)) = (curve_in(ds, i.line_index()), i.p_curve_on_face(), i.p_curve_on_surf()) else {
             continue;
         };
         for t in [0.0, 0.7, 2.9] {
@@ -184,9 +189,9 @@ fn free_case(
     v: &Value,
     bad: &mut Option<String>,
 ) -> Result<(Vec<f64>, Vec<f64>)> {
-    let surf = |i: usize| {
+    let surf = |i: usize, or: Orientation| {
         let f = Face::try_from(faces.find_key(v["faces"][i].as_u64().unwrap() as usize).clone()).unwrap();
-        BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
+        BRepAdaptorSurface::new(&f.oriented(or), true).unwrap().to_surface()
     };
     let e = edges
         .find_key(v["edge"].as_u64().unwrap() as usize)
@@ -194,17 +199,17 @@ fn free_case(
     let e = Edge::try_from(e).unwrap();
     let (n, o) = (fs(&v["num"]), fs(&v["turned"]));
     let o = |i: usize| turn(o[i] != 0.0);
-    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
     let (mut fil, mut chamf) = (ChFiDSFilSpine::new(), ChFiDSChamfSpine::new());
     let what = v["what"].as_u64().unwrap();
     let sp = if what < 4 {
-        fil.spine.set_edges(e);
-        fil.spine.load()?;
-        fil.set_radius_const(n[0])?;
-        ComputeSpine::Fillet(&mut fil)
+        fil.set_edges(&e);
+        fil.load()?;
+        fil.set_radius(n[0])?;
+        AnySpine::Fil(fil)
     } else {
-        chamf.spine.set_edges(e);
-        chamf.spine.load()?;
+        chamf.set_edges(&e);
+        chamf.load()?;
         match what {
             4 => chamf.set_dist(n[0]),
             5 => chamf.set_dists(n[0], n[1]),
@@ -217,10 +222,10 @@ fn free_case(
             8 | 10 => chamf.set_mode(ChamfMode::ConstThroatWithPenetrationChamfer),
             _ => {}
         }
-        ComputeSpine::Chamfer(&mut chamf)
+        AnySpine::Chamf(chamf)
     };
-    let (s1, s2) = (surf(0), surf(1));
-    let ok = compute(&mut ds, &mut d, &s1, &s2, o(2), o(3), o(0), o(1), sp, 1)?;
+    let (s1, s2) = (surf(0, o(2)), surf(1, o(3)));
+    let ok = compute(&ds, &mut d, &s1, &s2, o(0), o(1), &sp, 1)?;
     if ok {
         *bad = sides_meet(&ds, &d, [&s1, &s2], what < 4);
     }
@@ -248,7 +253,7 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
     };
     let on = |s: Surface| -> Result<SurfaceAdaptor> { Ok(GeomAdaptorSurface::new(&Arc::new(s))?.into()) };
     let plane = |i: usize| -> Result<SurfaceAdaptor> { on(Surface::Plane(Plane::new(ax(i)?))) };
-    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
     let ok = match v["what"].as_u64().unwrap() {
         0 => {
             let r = &x[9..];
@@ -259,7 +264,7 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
             let p = |i: usize| Pnt2d::new(r[i], r[i + 1]);
             let (q1, q2) = (Pnt2d::new(r[2], r[1]), Pnt2d::new(r[3], r[1]));
             compute_corner_torus(
-                &mut ds,
+                &ds,
                 &mut d,
                 &plane(0)?,
                 &s2,
@@ -281,7 +286,7 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
             let ori = |b: i32| turn(bits >> b & 1 != 0);
             let p = |i: usize| Pnt2d::new(r[i], r[i + 1]);
             compute_corner_sphere(
-                &mut ds,
+                &ds,
                 &mut d,
                 &plane(0)?,
                 &plane(1)?,
@@ -299,7 +304,7 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
             let (r, bits) = (x[27], x[28] as i32);
             let ori = |b: i32| turn(bits >> b & 1 != 0);
             let (a, b, c) = (plane(0)?, plane(1)?, plane(2)?);
-            compute_corner_rotule(&mut ds, &mut d, &a, &b, &c, ori(0), ori(1), ori(2), ori(3), r)?
+            compute_corner_rotule(&ds, &mut d, &a, &b, &c, ori(0), ori(1), ori(2), ori(3), r)?
         }
     };
     Ok(dump(&ds, &d, ok))
@@ -337,10 +342,10 @@ fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
     let on = |s: &Surface| -> Result<SurfaceAdaptor> { Ok(GeomAdaptorSurface::new(&Arc::new(s.clone()))?.into()) };
     let ori = |i: usize| turn(turned[i] != 0.0);
     let p = |k: usize| Pnt2d::new(uv[2 * k], uv[2 * k + 1]);
-    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
     let (s1, s2) = (on(&first)?, on(&second)?);
     let ok = compute_corner_sphere(
-        &mut ds,
+        &ds,
         &mut d,
         &s1,
         &s2,
@@ -357,7 +362,8 @@ fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
     if !ok {
         return Ok((numbers, None));
     }
-    let Some(Surface::Sphere(ball)) = ds.surface(d.surf()) else {
+    let made = surface_in(&ds, d.surf());
+    let Some(Surface::Sphere(ball)) = made.as_deref() else {
         return Ok((numbers, Some("no ball".into())));
     };
     // The curve on the ball is approximated within 1e-7.
@@ -371,7 +377,7 @@ fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
             .distance(&Pnt::new(centre[0], centre[1], centre[2])),
     )];
     let i = d.interference_on_s2();
-    let circle = ds.curve(i.line_index()).unwrap();
+    let circle = curve_in(&ds, i.line_index()).unwrap();
     let (a, b) = (i.first_parameter(), i.last_parameter());
     for k in 0..=8 {
         let t = a + (b - a) * f64::from(k) / 8.0;
@@ -400,11 +406,11 @@ fn free_corner(faces: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
     let (n, q) = (fs(&v["num"]), fs(&v["uv"]));
     let p = |k: usize| Pnt2d::new(q[2 * k], q[2 * k + 1]);
     let (o0, o1, o2, o3) = (ori(0), ori(1), ori(2), ori(3));
-    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
     let (s1, s2) = (surf(0), surf(1));
     let ok = match v["what"].as_u64().unwrap() {
         0 => compute_corner_torus(
-            &mut ds,
+            &ds,
             &mut d,
             &s1,
             &s2,
@@ -419,8 +425,8 @@ fn free_corner(faces: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
             p(2),
             p(3),
         )?,
-        1 => compute_corner_sphere(&mut ds, &mut d, &s1, &s2, o0, o1, o2, o3, n[0], p(0), p(2), p(3))?,
-        _ => compute_corner_rotule(&mut ds, &mut d, &s1, &surf(2), &surf(3), o0, o1, o2, o3, n[0])?,
+        1 => compute_corner_sphere(&ds, &mut d, &s1, &s2, o0, o1, o2, o3, n[0], p(0), p(2), p(3))?,
+        _ => compute_corner_rotule(&ds, &mut d, &s1, &surf(2), &surf(3), o0, o1, o2, o3, n[0])?,
     };
     Ok(dump(&ds, &d, ok))
 }
@@ -602,12 +608,12 @@ fn ball_on_the_bottom_of_a_cup() {
         let ax = Ax3::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ, Dir::DX).unwrap();
         let (pln, con) = (Pln::new(ax), Cone::new(ax, a, foot).unwrap());
         let spine = Circ::new(ax.ax2().unwrap(), foot).unwrap();
-        let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+        let (ds, mut d) = (DataStructure::new(), ChFiDSSurfData::new());
         let (f, r) = (Orientation::Forward, Orientation::Reversed);
         let full = 2.0 * std::f64::consts::PI;
         let first = full * part(0.569_840_290_998_053);
         let ok = make_fillet_pln_con(
-            &mut ds,
+            &ds,
             &mut d,
             &pln,
             &con,
@@ -622,7 +628,8 @@ fn ball_on_the_bottom_of_a_cup() {
             i % 2 == 0,
         );
         assert!(ok.unwrap(), "{a} {foot}");
-        let Some(Surface::Sphere(ball)) = ds.surface(d.surf()) else {
+        let made = surface_in(&ds, d.surf());
+    let Some(Surface::Sphere(ball)) = made.as_deref() else {
             panic!("no ball: {a} {foot}");
         };
         let c = ball.position().location();

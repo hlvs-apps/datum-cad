@@ -12,7 +12,7 @@ use std::sync::Arc;
 use occt_approx2::geomlib::adjust_extremity;
 use occt_brepbuilder2::local_analysis_curve::{CurveContinuity, CurveLimits};
 use occt_extrema2::locate_ext_cc::LocateExtCC;
-use occt_geom::lprop::CLProps;
+use occt_geom::CLProps;
 use occt_geom::{
     BSplineCurve, BezierCurve, Circle, Curve, Ellipse, GeomAdaptorCurve, GeomCurve, HCurve, Line, Shape as Cont, TrimmedCurve,
 };
