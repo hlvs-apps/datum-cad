@@ -20,7 +20,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::topods::Vertex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 const MAX_TANGENT_ANGLE: f64 = 5.0 * PI / 180.0;
@@ -323,6 +323,22 @@ fn edges_to_amplify(face: &FaceData, face_idx: usize, edges: &[EdgeData], params
     Some(Crossing { may: curved.collect(), ..Crossing::default() })
 }
 
+/// An edge that was made finer though it did not have to.
+struct Attempt {
+    before: EdgeData,
+    /// The faces that it was done for.
+    faces: BTreeSet<usize>,
+    /// Another face cannot do without.
+    is_needed: bool,
+}
+
+/// Which faces have one of the edges.
+fn faces_of<'a>(which: impl Iterator<Item = &'a usize>, edges: &[EdgeData], nb: usize) -> Vec<bool> {
+    let mut found = vec![false; nb];
+    which.flat_map(|&e| &edges[e].pcurves).for_each(|p| found[p.face_idx] = true);
+    found
+}
+
 /// BRepMesh_ModelHealer::performInternal
 pub fn heal_model(model: &mut ModelData, given: &Parameters) -> bool {
     // MinSize is as small as can be: a rude discretization may cross itself, and then could not be mended.
@@ -352,21 +368,32 @@ pub fn heal_model(model: &mut ModelData, given: &Parameters) -> bool {
     // amplifyEdges
     const ITER_NB: usize = 5;
     // Other than OCCT (DEPARTURES.md), whose rounds are over after as many: the edges that may be made finer have their turn
-    // after those that must. No edge gets more of them.
-    let rounds_nb = if crate::as_occt() { ITER_NB } else { 2 * ITER_NB };
+    // after those that must. An edge with many points is not coarse, and it is another fault that it crosses one.
+    const MORE_ITER_NB: usize = 8;
+    const MOST_POINTS: usize = 300;
+    let rounds_nb = if crate::as_occt() { ITER_NB } else { ITER_NB + MORE_ITER_NB };
     let mut times = vec![0; edges.len()];
+    let mut attempts: BTreeMap<usize, Attempt> = BTreeMap::new();
     for _ in 0..rounds_nb {
         // popEdgesToUpdate
-        let to_update: BTreeSet<usize> =
-            crossing.iter().flatten().flat_map(|c| c.must.iter().chain(&c.may)).copied().filter(|&e| times[e] < ITER_NB).collect();
+        let must = crossing.iter().flatten().flat_map(|c| &c.must).copied().filter(|&e| times[e] < ITER_NB);
+        let mut to_update: BTreeSet<usize> = must.collect();
+        for (face_idx, c) in crossing.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))) {
+            for e in &c.must {
+                attempts.entry(*e).and_modify(|a| a.is_needed = true);
+            }
+            for &e in c.may.iter().filter(|&&e| times[e] < MORE_ITER_NB && edges[e].curve.len() < MOST_POINTS) {
+                let new = || Attempt { before: edges[e].clone(), faces: BTreeSet::new(), is_needed: to_update.contains(&e) };
+                attempts.entry(e).or_insert_with(new).faces.insert(face_idx);
+                to_update.insert(e);
+            }
+        }
         if to_update.is_empty() {
             break;
         }
-        let mut to_check = vec![false; faces.len()];
-        for e in to_update {
+        for &e in &to_update {
             times[e] += 1;
             let edge = &mut edges[e];
-            edge.pcurves.iter().for_each(|p| to_check[p.face_idx] = true);
             let is_short = |p: &PCurveData| faces[p.face_idx].wires.first().is_some_and(|w| w.edges.len() <= 2);
             let has_short_wire = edge.pcurves.iter().any(is_short);
             // Other than in OCCT (DEPARTURES.md), which lets an error out of here and ends without a mesh.
@@ -374,7 +401,22 @@ pub fn heal_model(model: &mut ModelData, given: &Parameters) -> bool {
                 edge.set_status(STATUS_FAILURE);
             }
         }
-        process(faces, edges, &to_check, &mut crossing);
+        let which = faces_of(to_update.iter(), edges, faces.len());
+        process(faces, edges, &which, &mut crossing);
+    }
+    // Where it was no use the edges get their points back, unless they cross others then.
+    let is_in_vain = |i: &usize| crossing[*i].as_ref().is_some_and(|c| c.must.is_empty());
+    attempts.retain(|_, a| !a.is_needed && a.faces.iter().all(is_in_vain));
+    if !attempts.is_empty() {
+        let which = faces_of(attempts.keys(), edges, faces.len());
+        let nb_failed = |crossing: &[Option<Crossing>]| crossing.iter().flatten().filter(|c| !c.must.is_empty()).count();
+        let before = nb_failed(&crossing);
+        attempts.iter_mut().for_each(|(&e, a)| std::mem::swap(&mut edges[e], &mut a.before));
+        process(faces, edges, &which, &mut crossing);
+        if nb_failed(&crossing) > before {
+            attempts.iter_mut().for_each(|(&e, a)| std::mem::swap(&mut edges[e], &mut a.before));
+            process(faces, edges, &which, &mut crossing);
+        }
     }
     for (face, _) in faces.iter_mut().zip(&crossing).filter(|(_, c)| c.as_ref().is_some_and(|c| !c.must.is_empty())) {
         face.set_status(STATUS_SELF_INTERSECTING_WIRE | STATUS_FAILURE);
