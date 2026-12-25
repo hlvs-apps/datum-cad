@@ -49,3 +49,11 @@ pub use mesh_algo::{MeshAlgo, PCurveNodes};
 pub use range_splitter::{RangeSplitter, SplitterKind};
 pub use triangulator::Triangulator;
 pub use vertex_tool::{DegreeOfFreedom, MeshVertex, VertexTool};
+
+/// Leaves out the changes that DEPARTURES.md lists, for the comparison with OCCT.
+#[doc(hidden)]
+pub static AS_OCCT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn as_occt() -> bool {
+    AS_OCCT.load(std::sync::atomic::Ordering::Relaxed)
+}

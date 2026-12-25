@@ -23,11 +23,6 @@ use crate::cslib::norm_estim;
 use crate::data::{EdgeData, FaceData, Parameters};
 use crate::error::{Error, Result};
 use crate::geom_tool::square_deflection_of_segment;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Makes the grid of a torus as OCCT does, for the comparison with it: see DEPARTURES.md.
-#[doc(hidden)]
-pub static TORUS_GRID_OF_OCCT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitterKind {
@@ -437,7 +432,7 @@ impl RangeSplitter {
         {
             cos_min = -1.0;
         }
-        let rho = if TORUS_GRID_OF_OCCT.load(Ordering::Relaxed) {
+        let rho = if crate::as_occt() {
             f64::INFINITY
         } else {
             (big_r + r * cos_min).abs().max((big_r + r * cos_max).abs())

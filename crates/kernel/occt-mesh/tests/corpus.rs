@@ -5,25 +5,34 @@
 mod common;
 
 use occt_topo::brep_tools;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
-fn check(cases: &[serde_json::Value], text: impl Fn(&serde_json::Value) -> Option<String>) {
-    // The comparison is with OCCT's own grid on a torus: DEPARTURES.md.
-    occt_mesh::range_splitter::TORUS_GRID_OF_OCCT.store(true, Ordering::Relaxed);
-    let mut last = String::new();
-    let (mut bad, mut parts) = (Vec::new(), 0);
-    for c in cases {
-        if let Some(t) = text(c) {
-            last = t;
+/// Compares the cases on several threads. `text`: the shape of a case, None where it is that of the case before.
+fn check(cases: &[serde_json::Value], text: impl Fn(&serde_json::Value) -> Option<String> + Sync) {
+    // The comparison is with OCCT itself, without what DEPARTURES.md lists.
+    occt_mesh::AS_OCCT.store(true, Ordering::Relaxed);
+    let next = AtomicUsize::new(0);
+    let bad = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(c) = cases.get(i) else { break };
+                let text = cases[..=i].iter().rev().find_map(&text).unwrap();
+                let lines = common::compare(c, &brep_tools::read(&text).unwrap().shape).0;
+                bad.lock().unwrap().extend(lines);
+            });
         }
-        let shape = brep_tools::read(&last).unwrap().shape;
-        bad.extend(common::compare(c, &shape).0);
-        parts += c["parts"].as_array().unwrap().len();
-    }
+    });
+    let parts: usize = cases.iter().map(|c| c["parts"].as_array().unwrap().len()).sum();
     println!("{} cases, {parts} faces and free edges", cases.len());
+    let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// (Without a relative deflection on some free-form faces: that takes a part of the face's box, which occt-bnd does not
+/// make as OCCT does.)
 #[test]
 fn a_few_shapes() {
     check(&occt_testkit::golden("mesh_small"), |c| c["brep"].as_str().map(String::from));
@@ -34,7 +43,7 @@ fn a_few_shapes() {
 fn all_shapes() {
     let folder = occt_testkit::golden_path("mesh_corpus").with_extension("");
     let read = |c: &serde_json::Value| {
-        let file = folder.join(c["file"].as_str().unwrap()).with_extension("brep");
+        let file = folder.join(format!("{}.brep", c["file"].as_str().unwrap()));
         Some(std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())))
     };
     check(&occt_testkit::golden("mesh_corpus"), read);

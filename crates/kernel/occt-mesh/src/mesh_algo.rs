@@ -191,6 +191,11 @@ impl Mesher<'_> {
             if wire.is_set(STATUS_SELF_INTERSECTING_WIRE) || (wire.is_set(STATUS_OPEN_WIRE) && i != 0) {
                 continue;
             }
+            // Other than OCCT (DEPARTURES.md): edges inside of a face are no border. OCCT takes two that meet for a hole or
+            // an outline without area, and then all of the face lies outside.
+            if i != 0 && wire.edges.iter().all(|&(_, o)| o == Orientation::Internal) && !crate::as_occt() {
+                continue;
+            }
             // collectWirePoints: without the last point of each pcurve, which is the first of the next one.
             let mut points = Vec::new();
             for &(e, orientation) in &wire.edges {

@@ -267,8 +267,15 @@ fn edges_to_amplify(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Opt
     }
     // A face without area as yet: one wire of two edges, both without a point between their ends.
     let [wire] = &face.wires[..] else { return None };
-    let is_short = |&(e, o): &(usize, _)| edges[e].find_pcurve_index(face_idx, o).is_some_and(|p| edges[e].pcurves[p].len() == 2);
-    (wire.edges.len() == 2 && wire.edges.iter().all(is_short)).then(|| wire.edges.iter().map(|&(e, _)| e).collect())
+    // Other than OCCT (DEPARTURES.md): one edge that ends where it began, too, if it has two places at most. The face would
+    // stay without triangles.
+    let nb_points = |&(e, o): &(usize, _)| edges[e].find_pcurve_index(face_idx, o).map_or(0, |p| edges[e].pcurves[p].len());
+    let is_bare = match &wire.edges[..] {
+        [one] => (2..4).contains(&nb_points(one)) && !edges[one.0].degenerated && !crate::as_occt(),
+        [one, other] => nb_points(one) == 2 && nb_points(other) == 2,
+        _ => false,
+    };
+    is_bare.then(|| wire.edges.iter().map(|&(e, _)| e).collect())
 }
 
 /// BRepMesh_ModelHealer::performInternal

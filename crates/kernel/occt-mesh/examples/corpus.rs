@@ -17,7 +17,8 @@ fn read(file: &str) -> Shape {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    occt_mesh::range_splitter::TORUS_GRID_OF_OCCT.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Without what DEPARTURES.md lists, unless DEPARTURES is set.
+    occt_mesh::AS_OCCT.store(std::env::var_os("DEPARTURES").is_none(), std::sync::atomic::Ordering::Relaxed);
     match a[0].as_str() {
         "dump" => {
             let s = read(&a[2]);
