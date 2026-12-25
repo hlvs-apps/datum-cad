@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPolyh_Triangle (IntPolyh_Triangle.hxx/.cxx): a mesh triangle, its deflection, bounding box and
 //! the middle refinement that splits it (and its neighbour across the longest edge) at the edge's middle.
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `AppBlend_Approx.hxx`, `AppBlend_AppSurf.gxx`, `AppBlend_AppSurf.lxx`,
 //! `GeomFill_AppSurf_0.cxx`, and `GeomFill_AppSweep_0.cxx`.
 

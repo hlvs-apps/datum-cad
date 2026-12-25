@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_CurveOnSurface (TKGeomBase/Approx/Approx_CurveOnSurface.cxx, .hxx): B-spline approximations of a
 //! curve on a surface (the 3D curve S(C2d(t)), the 2D curve, or both), through AdvApprox; and the isoline fast
 //! path (buildC3dOnIsoLine) that extracts the exact iso curve when only the 3D curve is wanted.

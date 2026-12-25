@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential test for Geom2dConvert_ApproxCurve against goldens/projapprox_g2d_approx.json.
 
 use std::sync::Arc;
@@ -137,6 +138,7 @@ fn eval(a: &[f64]) -> occt_projapprox::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn g2d_approx_matches_occt() {
     let cases = golden("projapprox_g2d_approx");
     let mut agr = Agreement::default();

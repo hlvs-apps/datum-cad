@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurve_IntConicConic against goldens/int2d_conic.json (oracle/int2d_conic.cpp).
 mod common;
 use common::*;
@@ -40,12 +41,14 @@ fn run(name: &str) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn conic_conic() {
     run("int2d_conic");
 }
 
 /// The pairs with a parabola or a hyperbola (IntAna2d bounds).
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn conic_conic_parab_hypr() {
     run("int2d_conic2");
 }

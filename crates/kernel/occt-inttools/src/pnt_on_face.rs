@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_PntOnFace.{hxx,cxx}` and `IntTools_PntOn2Faces.{hxx,cxx}` (OCCT 8.0.2).
 
 use occt_gp::Pnt;

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_FindSurface, BRepLib_MakeFace(W, OnlyPlane), BRepBuilderAPI_FindPlane, BRepLib_MakeShell,
 //! BRepLib_MakeEdge2d and BRepLib_MakeWire::Add(list) against goldens/brepb2_fs.json (oracle/brepb2_fs.cpp).
 mod common;
@@ -103,6 +104,7 @@ fn run(text: &str, name: &str, a: &[f64]) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn find_surface_shell_edge2d_wire_list() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb2_fs").iter().enumerate() {

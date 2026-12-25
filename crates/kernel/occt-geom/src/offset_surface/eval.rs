@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_OffsetSurfaceUtils.pxx: offset surface point and derivatives from the basis surface derivatives, with the
 //! singular-point handling (higher-order normals by CSLib, derivative replacement, shifting the point towards the
 //! middle of the domain). The osculating-surface branch (B-spline/Bezier bases with a degenerate boundary) is not

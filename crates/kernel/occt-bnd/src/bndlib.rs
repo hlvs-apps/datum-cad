@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BndLib (ModelingData/TKGeomBase/BndLib/BndLib.hxx, BndLib.cxx): bounding boxes of gp curves and surfaces.
 //!
 //! Every function adds to the box (it does not reset it) and enlarges it by `tol` at the end, as OCCT does. GCC

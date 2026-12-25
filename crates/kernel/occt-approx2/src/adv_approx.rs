@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AdvApprox: approximation of a function by a B-spline through Jacobi polynomials with adaptive cutting.
 //!
 //! Port of TKG3d/AdvApprox: AdvApprox_EvaluatorFunction.hxx, AdvApprox_Cutting, AdvApprox_DichoCutting.cxx,

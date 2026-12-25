@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtElC2d (Extrema_ExtElC2d.cxx): extrema between two 2D elementary curves. Line/line (parallel or the
 //! intersection), line against a circle, ellipse, hyperbola or parabola (the point where the conic's tangent is
 //! parallel to the line), circle/circle (the four points on the line of centres, or "parallel" when concentric),

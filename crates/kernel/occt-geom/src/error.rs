@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by Geom/Geom2d, as a plain error enum.
 
 /// An OCCT exception. Raised under the same conditions as the OCCT source (see docs/occt-geom.md for the

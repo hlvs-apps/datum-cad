@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeVertex, BRepLib_MakeEdge and BRepBuilderAPI_MakeEdge (TKTopAlgo/BRepLib/BRepLib_MakeEdge.cxx).
 //!
 //! An edge on a 3D curve (or on a pcurve and a surface) between parameters, points or vertices. Trimmed curves are

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_Curve.{hxx,cxx}` (OCCT 8.0.2).
 
 use occt_geom::geom2d::HCurve2d;

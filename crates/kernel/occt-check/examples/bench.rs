@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-check, the Rust side of oracle/check_bench.cpp (same workloads on the same shapes; see there).
 //! Prints `name ns/op checksum`, best of 5 runs.
 //!
@@ -26,7 +27,7 @@ fn report(name: &str, n: usize, mut f: impl FnMut() -> f64) {
 }
 
 fn main() {
-    let path = format!("{}/../../goldens/check_bench.brep", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../goldens/check_bench.brep", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}: run oracle/bin/check_bench first"));
     let s = occt_topo::brep_tools::read(&text).unwrap().shape;
     let mut shapes: Vec<Shape> = Vec::new();

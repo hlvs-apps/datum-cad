@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna2d (AnaIntersection, Conic, IntPoint, Outils) against goldens/intana2d.json (oracle/intana2d.cpp).
 mod common;
 use common::*;
@@ -127,6 +128,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn ana2d_matches_occt() {
     run("intana2d", eval, |_| 0);
 }

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared helpers for the occt-topo golden tests: datums rebuilt from the oracle's specs, ids for TShapes and
 //! datums (assigned in first-seen order on both sides), and shape/location descriptions in the oracle's format.
 #![allow(dead_code)]

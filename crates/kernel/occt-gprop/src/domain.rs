@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_Domain (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Domain.cxx/.lxx): the edges of a face
 //! (explored on the face oriented FORWARD) that bound its integration domain.
 

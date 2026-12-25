@@ -14,3 +14,6 @@ occt-extrema = { path = "../occt-extrema" }
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

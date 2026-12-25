@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Helper implementing `BndLib_Add3dCurve::Add` over `occt_brepadaptor::CurveAdaptor`
 //! (since `occt-bnd::geom_bnd_lib::add_curve_range` accepts `GeomAdaptorCurve`).
 

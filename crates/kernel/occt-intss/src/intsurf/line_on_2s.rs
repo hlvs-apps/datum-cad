@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntSurf_LineOn2S.hxx/.lxx/.cxx: a polyline of points on two surfaces with lazily built boxes.
 //!
 //! OCCT shares the line through a handle; the port owns it (`Clone` where OCCT copies the handle and nobody

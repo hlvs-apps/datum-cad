@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Gauss-Legendre and Gauss-Kronrod integration of OCCT 8.0.2 math: the tables and accessors of `math.cxx`
 //! (math::GaussPoints, GaussWeights, OrderedGaussPointsAndWeights) and `math_Kronrod.cxx`
 //! (math::KronrodPointsAndWeights), math_ComputeGaussPointsAndWeights, math_ComputeKronrodPointsAndWeights,

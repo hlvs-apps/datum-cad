@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_PointsToBSplineSurface: a B-spline surface through or near a grid of points, by two passes of
 //! Approx_BSplComputeLine (the V curves of every grid column together, then the U curves through their poles).
 //! The Variational forms (Weight1/2/3, AppDef_Variational) are not ported.

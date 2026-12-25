@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Sweep_NumShape, Sweep_NumShapeIterator, Sweep_NumShapeTool (TKPrim/Sweep), BRepSweep_Builder, BRepSweep_Iterator,
 //! BRepSweep_Tool, BRepSweep_NumLinearRegularSweep and BRepSweep_Trsf (TKPrim/BRepSweep): the generic topological
 //! sweep of a generating shape along a "directing" numbered shape (an edge with one or two vertices, or none for an

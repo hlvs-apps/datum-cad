@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_Curve3d / Approx_Curve2d against goldens/approx2_curve.json (oracle/approx2_curve.cpp).
 mod common;
 use common::*;
@@ -7,6 +8,7 @@ use occt_geom::geom2d::Curve2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, Shape};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn approx_curve_matches_occt() {
     let cases = golden("approx2_curve");
     let shapes = [Shape::C0, Shape::G1, Shape::C1, Shape::G2, Shape::C2, Shape::C3, Shape::CN];

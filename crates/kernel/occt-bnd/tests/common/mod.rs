@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared test helpers: replay the oracle's box recipes, rebuild gp objects from golden numbers.
 #![allow(dead_code)]
 

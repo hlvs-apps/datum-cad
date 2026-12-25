@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Cutting: splitting the bounds at the nodes of other bounds that project on them (ProjectPointsOnCurve,
 //! CreateCuttingNodes, CreateSections, findNMVertices).
 

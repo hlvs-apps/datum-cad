@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_BSplComputeLine.gxx: approximation of a MultiLine by one B-spline MultiCurve. Degrees grow from the
 //! minimum to the maximum; with cutting, the number of uniformly placed knots grows until the tolerances are met
 //! or there are too few points, when the line is interpolated (cubic with end tangents). OCCT instantiates it as

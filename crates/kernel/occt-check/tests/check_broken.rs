@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Analyzer on shapes broken on purpose (goldens/check_broken.json from oracle/check_broken.cpp): every
 //! status list, IsValid, Tolerance() and edge deviation against OCCT.
 mod common;

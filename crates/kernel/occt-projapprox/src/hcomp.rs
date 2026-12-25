@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_CompProjectedCurve / ProjLib_HCompProjectedCurve (ModelingData/TKGeomBase/ProjLib/
 //! ProjLib_CompProjectedCurve.cxx) and the Approx_CurveOnSurface runs used by `ProjLib_ProjectedCurve`
 //! and `GeomProjLib::Project`.

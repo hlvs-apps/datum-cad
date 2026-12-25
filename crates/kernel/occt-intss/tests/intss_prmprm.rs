@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_PrmPrmIntersection (with IntPatch_RstInt and IntPatch_WLineTool) against OCCT 8.0.2:
 //! goldens/intss_prmprm{,_b,_q,_q2,_lst,_grid,_wlt,_tz}.json from oracle/intss_prmprm.cpp (see there for the cases and
 //! the format). Every case compares the throw, IsDone, IsEmpty, the sample counts and every line exactly (type,
@@ -389,34 +390,42 @@ fn check(name: &str) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm() {
     check("intss_prmprm");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_b() {
     check("intss_prmprm_b");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_quadrics() {
     check("intss_prmprm_q");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_quadrics_2() {
     check("intss_prmprm_q2");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_list_and_start() {
     check("intss_prmprm_lst");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_grid() {
     check("intss_prmprm_grid");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_wline_tool() {
     check("intss_prmprm_wlt");
 }
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prmprm_tangent() {
     check("intss_prmprm_tz");
 }

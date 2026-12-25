@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools::Read of the text `.brep` format (ModelingData/TKBRep/BRepTools/BRepTools.cxx, BRepTools_ShapeSet.cxx,
 //! TopTools/TopTools_ShapeSet.cxx, TopTools_LocationSet.cxx; TKGeomBase/GeomTools: GeomTools.cxx (GetReal),
 //! GeomTools_CurveSet.cxx, GeomTools_Curve2dSet.cxx, GeomTools_SurfaceSet.cxx).

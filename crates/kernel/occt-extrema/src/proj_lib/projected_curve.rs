@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectedCurve (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectedCurve.cxx) on planes and elementary
 //! surfaces, and Geom2dAdaptor::MakeCurve on its result.
 //!

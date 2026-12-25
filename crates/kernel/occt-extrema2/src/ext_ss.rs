@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Surface/surface extrema: Extrema_ExtElSS (the plane/plane pair, the only one Extrema_ExtSS uses),
 //! Extrema_FuncExtSS, Extrema_GenExtSS (grid start, math_BFGS on Extrema_FuncDistSS, math_FunctionSetRoot),
 //! Extrema_GenLocateExtSS, Extrema_ExtSS and GeomAPI_ExtremaSurfaceSurface.

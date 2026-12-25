@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 surface/surface intersection, the parts that need no approximation (card T6a):
 //! IntSurf, the IntPatch data model and analytic (quadric/quadric) intersection, IntImp, IntWalk, IntPolyh,
 //! IntStart and IntPatch_PrmPrmIntersection, with IntPatch_Intersection as a dispatcher. Branches that need line

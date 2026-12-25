@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAdaptor_Surface (ModelingData/TKG3d/GeomAdaptor/GeomAdaptor_Surface.hxx/.cxx, with the swept evaluations of
 //! Geom/Geom_ExtrusionUtils.pxx and Geom/Geom_RevolutionUtils.pxx on a GeomAdaptor_Curve of the basis, and
 //! Geom/Geom_OffsetSurfaceUtils.pxx on a GeomAdaptor_Surface of the basis): a Geom surface seen through the

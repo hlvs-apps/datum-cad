@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_SpecialPoints.hxx/.cxx and IntPatch_SpecPntType.hxx: the points where a walking line crosses
 //! the seam of a quadric or passes through the pole of a sphere or the apex of a cone, and the continuation of the
 //! line after them.

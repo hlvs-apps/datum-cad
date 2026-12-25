@@ -271,7 +271,7 @@ inline std::vector<Named> plates(Rng &r, int n) {
 /// The faces of OCCT's data/occ files, each written alone (the text keeps its location).
 inline std::vector<Named> data_faces(const char *file, int maxfaces, int stride) {
   std::vector<Named> out;
-  std::string path = std::string(getenv("HOME")) + "/Documents/occt-rs-ref/occt-8.0.2/data/occ/" + file;
+  std::string path = std::string(getenv("OCCT_SOURCE")) + "/data/occ/" + file;
   std::ifstream in(path);
   if (!in) return out;
   TopoDS_Shape s;

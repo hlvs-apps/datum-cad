@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 approximation layers on top of occt-approx: AdvApprox (TKG3d), Approx_SameParameter,
 //! Approx_CurveOnSurface, Approx_Curve3d/2d, part of GeomLib (TKGeomBase), PLib_JacobiPolynomial/HermitJacobi,
 //! math_Uzawa and AppParCurves_ResolConstraint. See docs/occt-approx2.md (what is not ported yet is listed there).

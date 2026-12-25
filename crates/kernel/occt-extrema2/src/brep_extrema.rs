@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepExtrema (ModelingAlgorithms/TKTopAlgo/BRepExtrema): the minimum distance between two shapes.
 //!
 //! Ported files: BRepExtrema_SupportType.hxx, BRepExtrema_SolutionElem.hxx, BRepExtrema_ExtPC.cxx,

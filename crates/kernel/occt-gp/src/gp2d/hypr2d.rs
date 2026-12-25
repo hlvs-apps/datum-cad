@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Hypr2d (ported from gp_Hypr2d.hxx, gp_Hypr2d.cxx).
 
 use super::ax22d::Ax22d;

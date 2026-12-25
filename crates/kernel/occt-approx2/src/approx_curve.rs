@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_Curve3d and Approx_Curve2d (TKGeomBase/Approx): B-spline approximation of a 3D or 2D curve adaptor by
 //! AdvApprox, cut at the C2 breaks first (PrefAndRec over the C2 and C3 intervals).
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-brepbuilder2 tests (from occt-brepbuilder's tests/common): the case format of
 //! oracle/brepb_common.hxx. Each op's result is written
 //! with occt_shapediff::brep_write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Mat2d: 2x2 matrix (ported from gp_Mat2d.hxx, gp_Mat2d.cxx).
 
 use super::xy::XY;

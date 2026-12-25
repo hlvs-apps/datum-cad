@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared golden runner for the occt-gp tests: rebuilds gp objects from the flattened inputs the oracles write
 //! (layouts in oracle/gp_common.hxx) and compares outputs per op with occt_testkit::Agreement.
 #![allow(dead_code)]

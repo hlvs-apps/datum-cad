@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The structural fingerprint of a shape (the Rust twin of oracle/prim_fp.hxx) and the golden comparison.
 //!
 //! Ids are first-seen indices in the same visiting order as the oracle, so equal JSON means equal structure,

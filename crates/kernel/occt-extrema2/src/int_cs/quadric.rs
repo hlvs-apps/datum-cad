@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntSurf_Quadric (copied from occt-intss, which depends on this crate): an elementary surface (plane, cylinder, sphere, cone, torus) with the
 //! implicit-function queries the intersection algorithms use (signed distance, gradient, normal, parameters).
 

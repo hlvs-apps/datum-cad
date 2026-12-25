@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_ImpPrmIntersection (IntPatch_ImpPrmIntersection.cxx/.lxx): intersection of an implicit
 //! surface (plane, cylinder, sphere, cone) with a parametric one. Start points on the parametric surface's
 //! restrictions (IntPatch_TheSOnBounds, made path points by ComputeTangency) and inside it

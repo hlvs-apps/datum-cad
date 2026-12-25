@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_TrigonometricFunctionRoots against OCCT 8.0.2 (goldens/math_trig.json, oracle/math_trig.cpp).
 
 use occt_math::TrigonometricFunctionRoots;

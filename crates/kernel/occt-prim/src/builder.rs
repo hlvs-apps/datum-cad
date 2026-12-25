@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrim_Builder (TKPrim/BRepPrim/BRepPrim_Builder.cxx/.lxx) and the parts of BRepTools it calls
 //! (BRepTools::Update for faces and shells, BRepTools::UpdateFaceUVPoints from TKBRep/BRepTools/BRepTools.cxx).
 //!

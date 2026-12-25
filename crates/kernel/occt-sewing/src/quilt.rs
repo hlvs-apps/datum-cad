@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_Quilt (TKBRep/BRepTools/BRepTools_Quilt.cxx): glues faces sharing edges into shells.
 //!
 //! Add() binds every face (and the loose wires, edges and vertices) of a shape to itself, or to a copy when one of

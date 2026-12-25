@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for ShapeExtend (Status, CompositeSurface, WireData) and ShapeBuild
 //! (Vertex, Edge, ReShape) against `goldens/shapeanalysis_extend.json`.
 

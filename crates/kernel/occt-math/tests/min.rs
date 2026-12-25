@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Systems and multi-variable minimisation against OCCT 8.0.2 (goldens/math_min.json, oracle/math_min.cpp).
 //! Call counts next to each result compare the iteration path.
 
@@ -343,6 +344,7 @@ fn min_case(c: &Value) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn min_against_occt() {
     let g = golden("math_min");
     let mut ag: std::collections::BTreeMap<&str, Agreement> = Default::default();

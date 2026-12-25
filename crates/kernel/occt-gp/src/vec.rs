@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Vec methods (ported from gp_Vec.hxx, gp_Vec.cxx). The type is defined in xyz.rs (`Vec3`).
 
 use crate::ax1::Ax1;

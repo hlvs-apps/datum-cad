@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BndLib_AddSurface::Add / AddOptimal (GeomBndLib_Surface) on the elementary surfaces against
 //! goldens/bnd_surf.json (oracle/bnd_surf.cpp).
 mod common;
@@ -8,6 +9,7 @@ use occt_gp::Ax3;
 use std::sync::Arc;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_surf() {
     run("bnd_surf", 0, |op, rd| {
         let mut b = rd.box3();

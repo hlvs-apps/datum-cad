@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The Mirror/Rotate/Scale/Transform/Translate family shared by gp's curves and surfaces: each one moves the
 //! positioning axis (`pos`) and scales its lengths by |S| (OCCT: `r *= S; if (r < 0) r = -r;`, which gives the same
 //! bits as `r * |S|`).

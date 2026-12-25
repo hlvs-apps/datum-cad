@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_ALine.hxx/.lxx/.cxx: an analytic intersection line (an IntAna_Curve of a cylinder or cone
 //! with a quadric), with its vertices.
 

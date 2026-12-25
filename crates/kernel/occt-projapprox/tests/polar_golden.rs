@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential test for ProjLib_ComputeApproxOnPolarSurface against goldens/projapprox_polar.json.
 
 #[path = "../../occt-extrema/tests/common/mod.rs"]
@@ -92,6 +93,7 @@ fn eval(op: &str, a: &[f64]) -> occt_projapprox::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn polar_matches_occt() {
     let cases = golden("projapprox_polar");
     let mut by_op: std::collections::BTreeMap<String, (Agreement, usize)> = std::collections::BTreeMap::new();

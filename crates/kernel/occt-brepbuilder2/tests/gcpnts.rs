@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts on GeomAdaptor_Curve / BRepAdaptor_Curve (3D edges) and Geom2dAdaptor_Curve / BRepAdaptor_Curve(E, F)
 //! (pcurves) against goldens/brepb2_gcpnts.json (oracle/brepb2_gcpnts.cpp).
 
@@ -159,6 +160,7 @@ impl Tally {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn gcpnts() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb2_gcpnts").iter().enumerate() {

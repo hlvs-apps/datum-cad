@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_B2<RealType> (FoundationClasses/TKMath/Bnd/Bnd_B2.hxx): a 2D box stored as centre and half-size, in
 //! `double` (Bnd_B2d) or `float` (Bnd_B2f).
 

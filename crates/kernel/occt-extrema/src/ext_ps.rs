@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPS (ModelingData/TKGeomBase/Extrema/Extrema_ExtPS.cxx) on a GeomAdaptor_Surface, and
 //! GeomAPI_ProjectPointOnSurf (ModelingAlgorithms/TKGeomAlgo/GeomAPI).
 //!

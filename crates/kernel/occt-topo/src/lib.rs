@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 topology (TKBRep, TopLoc from TKMath, TopAbs from TKG3d).
 //!
 //! See docs/occt-topo.md for the design (shared `Arc` TShapes with OCCT's identity semantics) and the measured

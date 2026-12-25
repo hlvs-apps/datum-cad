@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_FunctionSetRoot (OCCT 8.0.2 `math_FunctionSetRoot.cxx/.hxx`): solves F(X) = 0 for a set of functions
 //! with derivatives by Newton steps (Gauss, SVD or Gauss least squares by shape of the Jacobian), falling back to
 //! the gradient of |F|^2/2, with line searches (Brent) and handling of the bounds of the domain.

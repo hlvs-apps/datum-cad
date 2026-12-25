@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLib against goldens/approx2_geomlib.json (oracle/approx2_geomlib.cpp).
 mod common;
 use common::*;
@@ -8,6 +9,7 @@ use occt_gp::{Ax2, Dir, Pnt};
 use std::collections::BTreeMap;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geomlib_matches_occt() {
     let cases = golden("approx2_geomlib");
     let mut ag = Agreement::default();

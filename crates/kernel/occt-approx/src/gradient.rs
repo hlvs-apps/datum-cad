@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppParCurves_Function / AppParCurves_BSpFunction (the squared-distance objective of the parameters), the
 //! AppParCurves_Gradient / AppParCurves_BSpGradient optimisers (one Rogers–Fog projection step, then BFGS) and
 //! their BFGS subclass (`AppDef_Gradient_BFGSOf…`, `AppDef_BSpGradient_BFGSOf…`: stop when the minimum stalls or

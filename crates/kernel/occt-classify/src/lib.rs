@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-classify: a port of OCCT 8.0.2 point classification.
 //!
 //! - 2D point in face: BRepClass_FaceClassifier, BRepClass_FClassifier, BRepClass_FaceExplorer, BRepClass_Edge,

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! One-dimensional root finders of OCCT 8.0.2 math: math_BracketedRoot (`math_BracketedRoot.cxx`),
 //! math_BissecNewton (`math_BissecNewton.cxx/.lxx`), math_NewtonFunctionRoot (`math_NewtonFunctionRoot.cxx`),
 //! math_FunctionRoot (`math_FunctionRoot.cxx`, Newton through math_FunctionSetRoot).

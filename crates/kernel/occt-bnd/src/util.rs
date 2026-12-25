@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! C++ `std::min` / `std::max` semantics (they differ from `f64::min`/`max` on NaN and on signed zeros: `std::min`
 //! returns its first argument unless the second is strictly smaller).
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntImp_Int2S.gxx/.lxx as instantiated by IntWalk_TheInt2S(_0.cxx): one intersection point of two
 //! parametric surfaces near a start (u1, v1, u2, v2) by math_FunctionSetRoot on [`ZerParFunc`], with the
 //! tangency test, the choice of the best isoparametric and the re-framing on the surfaces' bounds.

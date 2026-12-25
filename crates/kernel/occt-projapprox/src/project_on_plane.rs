@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectOnPlane (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectOnPlane.cxx), all of it: the closed
 //! forms (as in occt-extrema, whose copy stops at the approximations), PerformApprox (Approx_FitAndDivide on the
 //! projected curve, Bezier pieces raised to one degree and joined, knots smoothed), BuildParabolaByApex /

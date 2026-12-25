@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_RLine.hxx/.lxx/.cxx: an intersection line lying on a restriction arc of one (or both)
 //! surfaces, with an optional polygon (an owned LineOn2S; OCCT's handle may be null) and its vertices.
 

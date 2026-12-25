@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepBuilderAPI_ModifyShape, BRepBuilderAPI_Transform and BRepBuilderAPI_Copy.
 
 use occt_gp::Trsf;

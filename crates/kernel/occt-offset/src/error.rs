@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Error types for `occt-offset`.
 //!
 //! Port of `BRepOffset_Error.hxx` and `BRepOffsetSimple_Status` from

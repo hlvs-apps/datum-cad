@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib / GeomProjLib against OCCT 8.0.2 (goldens/extrema_projlib.json from oracle/extrema_projlib.cpp):
 //! GeomProjLib::Curve2d of curves lying on planes, cylinders, cones, spheres and tori (ProjLib_ProjectedCurve with
 //! ProjLib_Plane/_Cylinder/_Cone/_Sphere/_Torus and the plane pole projection), and GeomProjLib::ProjectOnPlane
@@ -111,6 +112,7 @@ fn eval(op: &str, i: &mut In) -> occt_extrema::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn projlib_matches_occt() {
     let (stats, skips) = run(
         "extrema_projlib",

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts_UniformAbscissa and GCPnts_QuasiUniformAbscissa: points at (approximately) equal arc length.
 
 use occt_geom::{CurveType, Shape};

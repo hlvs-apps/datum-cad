@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The analytic pairs of IntPatch_ImpImpIntersection.cxx (OCCT 8.0.2): IntPP, IntPCy, IntPSp, IntPCo, IntPTo,
 //! AdjustToSeam, SeamPosition, ProcessBounds, IntCySp, IntCyCo, ExploreCurve, IntCoCo, IntCoSp, IntSpSp,
 //! IntCyTo, IntCoTo, IntSpTo, IntToTo and TreatResultTorus.

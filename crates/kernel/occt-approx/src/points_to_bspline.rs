@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_PointsToBSpline / Geom2dAPI_PointsToBSpline: a B-spline approximating points within a tolerance
 //! (AppDef_BSplineCompute = Approx_BSplComputeLine on an AppDef_MultiLine of one curve).
 //!

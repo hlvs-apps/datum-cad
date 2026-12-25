@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTopAdaptor_FClass2d (polygonal classification of UV points with a BRepClass_FaceClassifier fallback near the
 //! boundary) and CSLib_Class2d (the polygon test).
 

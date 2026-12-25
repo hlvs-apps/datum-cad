@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private helpers ported from lower OCCT layers that are not yet exposed by
 //! finished crates (recorded as follow-ups in `docs/occt-inttools.md`):
 //! - `find_valid_range`: `BRepLib_1.cxx` (`BRepLib::FindValidRange`)

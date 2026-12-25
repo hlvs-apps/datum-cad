@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Wave 2 regression tests:
 //! 1. High-precision curved offsets (< 1e-8 relative volume & area error):
 //!    - flat-elliptic-cylinder-grown

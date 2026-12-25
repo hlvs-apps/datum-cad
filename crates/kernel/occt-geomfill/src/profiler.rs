@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `GeomFill_Line.cxx`, `GeomFill_Profiler.cxx`, `GeomFill_Generator.cxx`,
 //! and `GeomFill_SectionGenerator.cxx`.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared golden runner for the occt-intana tests: rebuilds the inputs the oracles flatten (layouts in
 //! oracle/intana_common.hxx) and compares the flattened outputs with occt_testkit::Agreement, per op.
 #![allow(dead_code)]

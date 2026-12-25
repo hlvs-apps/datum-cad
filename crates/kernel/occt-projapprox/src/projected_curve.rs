@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectedCurve (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectedCurve.cxx), every branch: the
 //! closed-form projections (occt-extrema's ProjLib_Plane .. ProjLib_Torus), ProjLib_ComputeApprox when they fail on
 //! an elementary surface (with the sphere-pole trimming), ProjLib_ComputeApproxOnPolarSurface on Bezier / B-spline

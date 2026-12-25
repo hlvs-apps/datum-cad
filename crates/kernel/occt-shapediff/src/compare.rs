@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The comparison: graphs, matching by geometry, isomorphism checks, numbers, distances, measures, verdict.
 
 use crate::geo::{self, dist, Density, EdgeGeo, FaceGeo, VertexGeo, P3};

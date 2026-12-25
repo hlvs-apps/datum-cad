@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/gp_quat.json (oracle/gp_quat.cpp): gp_GTrsf, gp_Quaternion, Euler sequences, SLerp/NLerp, gp_TrsfNLerp
 //! and the quaternion forms of gp_Trsf.
 mod common;
@@ -172,6 +173,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn quat_matches_occt() {
     run("gp_quat", eval, |_| 0);
 }

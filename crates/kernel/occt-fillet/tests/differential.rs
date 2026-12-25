@@ -1,6 +1,5 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-2026 Open CASCADE SAS
-//
-// This file is part of occt-rs, a port of Open CASCADE Technology (OCCT) 8.0.2.
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
@@ -31,7 +30,7 @@ use occt_shapediff::{compare, Options};
 use occt_testkit::{f, fa, Agreement};
 
 fn golden(name: &str) -> Vec<serde_json::Value> {
-    let p = format!("{}/../../goldens/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let p = format!("{}/../goldens/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["cases"].as_array().unwrap().clone()

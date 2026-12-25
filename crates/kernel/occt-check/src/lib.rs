@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 BRepCheck (ModelingAlgorithms/TKTopAlgo/BRepCheck): the shape validity analyzer.
 //!
 //! [`Analyzer`] builds one result per sub-shape (vertex, edge, wire, face, shell, solid), runs each one's

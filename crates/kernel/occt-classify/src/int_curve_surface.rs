@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurveSurface_HInter::Perform(curve, surface) for a straight line (an unbounded Geom_Line in a
 //! GeomAdaptor_Curve) against a face's BRepAdaptor_Surface, the call IntCurvesFace_Intersector makes for analytic
 //! and free-form surfaces: IntCurveSurface_Inter.pxx (Perform, PerformBounds, PerformConicSurfLine, AppendIntAna) and

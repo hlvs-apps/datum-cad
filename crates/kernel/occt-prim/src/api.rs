@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrimAPI_MakeBox, BRepPrimAPI_MakeWedge (TKPrim/BRepPrimAPI): solids from BRepPrim_Wedge.
 //!
 //! `solid()` is BRepPrimAPI_Make*::Solid (a new solid around the cached shell each call, as OCCT), `shell()` the

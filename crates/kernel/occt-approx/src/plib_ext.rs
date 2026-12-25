@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib functions that occt-bspl does not port yet (private here; follow-up: move to occt-bspl).
 //! Port of PLib.cxx: EvalLagrange.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT IntWalk: PWalking (parametric/parametric marching) and IWalking (implicit/parametric).
 
 pub mod pwalking;

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepClass3d_SolidClassifier against goldens/classify_solid.json (oracle/classify_solid.cpp): one classifier per
 //! solid over the golden's point sequence (the explorer keeps state between points), then PerformInfinitePoint.
 //! Per point: state, raw SClassifier state, the face found, and the explorer's myFirstFace / myParamOnEdge.
@@ -115,6 +116,7 @@ fn compare(
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn classify_solid() {
     let mut st = Stats::default();
     let only: Option<usize> = std::env::var("CS_CASE").ok().map(|s| s.parse().unwrap());
@@ -178,6 +180,7 @@ fn classify_solid() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn unindexed_shell_face_does_not_underflow() {
     // Reproduces the stale-classifier case (e.g. a hole shell added to a solid via
     // BRep_Builder::Add after SolidClassifier::new, as in BOPAlgo_BuilderSolid) where

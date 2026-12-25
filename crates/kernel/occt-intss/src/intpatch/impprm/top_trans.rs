@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private copy of occt-classify's TopTrans_CurveTransition port (src/top_trans.rs, verified there): occt-intss does
 //! not depend on occt-classify. Follow-up: move it to a crate both can use.
 #![allow(dead_code)]

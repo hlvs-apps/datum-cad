@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_gp::{Ax2, Dir, Pnt, XYZ};
 use occt_hlr::hlralgo::Projector;
 use occt_hlr::hlrbrep::{HlrPolyAlgo, PolyHlrToShape, RawFacePoly, RawPolyEdge, RawPolyShape};
@@ -133,6 +134,7 @@ fn make_proj(view: &str) -> Projector {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn hlr_poly_differential_raw_mesh() {
     let g = golden("hlr_poly");
     let cases = &g;

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_Matrix (OCCT 8.0.2 `math_Matrix.hxx/.lxx/.cxx`, `math_DoubleTab.hxx`).
 //!
 //! Row-major, arbitrary lower bounds for rows and columns, `m[(i, j)]` indexes from them. Up to 64 doubles live

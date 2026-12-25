@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_CurveTool (Extrema_CurveTool.hxx/.cxx): the Adaptor3d_Curve interface the generic extrema templates call.
 //! OCCT instantiates the templates on `Adaptor3d_Curve` (a virtual interface); here [`CurveTool`] is a trait the
 //! generic code is monomorphised on, implemented for [`GeomAdaptorCurve`] (more adaptors can implement it).

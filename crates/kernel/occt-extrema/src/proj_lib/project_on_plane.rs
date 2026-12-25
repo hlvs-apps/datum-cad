@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectOnPlane (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectOnPlane.cxx): the projection of a 3D curve
 //! onto a plane along a direction, as a 3D curve. Lines, conics, Bezier and B-spline curves are projected exactly
 //! (OCCT's closed forms); OCCT's approximation branches (PerformApprox, BuildByApprox, the parabola/hyperbola "by

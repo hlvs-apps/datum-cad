@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_LocateExtPC and Extrema_LocateExtPC2d: the extremum of the distance from a point to a curve nearest to
 //! a starting parameter. Port of Extrema_GLocateExtPC.hxx and Extrema_GenLocateExtPC.hxx as instantiated by
 //! Extrema_LocateExtPC.hxx (3D: occt-extrema's ExtPC / FuncExtPC) and Extrema_LocateExtPC2d.hxx (2D: this crate's

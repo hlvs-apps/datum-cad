@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private copy of math_FunctionSample and math_FunctionAllRoots (TKMath), which occt-math does not have.
 //! Based on occt-int2d's private copy (all_roots.rs), extended with the state numbers (GetIntervalState,
 //! GetPointState) that IntStart_SearchOnBoundaries reads. Follow-up: one public copy in occt-math.

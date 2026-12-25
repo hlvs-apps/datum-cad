@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_PSO (particle swarm optimisation, TKMath/math), math_PSOParticlesPool and math_BullardGenerator: the
 //! given-particles Perform that Extrema_GenExtCS and Extrema_GenExtSS run. Private copy (the Bullard generator and
 //! the pool are those of occt-brepbuilder2's gcpnts/pso.rs); to move to occt-math with it.

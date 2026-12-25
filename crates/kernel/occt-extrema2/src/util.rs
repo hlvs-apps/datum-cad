@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT's unchecked gp_Dir construction (what library code built with `No_Exception` computes).
 
 use occt_gp::{Dir, Dir2d, XY, XYZ};

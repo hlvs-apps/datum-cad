@@ -1,7 +1,8 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1999-2014 OPEN CASCADE SAS
 //
 // This file is part of Open CASCADE Technology software library.
-// (Rust port in occt-rs, derived from OCCT 8.0.2 ModelingAlgorithms/TKMesh.)
+// (Rust port, derived from OCCT 8.0.2 ModelingAlgorithms/TKMesh.)
 //
 // Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
@@ -33,6 +34,7 @@ fn parse_flag(s: &str) -> IntFlag {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_int_lin_lin() {
     let mut agr = Agreement::default();
     let mut flags_ok = 0usize;
@@ -61,6 +63,7 @@ fn test_int_lin_lin() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_int_seg_seg() {
     let mut agr = Agreement::default();
     let mut flags_ok = 0usize;
@@ -93,6 +96,7 @@ fn test_int_seg_seg() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_sq_defl() {
     let mut agr = Agreement::default();
     for c in golden("mesh_tools") {
@@ -111,6 +115,7 @@ fn test_sq_defl() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_make_circle() {
     let mut agr = Agreement::default();
     let mut ok_count = 0usize;
@@ -138,6 +143,7 @@ fn test_make_circle() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_normals() {
     let ax3 = Ax3::from_pnt_dir(Pnt::new(1.0, -2.0, 3.0), Dir::new(0.2, -0.3, 1.0).unwrap());
     let mut agr = Agreement::default();
@@ -186,6 +192,7 @@ fn test_normals() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_classifier() {
     let mut total = 0usize;
     for c in golden("mesh_tools") {
@@ -228,6 +235,7 @@ fn test_classifier() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn test_delaun_2d() {
     let mut cases = 0usize;
     let mut total_tris = 0usize;

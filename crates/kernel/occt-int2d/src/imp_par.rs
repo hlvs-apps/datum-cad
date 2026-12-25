@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntImpParGen_Intersector.gxx: the intersection of an implicit conic (IntCurve_IConicTool) with a parametric
 //! curve, by finding the roots of F(u) = Implicit(Curve(u)) with math_FunctionAllRoots.
 //!

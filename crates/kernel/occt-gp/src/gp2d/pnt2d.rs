@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Pnt2d (ported from gp_Pnt2d.hxx, gp_Pnt2d.cxx).
 
 use super::ax2d::Ax2d;

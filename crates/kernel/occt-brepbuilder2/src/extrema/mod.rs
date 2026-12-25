@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPC with the GCPnts branch occt-extrema could not run (Extrema_CurveTool::DeflCurvIntervals calls
 //! GCPnts_TangentialDeflection), and [`ToolCurve`]: an Extrema_CurveTool seen as the curve GCPnts samples (both
 //! are the same Adaptor3d_Curve in OCCT).

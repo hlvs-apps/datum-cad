@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BndLib_Add3dCurve::Add / AddOptimal (GeomBndLib_Curve) against goldens/bnd_curve.json (oracle/bnd_curve.cpp).
 mod common;
 use common::*;
@@ -6,6 +7,7 @@ use occt_geom::GeomAdaptorCurve;
 use std::sync::Arc;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_curve() {
     run("bnd_curve", 0, |op, rd| {
         let mut b = rd.box3();

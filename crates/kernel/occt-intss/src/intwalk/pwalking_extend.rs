@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntWalk_PWalking::ExtendLineInCommonZone (IntWalk_PWalking.cxx): marching on through a tangent zone.
 
 use super::{PWalking, StatusDeflection};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Ports of the Adaptor3d pieces the intersection algorithms use that no finished crate has:
 //! Adaptor3d_HVertex, Adaptor3d_TopolTool and Adaptor3d_HSurfaceTool.
 //!

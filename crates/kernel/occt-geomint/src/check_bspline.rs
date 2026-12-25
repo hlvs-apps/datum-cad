@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private port of GeomLib_CheckBSplineCurve.cxx and GeomLib_Check2dBSplineCurve.cxx
 //! (follow-up: move to occt-approx2 / GeomLib).
 

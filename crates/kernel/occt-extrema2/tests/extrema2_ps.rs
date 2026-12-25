@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Point/surface extrema on every surface kind against goldens/extrema2_ps.json (oracle/extrema2_ps.cpp):
 //! Extrema_ExtPS, Extrema_GenExtPS (grid sizes, flags, Grad/Tree) and GeomAPI_ProjectPointOnSurf, on faces read
 //! from the oracle's .brep text.
@@ -61,6 +62,7 @@ macro_rules! put_ext {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_ps() {
     let cases = golden("extrema2_ps");
     let mut tl = Tally::default();

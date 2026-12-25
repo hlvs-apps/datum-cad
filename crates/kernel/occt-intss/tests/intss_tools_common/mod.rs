@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the intss_tools* tests: rebuilding the oracle's frames and surfaces, and the query recorder that
 //! mirrors oracle/intss_tools_quad.cpp's `Rec` (queries numbered in call order; a failing one, Err or NaN on
 //! the Rust side, throw or NaN on OCCT's, adds its id to the failure list instead of values).

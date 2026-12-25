@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for `occt-offset` against OCCT 8.0.2 (`goldens/offset.json`).
 
 use std::sync::Arc;

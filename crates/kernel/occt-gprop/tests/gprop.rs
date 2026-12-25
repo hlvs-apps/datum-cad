@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-gprop against OCCT 8.0.2 (goldens/gprop.json from oracle/gprop.cpp): every BRepGProp entry point and
 //! BRepGProp_Vinert per face, on shapes read from the .brep text OCCT wrote.
 //!
@@ -67,6 +68,7 @@ fn pln() -> Pln {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn gprop_against_occt() {
     let cases = golden("gprop");
     let mut st = Stats::default();

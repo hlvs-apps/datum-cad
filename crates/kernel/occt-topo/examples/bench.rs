@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of the topology layer, the Rust side of oracle/topo_bench.cpp (same workloads, same sizes; see there).
 //! Prints ns per operation, best of 5 runs.
 //!

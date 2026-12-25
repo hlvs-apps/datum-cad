@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna2d: analytic intersection of 2D lines, circles and conics (IntAna2d_AnaIntersection.hxx/.lxx/.cxx and
 //! IntAna2d_AnaIntersection_1.cxx .. _8.cxx; IntAna2d_Conic, IntAna2d_IntPoint, IntAna2d_Outils).
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntWalk_IWalking.gxx/.lxx as instantiated by IntPatch_TheIWalking (IntPatch_TheIWalking_0.cxx):
 //! marching along the intersection of an implicit surface (IntSurf_Quadric through IntPatch_TheSurfFunction) and
 //! a parametric one, from the path points on the parametric surface's restrictions (open lines) and from interior

@@ -1,9 +1,11 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_Box / Bnd_Box2d against goldens/bnd_box.json (oracle/bnd_box.cpp).
 mod common;
 use common::*;
 use occt_gp::{Ax1, Lin, Lin2d, Pln};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_box() {
     run("bnd_box", 0, |op, rd| {
         let mut v = Vec::new();

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 2D curve/curve extrema against goldens/extrema2_cc2d.json (oracle/extrema2_cc2d.cpp): Extrema_ExtCC2d
 //! (ExtElC2d and Extrema_ECC2d), its evaluation count, Geom2dAPI_ExtremaCurveCurve, Extrema_ExtPC2d and
 //! Extrema_LocateExtPC2d.
@@ -293,6 +294,7 @@ fn run_loc(r: &mut Rec, c: &Geom2dAdaptorCurve, a: &[f64]) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_cc2d() {
     let only: Option<usize> = std::env::var("E2_ONLY").ok().and_then(|s| s.parse().ok());
     let mut tl = Tally::default();

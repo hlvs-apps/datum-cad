@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_TheSOnBounds (IntStart_SearchOnBoundaries) against goldens/intss_tools_sob.json
 //! (oracle/intss_tools_sob.cpp).
 mod intss_tools_common;
@@ -16,6 +17,7 @@ fn path_point(t: &mut Vec<f64>, p: &PathPoint, tt: &TopolTool) -> occt_intss::Re
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn search_on_boundaries() {
     let mut agr = Agreement::default();
     let (mut n, mut fails, mut pts, mut segs, mut errs) = (0, 0, 0, 0, 0);

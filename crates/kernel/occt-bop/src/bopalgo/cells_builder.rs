@@ -1,7 +1,8 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_CellsBuilder.{hxx,cxx}`.
 //!
 //! Note: edge/face internal-boundary removal in OCCT calls
-//! `ShapeUpgrade_UnifySameDomain`, which is not yet ported in `occt-rs`.
+//! `ShapeUpgrade_UnifySameDomain`, which is not yet ported.
 //! When requested on edges/faces, `RemovalOfIBForEdgesFailed` /
 //! `RemovalOfIBForFacesFailed` warnings are emitted and the un-unified parts
 //! are preserved. Solid internal-boundary removal is fully ported via `BuilderSolid`.

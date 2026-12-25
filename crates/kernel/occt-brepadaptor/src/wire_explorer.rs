@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_WireExplorer: the edges of a wire in connection order.
 //!
 //! Port of BRepTools_WireExplorer.cxx (TKBRep). It lives here because BRepAdaptor_CompCurve walks wires with it.

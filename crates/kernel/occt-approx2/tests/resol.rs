@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_Uzawa and AppParCurves_ResolConstraint against goldens/approx2_resol.json.
 mod common;
 use common::*;
@@ -30,6 +31,7 @@ fn vec(x: &Vector) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn uzawa_and_resol_constraint_match_occt() {
     let cases = golden("approx2_resol");
     let mut ag = Agreement::default();

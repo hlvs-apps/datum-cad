@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppParCurves (TKGeomBase/AppParCurves): AppParCurves.cxx (BernsteinMatrix, Bernstein,
 //! SecondDerivativeBernstein, SplineFunction), AppParCurves_Constraint, AppParCurves_ConstraintCouple,
 //! AppParCurves_MultiPoint, AppParCurves_MultiCurve, AppParCurves_MultiBSpCurve.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRep_Tool::CurveOnPlane (through BRep_Tool::CurveOnSurface(E, S, L)) against OCCT 8.0.2
 //! (goldens/extrema_curveonplane.json from oracle/extrema_curveonplane.cpp): edges without pcurves on every curve
 //! kind, on planes and rectangular trimmed planes, with edge and surface locations. Compares the null flag, the
@@ -80,6 +81,7 @@ fn eval(i: &mut In) -> Result<Vec<f64>, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn curve_on_plane_matches_occt() {
     let (stats, skips) = run(
         "extrema_curveonplane",

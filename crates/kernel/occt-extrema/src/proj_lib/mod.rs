@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib (ModelingData/TKGeomBase/ProjLib): projection of 3D curves into the parametric space of surfaces.
 //!
 //! - [`Projector`] = ProjLib_Projector (the result: a 2D line or conic, or a Bezier/B-spline, with Done/Periodic).

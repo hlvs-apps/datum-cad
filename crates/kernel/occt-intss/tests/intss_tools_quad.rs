@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntSurf_Quadric (every query), IntSurf_QuadricTool and IntSurf::MakeTransition against
 //! goldens/intss_tools_quad.json (oracle/intss_tools_quad.cpp).
 mod intss_tools_common;
@@ -7,6 +8,7 @@ use occt_intss::intsurf::quadric::Quadric;
 use occt_intss::intsurf::{quadric_tool, util, Transition, TypeTrans};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn quadric() {
     let mut agr = Agreement::default();
     let mut fails = 0;
@@ -101,6 +103,7 @@ fn trans_v(t: &Transition, o: &mut Vec<i64>) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn make_transition() {
     let mut n = 0;
     let mut kinds = std::collections::BTreeMap::<Vec<i64>, u32>::new();

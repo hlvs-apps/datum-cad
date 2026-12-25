@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Ax2: a right-handed coordinate system (ported from gp_Ax2.hxx, gp_Ax2.cxx).
 
 use crate::ax1::Ax1;

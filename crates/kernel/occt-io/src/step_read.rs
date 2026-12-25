@@ -1,6 +1,7 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //
-// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL) for occt-rs.
+// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL).
 
 //! ISO 10303-21 STEP AP214/AP242 lexer, parser, unit converter, and B-Rep reader (`read_step`).
 

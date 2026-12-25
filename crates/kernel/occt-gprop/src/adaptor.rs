@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private stand-ins for the adaptors BRepGProp evaluates through, limited to what it calls (type, bounds, D0/D1):
 //!
 //! - `SurfaceAdaptor`: BRepAdaptor_Surface = GeomAdaptor_TransformedSurface over GeomAdaptor_Surface

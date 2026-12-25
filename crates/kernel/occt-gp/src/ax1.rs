@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Ax1: an axis, a point and a direction (ported from gp_Ax1.hxx, gp_Ax1.cxx).
 
 use crate::ax2::Ax2;

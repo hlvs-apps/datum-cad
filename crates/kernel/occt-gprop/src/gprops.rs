@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GProp_GProps, GProp_PrincipalProps and GProp::HOperator (ModelingData/TKGeomBase/GProp: GProp.cxx,
 //! GProp_GProps.cxx, GProp_PrincipalProps.cxx).
 //!

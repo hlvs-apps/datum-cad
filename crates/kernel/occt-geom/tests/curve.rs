@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 3D curves (Line, conics, TrimmedCurve, BezierCurve, BSplineCurve) against OCCT 8.0.2
 //! (goldens/geom_curve.json from oracle/geom_curve.cpp).
 
@@ -401,6 +402,7 @@ fn ops(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geom_curve() {
     run("geom_curve", ops, |_| 0);
 }

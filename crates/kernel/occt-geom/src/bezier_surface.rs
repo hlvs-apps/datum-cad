@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_BezierSurface (Geom_BezierSurface.cxx).
 //!
 //! Poles and weights are row-major `nb_u x nb_v` grids (row = U index); API indices are 1-based like OCCT's.

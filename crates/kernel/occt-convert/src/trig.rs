@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! libm calls the way OCCT's binary makes them (see the crate doc).
 
 /// glibc `sincos`, where GCC merged `sin(x)` and `cos(x)` into one call.

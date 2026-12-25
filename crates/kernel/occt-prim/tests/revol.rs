@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Comprehensive unit tests for BRepPrimAPI_MakeRevol (`occt_prim::MakeRevol`):
 //! exact analytical volumes / areas via `occt_gprop` and full topological + geometric validity
 //! via `occt_check::Analyzer`.

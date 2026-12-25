@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Internal convenience helpers bridging `occt_topo::Shape` to the typed
 //! downcasts, sub-shape iteration, and same-shape hashing used throughout
 //! the `BOPDS` / `BOPTools` / `BOPAlgo` port.

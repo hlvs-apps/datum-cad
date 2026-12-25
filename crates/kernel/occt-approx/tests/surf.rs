@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_PointsToBSplineSurface against goldens/approx_surf.json (oracle/approx_surf.cpp).
 
 mod common;
@@ -9,6 +10,7 @@ use occt_geom::surface::GeomSurface;
 use occt_testkit::{f, fs, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn points_to_bspline_surface() {
     let mut agr = Agreement::default();
     let (mut n, mut done, mut errs, mut ints_ok) = (0, 0, 0, 0u64);

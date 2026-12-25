@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 3D point-in-solid classification: BRepClass3d_SolidClassifier, BRepClass3d_SClassifier,
 //! BRepClass3d_SolidExplorer, BRepClass3d_BndBoxTree (the point and line selectors), with the pieces they call:
 //! IntCurvesFace_Intersector (line case), BRepTopAdaptor_TopolTool (Classify) and BRepClass_FacePassiveClassifier.

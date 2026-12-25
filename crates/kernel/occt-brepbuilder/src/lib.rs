@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2's shape construction layer (TKTopAlgo BRepLib / BRepBuilderAPI) and BRepTools helpers:
 //! vertices, edges (3D and on surfaces), 2D edges, polygons, wires, faces, shells and solids, with OCCT's error
 //! enums, plus BRepLib's tolerance and range utilities. See docs/occt-brepbuilder.md.

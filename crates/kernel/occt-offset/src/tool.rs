@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_Tool.hxx` / `BRepOffset_Tool.cxx` (core topology,
 //! orientation, projection, bounding, and intersection helpers).
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRAlgo_PolyMask.hxx`, `HLRAlgo_TriangleData.hxx`, `HLRAlgo_PolyHidingData.hxx`,
 //! `HLRAlgo_BiPoint.{hxx,cxx}`, `HLRAlgo_PolyData.{hxx,lxx,cxx}`, `HLRAlgo_PolyShellData.{hxx,cxx}`.
 

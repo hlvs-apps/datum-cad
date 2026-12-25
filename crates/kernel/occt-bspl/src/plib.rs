@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib: polynomial utilities (ported from FoundationClasses/TKMath/PLib/PLib.cxx, PLib.hxx).
 //!
 //! Arrays are flat `f64` slices; coefficient `k` of a `dim`-dimensional polynomial occupies `[k*dim, (k+1)*dim)`.

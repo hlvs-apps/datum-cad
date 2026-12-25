@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dInt_GInter (IntCurve_IntCurveCurveGen.gxx/.lxx instantiated on Adaptor2d_Curve2d), its conic/curve
 //! part Geom2dInt_IntConicCurveOfGInter (IntCurve_UserIntConicCurveGen.gxx) and Geom2dInt_TheIntConicCurveOfGInter
 //! (IntCurve_IntConicCurveGen.gxx/.lxx), and Geom2dAPI_InterCurveCurve.

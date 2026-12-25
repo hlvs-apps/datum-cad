@@ -23,3 +23,6 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

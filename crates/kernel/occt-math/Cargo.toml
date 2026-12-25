@@ -11,3 +11,6 @@ description = "Port of OCCT 8.0.2 TKMath/math: vectors, matrices, linear algebra
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
 serde_json = "1"
+
+[lints]
+workspace = true

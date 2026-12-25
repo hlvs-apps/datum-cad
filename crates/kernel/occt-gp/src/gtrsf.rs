@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_GTrsf: a general (affine) 3D transformation (ported from gp_GTrsf.hxx, gp_GTrsf.cxx).
 
 use crate::error::{Error, Result};

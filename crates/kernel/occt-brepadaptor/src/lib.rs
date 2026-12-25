@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of the OCCT 8.0.2 curve and surface adaptors that topology algorithms use:
 //!
 //! - Adaptor2d_Curve2d (as the enum [`Curve2dAdaptor`]) and Adaptor2d_Line2d;

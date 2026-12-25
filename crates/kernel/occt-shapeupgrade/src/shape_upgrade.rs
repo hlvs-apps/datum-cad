@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeUpgrade.{hxx,cxx}`.
 //!
 //! Splits a C0 B-spline curve (3D or 2D) at internal knots with multiplicity >= degree

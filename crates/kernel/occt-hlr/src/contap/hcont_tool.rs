@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Contap_HContTool.{hxx,cxx}` and `Contap_HCurve2dTool.{hxx,lxx,cxx}`.
 
 use occt_geom::{CurveType, SurfaceType};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntRes2d (ModelingAlgorithms/TKGeomAlgo/IntRes2d): the results of a 2D curve/curve intersection.
 //!
 //! IntRes2d_Position, IntRes2d_TypeTrans, IntRes2d_Situation, IntRes2d_Transition, IntRes2d_IntersectionPoint,

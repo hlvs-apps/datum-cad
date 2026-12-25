@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_FunctionSample and math_FunctionAllRoots (copied from occt-int2d, where they are private; occt-math does
 //! not port them yet).
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppCont (ModelingData/TKGeomBase/AppCont): AppCont_Function, AppCont_ContMatrices (the tables of
 //! AppCont_ContMatrices_*.pxx, as the C++ compiler rounds them: tools/gen_tables.cpp writes them) and
 //! AppCont_LeastSquare (AppCont_LeastSquare.cxx).

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-intana, the Rust side of oracle/intana_bench.cpp: the same inputs (splitmix64, seed 0x1a7abe;
 //! at even i surfaces in general position, at odd i coaxial on one shared axis), the same loops. Prints
 //! "<op> <ns/op> <checksum>", best of 5 runs; the checksums must equal the C++ ones.

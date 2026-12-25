@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The calls IntPatch_Intersection makes into IntPatch_PrmPrmIntersection and IntPatch_ImpPrmIntersection, in
 //! one place so the dispatcher reads like OCCT. A call whose engine is not ported yet returns
 //! `Err(NotImplemented)`.

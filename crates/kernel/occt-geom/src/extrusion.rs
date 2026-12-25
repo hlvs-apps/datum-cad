@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_SurfaceOfLinearExtrusion (Geom_SurfaceOfLinearExtrusion.cxx, Geom_ExtrusionUtils.pxx, Geom_SweptSurface.cxx).
 //!
 //! P(U, V) = C(U) + V * Direction. OCCT 8's optional `EvalRepresentation` descriptor (a user-set alternative

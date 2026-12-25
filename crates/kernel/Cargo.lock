@@ -676,32 +676,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "occt-shadow"
-version = "0.1.0"
-dependencies = [
- "occt-approx",
- "occt-bnd",
- "occt-bop",
- "occt-brepbuilder",
- "occt-brepfill",
- "occt-check",
- "occt-classify",
- "occt-fillet",
- "occt-geom",
- "occt-geomfill",
- "occt-gp",
- "occt-gprop",
- "occt-io",
- "occt-mesh",
- "occt-offset",
- "occt-prim",
- "occt-shapediff",
- "occt-shapeupgrade",
- "occt-topo",
- "serde_json",
-]
-
-[[package]]
 name = "occt-shapeanalysis"
 version = "0.1.0"
 dependencies = [

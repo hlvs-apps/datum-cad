@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2:
 //! - `GeomFill_SectionPlacement.cxx` (private helper; deferred in `occt-geomfill`)
 //! - `BRepFill_SectionPlacement.{hxx, cxx}`

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark pair for `occt-brepfill` vs `oracle/brepfill_bench.cpp`.
 //! Identical splitmix64 inputs, single thread, best of 5 runs, prints checksum.
 //!
@@ -145,5 +146,5 @@ fn main() {
         }
         checksum = sum;
     }
-    println!("occt-rs:  n={N} best_ms={best_ms:.3} checksum={checksum:.12}");
+    println!("port:  n={N} best_ms={best_ms:.3} checksum={checksum:.12}");
 }

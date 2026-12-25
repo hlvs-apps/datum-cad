@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark pair for `oracle/shapefix_bench.cpp`.
 
 use std::time::Instant;
@@ -59,7 +60,7 @@ fn main() {
     let g: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../goldens/shapefix_core.json"
+            "/../goldens/shapefix_core.json"
         ))
         .unwrap(),
     )

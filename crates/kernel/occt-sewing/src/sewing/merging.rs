@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Merging: pairing the bounds and sections within the tolerance (MergedNearestEdges, FindCandidates,
 //! AnalysisNearestEdges, EvaluateDistances, IsMergedClosed) and replacing each group by one same-parameter edge
 //! (SameParameterEdge, ComputeToleranceVertex, ReplaceEdge).

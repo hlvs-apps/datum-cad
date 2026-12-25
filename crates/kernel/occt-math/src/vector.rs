@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_Vector and math_IntegerVector (OCCT 8.0.2 `math_VectorBase.hxx/.lxx`, `math_Vector.hxx`,
 //! `math_IntegerVector.hxx`).
 //!

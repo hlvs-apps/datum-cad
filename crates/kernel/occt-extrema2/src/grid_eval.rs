@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomGridEval (ModelingData/TKG3d/GeomGridEval): OCCT 8's batch evaluators of a surface (or curve) on the
 //! Cartesian product of parameter arrays. Extrema_GenExtPS / GenExtCS / GenExtSS and the IntCurveSurface polyhedron
 //! sample through these, and their arithmetic differs from the point evaluators (elementary surfaces precompute a

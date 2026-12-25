@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-gprop, the Rust side of oracle/gprop_bench.cpp: the same shapes (read from the .brep texts in
 //! goldens/gprop.json), the same workloads and kinds, ns per shape, best of 5 rounds, and the same checksum.
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRAlgo_PolyInternalNode.{hxx,cxx}`, `HLRAlgo_PolyInternalSegment.hxx`,
 //! `HLRAlgo_PolyInternalData.{hxx,lxx,cxx}`.
 

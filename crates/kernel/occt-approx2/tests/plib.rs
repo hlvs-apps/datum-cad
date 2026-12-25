@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib_JacobiPolynomial, PLib_HermitJacobi, PLib::HermiteCoefficients against goldens/approx2_plib.json.
 mod common;
 use common::*;
@@ -6,6 +7,7 @@ use occt_approx2::plib_jacobi::JacobiPolynomial;
 use occt_geom::Shape;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn plib_matches_occt() {
     let cases = golden("approx2_plib");
     let ords = [Shape::C0, Shape::C1, Shape::C2];

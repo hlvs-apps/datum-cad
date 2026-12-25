@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private copy of occt-extrema2's src/grid_eval.rs (GeomGridEval, the surface part and the curves it needs),
 //! used by IntCurveSurface_ThePolyhedronOfHInter's grid (IntPolyh_Tools::ComputeDeflection). occt-intss does not
 //! depend on occt-extrema2 (still being written); replace this file with that crate's module once it is finished.

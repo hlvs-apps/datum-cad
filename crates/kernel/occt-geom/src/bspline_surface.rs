@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_BSplineSurface (Geom_BSplineSurface.cxx, Geom_BSplineSurface_1.cxx).
 //!
 //! Poles and weights are row-major grids `nb_u_poles x nb_v_poles` (row = U index), OCCT's

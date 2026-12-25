@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Adaptor3d_Surface as a closed enum, GeomAdaptor_TransformedSurface, GeomAdaptor_SurfaceOfLinearExtrusion and
 //! GeomAdaptor_SurfaceOfRevolution.
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Small constructors over the IntPatch line model, named after the OCCT constructor overloads used here.
 
 use crate::intpatch::aline::ALine;

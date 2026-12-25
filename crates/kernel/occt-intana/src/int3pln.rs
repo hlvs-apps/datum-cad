@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_Int3Pln (IntAna_Int3Pln.hxx/.lxx/.cxx): the point common to three planes (math_Gauss on their
 //! coefficients).
 

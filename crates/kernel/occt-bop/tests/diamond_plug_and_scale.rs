@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for:
 //! 1. `boolean/diamond-plug-square-bore` (coplanar translated face `proj_ps` location fix)
 //! 2. `scale/plate-drilled-with-ten-thousand-holes` (spatial indexing / O(N log N) scaling)

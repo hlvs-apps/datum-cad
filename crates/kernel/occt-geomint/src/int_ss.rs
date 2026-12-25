@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of GeomInt_IntSS.hxx, .lxx, .cxx, _1.cxx.
 
 use crate::check_bspline::{check_and_fix_tangent_2d, check_and_fix_tangent_3d};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_Interpolate / Geom2dAPI_Interpolate against goldens/approx_interp.json (oracle/approx_interp.cpp).
 
 use occt_approx::Interpolator;
@@ -51,6 +52,7 @@ fn run<const D: usize>(c: &Value) -> Result<Option<Fit>, i64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn interpolate() {
     let mut agr = [Agreement::default(), Agreement::default()];
     let (mut errs, mut ub, mut done) = (0, 0, 0);

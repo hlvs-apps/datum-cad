@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Trsf: a non-degenerate 3D transformation (rotation, translation, mirror, scale and their compositions),
 //! ported from gp_Trsf.hxx, gp_Trsf.cxx and gp_TrsfForm.hxx. The quaternion forms (SetRotation(gp_Quaternion),
 //! GetRotation, ...) are in quaternion.rs, the conversion from gp_Trsf2d in trsf2d.rs.

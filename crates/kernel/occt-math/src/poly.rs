@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_DirectPolynomialRoots (OCCT 8.0.2 `math_DirectPolynomialRoots.cxx`): real roots of polynomials of
 //! degree <= 4 by closed forms (Ferrari, Cardano / trigonometric, stable quadratic) with Newton refinement.
 

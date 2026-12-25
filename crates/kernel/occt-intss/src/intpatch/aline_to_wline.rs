@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_ALineToWLine.hxx/.cxx: samples an analytic line (IntPatch_ALine) of two quadrics into walking
 //! lines (IntPatch_WLine), with the poles of spheres, the apices of cones and the seams handled through
 //! [`crate::intpatch::special_points`].

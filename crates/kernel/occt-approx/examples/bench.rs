@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-approx against OCCT 8.0.2 (pair: oracle/approx_bench.cpp). Same inputs (splitmix64, seed
 //! 0xa9910b), same loops; prints "<op> <ns/op> <checksum>" with the best of 5 runs. The checksums must equal the
 //! C++ ones.

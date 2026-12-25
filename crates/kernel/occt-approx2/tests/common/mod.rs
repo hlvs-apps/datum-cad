@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-approx2 tests: the edge-on-face inputs of oracle/approx2_common.hxx (an edge with a 3D curve
 //! and a pcurve, and its face, as BRepTools text) and comparisons of result curves with ax2::putC2d / putC3d.
 #![allow(dead_code, unused_imports)]

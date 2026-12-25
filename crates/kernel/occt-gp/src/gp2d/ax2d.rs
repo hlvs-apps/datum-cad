@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Ax2d: a 2D axis (ported from gp_Ax2d.hxx, gp_Ax2d.cxx).
 
 use super::dir2d::{D2d, Dir2d};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Small-buffer storage: OCCT's math_VectorBase keeps up to 32 items and math_DoubleTab up to 64 doubles on the
 //! stack and only allocates beyond. Same idea here, so small vectors and matrices never touch the heap.
 

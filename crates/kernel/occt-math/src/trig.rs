@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_TrigonometricFunctionRoots (OCCT 8.0.2 `math_TrigonometricFunctionRoots.cxx/.lxx`) and
 //! math_TrigonometricEquationFunction (`math_TrigonometricEquationFunction.hxx`): the roots of
 //! a cos^2 x + 2 b cos x sin x + c cos x + d sin x + e = 0 on [InfBound, SupBound] via the tangent half-angle

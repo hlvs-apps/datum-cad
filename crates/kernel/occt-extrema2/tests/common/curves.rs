@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The flattened curve encoding of oracle/extrema_common.hxx (copied from occt-extrema's tests).
 #![allow(dead_code)]
 

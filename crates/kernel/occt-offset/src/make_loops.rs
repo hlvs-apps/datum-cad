@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_MakeLoops.hxx` / `BRepOffset_MakeLoops.cxx`.
 //!
 //! Reconstructs closed trimmed faces from `AsDes` edge lists and records the

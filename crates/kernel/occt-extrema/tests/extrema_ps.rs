@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPS on elementary surfaces and GeomAPI_ProjectPointOnSurf against OCCT 8.0.2 (goldens/extrema_ps.json
 //! from oracle/extrema_ps.cpp): IsDone, the number and order of the extrema, every square distance, (U, V) and
 //! point; the GeomAPI nearest projection. Hard cases: points on the axis, at the apex, the poles, the torus centre.
@@ -49,6 +50,7 @@ fn eval(i: &mut In) -> occt_extrema::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema_ps_matches_occt() {
     let (stats, _) = run(
         "extrema_ps",

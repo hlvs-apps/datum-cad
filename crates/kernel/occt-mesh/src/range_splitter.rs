@@ -1,7 +1,8 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 2016 OPEN CASCADE SAS
 //
 // This file is part of Open CASCADE Technology software library.
-// (Rust port in occt-rs, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_*RangeSplitter.{hxx,cxx}.)
+// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_*RangeSplitter.{hxx,cxx}.)
 //
 // Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
@@ -435,7 +436,7 @@ impl RangeSplitter {
         let nb_v = ((diff_v / dv) as i32).max(2);
         dv = diff_v / (nb_v + 1) as f64;
 
-        // Deliberate divergence from OCCT 8.0.2 (same as Thrivima's OCCT patch
+        // Deliberate divergence from OCCT 8.0.2 (also a local patch of OCCT
         // V7_9_3-torus-mesh.patch): the U circles of this face are no larger than
         // the largest |R + r cos v| over its V range. A narrow patch at the axis of
         // a spindle torus (radii 323 m, patch 0.03 mm) otherwise got ~16 million U

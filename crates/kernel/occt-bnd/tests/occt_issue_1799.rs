@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1799: bounding box of a Bezier surface on a sub-range
 //! `[u1, u2] x [v1, v2]` must be strictly conservative (using exact de Casteljau subdivision
 //! control-net convex hull, never a point sample grid that can miss interior bulges/extrema).

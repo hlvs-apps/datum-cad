@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private port of OCCT 8.0.2 `Approx_SweepFunction` and `Approx_SweepApproximation`
 //! (from `ModelingData/TKGeomBase/Approx/`).
 //!

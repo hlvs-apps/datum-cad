@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark of occt-intss against OCCT 8.0.2 (pair: oracle/intss_bench.cpp). Same inputs (splitmix64, seed
 //! 0x1b7e), same loops, single thread; prints "<op> <ns/op> <checksum>" with the best of 5 runs. The checksum of an
 //! intersection is the sum of every line point and vertex coordinate (x + y + z) plus the number of lines; it must

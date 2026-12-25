@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Face: a face's surface, and its wires against each other (intersections, imbrication, orientation).
 //!
 //! Port of BRepCheck_Face.cxx. `IntersectWires` intersects the pcurves of every pair of wires (Geom2dInt_GInter,

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_PrmPrmIntersection.cxx (+ .lxx, IntPatch_PrmPrmIntersection_T3Bits): the intersection of two
 //! parametric surfaces by walking (IntWalk_PWalking) from start points found by IntPolyh (or, above 2500 samples,
 //! by the PointDepart 3D grid), with the post-processing of the lines (restriction vertices, duplicates, seams).

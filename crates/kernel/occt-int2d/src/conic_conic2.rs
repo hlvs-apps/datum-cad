@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The IntCurve_IntConicConic.cxx pairs with a parabola or a hyperbola: IntAna2d bounds the parametric domain
 //! of the parabola / hyperbola (intersections with offset copies, SetBinfBsupFromIntAna2d), then the
 //! implicit/parametric intersector runs on that domain.

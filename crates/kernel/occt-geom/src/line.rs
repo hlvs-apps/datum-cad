@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_Line (Geom_Line.cxx).
 
 use occt_gp::{elclib, precision, Ax1, Dir, Lin, Pnt, Trsf, Vec3};

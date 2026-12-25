@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomConvert (3D curves and surfaces to B-splines, splitting) and the GeomConvert_* tools
 //! (ModelingData/TKGeomBase/GeomConvert: GeomConvert.cxx, GeomConvert_1.cxx, GeomConvert_CompCurveToBSplineCurve.cxx,
 //! GeomConvert_BSplineCurveKnotSplitting.cxx, GeomConvert_BSplineCurveToBezierCurve.cxx,

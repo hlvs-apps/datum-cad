@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_CSFunction (IntPatch_CSFunction.cxx) and IntPatch_CurvIntSurf (IntImp_IntCS.gxx instantiated in
 //! IntPatch_CurvIntSurf_0.cxx): the point where a restriction arc of one surface, lifted onto it, meets the other
 //! surface, refined by math_FunctionSetRoot from an approximate (u, v, w).

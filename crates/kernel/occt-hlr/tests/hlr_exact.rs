@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_brepbuilder::make_face::{plane, MakeFace};
 use occt_brepbuilder::make_polygon::MakePolygon;
 use occt_brepbuilder2::modifier::api::Transform as BRepTransform;

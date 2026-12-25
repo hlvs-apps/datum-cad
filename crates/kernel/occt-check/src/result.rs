@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Result: the status lists of one sub-shape, on its own and in each context shape.
 //!
 //! Port of BRepCheck_Result.hxx/.cxx. OCCT keeps the lists in an NCollection_DataMap keyed by

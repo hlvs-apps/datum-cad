@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d_BezierCurve (Geom2d_BezierCurve.cxx).
 //!
 //! Evaluation goes through BSplCLib's Bezier entry points (one span on [0, 1]), like OCCT 8. The optional

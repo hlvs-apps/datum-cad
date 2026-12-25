@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeExtend_ComplexCurve.{hxx,lxx,cxx}`.
 
 use occt_geom::{CurveD1, CurveD2, CurveD3, GeomCurve, HCurve};

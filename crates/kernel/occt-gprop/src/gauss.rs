@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_Gauss (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Gauss.cxx): Gauss integration of the surface
 //! (Sinert) and volume (Vinert) properties of a face, with the four Compute variants:
 //!

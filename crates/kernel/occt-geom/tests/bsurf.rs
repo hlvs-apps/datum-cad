@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Goldens for Geom_BSplineSurface and Geom_BezierSurface (oracle/geom_bsurf.cpp).
 
 mod common;
@@ -479,6 +480,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geom_bsurf() {
     run("geom_bsurf", eval, |_| 0);
 }

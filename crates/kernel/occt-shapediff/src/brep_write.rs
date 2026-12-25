@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepTools::Write(Shape, Stream)`: the `.brep` text format, written byte for byte as OCCT 8.0.2 writes it
 //! (format version 3, no triangulations or polygons since the port has none).
 //!

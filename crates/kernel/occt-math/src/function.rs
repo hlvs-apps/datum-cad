@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The function framework of OCCT 8.0.2 math as traits: math_Function, math_FunctionWithDerivative,
 //! math_MultipleVarFunction, math_MultipleVarFunctionWithGradient, math_MultipleVarFunctionWithHessian,
 //! math_FunctionSet, math_FunctionSetWithDerivatives.

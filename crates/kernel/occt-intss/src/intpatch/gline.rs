@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_GLine.hxx/.lxx/.cxx: an intersection line that is a conic (line, circle, ellipse, parabola,
 //! hyperbola), with its vertices.
 

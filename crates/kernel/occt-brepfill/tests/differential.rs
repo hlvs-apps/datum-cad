@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests comparing `occt-brepfill` against OCCT 8.0.2 goldens
 //! in `goldens/brepfill.json`.
 //!
@@ -31,7 +32,7 @@ use occt_topo::topods::{Edge, Face, Shape, Wire};
 use serde_json::Value;
 
 fn load_cases() -> HashMap<String, Value> {
-    let text = std::fs::read_to_string("../../goldens/brepfill.json")
+    let text = std::fs::read_to_string("../goldens/brepfill.json")
         .expect("read goldens/brepfill.json");
     let root: Value = serde_json::from_str(&text).expect("parse goldens/brepfill.json");
     let mut map = HashMap::new();

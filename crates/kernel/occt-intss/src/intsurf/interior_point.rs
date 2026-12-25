@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntSurf_InteriorPoint.hxx/.lxx/.cxx and IntSurf_InteriorPointTool.hxx/.lxx: a start point inside the
 //! domain for IntWalk_IWalking, with its 3D and 2D tangent directions.
 

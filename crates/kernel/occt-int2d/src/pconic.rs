@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The implicit and parametric views of a conic used by the implicit/parametric intersector:
 //! IntCurve_IConicTool (implicit equation, its gradient and the inverse parametrisation), IntCurve_PConic,
 //! IntCurve_PConicTool and IntCurve_ProjectOnPConicTool.

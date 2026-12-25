@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_CurveOnSurface against goldens/approx2_cos.json (oracle/approx2_cos.cpp).
 mod common;
 use common::*;
@@ -13,6 +14,7 @@ fn shape(code: i64) -> Shape {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn curve_on_surface_matches_occt() {
     let cases = golden("approx2_cos");
     let mut ag = Agreement::default();

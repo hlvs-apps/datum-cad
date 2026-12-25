@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BRepAlgoAPI/BRepAlgoAPI_Fuse.{hxx,cxx}`.
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for stacked-boss + orthogonal rib + coplanar through-bore Cut.
 //!
 //! Covers the exact geometry pattern that previously hung in BOP / PostTreatFF:

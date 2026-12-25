@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Release-build (`No_Exception`) forms of the gp constructors IntAna uses.
 //!
 //! OCCT's TKGeomBase is compiled with `-DNo_Exception`, so the `Standard_ConstructionError_Raise_if` checks in gp's

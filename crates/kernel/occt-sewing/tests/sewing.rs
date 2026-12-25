@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/sewing.json (oracle/sewing.cpp): solids split into faces, gaps around the tolerance, faces reversed,
 //! dropped, duplicated, shuffled; every option. The sewn shape must be byte-identical to OCCT's BRepTools::Write and
 //! the query lists equal.
@@ -5,6 +6,7 @@ mod common;
 use common::*;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn sewing_matches_occt() {
     let only: Option<usize> = std::env::var("SEW_CASE").ok().map(|s| s.parse().unwrap());
     let mut t = Tally::default();

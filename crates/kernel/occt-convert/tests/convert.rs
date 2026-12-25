@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert (conics, elementary surfaces, composite Bezier, composite polynomial, polynomial grid) against
 //! goldens/convert.json (oracle/convert.cpp).
 
@@ -231,6 +232,7 @@ fn grid(i: &[f64]) -> occt_convert::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn convert_goldens() {
     let _ = gp2d::OX2D;
     let mut st = Stats::default();

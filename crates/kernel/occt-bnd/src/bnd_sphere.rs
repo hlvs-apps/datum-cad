@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_Sphere (FoundationClasses/TKMath/Bnd/Bnd_Sphere.hxx/.cxx).
 
 use occt_gp::XYZ;

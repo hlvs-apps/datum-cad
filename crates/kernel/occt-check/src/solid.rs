@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Solid: the shells of a solid (shared faces, orientation, nested closed shells).
 //!
 //! Port of BRepCheck_Solid.cxx. Everything happens in `Minimum` (the constructor): a face in two shells is

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts_TangentialDeflection (GCPnts_TangentialDeflection.cxx/.pxx, GCPnts_DistFunction) with the curve
 //! interface of GCPnts_TCurveTypes.hxx and the math_PSO fallback it uses: a private copy of occt-brepbuilder2's
 //! `gcpnts` modules `tangential`, `curve` and `pso` (commit 753f9b4), for Extrema_Curve2dTool::DeflCurvIntervals.

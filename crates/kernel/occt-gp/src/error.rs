@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by gp, as a plain error enum.
 //!
 //! OCCT raises `Standard_ConstructionError`, `Standard_OutOfRange`, `Standard_DomainError`,

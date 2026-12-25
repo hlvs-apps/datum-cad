@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-geom against OCCT 8.0.2 (pair: oracle/geom_bench.cpp). Same objects, same inputs (splitmix64,
 //! seed 0x6e0b), same loops: D0/D1/D2 through the `Curve` / `Surface` enums (OCCT: the Geom_Curve / Geom_Surface
 //! handle). Prints "<op> <ns/op> <checksum>" with the best of 5 runs; the checksums must equal the C++ ones.

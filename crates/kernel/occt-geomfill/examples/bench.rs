@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-geomfill against OCCT 8.0.2 (pair: oracle/geomfill_bench.cpp).
 //! Same splitmix64 inputs (seed 0x9f11), best of 5 runs; prints "<op> <ns/op> <checksum>".
 use occt_geom::{BSplineCurve, Circle, Curve, GeomAdaptorCurve, GeomSurface, HCurve, Line};

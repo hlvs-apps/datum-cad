@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRep_Tool (ModelingData/TKBRep/BRep/BRep_Tool.cxx): geometric queries on vertices, edges and faces.
 //!
 //! Not ported: the polygon and triangulation queries. `CurveOnPlane` (the pcurve OCCT computes on the fly for an

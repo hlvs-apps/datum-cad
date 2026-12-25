@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_ImpPrmIntersection against goldens/intss_iwalk_imp.json (oracle/intss_iwalk_imp.cpp): IsDone, IsEmpty,
 //! every line in full (type, transitions, vertices with parameters, arcs, transitions, all points), NbPnts, and the
 //! throws. `IMP_CASE=n` runs one case; `IMP_TOL=1` adds a tolerance-mode report of the cases that differ.
@@ -78,6 +79,7 @@ fn not_done_accessors() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn imp_prm() {
     let only: Option<usize> = std::env::var("IMP_CASE").ok().and_then(|v| v.parse().ok());
     let mut agr = Agreement::default();

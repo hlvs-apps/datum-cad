@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_ALineToWLine against OCCT 8.0.2 (goldens/intss_model_a2w.json written by oracle/intss_model_a2w.cpp):
 //! analytic lines of IntAna_IntQuadQuad with vertices, sampled into walking lines; the line points are compared
 //! on the oracle's sample (at most 61 per line, see `sampled` there) plus their count.
@@ -35,6 +36,7 @@ fn sampled(mut j: Value) -> Value {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn model_aline_to_wline() {
     let mut agr = Agreement::default();
     let (mut n_cases, mut n_lines, mut n_pts) = (0, 0, 0u64);

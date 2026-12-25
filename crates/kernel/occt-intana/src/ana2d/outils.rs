@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna2d_Outils (IntAna2d_Outils.hxx/.cxx): the guarded polynomial solver MyDirectPolynomialRoots, removal of
 //! coincident points and the change of frame back to absolute coordinates.
 

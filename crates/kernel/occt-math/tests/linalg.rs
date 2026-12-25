@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Vectors, matrices and linear algebra against OCCT 8.0.2 (goldens/math_linalg.json, oracle/math_linalg.cpp).
 //! Each case carries its inputs; the results are pushed in the oracle's order and compared as one list.
 
@@ -358,6 +359,7 @@ fn tridiag_case(c: &Value) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn linalg_against_occt() {
     let g = golden("math_linalg");
     let mut ag: std::collections::BTreeMap<&str, Agreement> = Default::default();

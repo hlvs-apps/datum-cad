@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_geom::{
     geom2d::{Curve2d, HCurve2d, Line2d},
     BSplineCurve, Circle, Curve, CylindricalSurface, Geom2dAdaptorCurve, GeomAdaptorCurve,
@@ -131,6 +132,7 @@ fn check_avg(agr: &mut Agreement, label: &str, law: &mut dyn TrihedronLaw, c: &V
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn trihedron_golden() {
     let mut agr = Agreement::default();
     let mut errs = 0usize;

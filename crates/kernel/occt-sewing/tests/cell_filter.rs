@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/sewing_cell.json (oracle/sewing_cell.cpp): NCollection_CellFilter<BRepBuilderAPI_VertexInspector>
 //! exact index-list agreement (including insertion/inspection order).
 use occt_gp::XYZ;

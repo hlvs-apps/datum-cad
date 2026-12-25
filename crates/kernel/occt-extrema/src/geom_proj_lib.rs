@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomProjLib (ModelingAlgorithms/TKGeomAlgo/GeomProjLib/GeomProjLib.cxx): ProjectOnPlane and Curve2d, on the
 //! parts of ProjLib this crate has (see [`crate::proj_lib`]).
 

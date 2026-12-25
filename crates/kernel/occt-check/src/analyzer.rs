@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Analyzer: one result per sub-shape, the checks in context, and IsValid.
 //!
 //! Port of BRepCheck_Analyzer.cxx, run single-threaded (OCCT's sequential mode). The map of results is an

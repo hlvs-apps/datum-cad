@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ElSLib: evaluation, derivatives and parameters of points on elementary surfaces (plane, cylinder, cone, sphere,
 //! torus), ported from TKMath/ElSLib/ElSLib.hxx, ElSLib.lxx, ElSLib.cxx.
 //!

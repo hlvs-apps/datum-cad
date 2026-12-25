@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_FunctionSample and math_FunctionAllRoots (FoundationClasses/TKMath/math), which occt-math does not
 //! port yet: all the roots and null intervals of a function on a sampled range. Private here; a follow-up for
 //! occt-math (docs/occt-int2d.md).

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepBndLib::Add / AddClose on shapes read from the oracle's .brep text, against goldens/bnd_brep.json
 //! (oracle/bnd_brep.cpp).
 mod common;
@@ -5,6 +6,7 @@ use common::*;
 use occt_bnd::brep_bnd_lib as bb;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_brep() {
     let cases = golden("bnd_brep");
     let mut t = Table::default();

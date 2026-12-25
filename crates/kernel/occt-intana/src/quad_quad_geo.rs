@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_QuadQuadGeo (IntAna_QuadQuadGeo.hxx/.lxx/.cxx, IntAna_ResultType.hxx): intersections of two natural
 //! quadrics (plane, cylinder, cone, sphere, torus) whose result is a set of conics, points or lines. When it is
 //! not, the result type is `NoGeometricSolution` and the caller goes to IntAna_IntQuadQuad.

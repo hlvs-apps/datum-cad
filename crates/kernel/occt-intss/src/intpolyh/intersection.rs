@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPolyh_Intersection (IntPolyh_Intersection.hxx/.cxx): the polyhedral intersection of two
 //! surfaces that IntPatch_PrmPrmIntersection uses for its start points. A standard pass on the sampled grids
 //! (retried on the enlarged zone when it finds nothing); when it finds no couple (and the surfaces are not

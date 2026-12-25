@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_SameParameter (TKGeomBase/Approx/Approx_SameParameter.cxx, .hxx): a pcurve reparametrised so that,
 //! evaluated on its surface, it has the parameter of the 3D curve.
 //!

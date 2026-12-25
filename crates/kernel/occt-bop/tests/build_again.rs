@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `build` after a constructor that has built already, as in OCCT-style code: the work is done once, and done again
 //! only when a shape or an option has changed.
 

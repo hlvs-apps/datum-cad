@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Curve/surface intersection against goldens/extrema2_ics.json (oracle/extrema2_ics.cpp):
 //! IntCurveSurface_HInter (IntAna, quadric/curve root finder, polyhedral path), its pieces
 //! (ThePolyhedronOfHInter, ThePolygonOfHInter, TheInterferenceOfHInter), GeomAPI_IntCS and
@@ -74,6 +75,7 @@ fn pole_spline(e: &[f64]) -> Curve {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_ics() {
     let mut tl = Tally::default();
     let mut kinds = std::collections::BTreeMap::<String, (u64, u64)>::new();

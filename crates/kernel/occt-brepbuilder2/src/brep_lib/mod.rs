@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib (TKTopAlgo/BRepLib/BRepLib.cxx): SameParameter, SameRange, BuildCurve(s)3d, UpdateEdgeTol(erance),
 //! EncodeRegularity, OrientClosedSolid. CheckSameRange is occt-brepbuilder's.
 

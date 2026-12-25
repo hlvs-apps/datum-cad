@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Comprehensive integration tests for native `BRepAlgoAPI_Defeaturing` (`Defeaturing`)
 //! and `BOPAlgo_RemoveFeatures` (`RemoveFeatures`).
 

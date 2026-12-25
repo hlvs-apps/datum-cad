@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib curve evaluation against OCCT 8.0.2 (goldens/bspl.json, oracle/bspl.cpp).
 
 use occt_bspl::bsplclib as b;
@@ -7,6 +8,7 @@ use common::*;
 
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn curve_d0_d3_dn() {
     let mut a3 = Agreement::default();
     let mut a2 = Agreement::default();
@@ -87,6 +89,7 @@ fn curve_d0_d3_dn() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bezier_d0_d3_and_coefficients() {
     let mut a = Agreement::default();
     let mut ac = Agreement::default();

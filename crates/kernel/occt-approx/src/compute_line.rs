@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_ComputeLine.gxx (AppDef_Compute): approximation of a MultiLine by a sequence of Bezier MultiCurves.
 //! Degrees grow from the minimum to the maximum on the whole line; with cutting, a part that cannot be
 //! approximated is halved until it can, the rest of the line follows from its end. Parts too short for the

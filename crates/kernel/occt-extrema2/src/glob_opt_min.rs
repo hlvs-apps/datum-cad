@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_GlobOptMin (OCCT 8.0.2 FoundationClasses/TKMath/math/math_GlobOptMin.cxx): global minimum of a
 //! Lipschitz function on a box, by the Evtushenko / Shubert-Piyavsky covering with local polishing
 //! (math_NewtonMinimum, then math_BFGS, then math_Powell).

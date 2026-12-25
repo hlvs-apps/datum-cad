@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Surface/surface extrema against goldens/extrema2_ss.json (oracle/extrema2_ss.cpp): Extrema_ExtSS (ExtElSS
 //! plane/plane and Extrema_GenExtSS), GeomAPI_ExtremaSurfaceSurface and Extrema_GenLocateExtSS, on pairs of faces
 //! read from the oracle's .brep text.
@@ -25,6 +26,7 @@ fn face(text: &str) -> Face {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_ss() {
     let mut tl = Tally::default();
     let mut kinds = std::collections::BTreeMap::<String, (u64, u64)>::new();

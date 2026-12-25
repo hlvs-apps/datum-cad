@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private ports of the BSplSLib / PLib helpers that occt-bspl does not export (BSplSLib::Iso, BSplSLib::Reverse,
 //! PLib::UTrimming/VTrimming/CoefficientsPoles on 2D arrays) plus the static `Rational` of Geom_BSplineSurface.cxx /
 //! Geom_BezierSurface.cxx. Grids are row-major `nb_u x nb_v` (row = U index), as OCCT's Array2(1..NbU, 1..NbV).

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntWalk_IWalking_3.gxx: ComputeOpenLine (the lines started from the path points) and the file-static
 //! TestPassedSolutionWithNegativeState.
 

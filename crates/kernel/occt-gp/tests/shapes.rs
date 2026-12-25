@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/gp_shapes.json (oracle/gp_shapes.cpp): gp_Lin, gp_Pln, gp_Circ, gp_Elips, gp_Hypr, gp_Parab,
 //! gp_Cylinder, gp_Cone, gp_Sphere, gp_Torus.
 mod common;
@@ -173,6 +174,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn shapes_match_occt() {
     run("gp_shapes", eval, |_| 0);
 }

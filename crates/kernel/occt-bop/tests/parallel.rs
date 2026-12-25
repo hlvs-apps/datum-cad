@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! A Boolean run on several threads gives the shape that it gives on one, to the last bit.
 
 use occt_bop::{Bop, Defeaturing, Operation, RemoveFeatures};

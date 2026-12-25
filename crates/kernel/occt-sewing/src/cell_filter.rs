@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! NCollection_CellFilter (TKernel/NCollection/NCollection_CellFilter.hxx) and BRepBuilderAPI_VertexInspector
 //! (TKTopAlgo/BRepBuilderAPI/BRepBuilderAPI_VertexInspector.hxx, Inspect in BRepBuilderAPI_Sewing.cxx).
 //!

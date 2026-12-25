@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert_GridPolynomialToPoles: a B-spline surface interpolating a grid of polynomial patches at the
 //! Schoenberg points (TKMath/Convert/Convert_GridPolynomialToPoles.cxx), with BSplSLib::Interpolate
 //! (TKMath/BSplSLib/BSplSLib.cxx, the non-rational overload; private here, occt-bspl does not have it).

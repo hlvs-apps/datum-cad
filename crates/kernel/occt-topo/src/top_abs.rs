@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopAbs (ModelingData/TKG3d/TopAbs: TopAbs.hxx/.cxx, TopAbs_ShapeEnum, TopAbs_Orientation, TopAbs_State).
 
 /// TopAbs_ShapeEnum. The order matters: OCCT compares types with `<`/`>` (a compound is "more complex" than all).

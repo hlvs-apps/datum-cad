@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Gauss/Kronrod tables and integrators against OCCT 8.0.2 (goldens/math_integ.json, oracle/math_integ.cpp).
 
 use occt_math::*;
@@ -129,6 +130,7 @@ fn integ_case(c: &Value) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn integ_against_occt() {
     let g = golden("math_integ");
     let mut ag: std::collections::BTreeMap<&str, Agreement> = Default::default();

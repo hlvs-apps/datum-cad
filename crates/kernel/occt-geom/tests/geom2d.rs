@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d elementary curves and trimmed curves against OCCT 8.0.2 goldens (oracle/geom2d.cpp).
 
 mod common;
@@ -61,6 +62,7 @@ fn elementary(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geom2d_elementary_and_trimmed() {
     run("geom2d", elementary, |_| 0);
 }

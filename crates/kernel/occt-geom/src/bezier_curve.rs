@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_BezierCurve (Geom_BezierCurve.cxx). Evaluation goes through BSplCLib's Bezier syntax, as OCCT 8 does;
 //! the optional GeomEval "evaluation representation" is not ported (see bspline_curve.rs).
 

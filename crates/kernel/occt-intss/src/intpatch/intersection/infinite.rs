@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_Intersection.cxx's support functions for infinite surfaces (FUN_GetMinMaxXYZPnt, FUN_TrimInfSurf,
 //! FUN_GetUiso, FUN_GetViso, FUN_PL_Intersection, FUN_NewFirstLast, FUN_TrimBothSurf) and the helpers of the
 //! singular point check and of PrepareSurfaces (CheckSingularPoints, DefineUVMaxStep, splitCone).

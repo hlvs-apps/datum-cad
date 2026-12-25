@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopoDS_Builder / TopoDS_Shape / TopoDS_Iterator / TopExp_Explorer on random scripts, against
 //! goldens/topo_build.json (oracle/topo_build.cpp). Topology is discrete: every id, orientation, location item
 //! list, flag word and result code must be equal.
@@ -36,6 +37,7 @@ fn set_flag(s: &Shape, f: usize, b: bool) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn builder_scripts() {
     let _ = (TVertex::default(), TEdge::default(), TFace::default());
     let cases = golden("topo_build");

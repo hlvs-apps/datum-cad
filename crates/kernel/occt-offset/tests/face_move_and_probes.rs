@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Tests for Mission 1 (zero global offset + per-face offsets via `MakeOffset`)
 //! and parameterized probe stress tests for disphenoid, off-center drilled plate,
 //! and cut sphere shelling.

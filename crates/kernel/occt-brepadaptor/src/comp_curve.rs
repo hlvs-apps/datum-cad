@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepAdaptor_CompCurve: the edges of a wire as one curve.
 //!
 //! Port of BRepAdaptor_CompCurve.cxx (TKBRep). The knots are 0, 1, 2, ... (one unit per edge); the arc-length

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 mod common;
 
 use common::{build_surface, check_curve2d, check_curve3d};
@@ -10,6 +11,7 @@ use occt_testkit::{f, fa, golden, Agreement};
 use std::sync::Arc;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn intss_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -90,6 +92,7 @@ fn intss_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geomapi_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -115,6 +118,7 @@ fn geomapi_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn trim_iline_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -145,6 +149,7 @@ fn trim_iline_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn build_pcurves_tiny_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -170,6 +175,7 @@ fn build_pcurves_tiny_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn errors_and_start_point_match_occt() {
     let mut agr = Agreement::default();
     let mut err_agreed = 0;

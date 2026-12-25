@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppParCurves_LeastSquare.gxx: least-squares fit of Bezier or B-spline poles to a MultiLine, with point,
 //! tangency and curvature constraints at the ends. Generic over the line tool (OCCT instantiates it as
 //! AppDef_TheLeastSquares, AppDef_ParLeastSquareOf*, AppDef_BSpParLeastSquareOf*, and the GeomInt/BRepApprox

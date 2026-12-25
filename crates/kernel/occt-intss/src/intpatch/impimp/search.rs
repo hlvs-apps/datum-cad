@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The boundary search ImpImpIntersection runs on each domain (IntPatch_TheSOnBounds with an IntPatch_ArcFunction,
 //! ported in crate::intstart::search_on_boundaries and crate::intpatch::arc_function) and IntPatch_HInterTool::Project,
 //! in the shapes restrict.rs and Perform use.

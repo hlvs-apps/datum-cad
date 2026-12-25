@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLib_CheckCurveOnSurface (ModelingData/TKGeomBase/GeomLib/GeomLib_CheckCurveOnSurface.cxx):
 //! computes the maximum distance between a 3D curve and a curve-on-surface over their shared parameter range
 //! using exact analytic extrema for Line/Line and (Circle|Ellipse)/(Circle|Ellipse), and PSO + NewtonMinimum

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! shapediff a.brep b.brep [--json] [--tol T] [--edge-samples N] [--face-samples N] [--no-measures] [--no-hausdorff] [--max-diffs N]
 //!
 //! Exit status: 0 IDENTICAL, 1 EQUIVALENT, 2 DIFFERENT, 3 usage or read error.

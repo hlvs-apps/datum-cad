@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch data model against OCCT 8.0.2 (goldens/intss_model.json, goldens/intss_model_pl.json written by
 //! oracle/intss_model.cpp): every case replays the oracle's recipe (surfaces, line, vertices, edit script) and
 //! compares the whole line dump.
@@ -154,6 +155,7 @@ fn check_line(c: &Value, l: &mut Line, t1: &TopolTool, t2: &TopolTool, agr: &mut
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn model_points_glines_alines() {
     let mut agr_pt = Agreement::default();
     let mut agr_g = Agreement::default();
@@ -274,6 +276,7 @@ fn model_points_glines_alines() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn model_rlines_wlines() {
     let mut agr_r = Agreement::default();
     let mut agr_w = Agreement::default();
@@ -347,6 +350,7 @@ fn poly_pts<P: occt_intss::intpatch::poly::Polygo>(p: &P) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn model_polygons() {
     use occt_intss::intpatch::poly::{PolyArc, PolyLine, Polygo, Polygon2d};
     let mut agr_l = Agreement::default();

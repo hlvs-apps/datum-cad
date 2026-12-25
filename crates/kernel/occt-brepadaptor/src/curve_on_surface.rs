@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Adaptor3d_CurveOnSurface: a 2D curve adaptor on a surface adaptor, seen as a 3D curve.
 //!
 //! Port of Adaptor3d_CurveOnSurface.cxx and Adaptor3d_InterFunc.cxx (TKG3d), with every branch: the analytic

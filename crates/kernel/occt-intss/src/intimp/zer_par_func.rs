@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntImp_ZerParFunc.gxx/.lxx as instantiated by IntWalk_TheFunctionOfTheInt2S(_0.cxx): the function
 //! S1(u1, v1) - S2(u2, v2) of three free parameters, the fourth one held constant (`chxIso`), with its Jacobian,
 //! for math_FunctionSetRoot.

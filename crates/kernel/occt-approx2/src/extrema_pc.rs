@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Point/curve extrema on an Adaptor3d_Curve, as Approx_SameParameter uses them: Extrema_ExtPC (occt-extrema's
 //! generic `ExtPC` through [`AdaptorTool`]) and Extrema_LocateExtPC.
 //!

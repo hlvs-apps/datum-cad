@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib knot utilities against OCCT 8.0.2 (goldens/bspl_knots.json, oracle/bspl_knots.cpp).
 
 mod common;
@@ -6,6 +7,7 @@ use occt_bspl::bsplclib as b;
 use occt_testkit::{f, fs, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn knot_utilities() {
     let mut a = Agreement::default();
     let mut nint = 0usize;

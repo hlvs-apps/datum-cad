@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT IntImp (generic Newton on two surfaces) as instantiated by IntWalk and IntPatch:
 //! IntImp_ConstIsoparametric, IntImp_ComputeTangence (+ ChoixRef), IntImp_ZerParFunc as
 //! IntWalk_TheFunctionOfTheInt2S ([`ZerParFunc`]) and IntImp_Int2S as IntWalk_TheInt2S ([`Int2S`]).

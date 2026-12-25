@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRep_Builder (ModelingData/TKBRep/BRep/BRep_Builder.cxx/.lxx): the BRep additions to TopoDS_Builder, as more
 //! methods on [`crate::Builder`]. Every operation keeps OCCT's order, including its quirks (noted per method).
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //
 // Regression test for upstream OCCT #1908:

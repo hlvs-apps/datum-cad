@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_PrjFunc and ProjLib_PrjResolve (ModelingData/TKGeomBase/ProjLib/ProjLib_PrjFunc.cxx,
 //! ProjLib_PrjResolve.cxx): solves the normal-projection equations `(S(u,v) - C(t)) . S_u = 0`,
 //! `(S(u,v) - C(t)) . S_v = 0` with one of `(t, u, v)` held fixed, via `math_NewtonFunctionSetRoot`

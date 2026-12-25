@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/sewing_extra.json (oracle/sewing_extra.cpp): Load(context), floatingEdgesMode, faceMode=false,
 //! sliver/tiny faces (FaceAnalysis, DeletedFace, DegeneratedShape), 3-face T-junctions (manifold & non-manifold),
 //! empty Perform(), and sewing=false. Also tests out-of-range query errors.
@@ -8,6 +9,7 @@ use occt_sewing::{Error, Sewing};
 use occt_topo::Edge;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn sewing_extra_matches_occt() {
     let only: Option<usize> = std::env::var("SEW_CASE").ok().map(|s| s.parse().unwrap());
     let mut t = Tally::default();

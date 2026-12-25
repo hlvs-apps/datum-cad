@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ComputeApprox (ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApprox.cxx): the 2D curve of a 3D curve
 //! lying on a plane, cylinder, cone, sphere or torus, approximated by Approx_FitAndDivide2d on the analytic
 //! inversion (ElSLib::Parameters) with seam handling; B-spline and Bezier curves on planes get their poles

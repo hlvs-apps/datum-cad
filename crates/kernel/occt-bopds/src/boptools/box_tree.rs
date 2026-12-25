@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BOPTools_BoxTree.hxx`, `BOPTools_BoxSelector.hxx`, and `BOPTools_PairSelector.hxx`
 //! (OCCT 8.0.2), using an AABB BVH tree matching `Bnd_Tools::Bnd2BVH` and exact overlap rules.
 //!

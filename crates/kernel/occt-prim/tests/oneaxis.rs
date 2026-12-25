@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrimAPI_MakeCylinder, MakeCone, MakeSphere and MakeTorus against goldens/prim_oneaxis.json
 //! (oracle/prim_oneaxis.cpp).
 mod common;
@@ -112,6 +113,7 @@ fn make(kind: &str, v: &[f64], what: i64) -> Result<Shape, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn cylinder_cone_sphere_torus() {
     let mut t = Tally::default();
     for c in golden("prim_oneaxis") {

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AdvApprox_ApproxAFunction against goldens/approx2_adv.json (oracle/approx2_adv.cpp): results, and the number
 //! of evaluator calls (the iteration count of the cutting loop and of each SimpleApprox).
 mod common;
@@ -111,6 +112,7 @@ fn fns(v: &Value) -> Vec<Fn> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn approx_a_function_matches_occt() {
     let cases = golden("approx2_adv");
     let mut ag = Agreement::default();

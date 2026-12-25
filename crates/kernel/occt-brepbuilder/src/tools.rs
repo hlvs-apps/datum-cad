@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools helpers (ModelingData/TKBRep/BRepTools/BRepTools.cxx).
 
 use occt_topo::brep::tool as bt;

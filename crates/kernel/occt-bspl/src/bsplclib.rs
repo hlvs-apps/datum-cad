@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib: B-spline curve library (ported from FoundationClasses/TKMath/BSplCLib/BSplCLib.cxx, BSplCLib_1.cxx,
 //! BSplCLib_2.cxx, BSplCLib_3.cxx, BSplCLib_BzSyntaxes.cxx, BSplCLib_CurveComputation.pxx, BSplCLib.lxx).
 //!

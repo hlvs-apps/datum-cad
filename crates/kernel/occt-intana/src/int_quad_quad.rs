@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_IntQuadQuad (IntAna_IntQuadQuad.hxx/.lxx/.cxx): the general intersection of a cylinder or a cone with a
 //! quadric, as a set of [`Curve`] branches on the cylinder/cone, with the links between branch ends (only the cone
 //! case computes them, as in OCCT).
@@ -531,6 +532,18 @@ impl IntQuadQuad {
                 }
             }
         }
+        // Not in OCCT. Two cones that are parallel along a line have the same angle twice, a last digit apart. The piece
+        // between has no length, and IntPatch_ImpImpIntersection, which walks along it in hundredths of its length,
+        // never comes to its end (datum-cad #86).
+        let mut kept = 0;
+        for i in 0..self.nb_curves.max(0) as usize {
+            let (first, last) = self.the_curve[i].domain()?;
+            if (last - first) * 0.01 >= last.next_up() - last {
+                self.the_curve.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.nb_curves = kept as i32;
         self.internal_set_next_and_previous()
     }
 

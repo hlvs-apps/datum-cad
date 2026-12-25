@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_EigenValuesSearcher (OCCT 8.0.2 `math_EigenValuesSearcher.cxx`): eigenvalues and eigenvectors of a
 //! symmetric tridiagonal matrix by the implicit QL algorithm with Wilkinson shifts.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private helpers: OCCT's unchecked gp_Dir construction (what library code built with `No_Exception` computes),
 //! and stand-ins for BRepAdaptor_Surface / BRepAdaptor_Curve2d (occt-brepadaptor will provide them; switch then).
 

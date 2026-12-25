@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrimAPI_MakeBox and BRepPrimAPI_MakeWedge against goldens/prim_wedge.json (oracle/prim_wedge.cpp).
 mod common;
 use common::*;
@@ -25,6 +26,7 @@ fn make(kind: &str, v: &[f64]) -> Result<Shape, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn box_and_wedge() {
     let mut t = Tally::default();
     for c in golden("prim_wedge") {

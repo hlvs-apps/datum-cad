@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Integration tests for batched multi-tool booleans (`Cut::new_multi`, `Fuse::new_multi`,
 //! `Fuse::batch`, `Common::new_multi`) and exact persistent topological history
 //! (`modified`, `generated`, `is_deleted`).

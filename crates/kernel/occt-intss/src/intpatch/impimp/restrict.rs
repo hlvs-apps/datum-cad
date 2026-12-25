@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The restriction post-processing of IntPatch_ImpImpIntersection.cxx (OCCT 8.0.2): IntersectionWithAnArc,
 //! Recadre, PutPointsOnLine, MultiplePoint, PointOnSecondDom, FindLine, SingleLine, ProcessSegments,
 //! SquareDistance, IsRLineGood and ProcessRLine.

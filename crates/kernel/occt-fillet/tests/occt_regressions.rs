@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Regression tests for active upstream OCCT 8.0.2 / 8.1.0 fillet & chamfer issues:
 // - OCCT #1909: reset_contour(ic) followed by build() must never crash/panic
 // - OCCT #1886, #1887: set_radius(...) with edge/vertex not belonging to contour ic rejected cleanly

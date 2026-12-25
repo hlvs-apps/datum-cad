@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_GenExtPS (Extrema_GenExtPS.cxx): all the extrema of the distance from a point to a surface, found by
 //! sampling a grid and polishing each grid extremum with math_FunctionSetRoot on Extrema_FuncPSNorm.
 //!

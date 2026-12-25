@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! CPnts_AbscissaPoint (with CPnts_MyGaussFunction and CPnts_MyRootFunction) and GCPnts_AbscissaPoint: curve
 //! length by Gauss integration of |C'(u)| and the parameter at a given arc length by math_FunctionRoot.
 //!

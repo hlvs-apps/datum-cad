@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_TheSearchInside (IntStart_SearchInside) with IntPatch_TheSurfFunction (IntImp_ZerImpFunc) against
 //! goldens/intss_tools_inside.json (oracle/intss_tools_inside.cpp).
 mod intss_tools_common;
@@ -15,6 +16,7 @@ fn points(t: &mut Vec<f64>, si: &SearchInside) -> occt_intss::Result<()> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn search_inside() {
     let mut agr = Agreement::default();
     let (mut n, mut fails, mut pts) = (0, 0, 0);

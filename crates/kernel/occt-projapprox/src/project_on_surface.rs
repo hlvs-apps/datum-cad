@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectOnSurface (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectOnSurface.cxx):
 //! projects a 3D curve onto a surface by approximating the closest Extrema_ExtPS points with
 //! Approx_FitAndDivide (`ComputeCLine`).

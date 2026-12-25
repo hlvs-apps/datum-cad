@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_ProjectPointOnCurve (ModelingAlgorithms/TKGeomAlgo/GeomAPI): the orthogonal projections of a point on a
 //! curve, through Extrema_ExtPC on a GeomAdaptor_Curve, keeping the nearest one.
 //!

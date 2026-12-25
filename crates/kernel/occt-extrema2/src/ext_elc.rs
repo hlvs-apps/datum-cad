@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtElC: extrema between a line and a conic (line, circle, ellipse, hyperbola, parabola) and between
 //! two coplanar circles, and the Extrema_ExtElC2d line/circle case the planar line/circle path uses. The
 //! line/line, line/circle and line/ellipse code comes from occt-classify (verified there); line/hyperbola,

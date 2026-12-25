@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Unit tests for non-analytic surface classification (`SurfacePolyhedron` + Newton-Raphson),
 //! thin curved wire refinement in `FClass2d`, general `ext_cc_line`, and `defl_curv_intervals`.
 

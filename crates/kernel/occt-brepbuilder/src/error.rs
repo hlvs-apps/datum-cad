@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Errors: OCCT's exceptions (StdFail_NotDone from a builder that is not done, Standard_* from the layers below).
 
 use std::fmt;

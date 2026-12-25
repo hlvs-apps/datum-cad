@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPC: extrema of the distance from a point to a curve. One generic port of OCCT's three templates as
 //! instantiated by Extrema_ExtPC.hxx on Adaptor3d_Curve:
 //! - Extrema_GGExtPC.hxx ([`ExtPC`]): dispatch by curve type (closed forms of Extrema_ExtPElC for lines and conics;

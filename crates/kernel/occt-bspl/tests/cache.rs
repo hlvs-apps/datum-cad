@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib_Cache and BSplCLib::BuildCache/CacheD0..D3 against OCCT 8.0.2 (goldens/bspl_cache.json).
 
 mod common;
@@ -7,6 +8,7 @@ use occt_bspl::cache::CurveCache;
 use occt_testkit::{fs, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn curve_cache() {
     let (mut a3, mut a2, mut ao) = (Agreement::default(), Agreement::default(), Agreement::default());
     for case in golden("bspl_cache") {

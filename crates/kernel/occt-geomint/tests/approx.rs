@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 mod common;
 
 use common::{build_surface, build_wline, check_mbspc, parse_doubles, parse_ints, pnt, pnt2};
@@ -13,6 +14,7 @@ use occt_intss::adaptor::Surface;
 use occt_testkit::{f, fa, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn adjust_periodic_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -29,6 +31,7 @@ fn adjust_periodic_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn check_bspline_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -66,6 +69,7 @@ fn check_bspline_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn wl_approx_line_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;
@@ -109,6 +113,7 @@ fn wl_approx_line_matches_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn wl_approx_surf_matches_occt() {
     let mut agr = Agreement::default();
     let mut cases = 0;

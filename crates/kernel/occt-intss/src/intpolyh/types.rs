@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPolyh_Point, IntPolyh_Edge, IntPolyh_Couple, IntPolyh_StartPoint, IntPolyh_SectionLine,
 //! IntPolyh_PointNormal and the IntPolyh_Array template (IntPolyh_Array.hxx and the ArrayOf* typedefs).
 

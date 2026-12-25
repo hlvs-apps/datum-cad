@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepSweep_Rotation, BRepSweep_Revol and BRepPrimAPI_MakeRevol: the rotational sweep of a shape
 //! around an axis (`Ax1`) by an angle (full `2π` or partial `0 < |angle| < 2π`, positive or negative).
 

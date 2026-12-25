@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffsetAPI_MakeOffset.hxx` / `BRepOffsetAPI_MakeOffset.cxx`.
 //!
 //! Computes 2D planar wire offsets (closed contours of `Line` and `Circle`

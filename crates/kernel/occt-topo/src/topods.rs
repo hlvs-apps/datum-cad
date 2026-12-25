@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopoDS (ModelingData/TKBRep/TopoDS): TopoDS_TShape and its kinds, TopoDS_Shape and the typed shapes
 //! (TopoDS_Vertex ... TopoDS_Compound), TopoDS (the casts), TopoDS_Builder, TopoDS_Iterator.
 //!

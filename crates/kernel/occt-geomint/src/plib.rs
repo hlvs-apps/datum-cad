@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib::EvalLagrange (private copy of occt-approx's `plib_ext.rs`, which is private there;
 //! follow-up: move to occt-bspl).
 

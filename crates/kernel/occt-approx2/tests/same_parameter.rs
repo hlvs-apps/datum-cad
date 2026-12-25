@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_SameParameter against goldens/approx2_sameparam.json (oracle/approx2_sameparam.cpp).
 mod common;
 use common::*;
@@ -7,6 +8,7 @@ use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface};
 use std::collections::BTreeMap;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn same_parameter_matches_occt() {
     let cases = golden("approx2_sameparam");
     let mut ag = Agreement::default();

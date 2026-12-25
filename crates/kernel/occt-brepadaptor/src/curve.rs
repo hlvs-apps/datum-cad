@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Adaptor3d_Curve as a closed enum, and GeomAdaptor_TransformedCurve.
 //!
 //! Port of Adaptor3d_Curve.hxx and GeomAdaptor_TransformedCurve.cxx (TKG3d). The variants are the 3D curve

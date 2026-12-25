@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-brepadaptor tests: the record format and the query sequences of oracle/badapt_common.hxx,
 //! mirrored query by query.
 #![allow(dead_code)]

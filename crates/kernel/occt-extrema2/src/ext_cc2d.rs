@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtCC2d (Extrema_ExtCC2d.cxx): extrema between two 2D curves, and Geom2dAPI_ExtremaCurveCurve.
 //!
 //! A pair of elementary curves goes to Extrema_ExtElC2d when OCCT has a closed form for it (line/anything conic,

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_IntQuadQuad and IntAna_Curve against goldens/intana_qq.json (oracle/intana_qq.cpp).
 mod common;
 use common::*;
@@ -104,6 +105,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn quad_quad_matches_occt() {
     run("intana_qq", eval, |_| 0);
 }

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shape map aliases and ports of `BRepAlgo_AsDes` and `BRepAlgo_Image`.
 //!
 //! OCCT 8.0.2 sources:

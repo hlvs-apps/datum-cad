@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_brepadaptor::brep::BRepAdaptorSurface;
 use occt_brepadaptor::surface::SurfaceAdaptor;
 use occt_geom::{CurveType, SurfaceType};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_HInterTool.hxx/.lxx/.cxx: sampling of a surface and of domain arcs for the IntPatch
 //! templates (IntStart_SearchInside / SearchOnBoundaries), projection of a 2D point on an arc
 //! (Extrema_EPCOfExtPC2d), and the "already known" queries of the arcs, which never know anything.

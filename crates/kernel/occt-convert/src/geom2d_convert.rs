@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dConvert (2D curves to B-splines, splitting) and its tools (ModelingData/TKGeomBase/Geom2dConvert:
 //! Geom2dConvert.cxx, Geom2dConvert_CompCurveToBSplineCurve.cxx, Geom2dConvert_BSplineCurveKnotSplitting.cxx,
 //! Geom2dConvert_BSplineCurveToBezierCurve.cxx). Offset curves need Geom2dConvert_ApproxCurve: not ported.

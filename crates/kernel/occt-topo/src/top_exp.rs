@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopExp (ModelingData/TKBRep/TopExp): TopExp_Explorer and the TopExp package functions (MapShapes,
 //! MapShapesAndAncestors, MapShapesAndUniqueAncestors, FirstVertex, LastVertex, Vertices, CommonVertex).
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPExtS, Extrema_ExtPRevS, the full Extrema_ExtPS dispatcher and GeomAPI_ProjectPointOnSurf over
 //! every surface kind (elementary through Extrema_ExtPElS, extrusions and revolutions analytically when their basis
 //! curve is a line or a conic in the right position, everything else through Extrema_GenExtPS).

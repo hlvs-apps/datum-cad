@@ -10,7 +10,7 @@
 #   whether its output equals the golden.
 set -e
 O=$HOME/.local/opt/occt-8.0.2
-R=$HOME/Documents/occt-rs-ref/occt-8.0.2/src
+R=$OCCT_SOURCE/src
 H=$(cd "$(dirname "$0")/.." && pwd)
 D=${1:-/tmp/intss-tools-asan}
 mkdir -p "$D"

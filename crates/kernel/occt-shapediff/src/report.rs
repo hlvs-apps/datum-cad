@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The result of a comparison: verdict, counts, differences, measures, distances; as text and as JSON.
 
 use serde_json::{json, Value};

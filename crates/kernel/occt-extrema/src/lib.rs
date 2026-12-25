@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 Extrema (point-curve and point-surface extrema), ProjLib (projection of curves on planes and
 //! elementary surfaces), GeomProjLib and GeomAPI_ProjectPoint* (ModelingData/TKGeomBase, ModelingAlgorithms/TKGeomAlgo).
 //!

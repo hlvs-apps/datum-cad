@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna2d_IntPoint (IntAna2d_IntPoint.hxx/.lxx/.cxx): an intersection point with its parameter on the first
 //! element and, unless the second element is implicit, on the second.
 

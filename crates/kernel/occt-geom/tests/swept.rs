@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_SurfaceOfLinearExtrusion, Geom_SurfaceOfRevolution, Geom_RectangularTrimmedSurface against OCCT 8.0.2
 //! (goldens/geom_swept.json from oracle/geom_swept.cpp).
 
@@ -58,6 +59,7 @@ pub fn surface_ops(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn swept_and_trimmed_surfaces() {
     run("geom_swept", surface_ops, |_| 0);
 }

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_SpecialPoints against OCCT 8.0.2 (goldens/intss_model_sp.json written by oracle/intss_model_sp.cpp).
 
 mod common;
@@ -32,6 +33,7 @@ fn vec_of(v: &[f64]) -> Vector {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn model_special_points() {
     let mut agr = Agreement::default();
     let mut n = std::collections::BTreeMap::<String, (u32, u32, u32)>::new();

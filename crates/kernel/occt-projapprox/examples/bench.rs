@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-projapprox against OCCT 8.0.2 (pair: oracle/projapprox_bench.cpp).
 //! Same splitmix64 inputs (seed 0xd1a7b001), same loops; prints "<op> <ns/op> <checksum>" with best of 5 runs.
 //!   cargo run --release -p occt-projapprox --example bench

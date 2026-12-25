@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What comes out for an edge and a face does not depend on the edges that the same context has seen before. Threads
 //! share the edges of a boolean among them, so otherwise it would depend on which thread was quicker.
 

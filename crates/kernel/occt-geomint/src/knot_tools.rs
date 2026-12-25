@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ApproxInt_KnotTools (TKGeomAlgo/ApproxInt/ApproxInt_KnotTools.cxx): the knot indices of a walking line
 //! (discrete curvature, its extrema and monotone stretches, then filtering by point counts), and the choice of the
 //! parametrization (DefineParType).

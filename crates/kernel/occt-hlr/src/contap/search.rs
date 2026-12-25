@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Contap_ThePathPointOfTheSearch`, `Contap_TheSegmentOfTheSearch`,
 //! `Contap_TheSearch` (`IntStart_SearchOnBoundaries.gxx`), and
 //! `Contap_TheSearchInside` (`IntStart_SearchInside.gxx`).

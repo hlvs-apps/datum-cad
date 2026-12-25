@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2's global properties of shapes: GProp_GProps / GProp_PrincipalProps
 //! (ModelingData/TKGeomBase/GProp) and BRepGProp (ModelingAlgorithms/TKTopAlgo/BRepGProp):
 //! length, area and volume, centre of mass, matrix of inertia and principal properties of edges, faces and solids

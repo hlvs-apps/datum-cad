@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_Modifier through BRepBuilderAPI_Transform and BRepBuilderAPI_Copy against
 //! goldens/brepb2_modifier.json (oracle/brepb2_modifier.cpp): every result written with BRepTools::Write
 //! format 3 must be byte-identical.
@@ -46,6 +47,7 @@ fn res(s: Result<Shape>) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn modifier() {
     let mut t = Tally::default();
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();

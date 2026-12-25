@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The Extrema_ExtPC of IsRLineGood: point/conic extrema on a GeomAdaptor_Curve over Geom_Ellipse,
 //! Geom_Parabola or Geom_Hyperbola, on the curve's whole parameter range.
 

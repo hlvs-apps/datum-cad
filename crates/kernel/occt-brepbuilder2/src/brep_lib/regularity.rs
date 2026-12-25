@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::OrientClosedSolid, ContinuityOfFaces (with its SurfaceProperties helper) and the three
 //! EncodeRegularity forms (TKTopAlgo/BRepLib/BRepLib.cxx), with the part of GeomLProp_SLProps /
 //! LProp_SurfaceUtils (GeomLProp_SurfaceUtils.hxx) and CSLib::Normal (CSLib.cxx) they use.

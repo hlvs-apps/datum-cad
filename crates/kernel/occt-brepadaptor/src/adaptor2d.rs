@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Adaptor2d_Curve2d as a closed enum (Geom2dAdaptor_Curve, Adaptor2d_Line2d) and Adaptor2d_Line2d.
 //!
 //! Port of Adaptor2d_Curve2d.hxx and Adaptor2d_Line2d.cxx (TKG2d). BRepAdaptor_Curve2d is a Geom2dAdaptor_Curve

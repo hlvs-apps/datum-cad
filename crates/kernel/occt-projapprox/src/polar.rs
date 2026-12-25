@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ComputeApproxOnPolarSurface (ModelingData/TKGeomBase/ProjLib/ProjLib_ComputeApproxOnPolarSurface.cxx):
 //! 2D approximation of the projection of a 3D curve onto a polar or free-form (Bezier, B-spline, offset) surface,
 //! using Extrema_GenLocateExtPS / Extrema_ExtPS and Approx_FitAndDivide2d (`ComputeCLine`).

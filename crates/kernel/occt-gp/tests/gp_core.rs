@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/gp.json (oracle/gp.cpp): gp_XYZ, gp_Mat, gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax2, gp_Ax3, gp_Trsf.
 mod common;
 use common::{run, In, R, UNKNOWN};
@@ -393,6 +394,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn gp_core_matches_occt() {
     run("gp", eval, |_| 0);
 }

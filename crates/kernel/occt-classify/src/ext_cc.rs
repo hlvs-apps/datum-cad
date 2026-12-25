@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtCC between an edge curve and a straight line, the case BRepClass3d_BndBoxTreeSelectorLine needs:
 //! Extrema_ExtElC for line/line, line/circle (with its planar Extrema_ExtElC2d + IntAna2d path) and line/ellipse,
 //! and Extrema_ExtCC's result filtering (PrepareResults, PrepareParallelResult). Line/hyperbola, line/parabola and

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepAdaptor_Surface (restricted and not) and the swept-surface adaptors on BRepAdaptor_Curve bases, on shapes
 //! read from the oracle's .brep text, against goldens/badapt_surf.json (oracle/badapt_surf.cpp).
 mod common;
@@ -10,6 +11,7 @@ use occt_gp::{Ax1, Dir, Pnt, XYZ};
 use occt_topo::{Edge, Face, ShapeEnum};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn badapt_surf() {
     let cases = golden("badapt_surf");
     let mut t = Agreement::default();

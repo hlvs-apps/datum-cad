@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ElCLib: evaluation, derivatives and parameters of points on lines and conics, 3D and 2D (ported from
 //! TKMath/ElCLib/ElCLib.hxx, ElCLib.lxx, ElCLib.cxx).
 //!

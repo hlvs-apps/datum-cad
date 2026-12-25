@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ElCLib against OCCT 8.0.2 goldens (oracle/gp_elclib.cpp).
 
 mod common;
@@ -553,6 +554,7 @@ fn eval(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn elclib_goldens() {
     run("gp_elclib", eval, |_| 0);
 }

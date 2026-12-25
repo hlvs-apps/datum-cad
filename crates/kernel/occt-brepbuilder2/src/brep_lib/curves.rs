@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::SameRange, BuildCurve3d (with evaluateMaxSegment), BuildCurves3d, UpdateEdgeTol and
 //! UpdateEdgeTolerance (TKTopAlgo/BRepLib/BRepLib.cxx).
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for ShapeFix core against `goldens/shapefix_core.json`.
 
 use occt_gp::precision;
@@ -59,6 +60,7 @@ fn map_shape_enum(v: i64) -> ShapeEnum {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn root() {
     let mut agr = Agreement::default();
     for c in golden("shapefix_core") {
@@ -86,6 +88,7 @@ fn root() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn shape_tolerance() {
     let mut agr = Agreement::default();
     for c in golden("shapefix_core") {
@@ -122,6 +125,7 @@ fn shape_tolerance() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn least_edge_size_test() {
     let mut agr = Agreement::default();
     for c in golden("shapefix_core") {
@@ -136,6 +140,7 @@ fn least_edge_size_test() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn wire_segment_test() {
     let mut agr = Agreement::default();
     let b = occt_topo::Builder;
@@ -194,6 +199,7 @@ fn wire_segment_test() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn wire_vertex_test() {
     let mut agr = Agreement::default();
     for c in golden("shapefix_core") {
@@ -221,6 +227,7 @@ fn wire_vertex_test() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn edge_connect_test() {
     let mut agr = Agreement::default();
     for c in golden("shapefix_core") {
@@ -240,6 +247,7 @@ fn edge_connect_test() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn edge_ops_and_proj_aux_and_regularity() {
     let mut agr = Agreement::default();
     let mut seen = 0;

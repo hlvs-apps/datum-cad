@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_ReShape (TKBRep/BRepTools/BRepTools_ReShape.cxx): recorded replace / remove / merge requests on
 //! sub-shapes, then applied to a shape by rebuilding every container above a changed sub-shape. Not ported:
 //! History() (BRepTools_History is not ported).

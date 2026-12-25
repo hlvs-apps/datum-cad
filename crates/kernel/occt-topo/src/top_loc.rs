@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopLoc (FoundationClasses/TKMath/TopLoc): TopLoc_Datum3D, TopLoc_ItemLocation, TopLoc_SListOfItemLocation,
 //! TopLoc_SListNodeOfItemLocation, TopLoc_Location.
 //!

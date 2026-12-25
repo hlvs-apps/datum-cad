@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The `RealType` of the Bnd_B2 / Bnd_B3 templates: `double` (B2d/B3d) or `float` (B2f/B3f). Expressions that mix
 //! the box's `RealType` with `double` are promoted to `double` in C++; the port casts at the same places.
 

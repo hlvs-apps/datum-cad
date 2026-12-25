@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplSLib (ported from BSplSLib.cxx): B-spline surface evaluation (D0..D3, DN, homogeneous D0/D1), the
 //! polynomial caches (BuildCache, CacheD0..CacheD2) and knot/degree modification in one direction.
 //!

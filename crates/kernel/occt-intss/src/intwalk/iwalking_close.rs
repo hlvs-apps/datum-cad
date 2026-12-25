@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntWalk_IWalking_4.gxx: ComputeCloseLine (the lines started from the interior points; a line that cannot close
 //! is opened and walked the other way).
 

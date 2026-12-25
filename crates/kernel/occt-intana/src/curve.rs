@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_Curve (IntAna_Curve.hxx/.cxx): one branch of the intersection of a cylinder or a cone with a quadric,
 //! parametrised by the angle `theta` on the cylinder/cone. For each theta the height on the surface is a root of
 //! A(theta) z^2 + B(theta) z + C(theta) = 0; a "two curves" branch runs theta forward over the domain then back,

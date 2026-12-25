@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ApproxInt_SvSurfaces and its two GeomInt instantiations: GeomInt_ThePrmPrmSvSurfacesOfWLApprox
 //! (ApproxInt_PrmPrmSvSurfaces.gxx: two parametric surfaces, a point and tangent from IntImp_Int2S) and
 //! GeomInt_TheImpPrmSvSurfacesOfWLApprox (ApproxInt_ImpPrmSvSurfaces.gxx: a quadric and a parametric surface,

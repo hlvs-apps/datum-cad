@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_IntConicQuad (IntAna_IntConicQuad.hxx/.lxx/.cxx): a line or a conic against an implicit quadric
 //! (substitution gives a polynomial in the curve parameter, or a trigonometric one for circles and ellipses), and
 //! the plane cases with tolerances (line/plane, circle/plane through a plane/plane intersection).

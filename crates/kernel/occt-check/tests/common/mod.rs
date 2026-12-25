@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared comparison of BRepCheck_Analyzer results with the goldens of oracle/check_*.cpp (format in
 //! oracle/check_common.hxx).
 #![allow(dead_code)]

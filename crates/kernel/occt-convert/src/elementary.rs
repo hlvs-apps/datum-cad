@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert_ElementarySurfaceToBSplineSurface and the cylinder, cone, sphere and torus converters
 //! (TKMath/Convert: Convert_ElementarySurfaceToBSplineSurface.cxx, Convert_CylinderToBSplineSurface.cxx,
 //! Convert_ConeToBSplineSurface.cxx, Convert_SphereToBSplineSurface.cxx, Convert_TorusToBSplineSurface.cxx).

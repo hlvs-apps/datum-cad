@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests covering torus offsets (ring/horn/spindle), half-torus shelling,
 //! drilled plates (with holes & posts), convex polyhedron Arc Minkowski sums,
 //! orthogonal polyhedron Arc Minkowski sums, cut-sphere / capsule / L-block / cylinder-side

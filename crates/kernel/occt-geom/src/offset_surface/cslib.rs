@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The parts of CSLib (TKMath/CSLib/CSLib.cxx, CSLib_NormalPolyDef.cxx) that Geom_OffsetSurfaceUtils uses: the
 //! surface normal at regular and singular points and the derivatives of the normalised normal.
 

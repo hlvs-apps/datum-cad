@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_HInterTool, IntPatch_HCurve2dTool and IntPatch_ArcFunction against goldens/intss_tools_arc.json
 //! (oracle/intss_tools_arc.cpp).
 mod intss_tools_common;
@@ -24,6 +25,7 @@ fn project(rec: &mut Rec, arc: &HCurve2d, p: Pnt2d) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn hinter_tool_on_surfaces() {
     let mut agr = Agreement::default();
     let mut fails = 0;
@@ -166,6 +168,7 @@ fn curve(c: &serde_json::Value) -> HCurve2d {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn hinter_tool_on_curves() {
     let mut agr = Agreement::default();
     let mut fails = 0;

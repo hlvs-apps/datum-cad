@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib_HermitJacobi (TKMath/PLib): the Jacobi basis with the Hermite polynomials of the end constraints in front
 //! (W(t) = (1 - t^2)^(NivConstr + 1) times the Jacobi polynomials), and PLib::HermiteCoefficients.
 

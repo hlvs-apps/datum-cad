@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_FunctionRoots (OCCT 8.0.2 `math_FunctionRoots.cxx`, the active MATH_FUNCTIONROOTS_NEWCODE path): all
 //! roots of f(x) = K on [A, B] by sampling, Brent refinement with a final Newton polish on sign changes, zero
 //! samples, end points, and a finer search near sampled extrema that may touch the axis.

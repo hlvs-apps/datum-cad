@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dConvert_ApproxCurve (ModelingData/TKGeomBase/Geom2dConvert/Geom2dConvert_ApproxCurve.cxx):
 //! approximates a 2D curve (or adaptor) by a C0/C1/C2 BSplineCurve2d using AdvApprox_ApproxAFunction
 //! with AdvApprox_PrefAndRec cut points at the C2 and C3 breaks.

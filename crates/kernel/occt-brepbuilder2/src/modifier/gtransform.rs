@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLib::GTransform (GeomLib.cxx) for 2D curves: a curve under a gp_GTrsf2d (the parametric transformation of
 //! a surface under a 3D transformation). Not in occt-approx2's GeomLib (its follow-up list); ported here for
 //! BRepTools_TrsfModification::NewCurve2d.

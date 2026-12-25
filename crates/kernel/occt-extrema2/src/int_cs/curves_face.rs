@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurvesFace_Intersector with UseBToler false (the way BRepClass3d_SolidExplorer builds it): the points where
 //! a line (or a curve) meets a face, classified IN or ON the face, sorted by curve parameter. Faces on planes,
 //! cylinders, cones, spheres and tori go through HInter::Perform; the others through a polyhedron built once

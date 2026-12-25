@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! C++ `std::ostream << double` with a given precision and the default float field, i.e. C's `%.<p>g` as glibc
 //! prints it (correctly rounded, trailing zeros removed, two-digit minimum exponent, `inf`/`nan`/`-nan`).
 //! The `.brep` writer needs it to produce the same bytes as `BRepTools::Write`.

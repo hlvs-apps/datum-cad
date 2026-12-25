@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurvesFace_Intersector (line case) and Extrema_ExtCC (edge curve vs line) against goldens/classify_lines.json
 //! (oracle/classify_lines.cpp). One intersector per face over the golden's line sequence (its TopolTool keeps the
 //! FClass2d built on the first call).
@@ -59,6 +60,7 @@ fn scode(s: State) -> i64 {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn classify_lines() {
     let mut st = Stats::default();
     for (ci, c) in golden("classify_lines").iter().enumerate() {

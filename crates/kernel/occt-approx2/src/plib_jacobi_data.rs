@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Tables of PLib_JacobiPolynomial (PLib_JacobiPolynomial_Data.pxx, PLib_JacobiPolynomial_Coeffs.pxx of OCCT 8.0.2),
 //! converted mechanically: same decimal literals, so the same doubles.
 #![allow(dead_code, clippy::excessive_precision, clippy::unreadable_literal, clippy::approx_constant)]

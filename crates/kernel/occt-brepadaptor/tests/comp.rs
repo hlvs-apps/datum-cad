@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_WireExplorer and BRepAdaptor_CompCurve on wires read from the oracle's .brep text, against
 //! goldens/badapt_comp.json (oracle/badapt_comp.cpp).
 mod common;
@@ -6,6 +7,7 @@ use occt_brepadaptor::{CompCurve, CurveAdaptor, WireExplorer};
 use occt_topo::{top_exp, Face, IndexedMapOfShape, ShapeEnum, Wire};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn badapt_comp() {
     let cases = golden("badapt_comp");
     let mut t = Agreement::default();

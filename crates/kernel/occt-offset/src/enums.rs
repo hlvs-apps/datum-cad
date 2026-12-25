@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Enumerations for `occt-offset`.
 //!
 //! Port of `BRepOffset_Mode.hxx`, `BRepOffset_Status.hxx`, and `GeomAbs_JoinType`.

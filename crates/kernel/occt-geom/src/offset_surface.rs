@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_OffsetSurface (Geom_OffsetSurface.cxx, Geom_OffsetSurfaceUtils.pxx; CSLib normals in a private module).
 //!
 //! P(U, V) = S(U, V) + Offset * N(U, V). As in OCCT 8, setting the basis or the offset stores the equivalent

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLProp_CLProps2d (GeomLProp_CLProps.hxx, LProp_CurveUtils.hxx): local properties of a Geom2d curve (tangent,
 //! curvature, normal) as BRepClass_Intersector::LocalGeometry uses them. The derivatives come from the curve itself
 //! (Geom2d_Curve::D1/D2/D3, not an adaptor), and asking for a higher order re-evaluates every derivative at that order

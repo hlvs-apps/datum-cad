@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts and CPnts (TKGeomBase): points on curves by arc length and by deflection.
 //!
 //! Ported files: GCPnts_TCurveTypes.hxx, GCPnts_DistFunction(.cxx/2d), GCPnts_AbscissaPoint, GCPnts_UniformAbscissa,

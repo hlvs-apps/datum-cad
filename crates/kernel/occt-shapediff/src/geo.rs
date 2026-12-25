@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Per-node geometry in global coordinates (the sub-shape's cumulative location applied), samples, and point
 //! distances to edges and faces.
 //!

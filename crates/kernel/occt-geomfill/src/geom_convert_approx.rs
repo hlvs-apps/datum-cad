@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private helper porting `GeomConvert_ApproxCurve` using `occt_approx2::adv_approx`.
 //! Follow-up: move to `occt-projapprox` or `occt-convert` during layering cleanup.
 

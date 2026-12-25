@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! SeekAdditionalPoints looks into several gaps at a time when cores are idle. The line stays the same.
 
 use std::sync::Arc;

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The 2D bounding boxes BRepGProp needs: Bnd_Box2d (FoundationClasses/TKMath/Bnd/Bnd_Box2d.cxx, closed boxes
 //! only), BndLib_Add2dCurve::Add / GeomBndLib_Curve2d::Box (ModelingData/TKGeomBase/BndLib, GeomBndLib: Line2d,
 //! Circle2d, Ellipse2d, Hyperbola2d, Parabola2d, BezierCurve2d, BSplineCurve2d, OffsetCurve2d; a trimmed curve is

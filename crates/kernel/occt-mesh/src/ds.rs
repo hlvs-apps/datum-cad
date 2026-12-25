@@ -1,7 +1,8 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1993-2014 OPEN CASCADE SAS
 //
 // This file is part of Open CASCADE Technology software library.
-// (Rust port in occt-rs, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_OrientedEdge.hxx,
+// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_OrientedEdge.hxx,
 //  BRepMesh_Edge.hxx, BRepMesh_Triangle.hxx, BRepMesh_PairOfIndex.hxx,
 //  BRepMesh_DataStructureOfDelaun.{hxx,cxx}, BRepMesh_SelectorOfDataStructureOfDelaun.{hxx,cxx}.)
 //

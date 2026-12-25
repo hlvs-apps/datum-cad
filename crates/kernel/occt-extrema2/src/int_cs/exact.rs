@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The refinement steps of IntCurveSurface_HInter: IntCurveSurface_TheCSFunctionOfHInter (IntImp_ZerCSParFunc),
 //! IntCurveSurface_TheExactHInter (IntImp_IntCS) and IntCurveSurface_TheQuadCurvExactHInter with its function
 //! (IntCurveSurface_QuadricCurveExactInterUtils.pxx).

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Trsf2d: a non-degenerate 2D transformation (ported from gp_Trsf2d.hxx, gp_Trsf2d.cxx), plus
 //! gp_Trsf(gp_Trsf2d) from gp_Trsf.cxx.
 

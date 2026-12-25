@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for `occt-bop` (`BOPAlgo_{BOP,Builder,Section,Splitter,CellsBuilder}`,
 //! `BRepAlgoAPI_*`, and `History`) against `goldens/bop_bool.json` (OCCT 8.0.2,
 //! `SetRunParallel(false)`).

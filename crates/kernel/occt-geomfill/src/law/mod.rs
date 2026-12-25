@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKGeomAlgo/Law`:
 //! `Law.cxx`, `Law_Function.cxx`, `Law_Constant.cxx`, `Law_Linear.cxx`, `Law_S.cxx`,
 //! `Law_BSpline.cxx`, `Law_BSplineKnotSplitting.cxx`, `Law_BSpFunc.cxx`,

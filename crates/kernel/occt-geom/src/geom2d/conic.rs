@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d_Conic and its subclasses Geom2d_Circle, Geom2d_Ellipse, Geom2d_Hyperbola, Geom2d_Parabola
 //! (Geom2d_Conic.cxx, Geom2d_Circle.cxx, Geom2d_Ellipse.cxx, Geom2d_Hyperbola.cxx, Geom2d_Parabola.cxx).
 //!

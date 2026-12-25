@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The OCCT exceptions IntAna and IntAna2d throw explicitly (the only ones a release OCCT build raises).
 
 /// OCCT exceptions as values.

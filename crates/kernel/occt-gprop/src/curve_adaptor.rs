@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The BRepAdaptor_Curve that BRepGProp_Cinert integrates along (ModelingData/TKBRep/BRepAdaptor/BRepAdaptor_Curve.cxx
 //! over GeomAdaptor_TransformedCurve): the edge's 3D curve as a GeomAdaptor_Curve on the edge's range, or, for an
 //! edge without one (a degenerated edge), its first pcurve on its surface as an Adaptor3d_CurveOnSurface

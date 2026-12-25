@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The 2D part of gp (gp_XY ... gp_Parab2d), one module per OCCT class, plus the gp 2D constants from gp.cxx.
 
 mod ax22d;

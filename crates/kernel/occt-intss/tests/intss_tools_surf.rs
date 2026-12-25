@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Adaptor3d_HSurfaceTool sample counts and Adaptor3d_TopolTool (restrictions, vertices, Classify, sampling) on
 //! every surface kind against goldens/intss_tools_surf.json (oracle/intss_tools_surf.cpp).
 mod intss_tools_common;
@@ -8,6 +9,7 @@ use occt_intss::adaptor::hsurface_tool as hst;
 use occt_intss::adaptor::topol_tool::{get_cone_apex_param, TopolTool};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn surface_tools() {
     let mut agr = Agreement::default();
     let mut fails = 0;

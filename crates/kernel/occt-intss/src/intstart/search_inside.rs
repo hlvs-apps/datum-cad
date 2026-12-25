@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntStart_SearchInside.gxx as IntPatch_TheSearchInside (TheFunction = IntPatch_TheSurfFunction,
 //! ThePSurface = Adaptor3d_Surface, TheTopolTool = Adaptor3d_TopolTool): interior starting points of the
 //! intersection of a parametric surface with a quadric, by Newton (math_FunctionSetRoot) from the domain's

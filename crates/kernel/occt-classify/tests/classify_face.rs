@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepClass_FaceClassifier against goldens/classify_face.json (oracle/classify_face.cpp): states, rejection, the
 //! closest edge, its parameter and position for 2D and 3D points; for every third 2D point also the explorer's first
 //! segment and BRepClass_Intersector's result for each edge against it.
@@ -123,6 +124,7 @@ fn trace(face: &Face, p0: Pnt2d, tol: f64, bnd: bool, gap: f64) -> Result<(Vec<f
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn classify_face() {
     let mut st = Stats::default();
     let only: Option<usize> = std::env::var("CF_CASE").ok().map(|s| s.parse().unwrap());

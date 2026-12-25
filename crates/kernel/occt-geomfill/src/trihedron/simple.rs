@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `GeomFill_Fixed.cxx`, `GeomFill_ConstantBiNormal.cxx`,
 //! `GeomFill_DraftTrihedron.cxx`, and `GeomFill_DiscreteTrihedron.cxx`.
 

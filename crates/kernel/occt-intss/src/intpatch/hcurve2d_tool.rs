@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_HCurve2dTool.hxx/.lxx/.cxx: static access to an Adaptor2d_Curve2d for the IntPatch
 //! templates. The accessors are the `Curve2dAdaptor` methods themselves; NbSamples is the one with logic.
 

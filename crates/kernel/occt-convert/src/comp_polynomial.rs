@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert_CompPolynomialToPoles: a B-spline interpolating a sequence of polynomial pieces at the Schoenberg
 //! points of the target knot vector (TKMath/Convert/Convert_CompPolynomialToPoles.cxx).
 //!

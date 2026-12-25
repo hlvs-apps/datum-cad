@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_B3d/B3f, Bnd_B2d/B2f, Bnd_Sphere, Bnd_Range against goldens/bnd_misc.json (oracle/bnd_misc.cpp).
 mod common;
 use common::*;
@@ -166,6 +167,7 @@ fn putr(v: &mut Vec<f64>, r: &BndRange) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_misc() {
     run("bnd_misc", 0, |op, rd| {
         if let Some(o) = op.strip_prefix("b3d_") {

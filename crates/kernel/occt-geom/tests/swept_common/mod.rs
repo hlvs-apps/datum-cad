@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Builds curves and surfaces from the encodings of oracle/geom_swept_common.hxx, and flattens results in its
 //! output layout (putCurve, putD3, putProps, putGTrsf2d).
 #![allow(dead_code)]

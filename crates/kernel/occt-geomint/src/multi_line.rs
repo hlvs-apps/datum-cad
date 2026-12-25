@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ApproxInt_MultiLine.gxx as GeomInt_TheMultiLineOfWLApprox (TheLine = IntPatch_WLine, TheSvSurfaces =
 //! ApproxInt_SvSurfaces): the points of a walking line between two indices, seen by the approximation as one 3D
 //! point and up to two 2D points per multipoint, with tangents from the surfaces object when there is one; and

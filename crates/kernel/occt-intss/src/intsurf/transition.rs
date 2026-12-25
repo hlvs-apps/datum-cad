@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntSurf_Transition.hxx/.lxx/.cxx, IntSurf_TypeTrans.hxx and IntSurf_Situation.hxx.
 
 use crate::{Error, Result};

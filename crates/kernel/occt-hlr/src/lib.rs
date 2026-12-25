@@ -1,8 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Copyright (c) 1995-1999 Matra Datavision
 // Copyright (c) 1999-2014 OPEN CASCADE SAS
 //
 // This file is part of Open CASCADE Technology software library.
-// (Rust port in occt-rs, derived from OCCT 8.0.2 ModelingAlgorithms/TKHLR.)
+// (Rust port, derived from OCCT 8.0.2 ModelingAlgorithms/TKHLR.)
 //
 // Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeAnalysis_FreeBounds.{hxx,lxx,cxx}` and `ShapeAnalysis_BoxBndTree.{hxx,cxx}`.
 //!
 //! Note: the non-shared `ShapeAnalysis_FreeBounds(shape, toler, ...)` constructor requires

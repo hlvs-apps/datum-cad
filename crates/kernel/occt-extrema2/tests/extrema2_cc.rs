@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Curve/curve extrema (3D) against goldens/extrema2_cc.json (oracle/extrema2_cc.cpp): Extrema_ExtCC (ExtElC and
 //! Extrema_ECC with math_GlobOptMin), its evaluation count, and GeomAPI_ExtremaCurveCurve with the Total* queries.
 mod common;
@@ -157,6 +158,7 @@ fn is_parallel_coaxial_circles_distinct_planes(a1: &GeomAdaptorCurve, a2: &GeomA
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_cc() {
     let only: Option<usize> = std::env::var("E2_ONLY").ok().and_then(|s| s.parse().ok());
     let mut tl = Tally::default();

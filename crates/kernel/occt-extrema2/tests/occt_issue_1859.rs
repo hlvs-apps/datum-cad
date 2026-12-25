@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1859: ExtElC / ExtCC for two coaxial circles in distinct
 //! parallel planes (e.g., top & bottom rims of a hole through a plate) must use an exact O(1)
 //! analytical solution rather than falling through to slow global optimization.

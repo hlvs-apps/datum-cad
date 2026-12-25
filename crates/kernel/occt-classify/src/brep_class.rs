@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 2D point-in-face classification: BRepClass_Edge, BRepClass_FaceExplorer, BRepClass_Intersector,
 //! BRepClass_FClass2dOfFClassifier (TopClass_Classifier2d.pxx), BRepClass_FClassifier (TopClass_FaceClassifier.pxx),
 //! BRepClass_FaceClassifier.

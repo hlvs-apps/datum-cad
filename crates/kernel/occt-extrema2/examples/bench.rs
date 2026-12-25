@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark against OCCT 8.0.2 (pair: oracle/extrema2_bench.cpp): Extrema_ExtCC on the 510 curve pairs of
 //! goldens/extrema2_cc.json with each "cc" record's ranges and tolerances. Prints "<op> <ns/op> <checksum>", best
 //! of 5 runs. Also Extrema_ExtCS and Extrema_ExtSS on the first "cs" / "ss" record of every case of

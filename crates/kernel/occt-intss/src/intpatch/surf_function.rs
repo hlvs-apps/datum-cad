@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntImp_ZerImpFunc.gxx/.lxx as IntPatch_TheSurfFunction (ThePSurface = Adaptor3d_Surface,
 //! TheISurface = IntSurf_Quadric): F(u, v) = Quadric.Distance(S(u, v)), with its gradient in (u, v), and the
 //! tangent direction of the intersection at the last point.

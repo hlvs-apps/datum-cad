@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLib_MakeCurvefromApprox (GeomLib_MakeCurvefromApprox.cxx): B-spline curves from an AdvApprox result.
 //!
 //! The `Raise_if` checks are compiled out of release OCCT; the port keeps them as `Err` (OutOfRange / NotDone),

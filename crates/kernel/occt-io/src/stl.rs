@@ -1,6 +1,7 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //
-// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL) for occt-rs.
+// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL).
 
 //! Binary and ASCII STL reader, B-Rep shape builder (`stl_to_shape`), and tessellated writer.
 
@@ -464,7 +465,7 @@ pub fn write_stl_binary(
 
     let mut out = Vec::with_capacity(84 + 50 * mesh.triangles.len());
     let mut header = [0u8; 80];
-    let banner = b"occt-rs binary STL";
+    let banner = b"datum binary STL";
     header[..banner.len()].copy_from_slice(banner);
     out.extend_from_slice(&header);
     out.extend_from_slice(&n_tri.to_le_bytes());

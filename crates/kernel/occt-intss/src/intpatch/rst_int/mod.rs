@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_RstInt.cxx: PutVertexOnLine, which finds where a walking (or restriction) line crosses the
 //! restriction arcs of one surface and puts vertices there (with their arcs, arc parameters, transitions and
 //! domain vertices), with the IntPatch_CurvIntSurf / IntPatch_CSFunction refinement (`curv_int_surf`) and the

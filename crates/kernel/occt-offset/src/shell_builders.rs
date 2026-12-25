@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Robust analytic solid-offset & thick-solid (shelling) builders for:
 //! 1. General prismatic solids (arbitrary concave/convex polygons, holes,
 //!    rounded corners with `t < R` and `t >= R`, multi-face openings),

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtElCS (Extrema_ExtElCS.cxx): extrema between an elementary curve and an elementary surface, for the
 //! pairs Extrema_ExtCS uses (line/plane, line/cylinder, line/sphere, circle/plane, circle/cylinder, circle/sphere,
 //! hyperbola/plane). Line/cone, line/torus, circle/cone and circle/torus throw Standard_NotImplemented in OCCT

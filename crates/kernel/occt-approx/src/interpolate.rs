@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAPI_Interpolate and Geom2dAPI_Interpolate (TKGeomAlgo/GeomAPI/GeomAPI_Interpolate.cxx,
 //! Geom2dAPI/Geom2dAPI_Interpolate.cxx). The two files differ only in the dimension; they are ported once over
 //! `[f64; D]` and instantiated for 3 (`GeomApiInterpolate`) and 2 (`Geom2dApiInterpolate`).

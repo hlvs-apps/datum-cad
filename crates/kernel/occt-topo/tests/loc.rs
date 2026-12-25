@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopLoc_Location against goldens/topo_loc.json (oracle/topo_loc.cpp): item lists must be equal (same datums,
 //! same powers, same order) and transformations bit-identical.
 mod common;
@@ -6,6 +7,7 @@ use occt_testkit::{golden, Agreement};
 use occt_topo::{Datum3D, Location};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn location_algebra() {
     let cases = golden("topo_loc");
     let mut ids = Ids::default();

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The `gp` package constants (ported from gp.hxx, gp.cxx). The 2D ones are in the 2D modules.
 
 use crate::ax1::Ax1;

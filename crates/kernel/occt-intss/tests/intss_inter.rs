@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_Intersection against OCCT 8.0.2: goldens/intss_inter_{gg,inf,gp,pp,aux}.json from
 //! oracle/intss_inter.cpp (see there for the case format). Every case compares the throw, IsDone, IsEmpty,
 //! TangentFaces, OppositeFaces (with their throws), the isolated points and every line in full (common::line_json:
@@ -324,24 +325,28 @@ fn check(name: &str, t: &Totals) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn inter_geom_geom() {
     let t = run("intss_inter_gg");
     check("intss_inter_gg", &t);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn inter_infinite() {
     let t = run("intss_inter_inf");
     check("intss_inter_inf", &t);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn inter_geom_param() {
     let t = run("intss_inter_gp");
     check("intss_inter_gp", &t);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn inter_param_param() {
     let t = run("intss_inter_pp");
     check("intss_inter_pp", &t);

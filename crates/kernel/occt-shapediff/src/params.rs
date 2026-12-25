@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The defining numbers of a curve or surface, named, in the order GeomTools writes them (so a difference can be
 //! reported as "Cylinder radius" or "BSplineSurface pole[12].y"), and comparison of two such lists.
 

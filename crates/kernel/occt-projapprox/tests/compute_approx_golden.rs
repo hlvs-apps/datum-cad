@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential test for ProjLib_ComputeApprox against goldens/projapprox_compute.json.
 
 #[path = "../../occt-extrema/tests/common/mod.rs"]
@@ -104,6 +105,7 @@ fn eval(a: &[f64]) -> occt_projapprox::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn compute_approx_matches_occt() {
     let cases = golden("projapprox_compute");
     let mut by_op: std::collections::BTreeMap<String, (Agreement, usize)> = std::collections::BTreeMap::new();

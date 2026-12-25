@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dInt_Geom2dCurveTool (the curve tool of Geom2dInt_GInter) and Geom2dInt_TheProjPCurOfGInter (the
 //! projection of a point on a parametric curve: Extrema_GCurveLocator sampling then Extrema_GenLocateExtPC, a
 //! math_FunctionRoot on Extrema_GFuncExtPC), private 2D ports of the Extrema templates.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Edge: an edge's curve representations, flags and ranges, and its pcurves on a face against the
 //! reference curve (the SameParameter deviation check).
 //!

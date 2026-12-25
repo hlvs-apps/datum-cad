@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_Sinert and BRepGProp_Vinert (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Sinert.cxx,
 //! BRepGProp_Vinert.cxx): the surface and volume properties of one face, as a GProp_GProps whose reference point
 //! is `loc`, computed by BRepGProp_Gauss.

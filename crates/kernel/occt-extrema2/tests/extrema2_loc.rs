@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_LocateExtPC (3D) against goldens/extrema2_loc.json (oracle/extrema2_loc.cpp): results and the number of
 //! curve evaluations of every run.
 mod common;
@@ -18,6 +19,7 @@ fn b(x: bool) -> f64 {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_loc() {
     let mut tl = Tally::default();
     for (ci, case) in golden("extrema2_loc").iter().enumerate() {

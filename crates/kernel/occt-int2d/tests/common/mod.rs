@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared helpers for the occt-int2d golden tests: rebuild conics and domains from oracle/int2d_common.hxx
 //! descriptions and compare an intersection result with OCCT's.
 #![allow(dead_code)]

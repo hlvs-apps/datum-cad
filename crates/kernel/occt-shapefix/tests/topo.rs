@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for ShapeFix topology against `goldens/shapefix_topo.json`.
 
 use occt_shapeanalysis::shape_build::ShapeBuildReShape;

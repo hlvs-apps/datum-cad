@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! General curved-surface, canal-surface, spherical-polytope, and concave-round
 //! solid offset & shelling builders for `MakeOffset`:
 //! 1. Obliquely-cut (slant-cut) cylinder Arc Minkowski sums with exact canal surfaces,

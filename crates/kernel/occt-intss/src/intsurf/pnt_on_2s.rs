@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntSurf_PntOn2S.hxx/.lxx/.cxx: a 3D point with its parameters on two surfaces.
 
 use occt_gp::{Pnt, Pnt2d};

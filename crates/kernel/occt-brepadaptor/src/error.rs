@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by the adaptors, as `Err` values.
 
 /// An OCCT exception. Each variant is the exception class; the string names the place that raises it.

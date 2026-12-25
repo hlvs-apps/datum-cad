@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Lin: an infinite line (ported from gp_Lin.hxx, gp_Lin.cxx).
 
 use crate::error::Result;

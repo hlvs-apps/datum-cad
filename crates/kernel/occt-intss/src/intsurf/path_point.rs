@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntSurf_PathPoint.hxx/.lxx/.cxx and IntSurf_PathPointTool.hxx/.lxx: a start point on the domain
 //! boundary for IntWalk_IWalking, with its (U, V) parameters (several when the point is multiple).
 //!

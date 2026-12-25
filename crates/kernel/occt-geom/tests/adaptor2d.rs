@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dAdaptor_Curve against OCCT 8.0.2 (goldens/adaptor2d.json from oracle/adaptor2d.cpp): properties,
 //! intervals, accessors, NbSamples, Geom2dAdaptor::MakeCurve and sequences of evaluations on one adaptor (span cache
 //! rebuilds, reloads, end points, Trim, ShallowCopy, offset curves through their basis adaptor).
@@ -250,6 +251,7 @@ fn seq(_op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn adaptor2d() {
     run("adaptor2d", seq, |_| 0);
 }

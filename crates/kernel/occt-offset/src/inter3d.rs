@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_Inter3d.hxx` / `BRepOffset_Inter3d.cxx`.
 //!
 //! Computes 3D face-face intersections between offset faces using

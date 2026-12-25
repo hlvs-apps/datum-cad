@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepSweep_Translation, BRepSweep_Prism and BRepPrimAPI_MakePrism: the linear sweep of a shape along a vector
 //! (or a direction, infinite or semi-infinite).
 

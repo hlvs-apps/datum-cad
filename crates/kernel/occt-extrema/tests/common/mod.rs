@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared golden runner for the occt-extrema tests: reads the flattened inputs of oracle/extrema*.cpp (layouts of
 //! oracle/gp_common.hxx and oracle/extrema_common.hxx), rebuilds curves, and compares outputs per op with
 //! occt_testkit::Agreement.

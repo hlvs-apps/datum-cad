@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib SameParameter / SameRange / CheckSameRange / BuildCurve(s)3d / UpdateEdgeTolerance against
 //! goldens/brepb2_samep.json (oracle/brepb2_samep.cpp): every result written with BRepTools::Write format 3 must be
 //! byte-identical, booleans equal.
@@ -69,6 +70,7 @@ fn run(text: &str, name: &str, a: &[f64]) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn samep() {
     let mut t = Tally::default();
     let mut order_dependent = 0;

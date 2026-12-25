@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeShell (TKTopAlgo/BRepLib/BRepLib_MakeShell.cxx) and BRepBuilderAPI_MakeShell: a shell of one face per
 //! C2 patch of a surface, the patches sharing their iso edges, with 3D curves built, regularity encoded and
 //! degenerated edges marked.

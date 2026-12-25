@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Comprehensive integration tests for `MakeThickSolid` (shelling) and
 //! `MakeOffsetShape` on real-world non-box solids, self-intersecting concave
 //! corners, plates with through-holes, rounded-corner plates (`t < R` and

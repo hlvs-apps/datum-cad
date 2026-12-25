@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_TheIWalking (IntWalk_IWalking.gxx) against goldens/intss_iwalk.json (oracle/intss_iwalk.cpp): the walk
 //! run on the oracle's own path and interior points, every line point, flag, index and the function's evaluation
 //! counts compared.
@@ -119,6 +120,7 @@ fn walk(c: &Value, counts: &mut [u64; 3]) -> occt_intss::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn iwalking() {
     let mut agr = Agreement::default();
     let only: Option<usize> = std::env::var("IW_CASE").ok().and_then(|v| v.parse().ok());

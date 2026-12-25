@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark pair for oracle/geomint_bench.cpp (same splitmix64 inputs, best of 5, equal checksums).
 
 use occt_approx::bspl_compute_line::ParametrizationType;

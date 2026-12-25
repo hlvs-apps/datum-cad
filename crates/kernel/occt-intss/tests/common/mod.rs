@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared helpers of the occt-intss tests (docs/intss/model.md): surfaces rebuilt from the JSON written by
 //! oracle/intss_common.hxx, a dump of any port `Line` in the same JSON form as the oracle's `iss::line`, and two
 //! comparers: exact (discrete parts equal, values through `Agreement`) and tolerance mode (vertex sets and points

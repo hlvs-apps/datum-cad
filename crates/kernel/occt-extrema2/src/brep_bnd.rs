@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepBndLib::Add(S, B, useTriangulation = true) for shapes without meshes, with every surface kind.
 //!
 //! occt-bnd's `brep_bnd_lib::add` boxes faces on planes and elementary surfaces and refuses the others; this

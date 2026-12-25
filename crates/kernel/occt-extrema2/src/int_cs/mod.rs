@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurveSurface_HInter (IntCurveSurface_Inter.pxx, IntCurveSurface_InterUtils.pxx): curve/surface
 //! intersection points on any curve and surface. Conics on quadrics (and lines on tori) go through IntAna; other
 //! curves on quadrics through TheQuadCurvExactHInter; everything else through the polyhedral path: a polygon on

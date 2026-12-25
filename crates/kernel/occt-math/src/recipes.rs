@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The numerical-recipes kernels of OCCT 8.0.2 `math_Recipes.cxx`: LU_Decompose / LU_Solve / LU_Invert,
 //! SVD_Decompose / SVD_Solve, Jacobi (with EigenSort), DACTCL_Decompose / DACTCL_Solve.
 //!

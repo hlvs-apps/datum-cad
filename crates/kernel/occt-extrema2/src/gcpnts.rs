@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts_AbscissaPoint::Length(C) (with CPnts_AbscissaPoint::Length): the curve length by Gauss integration of
 //! |C'(u)|, interval by interval on a curve with several CN pieces. Extrema_GGenExtCC compares the two curves'
 //! lengths with it to rebalance their sampling intervals.

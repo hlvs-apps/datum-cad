@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Pnt methods (ported from gp_Pnt.hxx, gp_Pnt.cxx). The type is defined in xyz.rs.
 
 use crate::ax1::Ax1;

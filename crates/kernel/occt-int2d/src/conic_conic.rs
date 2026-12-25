@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurve_IntConicConic (.hxx/.lxx/.cxx): intersection of two 2D conics. Line/line, line/circle,
 //! circle/circle and line/ellipse are closed-form (conic_conic1.rs); the other pairs run the implicit/parametric
 //! intersector on (IConicTool of the first, PConic of the second), bounding the parametric domain of a

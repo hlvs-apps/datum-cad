@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! brep_tools::read on 2D parabola / Bezier / B-spline / offset pcurves and rectangular trimmed / offset surfaces,
 //! against OCCT 8.0.2 reading the same text (goldens/extrema_brepread.json from oracle/extrema_brepread.cpp): surface
 //! kind and values, pcurve kind, range and D1, IsClosed and UVPoints (through IsPlane and the trimmed plane).
@@ -75,6 +76,7 @@ fn describe(text: &str) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn brep_read_new_geometry_kinds() {
     let cases = golden("extrema_brepread");
     let mut ag = Agreement::default();

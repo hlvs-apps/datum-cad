@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib tolerance and range utilities (TKTopAlgo/BRepLib/BRepLib.cxx): CheckSameRange, UpdateTolerances (on
 //! the input shape: the mutable-input path, no BRepTools_ReShape), UpdateInnerTolerances.
 //!

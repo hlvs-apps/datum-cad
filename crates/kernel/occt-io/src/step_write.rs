@@ -1,6 +1,7 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //
-// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL) for occt-rs.
+// Pure-Rust CAD file I/O (STEP AP214/AP242 and STL).
 
 //! ISO 10303-21 STEP AP214 writer (`write_step`).
 
@@ -1368,10 +1369,10 @@ pub fn write_step(shape: &Shape, product_name: &str) -> Result<String> {
     let mut out = String::with_capacity(w.data.len() + 512);
     out.push_str("ISO-10303-21;\n");
     out.push_str("HEADER;\n");
-    out.push_str("FILE_DESCRIPTION(('occt-rs STEP AP214 export'),'2;1');\n");
+    out.push_str("FILE_DESCRIPTION(('STEP AP214 export'),'2;1');\n");
     let _ = writeln!(
         out,
-        "FILE_NAME('{esc_prod}.step','2026-01-01T00:00:00',('occt-rs'),('occt-rs'),'occt-io 0.1.0','occt-rs','');"
+        "FILE_NAME('{esc_prod}.step','2026-01-01T00:00:00',('datum'),('datum'),'datum','datum','');"
     );
     out.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\n");
     out.push_str("ENDSEC;\n");

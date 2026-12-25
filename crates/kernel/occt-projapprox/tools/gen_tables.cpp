@@ -1,6 +1,6 @@
 // Writes OCCT 8.0.2's AppCont_ContMatrices tables (the .pxx literals as the C++ compiler rounds them) as raw
 // little-endian doubles into src/app_cont/tables/. Build and run from the crate directory:
-//   g++ -O0 -std=c++17 -I$HOME/Documents/occt-rs-ref/occt-8.0.2/src/ModelingData/TKGeomBase/AppCont tools/gen_tables.cpp -o /tmp/gen_tables && /tmp/gen_tables
+//   g++ -O0 -std=c++17 -I$OCCT_SOURCE/src/ModelingData/TKGeomBase/AppCont tools/gen_tables.cpp -o /tmp/gen_tables && /tmp/gen_tables
 #include <cstdio>
 #include <AppCont_ContMatrices_BB.pxx>
 #include <AppCont_ContMatrices_InvM.pxx>

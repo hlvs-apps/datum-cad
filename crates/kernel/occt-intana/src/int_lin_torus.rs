@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_IntLinTorus (IntAna_IntLinTorus.hxx/.lxx/.cxx): line / torus, a quartic in the line parameter. Roots
 //! whose point is not on the torus (squared distance > 1e-10 after projection) are dropped; if all are dropped the
 //! result is not done.

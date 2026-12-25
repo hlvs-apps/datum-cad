@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The oracles' CountCurve: a GeomAdaptor_Curve counting its evaluations (D0, D1, D2, DN).
 #![allow(dead_code)]
 

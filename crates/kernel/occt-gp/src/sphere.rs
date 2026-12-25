@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Sphere (ported from gp_Sphere.hxx, gp_Sphere.cxx).
 
 use crate::error::{Error, Result};

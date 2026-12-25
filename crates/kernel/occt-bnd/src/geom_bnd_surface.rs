@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomBndLib surfaces (ModelingData/TKGeomBase/GeomBndLib, OCCT 8.0.2), which BndLib_AddSurface::Add / AddOptimal
 //! delegate to: GeomBndLib_Surface's dispatch and the elementary evaluators Plane, Cylinder, Cone, Sphere, Torus
 //! (Box and BoxOptimal, which is Box for all but the torus).

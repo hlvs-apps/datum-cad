@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepAdaptor_Curve, BRepAdaptor_Curve2d and BRepAdaptor_Surface.
 //!
 //! Port of BRepAdaptor_Curve.cxx, BRepAdaptor_Curve2d.cxx and BRepAdaptor_Surface.cxx (TKBRep). In OCCT 8 these are

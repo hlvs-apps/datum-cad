@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurveSurface_ThePolyhedronOfHInter (IntCurveSurface_PolyhedronUtils.pxx): a surface sampled on a
 //! (nbdeltaU + 1) x (nbdeltaV + 1) grid through GeomGridEval, split into 2 nbdeltaU nbdeltaV triangles, with
 //! its deflection, per-triangle boxes and border deflection.

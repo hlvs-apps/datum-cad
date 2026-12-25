@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_ValidateEdge and BRepCheck::PrecCurve / PrecSurface: the deviation between an edge's reference curve and
 //! one of its curves on a surface, sampled at 23 parameters.
 //!

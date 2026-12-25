@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-extrema's BRep_Tool::CurveOnPlane golden (goldens/extrema_curveonplane.json, oracle/extrema_curveonplane.cpp)
 //! re-run with this crate's ProjectOnPlane / ProjectedCurve: every case, including those occt-topo skips because
 //! OCCT approximates them. The edge, location and range handling is occt-topo's (BRep_Tool::Curve + the location
@@ -110,6 +111,7 @@ fn eval(i: &mut In) -> Result<Vec<f64>, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn curve_on_plane_matches_occt() {
     let (stats, skips) = run(
         "extrema_curveonplane",

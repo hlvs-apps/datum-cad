@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib_Cache and BSplCLib_CacheParams (ported from BSplCLib_Cache.cxx/.hxx, BSplCLib_CacheParams.hxx):
 //! the Taylor polynomial of one span of a B-spline curve, rebuilt only when the parameter leaves the span.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The 2D point/curve extrema the classifiers need, private to this crate until occt-extrema has a 2D instance:
 //! - Extrema_Curve2dTool (Extrema_Curve2dTool.hxx/.cxx) as the trait [`Curve2dTool`] on Geom2dAdaptor_Curve;
 //! - Extrema_POnCurv2d ([`POnCurv2d`]);

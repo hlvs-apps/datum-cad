@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_MakeSimpleOffset.hxx` / `BRepOffset_MakeSimpleOffset.cxx`.
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.

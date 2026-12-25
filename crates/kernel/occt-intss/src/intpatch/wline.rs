@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_WLine.hxx/.lxx/.cxx: a walking intersection line, a polyline of points on both surfaces
 //! (an owned LineOn2S; OCCT shares it through a handle) with its vertices, periods and arcs.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-gp against OCCT 8.0.2 (pair: oracle/gp_bench.cpp). Same inputs (splitmix64, seed 0xbe7c), same
 //! loops; prints "<op> <ns/op> <checksum>" with the best of 5 runs. The checksums must equal the C++ ones.
 //!   cargo run --release -p occt-gp --example bench

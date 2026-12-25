@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAdaptor_Surface against OCCT 8.0.2 (goldens/adaptor_surf.json from oracle/adaptor_surf.cpp): properties,
 //! intervals, resolutions, accessors and sequences of evaluations on one adaptor (patch cache rebuilds, local
 //! evaluation at the bounds, reloads that keep the evaluation data, ShallowCopy).
@@ -250,6 +251,7 @@ fn seq(_op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn adaptor_surf() {
     run("adaptor_surf", seq, |_| 0);
 }

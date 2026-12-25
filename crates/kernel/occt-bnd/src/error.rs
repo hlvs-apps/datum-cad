@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by the bounding-box code, as `Err` values.
 
 /// The exceptions Bnd/BndLib/BRepBndLib raise (in release OCCT too: explicit `throw`s).

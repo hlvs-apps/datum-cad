@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 intersection-line approximation (card T6b): ApproxInt (KnotTools, SvSurfaces, MultiLine,
 //! Approx), GeomInt (WLApprox, LineConstructor, LineTool, ParameterAndOrientation, IntSS, AdjustPeriodic) and
 //! GeomAPI_IntSS, on top of occt-intss (IntPatch_Intersection) and occt-approx (AppDef/Approx generics).

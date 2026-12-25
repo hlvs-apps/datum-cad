@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_GTrsf2d: a general (affine) 2D transformation (ported from gp_GTrsf2d.hxx, gp_GTrsf2d.cxx).
 
 use super::ax2d::Ax2d;

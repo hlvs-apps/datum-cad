@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntWalk_PWalking.cxx/.hxx/.lxx: marching along the intersection of two parametric surfaces from a
 //! start point, with step control by deflection and UV angles, re-framing on the surfaces' bounds, restart in the
 //! other direction, closed-line detection, extension through tangent zones and the boundary helpers that

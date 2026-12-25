@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential testing against OCCT 8.0.2: load a golden written by an `oracle/` program and compare floats.
 //!
 //! A golden is `{"oracle": name, "occt": "8.0.2", "cases": [...]}`; doubles are printed with `%.17g`, so parsing
@@ -6,14 +7,24 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// The repository root (where `goldens/` lives).
+/// The folder of the kernel's workspace.
 pub fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// Where the numbers of a golden lie. The small ones are in the repository (`goldens/`); the folder named by
+/// `OCCT_GOLDENS` holds all of them. A test that needs one of the others is `#[ignore]`d.
+pub fn golden_path(name: &str) -> PathBuf {
+    let own = root().join("goldens").join(format!("{name}.json"));
+    match std::env::var_os("OCCT_GOLDENS") {
+        Some(all) if !own.exists() => PathBuf::from(all).join(format!("{name}.json")),
+        _ => own,
+    }
 }
 
 /// The cases of `goldens/<name>.json`. Panics with how to make it when it is missing.
 pub fn golden(name: &str) -> Vec<Value> {
-    let p = root().join("goldens").join(format!("{name}.json"));
+    let p = golden_path(name);
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
         panic!("{}: {e}. Make it: make -C oracle && oracle/bin/{name} > goldens/{name}.json", p.display())
     });

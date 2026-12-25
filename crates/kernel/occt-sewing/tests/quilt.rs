@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! goldens/sewing_quilt.json (oracle/sewing_quilt.cpp): BRepTools_Quilt over shuffled faces, Bind(Edge) (same and
 //! opposite orientations -> pcurve reversal), Bind(Vertex) (NeedCopied + CopyShape), chained Bind, non-orientable
 //! shells, loose shapes, duplicate Add, and NurbsConvert B-spline pcurves.
@@ -11,6 +12,7 @@ use occt_topo::{Edge, Orientation, ShapeEnum, Vertex};
 use serde_json::Value;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn quilt_matches_occt() {
     let cases = occt_testkit::golden("sewing_quilt");
     let mut ops_total = 0usize;

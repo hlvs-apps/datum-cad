@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurveSurface_ThePolygonOfHInter (IntCurveSurface_PolygonUtils.pxx): a curve sampled into a polyline, with
 //! its box enlarged by the deflection and the map back from (segment, parameter on segment) to the curve.
 

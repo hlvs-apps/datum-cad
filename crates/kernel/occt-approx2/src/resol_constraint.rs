@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppParCurves_ResolConstraint (TKGeomBase/AppParCurves/AppParCurves_ResolConstraint.gxx, instantiated by OCCT
 //! as AppDef_ResConstraintOfMyGradientOfCompute and friends): the poles of a Bezier multi-curve moved, by
 //! math_Uzawa, the least distance that makes the curve pass through the PassPoint constraints and be parallel to

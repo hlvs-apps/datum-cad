@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Elementary surfaces (Plane, Cylindrical, Conical, Spherical, Toroidal) against OCCT 8.0.2
 //! (goldens/geom_elem.json from oracle/geom_elem.cpp). The surface encoding is shared with the swept-surface tests.
 
@@ -86,6 +87,7 @@ fn ops(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn elementary_surfaces() {
     run("geom_elem", ops, |_| 0);
 }

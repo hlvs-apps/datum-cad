@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Shell: a shell on its own (empty, connected) and in a solid (closed, orientable).
 //!
 //! Port of BRepCheck_Shell.cxx. `Closed` counts the faces on each edge (RedundantFace, NotConnected,

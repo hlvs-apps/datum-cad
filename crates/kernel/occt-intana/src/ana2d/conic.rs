@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna2d_Conic (IntAna2d_Conic.hxx/.cxx): a 2D conic in implicit form
 //! A x^2 + B y^2 + 2 C x y + 2 D x + 2 E y + F = 0.
 

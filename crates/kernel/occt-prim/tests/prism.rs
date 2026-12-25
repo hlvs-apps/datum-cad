@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrimAPI_MakePrism against goldens/prim_prism.json (oracle/prim_prism.cpp): the input shape is read from the
 //! same .brep text OCCT swept.
 mod common;
@@ -25,6 +26,7 @@ fn make(c: &serde_json::Value) -> Result<Shape, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn prism() {
     let mut t = Tally::default();
     for c in golden("prim_prism") {

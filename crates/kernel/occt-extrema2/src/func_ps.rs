@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_FuncPSNorm (Extrema_FuncPSNorm.cxx): the gradient of the square distance from a point to a surface,
 //! F(u, v) = (PS . dS/du, PS . dS/dv), with its Jacobian, for math_FunctionSetRoot. GetStateNumber records the
 //! last evaluated point as a solution unless one within Precision::PConfusion() (in UV) is already recorded.

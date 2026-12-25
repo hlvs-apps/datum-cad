@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of the second part of OCCT 8.0.2's shape construction layer, on top of occt-brepbuilder:
 //!
 //! - GCPnts / CPnts (TKGeomBase): curve sampling by deflection and by arc length ([`gcpnts`]);

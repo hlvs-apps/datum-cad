@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_GenLocateExtPS (Extrema_GenLocateExtPS.cxx) with Extrema_FuncPSDist: the extremum of the distance from
 //! a point to a surface near a start (u, v), by the normal-projection criterion (math_FunctionSetRoot on
 //! Extrema_FuncPSNorm, falling back to math_NewtonFunctionSetRoot) or the distance criterion (math_BFGS, falling

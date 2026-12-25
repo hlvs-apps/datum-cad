@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dAdaptor_Curve (ModelingData/TKG2d/Geom2dAdaptor/Geom2dAdaptor_Curve.hxx/.cxx, with the offset evaluation of
 //! Geom2d/Geom2d_OffsetCurveUtils.pxx) and Geom2dAdaptor::MakeCurve (Geom2dAdaptor.cxx): a Geom2d curve seen
 //! through the Adaptor2d_Curve2d interface, restricted to `[First, Last]`, with OCCT 8's evaluation paths:

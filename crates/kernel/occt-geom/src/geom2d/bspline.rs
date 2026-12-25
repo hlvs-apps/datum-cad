@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d_BSplineCurve (Geom2d_BSplineCurve.cxx, Geom2d_BSplineCurve_1.cxx), adapted from the Geom port
 //! (`crate::bspline_curve`): Geom2d differs in the rational constructor (always checks rationality), InsertKnot
 //! (no Add argument: InsertKnots' default Add = false), the RemoveKnot range check, the old loop

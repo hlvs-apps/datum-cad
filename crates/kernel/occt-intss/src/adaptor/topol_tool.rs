@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of Adaptor3d_TopolTool.hxx/.cxx: the domain of a surface seen as its natural restrictions (2D lines on the
 //! bounds of the parametric rectangle, plus the apex line of a cone bounded in U only), their end vertices,
 //! point classification against the rectangle and the sample points the intersection algorithms start from.

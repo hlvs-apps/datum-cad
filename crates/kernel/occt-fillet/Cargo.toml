@@ -43,3 +43,6 @@ occt-blend = { path = "../occt-blend" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `d1_point` gives the point of `d1` to the last bit, for every kind of surface.
 
 use std::sync::Arc;

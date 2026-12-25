@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp.cxx): the linear, surface and volume properties of
 //! a shape, summed over its edges or faces with GProp_GProps::Add.
 //!

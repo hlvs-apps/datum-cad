@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/{BOPDS, BOPTools}` plus
 //! `BOPAlgo_Options`, `BOPAlgo_Algo`, `BOPAlgo_PaveFiller` (`_1`..`_11`), and
 //! `BOPAlgo_Tools` helpers used by PaveFiller (card T7b — Milestone 5b).

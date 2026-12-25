@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Mat: 3x3 matrix (ported from gp_Mat.hxx, gp_Mat.cxx).
 
 use crate::error::{Error, Result};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntStart_SearchOnBoundaries.gxx as instantiated by IntPatch: IntPatch_TheSOnBounds (TheArc =
 //! Adaptor2d_Curve2d, TheVertex = Adaptor3d_HVertex, TheSOBTool = IntPatch_HInterTool, TheFunction =
 //! IntPatch_ArcFunction, TheTopolTool = Adaptor3d_TopolTool), with IntPatch_ThePathPointOfTheSOnBounds and

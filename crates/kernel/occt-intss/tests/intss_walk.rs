@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntWalk_PWalking and IntWalk_TheInt2S against goldens/intss_walk.json (oracle/intss_walk.cpp): walks on surface
 //! pairs weighted to the hard cases (tangency, seams, poles and apexes, singular cylinder pairs, several-branch
 //! free-form pairs, trimmed and bounded boxes), PutToBoundary + SeekAdditionalPoints after each walk,
@@ -389,6 +390,7 @@ fn run(name: &str) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn intss_walk() {
     run("intss_walk");
 }
@@ -396,6 +398,7 @@ fn intss_walk() {
 /// Tangent and nearly tangent pairs, equal-radii cylinders, apexes, trimmed and bounded boxes, the start-point
 /// constructor (oracle/bin/intss_walk 12 hard).
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn intss_walk_hard() {
     run("intss_walk_hard");
 }

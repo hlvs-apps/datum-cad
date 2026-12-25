@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_ElementarySurface and its subclasses Geom_Plane, Geom_CylindricalSurface, Geom_ConicalSurface,
 //! Geom_SphericalSurface, Geom_ToroidalSurface (the matching .cxx files). Evaluation goes through ElSLib.
 

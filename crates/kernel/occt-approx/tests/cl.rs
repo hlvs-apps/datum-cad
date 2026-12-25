@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_ComputeLine (AppDef_Compute) and Approx_MCurvesToBSpCurve against goldens/approx_cl.json
 //! (oracle/approx_cl.cpp).
 
@@ -23,6 +24,7 @@ fn flat(c: &MultiCurve) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn compute_line() {
     let mut agr = Agreement::default();
     let (mut n, mut ub, mut errs, mut run, mut all, mut pieces, mut tr_cmp, mut ints_ok) = (0, 0, 0, 0, 0, 0, 0, 0u64);

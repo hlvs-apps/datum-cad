@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Law_Constant.cxx`, `Law_Linear.cxx`, `Law_BSpFunc.cxx`,
 //! `Law_S.cxx`, `Law_Interpol.cxx`, and `Law_Composite.cxx`.
 

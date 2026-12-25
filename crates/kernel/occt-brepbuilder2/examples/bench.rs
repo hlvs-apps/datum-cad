@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-brepbuilder2, the Rust side of oracle/brepb2_bench.cpp (same workloads on the same shapes; see
 //! there). Prints `name ns/op checksum`, best of 5 runs.
 //!

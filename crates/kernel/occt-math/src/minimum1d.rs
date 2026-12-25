@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! One-dimensional minimisation of OCCT 8.0.2 math: math_BracketMinimum (`math_BracketMinimum.cxx/.lxx`) and
 //! math_BrentMinimum (`math_BrentMinimum.cxx/.lxx`).
 

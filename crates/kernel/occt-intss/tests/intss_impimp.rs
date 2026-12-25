@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPatch_ImpImpIntersection against OCCT 8.0.2: goldens/intss_impimp{,_ct,_cycy,_cycy2}.json from
 //! oracle/intss_impimp.cpp (see there for the case format). Every case compares the status, the accessors (with
 //! their throws), the isolated points and every line: type, transitions, iso flags, the GLine geometry, the ALine
@@ -369,21 +370,25 @@ fn run(name: &str, max_ulps: u64) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn impimp_pln_cyl_sph() {
     run("intss_impimp", 0);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn impimp_cone_torus() {
     run("intss_impimp_ct", 0);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn impimp_cyl_cyl() {
     run("intss_impimp_cycy", 0);
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn impimp_cyl_cyl_2() {
     run("intss_impimp_cycy2", 0);
 }

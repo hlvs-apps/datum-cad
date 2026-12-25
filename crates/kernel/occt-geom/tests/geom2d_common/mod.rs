@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared parts of the Geom2d golden tests: 2D Put impls, readers for Ax2d/Ax22d/Trsf2d and the curve description
 //! of oracle/geom2d_common.hxx.
 #![allow(dead_code)]

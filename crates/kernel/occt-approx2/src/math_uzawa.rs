@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_Uzawa (TKMath/math/math_Uzawa.cxx): the closest point to a starting point under linear constraints
 //! C.X = S (Nce equalities) and C.X >= S (Nci inequalities). With equalities only it solves directly through
 //! (C.C^T)^-1 (math_Crout); otherwise it runs Uzawa's dual iteration.

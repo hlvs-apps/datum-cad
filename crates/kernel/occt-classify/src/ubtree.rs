@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! NCollection_UBTree (unbalanced binary tree of bounding boxes), NCollection_UBTreeFiller (random insertion
 //! order from std::mt19937 with its default seed) and math_BullardGenerator. The tree's shape decides the order in
 //! which a selector meets the objects, which BRepClass3d's line selector keeps, so all three are faithful.

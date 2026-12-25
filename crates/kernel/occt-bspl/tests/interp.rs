@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib::BuildSchoenbergPoints, BuildBSpMatrix, FactorBandedMatrix, SolveBandedSystem and Interpolate against
 //! OCCT 8.0.2 (goldens/bspl_interp.json, oracle/bspl_interp.cpp).
 
@@ -7,6 +8,7 @@ use occt_bspl::bsplclib as b;
 use occt_testkit::{fs, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn interpolation() {
     let names = ["Schoenberg points", "BuildBSpMatrix", "FactorBandedMatrix", "SolveBandedSystem", "SolveBandedSystem rational", "Interpolate"];
     let mut ag: Vec<Agreement> = names.iter().map(|_| Agreement::default()).collect();

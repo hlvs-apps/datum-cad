@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_GenExtCS (Extrema_GenExtCS.cxx) with what it runs: Extrema_FuncExtCS (the 3x3 system solved by
 //! math_FunctionSetRoot), Extrema_GlobOptFuncCS, Extrema_GlobOptFuncConicS and Extrema_GlobOptFuncCQuadric (the
 //! functions minimised by math_PSO from a sampled particle pool); and Extrema_GenLocateExtCS.

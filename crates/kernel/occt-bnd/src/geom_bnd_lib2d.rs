@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomBndLib 2D curves (ModelingData/TKGeomBase/GeomBndLib, OCCT 8.0.2), which BndLib_Add2dCurve::Add delegates
 //! to: GeomBndLib_Curve2d (adaptor constructor), Line2d, Circle2d, Ellipse2d, Hyperbola2d, Parabola2d,
 //! BezierCurve2d, BSplineCurve2d (poles of the segmented copy), OffsetCurve2d (line and circle shortcuts, else

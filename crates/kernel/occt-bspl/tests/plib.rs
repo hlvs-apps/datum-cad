@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib against OCCT 8.0.2 (goldens/bspl_plib.json, oracle/bspl_plib.cpp).
 
 use occt_bspl::plib;
@@ -8,6 +9,7 @@ fn i(v: &serde_json::Value) -> i32 {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn plib_all() {
     let g = golden("bspl_plib");
     let (mut ab, mut ae, mut a2, mut ar, mut acp) =

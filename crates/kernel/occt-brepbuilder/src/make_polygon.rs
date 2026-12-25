@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakePolygon / BRepBuilderAPI_MakePolygon (TKTopAlgo/BRepLib/BRepLib_MakePolygon.cxx): a wire of
 //! segments through points or vertices. A point within a vertex tolerance of the first vertex closes the polygon; a
 //! segment that cannot be made (identical points) is skipped.

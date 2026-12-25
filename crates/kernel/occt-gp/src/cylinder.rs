@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Cylinder: an infinite cylinder (ported from gp_Cylinder.hxx, gp_Cylinder.cxx).
 
 use crate::error::{Error, Result};

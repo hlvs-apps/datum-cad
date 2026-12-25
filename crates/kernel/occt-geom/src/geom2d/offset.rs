@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d_OffsetCurve (Geom2d_OffsetCurve.cxx) with the evaluators of Geom2d_OffsetCurveUtils.pxx.
 //!
 //! The point is shifted along the basis normal (D1.Y, -D1.X) normalized, times the offset. Where the basis first

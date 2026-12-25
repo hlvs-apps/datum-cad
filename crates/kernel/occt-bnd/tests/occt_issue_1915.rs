@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1915: bounding box of a periodic 2D B-spline curve over a
 //! sub-range `[u1, u2]` crossing a period boundary or spanning full/multiple periods must
 //! include the full wrapped portion and never silently clip/drop it.

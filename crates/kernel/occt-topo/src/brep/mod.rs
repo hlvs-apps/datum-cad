@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRep (ModelingData/TKBRep/BRep): the geometric data of vertices, edges and faces and its representations.
 //!
 //! | OCCT | Rust |

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_Analyse.hxx` / `BRepOffset_Analyse.cxx`, plus the
 //! `ChFi3d::DefineConnectType` and `ChFi3d::IsTangentFaces` concavity helpers
 //! from `TKFillet/ChFi3d/ChFi3d.cxx`.

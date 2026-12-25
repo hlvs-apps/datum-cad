@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 bounding volumes: Bnd (TKMath), BndLib / GeomBndLib (TKGeomBase) and BRepBndLib (TKTopAlgo).
 //!
 //! Boxes are plain `Copy` values; every computation keeps OCCT's operation order so that results (including the

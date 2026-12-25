@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Comprehensive tests for Mission 3:
 //! - 7 slant-cut cylinder Arc offsets (0.5, 1.0, 1.5, 2.0, 2.5, 4.0, and 30 deg)
 //! - 4 elliptic cylinder offsets (grown, shrunk, flat grown, shrunk past curvature)

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-sewing tests: one sewing op of oracle/sewing_common.hxx run on the port and recorded the
 //! same way (the sewn shape written with occt_shapediff::brep_write, the query lists as shape references).
 #![allow(dead_code)]

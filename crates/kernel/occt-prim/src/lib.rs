@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-prim: OCCT 8.0.2 TKPrim in Rust: the primitive solids (BRepPrim, BRepPrimAPI) and the linear and rotational
 //! sweeps (BRepSweep, Sweep) that extrude and revolve vertices, edges, wires, faces and shells.
 //!

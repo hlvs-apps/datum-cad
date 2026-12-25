@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKGeomAlgo/{Law, AppBlend, GeomFill}`.
 //!
 //! Keeps OCCT's operation order, branches, tolerances, and iteration limits for

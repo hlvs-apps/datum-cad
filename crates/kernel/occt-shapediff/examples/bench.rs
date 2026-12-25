@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of shapediff on the oracle's benchmark pairs (goldens/shapediff.json, bench_*): a compound of 12
 //! filleted boxes (312 faces, 672 edges) and one of 60 revolved B-spline profiles (120 faces).
 //!

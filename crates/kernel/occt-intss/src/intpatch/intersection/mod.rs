@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_Intersection.hxx/.lxx/.cxx (OCCT 8.0.2): the surface/surface intersection dispatcher. It sorts
 //! the pair into quadric/quadric (IntPatch_ImpImpIntersection, then IntPatch_ALineToWLine and the WLine joins),
 //! quadric/parametric (IntPatch_ImpPrmIntersection) and parametric/parametric (IntPatch_PrmPrmIntersection), with
@@ -9,6 +10,7 @@
 
 mod engines;
 mod infinite;
+mod seams;
 
 pub use infinite::{check_singular_points, define_uv_max_step, prepare_surfaces};
 
@@ -420,7 +422,9 @@ impl Intersection {
     ) -> Result<()> {
         self.start_perform(tol_arc, tol_tang);
         let (typs1, typs2, ts1, ts2) = Self::classify(s1, d1, s2, d2, tol_tang, Overload::WithPoints)?;
-        if !is_geom_int {
+        // Not in OCCT: see `seams`.
+        let near_parallel = seams::near_parallel_starts(s1, s2, tol_tang, list)?;
+        if !is_geom_int || near_parallel {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 != ts2 {
             self.geom_param_perform(s1, d1, s2, d2, ts1 == 0, typs1, typs2)?;
@@ -570,6 +574,10 @@ impl Intersection {
             self.tgte = false;
             self.empt = r.empty;
             self.append_sorted(r.lines);
+            // Not in OCCT: see `seams`.
+            if seams::close_seam_gaps(s1, s2, tol_tang, &mut self.slin)? > 0 {
+                self.empt = false;
+            }
         }
         Ok(())
     }

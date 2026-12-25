@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeEdge's vertex projections (the static `Project` functions of BRepLib_MakeEdge.cxx) on the
 //! Extrema_ExtPC of this crate, which has the GCPnts branch occt-extrema lacks.
 //!

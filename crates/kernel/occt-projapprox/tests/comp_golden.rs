@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential test for ProjLib_PrjResolve and ProjLib_CompProjectedCurve against goldens/projapprox_comp.json.
 
 #[path = "../../occt-extrema/tests/common/mod.rs"]

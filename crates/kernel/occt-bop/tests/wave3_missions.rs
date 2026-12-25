@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Wave 3 regression tests for `occt-inttools`, `occt-bopds`, and `occt-bop`:
 //! 1. `drum_pushed_aslant_boundary_probes`: near-singular `SurfaceOfLinearExtrusion` pcurve
 //!    projection fallback (`AlgoTools2D::make_pcurve_on_face`) preventing 4 mm tolerance blowup

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurve_IntPolyPolyGen (two-curve path) as instantiated by Geom2dInt_GInter
 //! (Geom2dInt_TheIntPCurvePCurveOfGInter), with its helpers ported privately: IntCurve_Polygon2dGen,
 //! IntCurve_DistBetweenPCurvesGen, IntCurve_ExactIntersectionPoint, Intf_InterferencePolygon2d,

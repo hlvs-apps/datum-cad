@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_Modifier (BRepTools_Modifier.cxx): rebuilds a shape with the new geometry a [`Modification`]
 //! gives, sharing what is not modified. Same traversal order as OCCT (TopExp maps for vertices, edges, faces;
 //! the recursive Rebuild over TopoDS_Iterator), so the new shape's sub-shapes and their order are OCCT's.

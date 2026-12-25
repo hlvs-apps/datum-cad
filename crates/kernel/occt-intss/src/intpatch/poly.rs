@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_Polygo.hxx/.lxx/.cxx, IntPatch_PolyLine.hxx/.cxx and IntPatch_PolyArc.hxx/.cxx: the 2D
 //! polygons of a walking/restriction line and of a restriction arc that IntPatch_RstInt intersects, with the
 //! Intf_Polygon2d interface they implement (the trait [`Polygon2d`]).

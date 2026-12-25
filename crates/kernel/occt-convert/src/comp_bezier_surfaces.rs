@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomConvert_CompBezierSurfacesToBSplineSurface: a grid of non-rational Bezier patches joined into one
 //! B-spline surface (ModelingData/TKGeomBase/GeomConvert/GeomConvert_CompBezierSurfacesToBSplineSurface.cxx).
 //!

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Law_BSpline.cxx` and `Law_BSplineKnotSplitting.cxx`.
 
 use occt_bspl::bsplclib::{self, BSplKnotDistribution, KnotDistribution, MultDistribution};

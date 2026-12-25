@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_GTrsfModification (TKBRep/BRepTools/BRepTools_GTrsfModification.cxx): a general affine map applied to
 //! the poles of B-spline and Bezier geometry (other surface and curve types raise Standard_NoSuchObject: the shape
 //! must go through NurbsConvert first, as BRepBuilderAPI_GTransform does). Meshes are not ported (see

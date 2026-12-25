@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPC2d: extrema of the distance from a 2D point to a 2D curve. Extrema_ExtPC2d.hxx instantiates the
 //! same three templates as Extrema_ExtPC on Adaptor2d_Curve2d / Extrema_Curve2dTool:
 //! - Extrema_GGExtPC.hxx ([`ExtPC2d`]): dispatch by curve type (closed forms of Extrema_ExtPElC2d for lines and

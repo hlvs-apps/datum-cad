@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_XYZ, plus the type definitions of gp_Pnt, gp_Vec, gp_Dir (ported from gp_XYZ.hxx/.cxx, gp_Pnt.hxx,
 //! gp_Vec.hxx, gp_Dir.hxx). The methods of Pnt, Vec3 and Dir live in pnt.rs, vec.rs and dir.rs.
 

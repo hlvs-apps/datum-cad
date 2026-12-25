@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeWire with Add(list of edges) (TKTopAlgo/BRepLib/BRepLib_MakeWire_1.cxx). The edge-by-edge part is
 //! occt-brepbuilder's `make_wire.rs` copied unchanged (its state is private there); Add(list) first merges the
 //! vertices of all the edges lying within each other's tolerance (BRepLib::BoundingVertex of each group, keeping a

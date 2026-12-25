@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_VinertGK with BRepGProp_TFunction and BRepGProp_UFunction
 //! (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_VinertGK.cxx, BRepGProp_TFunction.cxx/.lxx,
 //! BRepGProp_UFunction.cxx/.lxx): the volume properties of a face by adaptive Gauss-Kronrod integration, an outer

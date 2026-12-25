@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-brepbuilder's MakeEdge goldens (goldens/brepb_edge.json, goldens/brepb_pcurve.json; oracles
 //! oracle/brepb_edge.cpp, oracle/brepb_pcurve.cpp) re-run with the vertex projections of this crate
 //! (Extrema_ExtPC with its GCPnts branch). occt-brepbuilder skips the ops whose projection needs that branch;
@@ -19,6 +20,7 @@ fn res1(me: occt_brepbuilder::Result<MakeEdge>) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn make_edge_3d_rerun() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_edge").iter().enumerate() {
@@ -45,6 +47,7 @@ fn make_edge_3d_rerun() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn make_edge_on_surface_rerun() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_pcurve").iter().enumerate() {

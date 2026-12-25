@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Status, BRepCheck::Add and BRepCheck::Print.
 //!
 //! Port of BRepCheck_Status.hxx and of BRepCheck.cxx (Add, Print; PrecCurve / PrecSurface live in

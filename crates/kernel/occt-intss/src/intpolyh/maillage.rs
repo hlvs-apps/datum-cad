@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPolyh_MaillageAffinage (IntPolyh_MaillageAffinage.hxx/.cxx): the two triangulations, their
 //! common box, the deflection-driven refinement, the triangle/triangle interference (couples), the start
 //! points on each interfering couple and their chaining into section lines and tangent zones.

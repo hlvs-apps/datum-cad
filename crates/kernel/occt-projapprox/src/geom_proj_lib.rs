@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomProjLib (ModelingAlgorithms/TKGeomAlgo/GeomProjLib/GeomProjLib.cxx): Curve2d in all its overloads,
 //! ProjectOnPlane and Project, on every surface kind (through this crate's ProjLib_ProjectedCurve and
 //! ProjLib_ProjectOnPlane); and the geometric part of BRep_Tool::CurveOnPlane.

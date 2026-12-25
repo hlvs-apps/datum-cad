@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAbs_Shape and the evaluation results of Geom_Curve / Geom_Surface / Geom2d_Curve (OCCT 8's `ResD1..ResD3`).
 
 use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `changes` and `Shape::changed_since`: every change in place counts, whoever makes it, and nothing else does.
 
 use occt_gp::Pnt;

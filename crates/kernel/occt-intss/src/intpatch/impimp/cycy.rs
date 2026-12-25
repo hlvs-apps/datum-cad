@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of the cylinder/cylinder part of IntPatch_ImpImpIntersection.cxx (OCCT 8.0.2): the file-local
 //! `ComputationMethods` (stCoeffsValue, CylCylMonotonicity, CylCylComputeParameters ×3), `WorkWithBoundaries`
 //! (AddBoundaryPoint with its MathRoot::Brent V-boundary search, BoundariesComputing, BoundaryEstimation),

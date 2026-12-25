@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert_ConicToBSplineCurve and its conic converters (Circle, Ellipse, Hyperbola, Parabola), with
 //! Convert_ParameterisationType and the polynomial approximation of the circle
 //! (TKMath/Convert: Convert_ConicToBSplineCurve.cxx, Convert_CircleToBSplineCurve.cxx,

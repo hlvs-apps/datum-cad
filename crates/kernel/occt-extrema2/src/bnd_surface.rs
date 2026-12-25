@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomBndLib_Surface::Box (GeomBndLib_Surface.cxx and the per-kind evaluators it dispatches to:
 //! GeomBndLib_Plane/Cylinder/Cone/Sphere/Torus through occt-bnd, GeomBndLib_BezierSurface.cxx,
 //! GeomBndLib_BSplineSurface.cxx, GeomBndLib_SurfaceOfRevolution.cxx, GeomBndLib_SurfaceOfExtrusion.cxx,

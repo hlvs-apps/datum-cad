@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_ArcFunction.hxx/.lxx/.cxx: the signed distance from a quadric to the image of a domain arc
 //! on the other surface, F(t) = Quadric.Distance(S(A(t))), with its derivative, for IntStart_SearchOnBoundaries.
 //!

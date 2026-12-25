@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPolyh_Tools (sampling, deflection, points with normals) and of the part of
 //! IntCurveSurface_ThePolyhedronOfHInter (with IntCurveSurface_PolyhedronUtils.pxx) that
 //! IntPolyh_Tools::ComputeDeflection uses: the grid, ComputeMaxDeflection and DeflectionOverEstimation.

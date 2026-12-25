@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! PLib_JacobiPolynomial (PLib_JacobiPolynomial.cxx, .hxx; tables from PLib_JacobiPolynomial_Data.pxx and
 //! PLib_JacobiPolynomial_Coeffs.pxx) and the PLib helpers AdvApprox needs: PLib::JacobiParameters,
 //! PLib::NivConstr, PLib::HermiteInterpolate (PLib.cxx).

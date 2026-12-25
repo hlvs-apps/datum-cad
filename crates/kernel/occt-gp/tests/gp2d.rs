@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Golden tests for the 2D part of gp against OCCT 8.0.2 (oracle/gp2d.cpp, goldens/gp2d.json). Target: 0 ulps.
 
 mod common;
@@ -876,6 +877,7 @@ fn eval(op: &str, a: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn gp2d_matches_occt() {
     run("gp2d", eval, |_| 0);
 }

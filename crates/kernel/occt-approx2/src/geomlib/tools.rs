@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomLib (TKGeomBase/GeomLib/GeomLib.cxx): To3d, SameRange, BuildCurve3d, parameter-array helpers
 //! (RemovePointsFromArray, DensifyArray1OfReal, FuseIntervals) and the deviation measures
 //! (EvalMaxParametricDistance, EvalMaxDistanceAlongParameter).

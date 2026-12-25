@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_POnCurv, Extrema_POnSurf: a parameter (or a (u, v) pair) and the point there.
 
 use occt_gp::Pnt;

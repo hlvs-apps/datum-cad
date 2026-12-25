@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of the rest of OCCT 8.0.2 Extrema (ModelingData/TKGeomBase/Extrema) on top of occt-extrema: point/surface
 //! extrema on every surface kind (Extrema_GenExtPS, GenLocateExtPS, ExtPExtS, ExtPRevS and the full Extrema_ExtPS /
 //! GeomAPI_ProjectPointOnSurf dispatcher), with the OCCT 8 grid evaluators they sample through (GeomGridEval).

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRAlgo_Coincidence.hxx`, `HLRAlgo_Intersection.{hxx,lxx,cxx}`,
 //! `HLRAlgo_Interference.hxx`, `HLRAlgo_Interference_0.cxx`.
 

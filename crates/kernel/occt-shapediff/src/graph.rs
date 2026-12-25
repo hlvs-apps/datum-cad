@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The shape graph: every distinct sub-shape (OCCT's IsSame: same TShape and same location), with its children
 //! and their orientations, in TopExp::MapShapes order.
 

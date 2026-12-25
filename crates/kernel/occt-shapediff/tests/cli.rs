@@ -1,9 +1,11 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The shapediff binary: exit status per verdict, text and JSON output.
 
 use occt_testkit::golden;
 use std::process::Command;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn cli_exit_status_and_output() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("shapediff-cli");
     std::fs::create_dir_all(&dir).unwrap();

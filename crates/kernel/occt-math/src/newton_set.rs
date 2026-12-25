@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! math_NewtonFunctionSetRoot (OCCT 8.0.2 `math_NewtonFunctionSetRoot.cxx/.lxx`): plain Newton for square
 //! systems with LU (TINY = 1e-30) and clamping to bounds.
 

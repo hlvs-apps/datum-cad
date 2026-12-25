@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_ComputeCLine (ModelingData/TKGeomBase/Approx/Approx_ComputeCLine.gxx), instantiated by OCCT as
 //! Approx_FitAndDivide (3D) and Approx_FitAndDivide2d (2D) on AppCont_Function: Bezier approximation of a
 //! continuous multi-line with AppCont_LeastSquare, cutting the parameter interval in halves until the tolerances

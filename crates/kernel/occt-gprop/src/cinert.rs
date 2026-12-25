@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_Cinert and BRepGProp_EdgeTool (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Cinert.cxx,
 //! BRepGProp_EdgeTool.cxx): the linear properties of an edge by Gauss integration over each CN interval of its
 //! curve.

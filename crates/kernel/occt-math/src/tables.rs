@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Gauss-Legendre and Gauss-Kronrod tables, copied digit for digit from OCCT 8.0.2 `math.cxx` and `math_Kronrod.cxx`
 //! (generated). Decimal literals parse to the same nearest doubles in Rust as in C++.
 

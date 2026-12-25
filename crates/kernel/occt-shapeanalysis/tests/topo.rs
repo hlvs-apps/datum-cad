@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for ShapeAnalysis topology: ShapeTolerance, ShapeContents, Shell,
 //! FreeBounds, static utils, Edge, Wire, and TransferParametersProj against
 //! `goldens/shapeanalysis_topo.json`.

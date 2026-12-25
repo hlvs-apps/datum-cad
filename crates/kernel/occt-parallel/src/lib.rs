@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The core-count setting and the parallel loops shared by the kernel crates.
 //!
 //! This stands where OCCT has `OSD_Parallel`, `OSD_ThreadPool` and `BOPTools_Parallel`. It uses only `std`.

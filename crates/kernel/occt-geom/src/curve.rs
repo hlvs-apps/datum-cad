@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_Curve: the abstract 3D curve (Geom_Curve.hxx/.cxx, Geom_Geometry.cxx for the moves) as a trait implemented
 //! by every concrete curve, and [`Curve`], the closed enum of OCCT's curve kinds that the rest of the port stores
 //! (behind `Arc` where OCCT shares a `Handle(Geom_Curve)`). See docs/occt-geom.md for why an enum.

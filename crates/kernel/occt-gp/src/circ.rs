@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Circ: a circle (ported from gp_Circ.hxx, gp_Circ.cxx).
 
 use crate::error::{Error, Result};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_WireSplitter.{hxx,lxx,cxx}`
 //! and `BOPAlgo_WireSplitter_1.cxx`.
 //!

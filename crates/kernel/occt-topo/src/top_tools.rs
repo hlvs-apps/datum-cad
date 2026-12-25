@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopTools maps keyed by shape identity: TopTools_ShapeMapHasher with NCollection_IndexedMap
 //! (TopTools_IndexedMapOfShape), NCollection_IndexedDataMap (TopTools_IndexedDataMapOfShapeListOfShape),
 //! NCollection_Map (TopTools_MapOfShape).

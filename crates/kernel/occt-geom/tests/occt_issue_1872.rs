@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1872: TrimmedCurve and TrimmedCurve2d must reject non-finite
 //! (NaN / ±inf) trim parameters on both periodic and non-periodic basis curves without
 //! hanging, panicking, or accepting NaN bounds.

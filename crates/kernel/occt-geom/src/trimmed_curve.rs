@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_TrimmedCurve (Geom_TrimmedCurve.cxx).
 
 use std::sync::Arc;

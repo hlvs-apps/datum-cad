@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntPolyh against goldens/intss_polyh.json and goldens/intss_polyh_mail.json (oracle/intss_polyh.cpp):
 //! IntPolyh_Intersection with both constructors, and the IntPolyh_MaillageAffinage pipeline (standard pass with
 //! the enlarged-zone retry, shifted grids) with the mesh state after refinement, the couples and the full start
@@ -191,6 +192,7 @@ fn only() -> Option<usize> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn intss_polyh_intersection() {
     let mut tl = Tally::default();
     let mut lines = 0u64;
@@ -235,6 +237,7 @@ fn intss_polyh_intersection() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn intss_polyh_maillage() {
     let mut tl = Tally::default();
     for (ci, c) in golden("intss_polyh_mail").iter().enumerate() {

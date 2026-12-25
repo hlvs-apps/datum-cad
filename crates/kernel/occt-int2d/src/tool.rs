@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Helpers shared by the conic intersectors:
 //! - IntCurve_IntConicConic_Tool.hxx/.cxx: `Interval`, `PeriodicInterval`, `Determine_Transition_LC`,
 //!   `NormalizeOnCircleDomain`;

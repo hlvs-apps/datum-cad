@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The Adaptor3d_Curve interface the curve/curve and curve/surface templates need beyond occt-extrema's
 //! [`CurveTool`]: IsClosed, Degree, NbPoles, IsRational (GCPnts_AbscissaPoint::Length and Extrema_GGenExtCC call
 //! them on the adaptor). [`Curve3`] extends [`CurveTool`]; it is implemented for `GeomAdaptorCurve` and for

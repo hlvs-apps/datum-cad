@@ -8,3 +8,6 @@ description = "Golden loading and float comparison for differential tests agains
 
 [dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

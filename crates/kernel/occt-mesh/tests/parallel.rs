@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Faces meshed on several threads get the triangles that they get on one, to the last bit.
 
 use occt_gp::{Ax2, Dir, Pnt};

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Quaternion, gp_EulerSequence, gp_QuaternionSLerp, gp_QuaternionNLerp, gp_TrsfNLerp, and the quaternion forms
 //! of gp_Trsf (SetRotation(gp_Quaternion), SetRotationPart, SetTransformation(gp_Quaternion, gp_Vec), GetRotation).
 //! Ported from gp_Quaternion.hxx/.cxx, gp_EulerSequence.hxx, gp_QuaternionSLerp.hxx, gp_QuaternionNLerp.hxx,

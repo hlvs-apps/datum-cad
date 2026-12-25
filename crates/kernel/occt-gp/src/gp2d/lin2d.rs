@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Lin2d: an infinite 2D line (ported from gp_Lin2d.hxx, gp_Lin2d.cxx).
 
 use super::ax2d::Ax2d;

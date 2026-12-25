@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntWalk_PWalking.cxx, the helpers around the walk: IsTangentExtCheck and SQDistPointSurface (statics),
 //! DistanceMinimizeByGradient, DistanceMinimizeByExtrema, HandleSingleSingularPoint, SeekPointOnBoundary,
 //! PutToBoundary (with the statics IsParallel and AdjustToDomain) and SeekAdditionalPoints.

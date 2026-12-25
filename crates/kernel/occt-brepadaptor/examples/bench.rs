@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-brepadaptor, the Rust side of oracle/badapt_bench.cpp (same workloads on the same shapes; see
 //! there). Prints `name ns/op checksum`, best of 5 runs.
 //!
@@ -36,7 +37,7 @@ fn explore(s: &occt_topo::Shape, k: ShapeEnum) -> Vec<occt_topo::Shape> {
 }
 
 fn main() {
-    let path = format!("{}/../../goldens/badapt_bench.brep", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../goldens/badapt_bench.brep", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}: run oracle/bin/badapt_bench first"));
     let s = occt_topo::brep_tools::read(&text).unwrap().shape;
     let mut m = IndexedMapOfShape::new();

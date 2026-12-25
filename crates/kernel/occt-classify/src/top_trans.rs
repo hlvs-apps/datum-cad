@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! TopTrans_CurveTransition (TopTrans_CurveTransition.cxx): the state before and after a crossing point along a
 //! curve, from the local geometry (tangent, normal, curvature) of the boundaries met there.
 // The nested ifs in match arms follow OCCT's switch statements.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeFace against goldens/brepb_face.json (oracle/brepb_face.cpp).
 mod common;
 use common::*;
@@ -11,6 +12,7 @@ fn res(m: Result<MakeFace>) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn make_face() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_face").iter().enumerate() {

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_Range (FoundationClasses/TKMath/Bnd/Bnd_Range.hxx/.cxx): a 1D interval, void when last < first.
 
 use crate::util::{mn, mx};

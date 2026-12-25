@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-brepbuilder, the Rust side of oracle/brepb_bench.cpp (same workloads on the same shapes; see
 //! there). Prints `name ns/op checksum`, best of 5 runs.
 //!
@@ -45,7 +46,7 @@ fn vsum(s: &Shape) -> f64 {
 }
 
 fn main() {
-    let path = format!("{}/../../goldens/brepb_bench.brep", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../goldens/brepb_bench.brep", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}: run oracle/bin/brepb_bench first"));
     let s = occt_shapediff::read_text(&text).unwrap();
     let (mut solids, mut curves, mut ranges) = (Vec::new(), Vec::new(), Vec::new());

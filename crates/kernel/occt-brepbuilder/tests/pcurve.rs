@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeEdge on a pcurve and a surface against goldens/brepb_pcurve.json (oracle/brepb_pcurve.cpp).
 mod common;
 use common::*;
@@ -11,6 +12,7 @@ fn res(me: Result<MakeEdge>) -> Result<(i32, String)> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn make_edge_on_surface() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_pcurve").iter().enumerate() {

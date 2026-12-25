@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_Surface: the abstract surface (Geom_Surface.hxx/.cxx) as a trait implemented by every concrete surface,
 //! and [`Surface`], the closed enum of OCCT's surface kinds (see docs/occt-geom.md for the design).
 

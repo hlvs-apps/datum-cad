@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Contap_ArcFunction.{hxx,lxx,cxx}`.
 
 use crate::contap::{hcont_tool, surf_props, TFunction};

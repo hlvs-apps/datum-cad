@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_geom::{BSplineCurve, BSplineSurface, BezierCurve, BezierSurface, Circle, Curve, GeomSurface, HCurve};
 use occt_geomfill::app_blend::{AppBlendApprox, AppSurf};
 use occt_geomfill::bezier_curves::GeomFillBezierCurves;
@@ -96,6 +97,7 @@ fn cmp_bs_surf(agr: &mut Agreement, label: &str, s: &BSplineSurface, exp: &Value
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn fill_golden() {
     let mut agr = Agreement::default();
     let mut errs = 0usize;

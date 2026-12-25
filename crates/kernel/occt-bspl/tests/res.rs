@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib::Resolution, EvalBsplineBasis, the flat-knot Eval (no extrapolation) and BSplSLib::Resolution against
 //! OCCT 8.0.2 (goldens/bspl_res.json, oracle/bspl_res.cpp).
 
@@ -32,6 +33,7 @@ fn b_(v: &Value) -> bool {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn resolution_and_basis() {
     let names = ["curve Resolution", "EvalBsplineBasis", "Eval", "Eval rational", "Eval point", "surface Resolution"];
     let mut ag: Vec<Agreement> = names.iter().map(|_| Agreement::default()).collect();

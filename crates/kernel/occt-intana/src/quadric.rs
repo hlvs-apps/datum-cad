@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntAna_Quadric (IntAna_Quadric.hxx/.cxx): a quadric in implicit form
 //! CXX x^2 + CYY y^2 + CZZ z^2 + 2 (CXY xy + CXZ xz + CYZ yz) + 2 (CX x + CY y + CZ z) + CCte = 0,
 //! plus its special points (cone apex, sphere poles) for IntAna_IntQuadQuad.

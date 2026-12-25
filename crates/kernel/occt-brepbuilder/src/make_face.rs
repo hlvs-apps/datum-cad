@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeFace / BRepBuilderAPI_MakeFace (TKTopAlgo/BRepLib/BRepLib_MakeFace.cxx): a face on a surface,
 //! bounded by its iso lines between parameters (the edges, vertices, seams and degenerated edges of a natural
 //! boundary), or by wires given (CheckInside reverses the wires when the infinite point classifies IN, through

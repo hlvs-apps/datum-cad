@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::SameParameter (TKTopAlgo/BRepLib/BRepLib.cxx): the edge form (EvalTol, ComputeTol, GetCurve3d,
 //! UpdateVTol, SameParameter(E, Tol, NewTol, IsUseOldEdge)) and the shape form on the input shape
 //! (InternalSameParameter with IsMutableInput, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).

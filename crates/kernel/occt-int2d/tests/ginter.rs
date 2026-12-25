@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dAPI_InterCurveCurve / Geom2dInt_GInter against goldens/int2d_ginter.json (oracle/int2d_ginter.cpp) and
 //! goldens/int2d_polypoly.json (oracle/int2d_polypoly.cpp, freeform pairs through IntCurve_IntPolyPolyGen).
 mod common;
@@ -6,11 +7,13 @@ use occt_int2d::InterCurveCurve;
 use occt_testkit::golden;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn ginter() {
     run("int2d_ginter");
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn polypoly() {
     run("int2d_polypoly");
 }

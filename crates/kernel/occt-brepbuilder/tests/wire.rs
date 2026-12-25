@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakePolygon and BRepLib_MakeWire against goldens/brepb_wire.json (oracle/brepb_wire.cpp).
 mod common;
 use common::*;
@@ -5,6 +6,7 @@ use occt_brepbuilder::{MakePolygon, MakeWire, Result};
 use occt_topo::Wire;
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn polygons_and_wires() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_wire").iter().enumerate() {

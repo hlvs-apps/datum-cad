@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepBndLib::Add / AddClose (ModelingData/TKTopAlgo/BRepBndLib/BRepBndLib.cxx, OCCT 8.0.2) on shapes without
 //! triangulations or polygons (occt-topo does not carry them), with the pieces they need:
 //! BRepTools::UVBounds / AddUVBounds (TKBRep/BRepTools/BRepTools.cxx) for BRepAdaptor_Surface's restriction, and

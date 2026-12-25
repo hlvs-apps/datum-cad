@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPElC (ModelingData/TKGeomBase/Extrema/Extrema_ExtPElC.cxx): extrema of the distance between a point and
 //! an elementary curve (line, circle, ellipse, hyperbola, parabola), in closed form or with OCCT's polynomial and
 //! trigonometric root finders.

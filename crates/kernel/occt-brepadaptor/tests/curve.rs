@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepAdaptor_Curve(E), BRepAdaptor_Curve(E, F) and BRepAdaptor_Curve2d(E, F) on shapes read from the oracle's
 //! .brep text, against goldens/badapt_curve.json (oracle/badapt_curve.cpp).
 mod common;
@@ -22,6 +23,7 @@ fn curve2d_queries(r: &mut Rec, c: &BRepAdaptorCurve2d) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn badapt_curve() {
     let cases = golden("badapt_curve");
     let mut t = Agreement::default();

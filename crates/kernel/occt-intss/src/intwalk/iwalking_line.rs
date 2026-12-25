@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_TheIWLineOfTheIWalking (IntWalk_IWLine as instantiated by IntPatch_TheIWalking:
 //! IntPatch_TheIWLineOfTheIWalking.hxx and _0.cxx): one line built by the implicit/parametric walk, with its
 //! end statuses, the path points it starts and stops on, its passing points and one tangent vector.

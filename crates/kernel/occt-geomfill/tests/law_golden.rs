@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_geom::{Circle, GeomAdaptorCurve, HCurve, Curve, Shape};
 use occt_geomfill::law::*;
 use occt_gp::{Ax2, Dir, Pnt, Pnt2d};
@@ -63,6 +64,7 @@ fn check_eval_law_fn(agr: &mut Agreement, label: &str, fn_obj: &mut dyn LawFunct
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn law_golden() {
     let mut agr = Agreement::default();
     let mut errs = 0usize;

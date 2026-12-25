@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `HLRBRep.{hxx,cxx}`, `HLRBRep_Data.{hxx,lxx,cxx}`, `HLRBRep_Hider.{hxx,cxx}`,
 //! `HLRBRep_InternalAlgo.{hxx,cxx}`, `HLRBRep_ShapeToHLR.{hxx,cxx}`,
 //! `HLRBRep_Algo.{hxx,cxx}`, and `HLRBRep_HLRToShape.{hxx,lxx,cxx}`.

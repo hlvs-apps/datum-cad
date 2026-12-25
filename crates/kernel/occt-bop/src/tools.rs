@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BOPTools_AlgoTools` and `BOPAlgo_Tools` methods needed by
 //! `BOPAlgo_{WireSplitter,ShellSplitter,BuilderFace,BuilderSolid,Builder,BOP,Section,Splitter,CellsBuilder}`
 //! that are not already exported by `occt-bopds`.

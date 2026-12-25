@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Comprehensive unit tests for native `DraftAngle` (`BRepOffsetAPI_DraftAngle`)
 //! covering all 17 `brep-bench/cases/draft/` patterns:
 //! - single side, partial sides, 4 sides, outward draft, neutral at middle, top drafted away

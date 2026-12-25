@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib_MakeWire / BRepBuilderAPI_MakeWire (TKTopAlgo/BRepLib/BRepLib_MakeWire.cxx): a wire built edge by edge.
 //! An edge must share a vertex with the wire, or have a vertex within tolerance of one (then the edge is copied onto
 //! the wire's vertex, which grows to cover both: the "copyedge" path). The edge is reversed to follow the wire when

@@ -8,9 +8,14 @@ edition = "2021"
 license = "LGPL-2.1-only WITH OCCT-exception-1.0"
 publish = false
 
+# The code follows the C++ line by line, so clippy's opinions on style are left out. What it takes for a bug counts.
+[workspace.lints.clippy]
+style = { level = "allow", priority = -1 }
+complexity = { level = "allow", priority = -1 }
+
 [profile.release]
-debug = 1
-codegen-units = 4
+debug = 0
+incremental = true
 
 [profile.bench]
 inherits = "release"

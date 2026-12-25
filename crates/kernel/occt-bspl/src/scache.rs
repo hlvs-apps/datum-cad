@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplSLib_Cache (ported from BSplSLib_Cache.cxx/.hxx): the Taylor polynomial of one patch of a B-spline
 //! surface around the patch centre, rebuilt only when (u, v) leaves the patch.
 

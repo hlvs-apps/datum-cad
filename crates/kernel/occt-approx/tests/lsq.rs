@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! AppParCurves_LeastSquare against goldens/approx_lsq.json (oracle/approx_lsq.cpp).
 
 mod common;
@@ -8,6 +9,7 @@ use occt_math::Vector;
 use occt_testkit::{f, fs, golden, Agreement};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn least_square() {
     let mut agr = Agreement::default();
     let (mut n, mut ub, mut done, mut notdone) = (0, 0, 0, 0);

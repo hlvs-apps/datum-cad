@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Surface evaluations made by IntImp / IntWalk, counted per thread.
 //!
 //! Every Value / D1 / D2 that the ported IntImp_Int2S, IntWalk_PWalking (and its private Extrema_GenLocateExtPS

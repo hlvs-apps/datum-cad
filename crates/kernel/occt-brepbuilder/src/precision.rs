@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::Precision: the process-wide tolerance of new vertices and edges (Precision::Confusion by default).
 
 use std::sync::atomic::{AtomicU64, Ordering};

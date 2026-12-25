@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GCPnts_TangentialDeflection: points such that both the angle between consecutive chords and the chord
 #![allow(clippy::manual_clamp)]
 //! deflection stay under bounds; plus GCPnts_DistFunction(2d) and its EstimDefl (math_BrentMinimum, math_PSO).

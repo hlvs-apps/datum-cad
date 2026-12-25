@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepGProp_Face (ModelingAlgorithms/TKTopAlgo/BRepGProp/BRepGProp_Face.cxx/.lxx): a face seen as an integration
 //! domain: its surface (a BRepAdaptor_Surface on the face's UV bounds), the current boundary pcurve (a
 //! Geom2dAdaptor_Curve), the Gauss orders and subdivision knots OCCT picks for each surface and curve kind, and the

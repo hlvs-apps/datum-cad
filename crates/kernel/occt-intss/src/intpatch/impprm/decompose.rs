@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! DecomposeResult and its helpers (IntPatch_ImpPrmIntersection.cxx, file-static functions): the lines on cones,
 //! spheres and cylinders are cut at the quadric's seam and poles (vertices inserted on the seam, points smoothed,
 //! the line split into pieces within [0, 2 PI]), and the pieces made new walking lines.

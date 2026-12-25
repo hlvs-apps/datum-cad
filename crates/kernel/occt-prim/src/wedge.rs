@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrim_GWedge and BRepPrim_Wedge (TKPrim/BRepPrim/BRepPrim_GWedge.cxx, BRepPrim_Wedge.cxx,
 //! BRepPrim_Direction.hxx): the box and its generalisation, the wedge (a box whose YMax face is the rectangle
 //! [X2Min, X2Max] x [Z2Min, Z2Max], possibly an edge or a point).

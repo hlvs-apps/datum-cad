@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-extrema's ProjLib golden (goldens/extrema_projlib.json, oracle/extrema_projlib.cpp) re-run through this
 //! crate's GeomProjLib: every case, including those occt-extrema skips because OCCT approximates them
 //! (ProjLib_ComputeApprox, ProjLib_ProjectOnPlane::PerformApprox / BuildByApprox / by apex).
@@ -110,6 +111,7 @@ fn eval(op: &str, i: &mut In) -> occt_projapprox::Result<Vec<f64>> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn projlib_matches_occt() {
     let (stats, skips) = run(
         "extrema_projlib",

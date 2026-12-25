@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port-built primitives against OCCT's: every occt-prim golden case that carries OCCT's `.brep` text
 //! (prim_wedge, prim_oneaxis, prim_prism: 183 shapes) is rebuilt with occt-prim, written with
 //! `brep_write::write`, and (1) the text must equal OCCT's byte for byte, (2) shapediff must say IDENTICAL both
@@ -166,6 +167,7 @@ fn build(golden_name: &str, c: &serde_json::Value) -> Result<Shape, String> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn port_written_primitives_are_identical() {
     let opts = Options::default();
     let mut text_equal_but_zero_sign = 0;

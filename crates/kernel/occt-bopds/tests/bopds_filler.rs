@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Differential tests for `BOPAlgo_PaveFiller` against `goldens/bopds_filler.json`
 //! (OCCT 8.0.2, `SetRunParallel(false)`).
 

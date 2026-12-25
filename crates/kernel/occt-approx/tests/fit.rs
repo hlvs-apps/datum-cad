@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_BSplComputeLine, the Gradient classes, their BFGS runs and GeomAPI/Geom2dAPI_PointsToBSpline against
 //! goldens/approx_fit.json (oracle/approx_fit.cpp).
 
@@ -64,6 +65,7 @@ fn couples(c: &Value, np: i32) -> [ConstraintCouple; 2] {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn fit() {
     let mut cmp = Cmp { agr: Agreement::default(), n: 0, ints_ok: 0 };
     let mut counts = [[0u32; 4]; 4]; // per kind: run, ub, error agreed, done

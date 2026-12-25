@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Dense linear algebra classes of OCCT 8.0.2 math: math_Gauss (`math_Gauss.cxx`), math_GaussLeastSquare
 //! (`math_GaussLeastSquare.cxx`), math_SVD (`math_SVD.cxx`), math_Householder (`math_Householder.cxx`),
 //! math_Jacobi (`math_Jacobi.cxx`), math_Crout (`math_Crout.cxx`).

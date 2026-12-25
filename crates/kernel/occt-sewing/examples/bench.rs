@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-sewing's workloads in Rust, the Rust side of oracle/sewing_bench.cpp.
 //! Same inputs, single thread, best of 5 runs; prints `name ns/op checksum`.
 //!

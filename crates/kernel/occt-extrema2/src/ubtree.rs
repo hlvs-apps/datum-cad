@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! NCollection_UBTree (unbalanced binary tree of bounding volumes) and NCollection_UBTreeFiller (Fisher-Yates
 //! insertion order from std::mt19937 with its default seed 5489). The tree's shape decides the order in which a
 //! selector meets the objects, which Extrema_GenExtPS's sphere selectors keep (ties go to the first one met), so

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::UpdateTolerances, UpdateInnerTolerances, CheckSameRange, BRepTools::OuterWire, IsReallyClosed and
 //! BRepLib_MakeSolid against goldens/brepb_util.json (oracle/brepb_util.cpp).
 mod common;
@@ -7,6 +8,7 @@ use occt_gp::{Ax1, Dir, Trsf, Vec3};
 use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, Shell, Solid};
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn utilities() {
     let mut t = Tally::default();
     let mut order_dependent = 0;

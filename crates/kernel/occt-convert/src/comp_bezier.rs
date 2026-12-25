@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Convert_CompBezierCurvesToBSplineCurveBase (the template behind Convert_CompBezierCurvesToBSplineCurve and
 //! Convert_CompBezierCurves2dToBSplineCurve2d): joins a sequence of Bezier pole arrays into one B-spline,
 //! lowering the knot multiplicity to Degree - 1 where consecutive arcs are tangent (TKMath/Convert:

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeBuild.{hxx,cxx}`, `ShapeBuild_Vertex`, `ShapeBuild_Edge`, and `ShapeBuild_ReShape`.
 
 use std::sync::Arc;

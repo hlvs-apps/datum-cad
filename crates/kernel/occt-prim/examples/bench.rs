@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Timing of occt-prim, the Rust side of oracle/prim_bench.cpp (same workloads, same sizes; see there). Prints ns per
 //! operation, best of 5 runs of N operations.
 //!
@@ -25,7 +26,7 @@ fn report(name: &str, n: usize, f: impl FnMut()) {
 }
 
 fn read(name: &str) -> occt_topo::Shape {
-    let path = format!("{}/../../goldens/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../goldens/{name}", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}: run oracle/bin/prim_bench first"));
     occt_topo::brep_tools::read(&text).unwrap().shape
 }

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf, Vec3};
 use occt_hlr::hlralgo::{
     decode_min_max, encode_min_max, enlarge_min_max, init_min_max, size_box, update_min_max,

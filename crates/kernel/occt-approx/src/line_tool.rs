@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The MultiLine tool the approximation generics are instantiated with (OCCT's `ToolLine` / `LineTool` template
 //! argument), and its AppDef instantiation: AppDef_MultiPointConstraint, AppDef_MultiLine, AppDef_MyLineTool
 //! (TKGeomBase/AppDef).

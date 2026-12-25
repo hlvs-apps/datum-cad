@@ -33,3 +33,6 @@ occt-inttools = { path = "../occt-inttools" }
 occt-prim = { path = "../occt-prim" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

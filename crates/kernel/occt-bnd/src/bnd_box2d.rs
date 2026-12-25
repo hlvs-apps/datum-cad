@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Bnd_Box2d (FoundationClasses/TKMath/Bnd/Bnd_Box2d.hxx, Bnd_Box2d.cxx): an axis-aligned 2D box with a gap and
 //! per-side openness. Unlike Bnd_Box, Update leaves open sides alone and Add(Box2d) takes the larger gap last.
 

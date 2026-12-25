@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Vertex: a vertex against the curves and surfaces it carries parameters on.
 //!
 //! Port of BRepCheck_Vertex.cxx. In an edge, the vertex point (untransformed, as OCCT reads `TV->Pnt()`) must lie

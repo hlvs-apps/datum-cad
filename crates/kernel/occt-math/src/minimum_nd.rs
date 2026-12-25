@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Multi-variable minimisation of OCCT 8.0.2 math: math_Powell (`math_Powell.cxx/.lxx`), math_BFGS
 //! (`math_BFGS.cxx/.lxx`), math_FRPR (`math_FRPR.cxx/.lxx`), math_NewtonMinimum (`math_NewtonMinimum.cxx/.lxx`).
 

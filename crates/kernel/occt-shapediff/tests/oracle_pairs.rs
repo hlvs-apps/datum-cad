@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Pairs written by OCCT 8.0.2 (oracle/shapediff.cpp, goldens/shapediff.json): each pair must get the verdict the
 //! oracle states, the differences must carry the numbers the oracle changed, and the measures shapediff reports
 //! for each side must equal OCCT's own (BRepGProp, BRepBndLib on the same read-back shape) to 0 ulps.
@@ -54,6 +55,7 @@ fn has(r: &Report, cat: Category, pred: impl Fn(&occt_shapediff::Difference) -> 
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn oracle_pairs_get_the_expected_verdicts_and_numbers() {
     let cases = golden("shapediff");
     let opts = Options::default();
@@ -147,6 +149,7 @@ fn oracle_pairs_get_the_expected_verdicts_and_numbers() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn json_report_carries_the_verdict_and_numbers() {
     let cases = golden("shapediff");
     let c = cases.iter().find(|c| c["base"] == "box" && c["kind"] == "larger_box").unwrap();

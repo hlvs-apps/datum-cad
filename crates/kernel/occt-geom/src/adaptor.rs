@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomAdaptor_Curve (ModelingData/TKG3d/GeomAdaptor/GeomAdaptor_Curve.hxx/.cxx, with the offset evaluation of
 //! Geom/Geom_OffsetCurveUtils.pxx and BSplCLib::Intervals from TKMath/BSplCLib/BSplCLib.cxx): a Geom curve seen
 //! through the Adaptor3d_Curve interface, restricted to `[First, Last]`, with OCCT 8's evaluation paths:

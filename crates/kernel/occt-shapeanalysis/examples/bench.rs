@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Benchmark for occt-shapeanalysis against OCCT 8.0.2 (pair: oracle/shapeanalysis_bench.cpp).
 //! Same splitmix64 inputs (seed 0x5ABE4C0001), same loops; prints "<op> <ns/op> <checksum>" (best of 5).
 //!   cargo run --release -p occt-shapeanalysis --example bench

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! A proof that a piece of a curve and a surface patch do not touch. Not in OCCT.
 //!
 //! OCCT refines every start point, also where there is nothing to find: the polygon and the polyhedron meet with

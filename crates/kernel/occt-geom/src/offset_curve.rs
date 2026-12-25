@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_OffsetCurve (Geom_OffsetCurve.cxx, Geom_OffsetCurveUtils.pxx).
 //!
 //! P(U) = C(U) + Offset * (C'(U) ^ Direction) / |C'(U) ^ Direction|. The optional EvalRepresentation of OCCT 8 is

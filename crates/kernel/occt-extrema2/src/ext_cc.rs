@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtCC (3D): extrema between two curves. A line against a conic and two coplanar circles go to
 //! Extrema_ExtElC, everything else to Extrema_ECC ([`GenExtCC`]); the results are then filtered to the parameter
 //! ranges (PrepareResults) and parallel cases resolved (PrepareParallelResult). Also GeomAPI_ExtremaCurveCurve.

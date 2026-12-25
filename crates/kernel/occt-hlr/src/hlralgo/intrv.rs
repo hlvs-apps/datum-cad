@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Intrv_Interval.{hxx,lxx,cxx}`, `Intrv_Intervals.{hxx,lxx,cxx}`, `Intrv_Position.hxx`.
 
 use occt_bspl::epsilon;

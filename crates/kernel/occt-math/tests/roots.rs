@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Polynomial roots and one-variable solvers against OCCT 8.0.2 (goldens/math_roots.json, oracle/math_roots.cpp).
 //! The call counts recorded next to each result compare the iteration path, not only where it ends.
 
@@ -207,6 +208,7 @@ fn f1_case(c: &Value) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn roots_against_occt() {
     let g = golden("math_roots");
     let mut ag: std::collections::BTreeMap<&str, Agreement> = Default::default();

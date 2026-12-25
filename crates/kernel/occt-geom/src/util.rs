@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Small numeric helpers OCCT takes from libm or Standard.
 
 /// IEEE `remainder(x, y)` (C99), ported from fdlibm's e_remainder.c (which glibc's x86-64 result matches: the

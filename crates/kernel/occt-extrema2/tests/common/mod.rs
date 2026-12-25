@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-extrema2 tests: the record format of oracle/extrema2_common.hxx (ba::Rec), compared value by
 //! value; mismatching records are counted and the first ones printed, so one run reports every failure kind.
 #![allow(dead_code)]

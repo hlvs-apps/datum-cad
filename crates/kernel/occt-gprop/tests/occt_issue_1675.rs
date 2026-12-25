@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1675: BRepGProp / Gauss integration on swept B-splines and
 //! full-revolution surfaces must run U-direction subdivision/refinement and include U's error
 //! in the error estimate so surface area and volume match exact analytical values.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BndLib::Add on gp curves and surfaces against goldens/bnd_lib.json (oracle/bnd_lib.cpp).
 mod common;
 use common::*;
@@ -30,6 +31,7 @@ fn ok<T, E>(r: std::result::Result<T, E>) -> Result<T, ()> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn bnd_lib() {
     run("bnd_lib", 0, |op, rd| {
         let mut v = Vec::new();

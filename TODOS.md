@@ -33,6 +33,13 @@
 
 ## Architecture
 
+- **[P3] STEP: read and write tolerances, kinematics and FEM data**  
+  **Priority:** P3  
+  **Issue:** [#240](https://github.com/hlvs-apps/datum-cad/issues/240)  
+  The port of OCCT's STEP in `crates/kernel` leaves these entity groups out, because datum uses none of them: tolerances and
+  dimensions, AP242 kinematics, AP209 FEM, the extras of AP203. Files that hold them are read all the same.  
+  **When:** a design needs a tolerance or a datum plane of a supplier's STEP, or has to write one for a workshop.
+
 - **[P3] Language-level `color:` attribute on parts (viewer, STEP, 3MF, Fusion)**  
   **Priority:** P3  
   **What:** Let the author write `color: <name|rgb>` on a part and carry it through IR, the web

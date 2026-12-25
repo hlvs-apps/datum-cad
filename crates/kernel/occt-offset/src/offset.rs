@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BRepOffset_Offset.hxx` / `BRepOffset_Offset.lxx` / `BRepOffset_Offset.cxx`.
 //!
 //! Computes elementary offset faces from:

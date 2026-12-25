@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Real B-rep shapes (BRepPrimAPI box, cylinder, sphere, cone, torus, prism; located, reversed and shared compounds;
 //! a hand-built shape with INTERNAL/EXTERNAL parts; a compsolid) against goldens/topo_shapes.json
 //! (oracle/topo_shapes.cpp). The oracle writes each shape as `.brep` text and records everything on the shape it

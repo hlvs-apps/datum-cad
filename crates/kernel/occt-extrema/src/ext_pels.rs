@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtPElS (ModelingData/TKGeomBase/Extrema/Extrema_ExtPElS.cxx): extrema of the distance between a point and
 //! an elementary surface (plane, cylinder, cone, sphere, torus), in closed form.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_WLineTool.cxx: ComputePurgedWLine (removes coincident, out-of-domain and collinear points
 //! from a walking line), JoinWLines (joins walking lines that share an end) and ExtendTwoWLines (extends and joins
 //! walking lines across a seam or a singular point), with all their static helpers.

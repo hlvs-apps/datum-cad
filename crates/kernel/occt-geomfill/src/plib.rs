@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private PLib helpers not yet exported from `occt-bspl`.
 //! Follow-up: move `eval_lagrange` into `occt-bspl::plib`.
 //! Port of `TKMath/PLib/PLib.cxx` (`EvalLagrange`).

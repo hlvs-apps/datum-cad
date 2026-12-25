@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeUpgrade_UnifySameDomain.{hxx,cxx}`.
 //!
 //! Unifies faces and edges of a shape that lie on the same geometry (coplanar

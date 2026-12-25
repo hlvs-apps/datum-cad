@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepPrim_OneAxis, BRepPrim_Revolution, BRepPrim_Cylinder, BRepPrim_Cone, BRepPrim_Sphere, BRepPrim_Torus
 //! (TKPrim/BRepPrim/*.cxx): a solid of revolution of a meridian around the Z axis of a frame, limited in the
 //! meridian's parameter (VMin, VMax) and in angle (0, Angle).

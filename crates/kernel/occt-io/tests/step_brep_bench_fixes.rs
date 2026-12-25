@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for brep-bench STEP writer/reader fixes:
 //! - PARABOLA and HYPERBOLA curve export & round-trip
 //! - Exact SPHERICAL_SURFACE emission for circle-based SurfaceOfRevolution (bmander bug #3)

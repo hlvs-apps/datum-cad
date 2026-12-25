@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Intf_InterferencePolygon2d (the two-polygon constructor / Perform), Intf_SectionPoint and Intf_TangentZone, as
 //! IntPatch_RstInt uses them through IntPatch_SearchPnt. A copy of the private port in
 //! `occt-int2d/src/poly_poly.rs` (verified there), made generic over this crate's [`Polygon2d`] trait.

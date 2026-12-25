@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Curve/surface extrema against goldens/extrema2_cs.json (oracle/extrema2_cs.cpp): Extrema_ExtCS (ExtElCS pairs
 //! and Extrema_GenExtCS), its curve evaluation count, GeomAPI_ExtremaCurveSurface and Extrema_GenLocateExtCS, on
 //! faces read from the oracle's .brep text.
@@ -25,6 +26,7 @@ fn p3(o: &mut Vec<f64>, p: Pnt) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn extrema2_cs() {
     let mut tl = Tally::default();
     let mut kinds = std::collections::BTreeMap::<String, (u64, u64)>::new();

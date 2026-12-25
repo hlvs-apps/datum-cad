@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomBndLib (ModelingData/TKGeomBase/GeomBndLib, OCCT 8.0.2): bounding boxes of Geom curves, which
 //! BndLib_Add3dCurve::Add / AddOptimal delegate to in OCCT 8.
 //!

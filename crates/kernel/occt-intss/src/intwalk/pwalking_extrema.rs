@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private helper: Extrema_GenLocateExtPS with the default (normal-projection) criterion and Extrema_FuncPSNorm,
 //! as IntWalk_PWalking's SQDistPointSurface calls them (Extrema_GenLocateExtPS(S) with tolerances
 //! Precision::PConfusion(), Perform(P, U0, V0)).

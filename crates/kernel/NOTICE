@@ -1,0 +1,6 @@
+Rust port of Open CASCADE Technology 8.0.2 (https://github.com/Open-Cascade-SAS/OCCT),
+Copyright (c) 1999-2026 OPEN CASCADE SAS and contributors.
+Licensed under the GNU LGPL version 2.1 with the Open CASCADE exception 1.0
+(LICENSE-LGPL-2.1.txt, OCCT_LGPL_EXCEPTION.txt). Changed for datum since 2026-12-25.
+
+Initial translation from https://github.com/Thrivima-Labs/OCCT-Rust.

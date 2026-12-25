@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2's curve-projection approximations and the conversions that build on them (TKGeomBase,
 //! TKGeomAlgo): AppCont_LeastSquare and Approx_ComputeCLine (Approx_FitAndDivide / FitAndDivide2d),
 //! ProjLib_ComputeApprox, ProjLib_ComputeApproxOnPolarSurface, ProjLib_CompProjectedCurve, ProjLib_ProjectOnSurface,

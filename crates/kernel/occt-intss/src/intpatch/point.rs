@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of IntPatch_Point.hxx/.lxx/.cxx: a vertex of an intersection line, with its position on both surfaces,
 //! its parameter on the line and, for each surface, the restriction arc (and domain vertex) it lies on.
 //!

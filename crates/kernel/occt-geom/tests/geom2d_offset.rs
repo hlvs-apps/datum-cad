@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d offset curves against OCCT 8.0.2 goldens (oracle/geom2d_offset.cpp).
 
 mod common;
@@ -80,6 +81,7 @@ fn ops(op: &str, i: &mut In) -> R {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn geom2d_offset_curves() {
     run("geom2d_offset", ops, |_| 0);
 }

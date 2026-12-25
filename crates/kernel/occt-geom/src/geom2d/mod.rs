@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d (TKG2d): the 2D curves. [`GeomCurve2d`] is the virtual interface of Geom2d_Curve (Geom2d_Curve.hxx/.cxx,
 //! Geom2d_Geometry.cxx for the moves); [`Curve2d`] the closed enum of the concrete kinds.
 

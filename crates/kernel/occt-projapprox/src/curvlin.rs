@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Approx_CurvlinFunc and Approx_CurvilinearParameter (ModelingData/TKGeomBase/Approx/Approx_CurvlinFunc.cxx,
 //! Approx_CurvilinearParameter.cxx): arc-length reparametrisation of a 3D curve, a curve on a surface, or a
 //! curve on two surfaces, and its B-spline approximation via AdvApprox_ApproxAFunction.

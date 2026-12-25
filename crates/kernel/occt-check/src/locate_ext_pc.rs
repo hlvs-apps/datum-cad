@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_LocateExtPC on an Adaptor3d_Curve: the extremum of the distance from a point to a curve nearest to a
 //! starting parameter.
 //!

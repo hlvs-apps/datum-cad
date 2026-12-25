@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BOPTools_AlgoTools.{hxx,cxx}`, `BOPTools_AlgoTools_1.cxx`, and
 //! `BOPTools_AlgoTools_2.cxx` (OCCT 8.0.2) — methods used by `BOPDS_DS`,
 //! `BOPTools_AlgoTools2D`, and `BOPAlgo_PaveFiller`.

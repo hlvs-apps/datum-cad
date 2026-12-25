@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Wire: a wire on its own (empty, connected) and in a face (self-intersection of the pcurves, closure in
 //! 3D and in 2D, orientation of the edges along the wire).
 //!

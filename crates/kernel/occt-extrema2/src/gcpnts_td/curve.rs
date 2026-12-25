@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The curve interface GCPnts and CPnts are templated on (Adaptor3d_Curve and Adaptor2d_Curve2d, resolved by
 //! GCPnts_TCurveTypes.hxx). One trait serves both: OCCT itself lifts 2D points and vectors to `gp_Pnt(x, y, 0)` /
 //! `gp_Vec(x, y, 0)` in every GCPnts routine that does geometry (TangentialDeflection, UniformDeflection,

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! IntCurve_IntConicConic_1.cxx: the closed-form intersections line/line, line/circle, circle/circle and
 //! line/ellipse, with their geometric helpers (CircleCircleGeometricIntersection, LineCircleGeometric...,
 //! LineLineGeometricIntersection, ProjectOn..., DomainIntersection, FindPositionLL, computeIntPoint,

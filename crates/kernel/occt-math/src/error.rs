@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by `math` (Standard_DimensionError, math_NotSquare, math_SingularMatrix, StdFail_NotDone,
 //! Standard_DivideByZero, Standard_NullValue, Standard_RangeError, StdFail_InfiniteSolutions,
 //! Standard_NotImplemented) as one error enum.

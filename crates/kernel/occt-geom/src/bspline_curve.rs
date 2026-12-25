@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom_BSplineCurve (Geom_BSplineCurve.cxx, Geom_BSplineCurve_1.cxx).
 //!
 //! Evaluation calls BSplCLib directly, as Geom does in OCCT 8 (no cache: the cache lives in GeomAdaptor_Curve).

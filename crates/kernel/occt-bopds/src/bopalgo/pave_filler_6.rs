@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `BOPAlgo_PaveFiller_6.cxx` (OCCT 8.0.2): Face/Face intersections,
 //! section curve paving, `MakeBlocks`, `PostTreatFF`, `UpdateFaceInfo`,
 //! `UpdateBlocksWithSharedVertices`, and `RemoveMicroEdges`.

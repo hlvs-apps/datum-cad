@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTopAdaptor_FClass2d and CSLib_Class2d against goldens/classify_fclass2d.json (oracle/classify_fclass2d.cpp).
 use occt_classify::fclass2d::FClass2d;
 use occt_gp::Pnt2d;
@@ -16,6 +17,7 @@ fn code(r: occt_classify::Result<State>) -> f64 {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn classify_fclass2d() {
     let mut agree = Agreement::default();
     let (mut faces, mut points, mut states, mut mism, mut not_impl) = (0, 0, 0, 0, 0);

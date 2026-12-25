@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Wave 2 regression tests for `occt-inttools`, `occt-bopds`, and `occt-bop`:
 //! 1. `nurbs/groin-vault`: tangent interior `WLine` endpoint snapping on crossing rational BSpline vaults.
 //! 2. `scale/cone-spun-about-a-line-through-it-ten-times-larger`: rejecting un-converged `WLine`s whose

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The Intf pieces the curve/surface polyhedral path needs: Intf_SectionPoint, Intf::PlaneEquation,
 //! Intf_Tool::LinBox, Bnd_BoundSortBox (OCCT 8's voxel grid) and Intf_InterferencePolygonPolyhedron
 //! (Intf_InterferencePolygonPolyhedron.gxx instantiated as IntCurveSurface_TheInterferenceOfHInter).

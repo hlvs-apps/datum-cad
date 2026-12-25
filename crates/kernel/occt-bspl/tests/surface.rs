@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplSLib and BSplSLib_Cache against OCCT 8.0.2 (goldens/bspl_surf.json, oracle/bspl_surf.cpp).
 
 mod common;
@@ -24,6 +25,7 @@ fn wo(rat: bool, v: &mut [f64]) -> Option<&mut [f64]> {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn surfaces() {
     let names = ["D0..D3", "flat knots", "homogeneous", "DN", "old cache", "BSplSLib_Cache", "modification"];
     let mut ag: Vec<Agreement> = names.iter().map(|_| Agreement::default()).collect();

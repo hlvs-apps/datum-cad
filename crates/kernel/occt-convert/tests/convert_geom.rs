@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomConvert / Geom2dConvert against goldens/convert_geom.json (curves, oracle/convert_geom.cpp) and
 //! goldens/convert_geom_surf.json (surfaces, oracle/convert_geom_surf.cpp). The input encodings are described in
 //! oracle/convert_geom.hxx.
@@ -507,11 +508,13 @@ fn check(name: &str) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn convert_geom_curves() {
     check("convert_geom");
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn convert_geom_surfaces() {
     check("convert_geom_surf");
 }

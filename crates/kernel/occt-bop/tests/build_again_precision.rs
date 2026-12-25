@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The precision of new vertices and edges is a setting of the whole program: `build` after a change of it builds again.
 //! In a program of its own, because it would change what the other tests make.
 

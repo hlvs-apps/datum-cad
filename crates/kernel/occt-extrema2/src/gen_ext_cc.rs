@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_GGenExtCC on 3D curves (Extrema_ECC) with Extrema_GlobOptFuncCCC2: the global minimum distance between
 //! two curves of any kind by math_GlobOptMin over every pair of C2 (or C1) intervals, with OCCT 8's interval
 //! rebalancing by curve length, Lipschitz constant estimate, duplicate filter and parallel-curve detection.

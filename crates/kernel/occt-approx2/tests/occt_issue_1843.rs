@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Regression tests for OCCT #1843: SameParameter tolerance computation must check all samples
 //! including exact `first` and `last` endpoints, and must explicitly guard `is_finite()` on 3D
 //! points, 2D UV points, and surface evaluations so NaN / Inf is never silently ignored by `max`.

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Copied from occt-brepbuilder2 (src/gcpnts/pso.rs at 753f9b4) with the border fix below.
 //! math_PSO (particle swarm optimisation), math_PSOParticlesPool and math_BullardGenerator (TKMath/math), used by
 //! GCPnts_TangentialDeflection::EstimDefl when Brent's minimisation fails. Not in occt-math yet (its "not ported"

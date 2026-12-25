@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Private port of `GeomLib::Inertia` and `GeomLib::AxeOfInertia` (`GeomLib.cxx:1975-2121`).
 //! Follow-up: move to `occt-approx2::geomlib`.
 

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Internal shape helpers and deterministic map keys for `occt-bop`.
 //!
 //! Mirrors `TopTools_ShapeMapHasher` (ignores orientation) and

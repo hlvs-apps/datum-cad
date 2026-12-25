@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! gp_Cone: an infinite cone (ported from gp_Cone.hxx, gp_Cone.cxx).
 
 use crate::error::{Error, Result};

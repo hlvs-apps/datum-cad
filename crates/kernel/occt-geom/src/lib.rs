@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 Geom and Geom2d (ModelingData/TKG3d/Geom, TKG2d/Geom2d): parametric curves and surfaces.
 //!
 //! Design (docs/occt-geom.md): OCCT's handle-based class hierarchy becomes

@@ -22,3 +22,6 @@ occt-prim = { path = "../occt-prim" }
 [[bin]]
 name = "shapediff"
 path = "src/bin/shapediff.rs"
+
+[lints]
+workspace = true

@@ -1,3 +1,4 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Extrema_ExtCS (Extrema_ExtCS.cxx): curve/surface extrema, dispatching to Extrema_ExtElCS for the analytic
 //! pairs and to Extrema_GenExtCS otherwise; GeomAPI_ExtremaCurveSurface on top. The bounding box of the line
 //! branch (BndLib_AddSurface::Add = GeomBndLib_Surface::Add) is computed here for elementary and B-spline
