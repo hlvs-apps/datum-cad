@@ -341,6 +341,12 @@ fn border_at_pole(before: &Edge, after: &Edge, face: &Face) -> Result<f64> {
     Ok(if from * to > 0. { from.signum() } else { 0. })
 }
 
+/// Whether a face has a single wire and its surface a single pole. Such a wire never goes round the pole with the face on its
+/// left: that face would have no end. A wire that does so runs the wrong way, and `ShapeFix_Face` turns it.
+fn only_wire_at_only_pole(face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
+    Ok(surf.nb_singularities(prec)? < 2 && Explorer::find(face, ShapeEnum::Wire).count() < 2)
+}
+
 /// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
 /// other way.
 ///
@@ -400,7 +406,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
         }
     }
     let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 1.;
-    if !(0..nb).any(wrong) {
+    if !(0..nb).any(wrong) || lap != 0. && only_wire_at_only_pole(face, surf, prec)? {
         return Ok(false);
     }
     // A wire that goes round does not end where it began: one jump then stays as it is, and `fix_degenerated_edge` makes its
@@ -680,7 +686,11 @@ impl ShapeFixWire {
         let bare = lack && !bt::degenerated(&before) && !bt::degenerated(&after);
         if bare && surface_of(&face).is_some_and(|s| is_turned(&s)) {
             let u = p2d2.x() - p2d1.x();
-            if u.abs() > SAME_DIRECTION && u * border_at_pole(&before, &after, &face)? > 0. {
+            let has_side = match self.surface() {
+                Some(surf) => !only_wire_at_only_pole(&face, &mut surf.borrow_mut(), self.root.precision())?,
+                None => false,
+            };
+            if has_side && u.abs() > SAME_DIRECTION && u * border_at_pole(&before, &after, &face)? > 0. {
                 p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
             }
         }
