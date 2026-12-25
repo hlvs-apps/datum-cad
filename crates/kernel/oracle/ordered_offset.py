@@ -2,9 +2,9 @@
 """ordered_offset.py <OCCT source folder> <folder>: writes BRepOffset with maps that keep their order into the folder.
 
 The 3D offset of OCCT goes through maps in the order of the addresses of the shapes, so its result changes from run to
-run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx, and two of the
+run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx, and three of the
 port's departures are made (DEPARTURES.md): BRepAlgo_Image gives a shape without an image a list with that shape alone,
-and a pcurve on a face without edges stays in its period."""
+a pcurve on a face without edges stays in its period, and a larger surface is made from a copy."""
 import pathlib, re, sys
 
 toolkits, out = pathlib.Path(sys.argv[1]) / "src/ModelingAlgorithms", pathlib.Path(sys.argv[2])
@@ -51,5 +51,7 @@ repair(toolkits / "TKBool/BRepAlgo/BRepAlgo_Image.cxx", "BRepAlgo_Image.cxx",
        "    static NCollection_List<TopoDS_Shape> L;\n    L.Append(S);\n    return L;",
        "    static std::list<NCollection_List<TopoDS_Shape>> l;\n    l.emplace_back();\n    l.back().Append(S);\n"
        "    return l.back();")
+repair(out / "BRepOffset_Tool.cxx", "BRepOffset_Tool.cxx",
+       "aSurf = occ::down_cast<Geom_BoundedSurface>(S);", "aSurf = occ::down_cast<Geom_BoundedSurface>(S->Copy());")
 repair(out / "BRepOffset_Tool.cxx", "BRepOffset_Tool.cxx", "  FindPeriod(F, umin, umax, vmin, vmax);\n\n  if (S->IsU",
        "  if (!TopExp_Explorer(F, TopAbs_EDGE).More()) return;\n  FindPeriod(F, umin, umax, vmin, vmax);\n\n  if (S->IsU")

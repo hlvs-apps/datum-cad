@@ -279,6 +279,12 @@ impl TangentialDeflection {
     }
 
     fn perform_curve<C: GcCurve + ?Sized>(&mut self, c: &C) -> Result<()> {
+        // Other than OCCT (DEPARTURES.md), which goes on for ever on a range without an end, or until the memory is full.
+        const MAX_STEPS: usize = 4_000_000;
+        let mut steps = 0;
+        if [self.first_u, self.last_u].iter().any(|&u| u.is_nan() || precision::is_infinite(u)) {
+            return Err(Error::Domain("GCPnts_TangentialDeflection: a range without an end"));
+        }
         let mut u1 = self.first_u;
         let ltol = precision::confusion();
         let mut atol = 1.0e-2 * self.angular_deflection;
@@ -407,6 +413,10 @@ impl TangentialDeflection {
             let mut correction = true;
             let mut too_small = false;
             loop {
+                steps += 1;
+                if steps > MAX_STEPS {
+                    return Err(Error::NotDone("GCPnts_TangentialDeflection: too many points"));
+                }
                 if need_check {
                     idx[1] = interval_idx(u2, &intervs, idx[0]);
                     if idx[1] > idx[0] {
@@ -600,7 +610,8 @@ impl TangentialDeflection {
         }
         self.pso_runs += 1;
         let step = cmax(0.1 * du, 100. * self.u_tol);
-        let nb_particles = 8.max(real_to_int(32. * (u2 - u1) / du));
+        // (No part is longer than the whole, unless the product is beyond all numbers.)
+        let nb_particles = real_to_int(32. * (u2 - u1) / du).clamp(8, 32);
         let (value, t) = pso(&mut f, &[u1], &[u2], &[step], nb_particles as usize, 100);
         if let Some(e) = f.err.take() {
             return Err(e);

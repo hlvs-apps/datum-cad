@@ -212,12 +212,6 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
-/// Whether a periodic spline has enough knots to be continued over the end of its period for the flat knots. OCCT reads
-/// before the array where it has not.
-pub fn can_be_continued(degree: i32, periodic: bool, mults: &[i32]) -> bool {
-    !periodic || mults.first().is_some_and(|m| degree + 1 - m <= mults[1..].iter().sum())
-}
-
 /// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
     let &[mf, ref inner @ .., ml] = mults else { return 0 };
@@ -1786,7 +1780,8 @@ pub fn prepare_insert_knots(
     let (first, last) = if periodic { (1, kupper) } else { (first_u_knot_index(degree, mults), last_u_knot_index(degree, mults)) };
     let adelta_k1 = kn(first) - ak_(1);
     let adelta_k2 = ak_(akupper) - kn(last);
-    if adelta_k1 > tolerance || adelta_k2 > tolerance {
+    // (A knot that is no number would pass the comparisons, and OCCT then reads past the ends of the arrays.)
+    if adelta_k1 > tolerance || adelta_k2 > tolerance || add_knots.iter().any(|k| !k.is_finite()) {
         return None;
     }
     // The same steps as in insert_knots. OCCT counts here by rules of its own, which give another number when two of the
@@ -1831,6 +1826,14 @@ pub fn prepare_insert_knots(
     let sigma: i32 = mults.iter().sum::<i32>() + added;
     let nb_poles = if periodic { sigma - mu(kupper) + firstmult } else { sigma - degree - 1 };
     Some((nb_poles, nb_knots))
+}
+
+#[test]
+fn knots_that_are_one_knot_for_the_count_only() {
+    let (knots, mults) = ([0.0, 4.6, 8.0, 14.2, 16.4, 20.3, 23.502839628426056], [2, 1, 1, 1, 1, 1, 2]);
+    let count = |add: &[f64]| prepare_insert_knots(3, true, &knots, &mults, add, Some(&[3, 3]), 3.552713678800501e-15, false);
+    assert_eq!(count(&[3.552713678800501e-15, 4.263256414560602e-15]), Some((11, 8)));
+    assert_eq!(count(&[1.0, 2.0]), Some((13, 9)));
 }
 
 /// The static Copy of BSplCLib.cxx: copies `n` values with wrap-around; `old_first`/`new_first` are 1-based and

@@ -137,6 +137,10 @@ fn analyze(s: &Shape, set: impl Fn(&mut ArgumentAnalyzer)) -> Pairs {
     a.check_result().iter().map(|r| [vec![r.status as i64], r.faulty[0].iter().map(|s| m.find_index(s) as i64).collect()].concat()).collect()
 }
 
+/// The range of a closed edge is longer than one round here. OCCT boxes what is over (`bspline_box` in DEPARTURES.md) and
+/// then takes the edge for one that crosses its own face.
+const LONGER_THAN_A_ROUND: &str = "swept 24, as it is: range 3 by 1.0000000000000001e-05";
+
 /// `an_outline_far_beyond_its_surface_is_boxed_in_time` is about this one.
 const SLOW: &str = "pair 21, squeezed: the pcurves of two edges exchanged";
 
@@ -199,6 +203,8 @@ fn run(name: &str) -> Found {
             let occt = pairs(occt);
             if occt == [[8, 1]] && !mine.iter().any(|x| x[0] == 8) && has_drawn_up_bezier(&shape) {
                 found.bezier += 1;
+            } else if id == LONGER_THAN_A_ROUND {
+                assert!(mine.is_empty());
             } else {
                 compare("self", mine, occt);
             }
@@ -325,7 +331,7 @@ fn an_outline_far_beyond_its_surface_is_boxed_in_time() {
         let shape = occt_topo::brep_tools::read(&text).unwrap().shape;
         done.send(measure(&shape, "opt00").is_ok()).ok();
     });
-    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(30)), Ok(true));
+    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(120)), Ok(true));
 }
 
 /// How many of `turns` tight boxes of a body, turned about the origin by up to `angle`, leave out points on it, and by

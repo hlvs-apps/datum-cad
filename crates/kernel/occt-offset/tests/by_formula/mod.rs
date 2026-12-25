@@ -24,7 +24,6 @@ const OCCT_IS_WRONG: &[&str] = &[
     "box_spheroidal_cavity_grown",
     "box_spheroidal_cavity_shrunk",
     "meissner_body_grown",
-    "oblate_spheroid_grown",
     "reuleaux_tetrahedron_grown",
     "rounded_plate_t_eq_R_sharp_collapse",
     // The solid comes back as it was, instead of an error.
@@ -33,7 +32,6 @@ const OCCT_IS_WRONG: &[&str] = &[
     // Faces that cross each other, or a wall that is missing.
     "7_rounded_block_top_moved_up",
     "elliptic_cyl_shrunk_past_curv",
-    "l-tray-with-a-rounded-floor",
     "l_block_open_step_inward",
     "l_block_open_step_outward",
     "offset_shape_rounded_plate_collapse",

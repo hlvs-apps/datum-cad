@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! oracle/make_goldens.py makes all stored answers: each that a test names lies in goldens/ or is one of its jobs. A name
-//! is a word in quotes for which OCCT_GOLDENS holds a file.
+//! oracle/make_goldens.py makes all stored answers: each that a test names lies in goldens/, is one of its jobs, or is
+//! said there to be made by hand. A name is a word in quotes for which OCCT_GOLDENS holds a file.
 
 use occt_testkit::root;
 use std::collections::BTreeSet;
@@ -21,7 +21,7 @@ fn sources(folder: &Path, found: &mut Vec<String>) {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_script_makes_every_answer_that_a_test_asks_for() {
-    let script = "import make_goldens; print(*(job[0] for job in make_goldens.jobs()))";
+    let script = "import make_goldens; print(*(job[0] for job in make_goldens.jobs()), *make_goldens.BY_HAND)";
     let jobs = Command::new("python3").args(["-B", "-c", script]).current_dir(root().join("oracle")).output().unwrap();
     let jobs = String::from_utf8(jobs.stdout).unwrap();
     let jobs: BTreeSet<&str> = jobs.split_whitespace().collect();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """run.py [--accept] [-v] [kind or start of a name ...]: measures the kernel on 1241 small cases whose right answers
-come from formulas and from integration along lines (occt-probe/src/truth), not from a kernel.
+come from formulas and from integration along lines (occt-probe/src/truth), or, for 67 of them, from another kernel.
 
 A case is a shape and a call, a text like (cut (box 10 10 10) (cyl 2 12)). occt-probe runs it, one process for each
 case, so that a crash or an endless loop is a result like any other. The kernel measures its own bodies (volume,
@@ -9,13 +9,14 @@ inside is inside.
 
 right      a valid closed solid of the right volume, or the right number, or a refusal where a refusal is right
 unchecked  right, but the kernel could not tell whether the body is valid
-inexact    a right body, but a volume of it is off: a pair by less than 0.1 %, or the plain volume by any amount
+inexact    a right body, but a volume of it is off: a pair by less than 0.1 %, or the plain volume or area by any amount
 refused    the kernel said that it cannot do it; missing: that this is not ported yet
 WRONG      a result without an error that is not right
 crash, memory, hang (20 s of computing; 5 s where it is expected)
 
 There are two volumes: the one with a tolerance is held to the right answer, the plain one (one rule of fixed points for
-a face, as in OCCT) to the first. OCCT's plain volume is as far off; how far each may be is written down.
+a face, as in OCCT) to the first, and so with the areas. OCCT's plain ones are as far off; how far each may be is written
+down.
 
 expected.tsv lists the cases that are not right yet: the verdict, what the kernel said, and the faults with their sizes
 (mm, mm3, points). Better and worse than that is printed; a new fault or one that grew by a tenth is worse too. The exit
@@ -31,8 +32,9 @@ mesh_within      the mesh holds the volume of the body to this part of it; else 
 max_planes       so many flat faces at most
 value, text      a number that the call gives, with how far off it may be; a line that it prints
 refuse           nothing but a refusal is right; may_refuse: that too
-formula          false: occt-probe has no formula for this shape, so no points are asked for"""
-import argparse, collections, concurrent.futures, dataclasses, gzip, json, math, os, pathlib, resource, shutil
+formula          false: occt-probe has no formula for this shape, so no points are asked for
+by               who gives the answer where neither a formula nor lines do"""
+import argparse, collections, concurrent.futures, dataclasses, gzip, json, math, os, pathlib, re, resource, shutil
 import signal, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -133,13 +135,13 @@ def judge(case, r):
         return faults.verdict()
     if case.kind == "pairs":
         return judge_pair(right, faults)
-    if "volume" in right or right.get("body"):
+    if command in ("body", "step", "mesh", "read", "readmesh", "breptext"):
         faults.body("", right)
         if command == "step":
             faults.body("back_", right)
     if "max_planes" in right:
-        kinds = [k.split("x") for k in faults.line("face_types").split()]
-        if not kinds or sum(int(n) for kind, n in kinds if kind == "0") > right["max_planes"]:
+        kinds = dict(re.findall(r"(\d+)x(\d+)", faults.line("face_types")))
+        if not kinds or int(kinds.get("0", 0)) > right["max_planes"]:
             faults.add("facets", "flat facets instead of the curve")
     if "box" in right:
         faults.box(right)
@@ -219,18 +221,17 @@ class Faults:
             return self.add(before + "solid", before + "no shape")
         solids, sheets = self.number(prefix + "solids"), right.get("sheets", 0)
         if not solids > 0 and not sheets and not right.get("shell"):
-            if volume is None or volume > within:
+            if solids != 0 or volume is None or volume > within:
                 self.add(before + "solid", before + "no solid")
             return None
         measured, plain = self.number(prefix + "volume"), self.number(prefix + "volume_plain")
         if volume is not None and not abs(measured - volume) <= within:
             self.add(before + "volume", f"{before}volume {measured:.7g} for {volume:.7g}", abs(measured - volume))
-        if not abs(plain - measured) <= (within or 1e-4 + 1e-5 * abs(measured)):
-            self.add(before + "plain volume", f"{before}plain volume {plain:.7g} for {measured:.7g}", abs(plain - measured))
-            self.small.add(before + "plain volume")
+        self.plain(before + "plain volume", plain, measured, within)
         if right.get("solids", 1) not in (None, solids):
             self.add(before + "solids", f"{before}{solids:.0f} solids")
         area = self.number(prefix + "area")
+        self.plain(before + "plain area", self.number(prefix + "area_plain"), area)
         if solids > 0 and not area >= (1 - 1e-6) * (36 * math.pi * measured**2) ** (1 / 3):
             self.add(before + "area", f"{before}area {area:.7g} is less than a ball of this volume has")
         elif prefix and not abs(area - self.number("area")) <= 1e-4 + 1e-5 * area:
@@ -240,6 +241,8 @@ class Faults:
             self.add(before + "valid", before + "not valid")
         elif valid != "1":
             self.unchecked.append(f"{before}valid {valid}"[:160])
+            self.sizes[before + "valid unknown"] = 1.0
+            self.small.add(before + "valid unknown")
         loose = 0 if right.get("shell") else self.number(prefix + "loose")
         if self.number(prefix + "open_shells") != sheets or loose != sheets:
             self.add(before + "open", before + "open")
@@ -250,6 +253,12 @@ class Faults:
                 self.add(before + "points", f"{before}points {points}", 1e300)
             elif wrong != "0":
                 self.add(before + "points", f"{before}{points} points on the wrong side", int(wrong))
+
+    def plain(self, name, plain, exact, within=None):
+        """Holds a number of the plain integrals to that of the ones with a tolerance."""
+        if not abs(plain - exact) <= (within or 1e-4 + 1e-5 * abs(exact)):
+            self.add(name, f"{name} {plain:.7g} for {exact:.7g}", abs(plain - exact))
+            self.small.add(name)
 
     def box(self, right):
         for name in ("box_plain", "box_tight") if "tight" in right else ("box_plain",):

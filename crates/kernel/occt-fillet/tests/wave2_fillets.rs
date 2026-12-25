@@ -314,8 +314,8 @@ fn case4_vane_on_spherical_crown() {
     let (v, a) = vol_and_area(res);
     assert!((v - 199_664.875_954).abs() / v < 1e-5, "volume {v}");
     assert!((a - 68_173.017_738_85).abs() / a < 1e-4, "area {a}");
-    // OCCT 8.0.2 leaves a face that BRepCheck cannot orient.
-    assert_eq!(faults(res), Some(vec!["Face:UnorientableShape".to_string()]));
+    // OCCT 8.0.2 makes the same body, but finds its spherical face without an outline (`tol_u_on_ball`).
+    check_valid("vane-on-a-spherical-crown", res);
 }
 
 #[test]
@@ -382,18 +382,22 @@ fn case5_nist_ctc_02_all_fillet_stages() {
         let t = Trsf::mirror_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DX));
         Transform::new(s, &t, true).unwrap().shape().unwrap().clone()
     };
-    // Rounds the edges, and gives back the body as it was when OCCT 8.0.2 makes the invalid one named in `fault`.
+    // Rounds the edges. Where OCCT 8.0.2 makes a body with the faults `fault`, the fillet is refused, and the body stays.
     let fillet_all = |s: &Shape, edges: &[Edge], r: f64, label: &str, fault: Option<&[&str]>| -> Shape {
         let mut mk = MakeFillet::new(s, FilletShape::Rational);
         for e in edges {
             mk.add_radius(r, e).unwrap();
         }
         mk.build().unwrap();
+        if let Some(fault) = fault {
+            assert!(!mk.is_done(), "{label}");
+            assert_eq!(faults(mk.damaged_shape().unwrap()).unwrap(), fault, "{label}");
+            return s.clone();
+        }
         assert!(mk.is_done(), "nist-ctc-02 {label} failed");
-        let out = mk.shape().unwrap().clone();
-        let found = faults(&out);
-        assert_eq!(found, fault.map(|f| f.iter().map(ToString::to_string).collect::<Vec<_>>()), "{label}");
-        if found.is_none() { out } else { s.clone() }
+        let out = mk.shape().unwrap();
+        check_valid(label, &out);
+        out
     };
 
     // 1. hollow(): outer rounded_body (R25) + inner cavity rounded_body (R25). At the two corners where the outline turns

@@ -74,7 +74,7 @@ PARTS = {
     "gcc_geom2d": {"gcc_geom2d": [], "gcc_geom2d_many": ["500"]},
     "gce": {"gce": [], "gce_many": ["200"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
-    "heal_ops": {"heal_many": []},  # Its arguments: see heal_questions.
+    "heal_ops": {"heal_many": []},  # Its arguments: see FROM_FILES.
     **{name: {} for name in ("heal_corpus", "heal_step", "heal_wires")},  # They write the bodies for it.
     "hlr_contour": {"hlr_contour": [], "hlr_contour_draft": ["draft"]},
     "hlr_outliner": {"hlr_outliner": [], "hlr_outliner_iso": ["3"]},
@@ -85,6 +85,11 @@ PARTS = {
     "intss_prmprm": {"intss_prmprm": ["0"], "intss_prmprm_q": ["1"], "intss_prmprm_lst": ["2"], "intss_prmprm_grid": ["3"],
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
+    "offset3d_random": {"offset3d_random_tool": ["tool"], "offset3d_random_pairs": ["pairs", "2"], "offset3d_random_offset": ["offset", "2"],
+                        "offset3d_sides_tool": ["sides_tool"], "offset3d_sides_offset": ["sides_offset", "2"]},
+    "step_caf": {"step_caf_all": ["100", "400"], "step_caf_odd": ["1000", "1150", "odd"], "step_caf_some": ["2000", "2300", "some"]},
+    "step_geom_write": {"step_geom_write": [], "step_geom_write_many": ["100"]},
+    "step_write": {"step_write": [], "step_write_own": ["all"]},
     "offset2d_make": {"offset2d_make": [], "offset2d_make_tangent": ["12", "tangent"]},
     "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
     # These take shapes in files, or write such files: the head of each source names the calls.
@@ -106,6 +111,14 @@ PARTS = {
                            "topopebrepds_approx_small": ["approx", "small"]},
     "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_tools_small": ["small"], "topopebrepds_fuzz": ["fuzz"],
                            "topopebrepds_rest": ["rest"], "topopebrepds_rest_small": ["rest", "small"]},
+    # Ten kinds of bodies in turn; "all": with all joins and options.
+    "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    "offset3d_make": {"offset3d_make_ordered": []},
+    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
+    "offset3d_splits": {"offset3d_splits_ordered": []},
+    "step_read": {"step_read_files": ["step_read_many.py", "3", "500", "20"]},  # By a script that runs the program.
+    "step_rewrite": {"step_rewrite_all": []},  # These two take files that scripts write: see FROM_FILES.
+    "step_to_geom": {"step_to_geom_many": []},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 
@@ -133,11 +146,38 @@ def heal_questions(folder):
     return ["--json", "heal_many", *(f"{operation}:{folder}/{body}.brep" for operation, body in questions)]
 
 
+def written_by(script, folder, *args):
+    """The names of the files that a script writes into the folder."""
+    return subprocess.run([sys.executable, HERE / script, folder, *args], check=True, capture_output=True, text=True).stdout.split()
+
+
+# The arguments of answers about files that are made first, in a folder that is gone afterwards.
+FROM_FILES = {
+    "heal_many": heal_questions,
+    "step_rewrite_all": lambda folder: ["--json", *written_by("step_inputs.py", folder, "2", "4", "2500")],
+    "step_to_geom_many": lambda folder: written_by("step_geom_inputs.py", folder, "2", "400"),
+}
+# Answers that lie in the folder and cannot be made here: picked from many runs, or about files that are not in the repository.
+BY_HAND = {
+    **{f"blend_{part}_all": "cases of many bodies, one after the other, see the heads of blend_nasty.cpp, blend_laws.cpp and blend_rest.cpp"
+       for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
+    "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
+    "check_sweeps_closed_guide": "two cases of check_sweeps",
+    **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
+       for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
+    "offset3d_parts": "parts from STEP files",
+    **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
+    "step_write_booleans": "the bodies of the bench as .brep files",
+    "step_write_corpus": "the bodies of heal_corpus and heal_wires",
+}
+
+
 def make(job, folder):
-    if job[0] != "heal_many":
+    name, program, args = job
+    if name not in FROM_FILES:
         return run(job, folder)
-    with tempfile.TemporaryDirectory(prefix="heal-") as bodies:
-        return run((*job[:2], heal_questions(bodies)), folder)
+    with tempfile.TemporaryDirectory(prefix="goldens-") as files:
+        return run((name, program, FROM_FILES[name](files)), folder)
 
 
 def run(job, folder):
@@ -146,6 +186,8 @@ def run(job, folder):
     command = [HERE / "bin" / program, *args]
     if program in UNWRITTEN:
         command = [sys.executable, HERE / "unwritten.py", HERE / "bin" / program, part, *args]
+    if args and args[0].endswith(".py"):
+        command = [sys.executable, HERE / args[0], *args[1:]]
     try:
         with open(os.devnull if program in UNWRITTEN else part, "w") as out:
             code = subprocess.run(command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
@@ -165,7 +207,7 @@ def main():
     occt, folder, only = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), set(sys.argv[3:])
     todo = [j for j in jobs() if (not only or j[0] in only) and not (folder / f"{j[0]}.json").exists()]
     if unknown := only - {j[0] for j in jobs()}:
-        sys.exit(f"no such answers: {', '.join(sorted(unknown))}")
+        sys.exit("\n".join(f"{name}: {BY_HAND.get(name, 'no such answers')}" for name in sorted(unknown)))
     cores = os.cpu_count() or 4
     programs = {program for _, program, _ in todo}
     if "heal_ops" in programs:

@@ -20,9 +20,10 @@ bin/chfi3d_walk bin/chfi3d_surf bin/chfi3d_corner_parts: CXXFLAGS += -DNo_Except
 bin/chfi3d_stripe bin/chfi3d_compute bin/chfi3d_corner bin/chfi3d_chamfer: CXXFLAGS += -fno-access-control
 # Oracles that take the 3D offset with maps in the order of the port.
 ORDERED := bin/ordered_offset/libordered.a
-bin/offset3d_bodies: $(ORDERED)
-bin/offset3d_bodies: CXXFLAGS := -Ibin/ordered_offset -I. $(CXXFLAGS)
-bin/offset3d_bodies: LIBS := $(ORDERED) $(LIBS)
+WITH_ORDERED := bin/offset3d_make bin/offset3d_splits bin/offset3d_bodies
+$(WITH_ORDERED): $(ORDERED)
+$(WITH_ORDERED): CXXFLAGS := -Ibin/ordered_offset -I. $(CXXFLAGS)
+$(WITH_ORDERED): LIBS := $(ORDERED) $(LIBS)
 $(ORDERED): ordered_offset.py ordered_maps.hxx
 	rm -rf bin/ordered_offset
 	python3 ordered_offset.py $(OCCT_SOURCE) bin/ordered_offset

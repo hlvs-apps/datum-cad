@@ -11,7 +11,7 @@ use crate::classifier::Classifier;
 use crate::cslib::norm_estim;
 use crate::data::{
     EdgeData, FaceData, MeshAlgoType, Parameters, PCurveData, Triangulation, STATUS_FAILURE, STATUS_OPEN_WIRE,
-    STATUS_SELF_INTERSECTING_WIRE,
+    STATUS_SELF_INTERSECTING_WIRE, WireData,
 };
 use crate::delabella;
 use crate::delaun::Delaun;
@@ -120,11 +120,8 @@ impl MeshAlgo {
             MeshAlgoType::Delabella => delabella_algo(surface_type, params),
         }
     }
-    /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
-    ///
-    /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
-    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
-        let mut m = Mesher {
+    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters) -> Mesher<'a> {
+        Mesher {
             algo: *self,
             params,
             edges,
@@ -135,7 +132,13 @@ impl MeshAlgo {
             splitter: None,
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
-        };
+        }
+    }
+    /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
+    ///
+    /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
+    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
+        let mut m = self.mesher(face_idx, edges, params);
         match m.perform(face) {
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
@@ -143,6 +146,57 @@ impl MeshAlgo {
         }
         m.pcurve_nodes
     }
+}
+
+/// collectWirePoints: without the last point of each pcurve, which is the first of the next one.
+pub(crate) fn wire_points(wire: &WireData, face_idx: usize, edges: &[EdgeData]) -> Vec<Pnt2d> {
+    let mut points = Vec::new();
+    for &(e, orientation) in &wire.edges {
+        let Some(p) = edges[e].find_pcurve_index(face_idx, orientation) else { continue };
+        let side = &edges[e].pcurves[p];
+        let nb = side.points.len();
+        if side.is_forward() {
+            points.extend_from_slice(&side.points[..nb.saturating_sub(1)]);
+        } else {
+            points.extend(side.points.iter().skip(1).rev());
+        }
+    }
+    points
+}
+
+/// Whether the triangles of a face fill its outline: their sides cancel each other out but for those on the outline, each as
+/// often and in the direction that it runs. True where that cannot be told. Nothing is put on the face.
+pub(crate) fn is_outline_filled(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> bool {
+    let Some(surface) = face.surface.as_ref() else { return true };
+    let mut face = face.clone();
+    let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params);
+    if !m.start(&mut face).unwrap_or(false) {
+        return true;
+    }
+    if m.generate_mesh(&mut face).is_err() || m.structure.elements_of_domain().is_empty() {
+        return false;
+    }
+    let mut sides: Vec<(usize, usize, i32)> = Vec::new();
+    let mut add = |a: usize, b: usize, nb: i32| {
+        if a != b {
+            sides.push(if a < b { (a, b, nb) } else { (b, a, -nb) });
+        }
+    };
+    for t in m.structure.elements_of_domain().iter() {
+        let [a, b, c] = m.structure.element_nodes(m.structure.get_element(t));
+        [(a, b), (b, c), (c, a)].into_iter().for_each(|(a, b)| add(a, b, 1));
+    }
+    for &(e, orientation) in face.wires.iter().filter(|w| !w.is_set(STATUS_SELF_INTERSECTING_WIRE)).flat_map(|w| &w.edges) {
+        let Some(side) = edges[e].find_pcurve_index(face_idx, orientation) else { continue };
+        let nb = match m.fix_seam_edge_orientation(&edges[e], side) {
+            Orientation::Forward => -1,
+            Orientation::Reversed => 1,
+            _ => continue,
+        };
+        m.register_side(e, side).windows(2).for_each(|w| add(w[0], w[1], nb));
+    }
+    sides.sort_unstable_by_key(|&(a, b, _)| (a, b));
+    sides.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)).all(|same| same.iter().map(|s| s.2).sum::<i32>() == 0)
 }
 
 /// The state of a BRepMesh_BaseMeshAlgo and those that derive from it.
@@ -162,11 +216,15 @@ struct Mesher<'a> {
 }
 
 impl Mesher<'_> {
-    fn perform(&mut self, face: &mut FaceData) -> Result<()> {
+    /// The nodes and links before there are triangles. False where the wires have no range.
+    fn start(&mut self, face: &mut FaceData) -> Result<bool> {
         if let Some(kind) = self.algo.splitter {
             self.splitter = Some(RangeSplitter::new(kind, face, self.params)?);
         }
-        if !self.init_data_structure(face)? {
+        self.init_data_structure(face)
+    }
+    fn perform(&mut self, face: &mut FaceData) -> Result<()> {
+        if !self.start(face)? {
             return Ok(());
         }
         self.generate_mesh(face)?;
@@ -202,20 +260,14 @@ impl Mesher<'_> {
             if i != 0 && wire.edges.iter().all(|&(_, o)| o == Orientation::Internal) && !crate::as_occt() {
                 continue;
             }
-            // collectWirePoints: without the last point of each pcurve, which is the first of the next one.
-            let mut points = Vec::new();
-            for &(e, orientation) in &wire.edges {
-                let Some(p) = self.edges[e].find_pcurve_index(self.face_idx, orientation) else { continue };
-                let side = &self.edges[e].pcurves[p];
-                let nb = side.points.len();
-                if side.is_forward() {
-                    points.extend_from_slice(&side.points[..nb.saturating_sub(1)]);
-                } else {
-                    points.extend(side.points.iter().skip(1).rev());
-                }
-            }
+            let points = wire_points(wire, self.face_idx, self.edges);
             points.iter().for_each(|p| splitter.add_point(p));
             wires.push(points);
+        }
+        // Other than OCCT (DEPARTURES.md): an outline that goes beyond the bounds of the surface says where the face is, and the
+        // surface goes on there. OCCT cuts the range off at the bounds, and the rest of the face gets no nodes.
+        if !crate::as_occt() && splitter.is_beyond_bounds() {
+            splitter.is_extended = is_on_continuation(splitter, face, self.face_idx, self.edges);
         }
         splitter.adjust_range()?;
         if !splitter.is_valid {
@@ -412,8 +464,10 @@ impl Mesher<'_> {
     /// optimizeMesh: nodes in triangles and on links that lie too far from the surface, until none is needed.
     fn optimize_mesh(&mut self, face: &mut FaceData, mesher: &mut Delaun) -> Result<()> {
         const ITERATIONS_NB: usize = 11;
+        let sq_deflection = face.deflection * face.deflection;
         let mut c = DeflectionControl {
-            sq_deflection: face.deflection * face.deflection,
+            sq_deflection,
+            is_angle_checked: true,
             sq_min_size: self.params.min_size * self.params.min_size,
             max_sq_deflection: -1.0,
             is_all_degenerated: false,
@@ -421,14 +475,21 @@ impl Mesher<'_> {
             control_nodes: Vec::new(),
         };
         // Other than OCCT (DEPARTURES.md), which stops after its iterations: on a long strip one node in the middle moves
-        // the triangles beside it, those get a node, and so on to the ends of the strip. A face that is still too far from
-        // its surface goes on for as long as it has no more than twice the nodes. (A crease would need far more.)
+        // the triangles beside it, those get a node, and so on to the ends of the strip. Triangles and links that are still
+        // farther off than twice the deflection get nodes for as long as the face has no more than twice the nodes. (A
+        // crease would need far more. Nearer ones are left as they are: a wall that winds round many times would get twice
+        // the triangles for the last quarter of the deflection.)
         let limit = if crate::as_occt() { ITERATIONS_NB } else { 100 };
         let mut most_nodes = 0;
         for iteration in 0..limit {
             c.max_sq_deflection = -1.0;
             c.is_all_degenerated = true;
             c.control_nodes.clear();
+            if iteration == ITERATIONS_NB {
+                c.sq_deflection = 4.0 * sq_deflection;
+                c.is_angle_checked = false;
+                most_nodes = 2 * mesher.mesh_data.nb_nodes();
+            }
             let triangles: Vec<usize> = mesher.mesh_data.elements_of_domain().iter().collect();
             if triangles.is_empty() {
                 break;
@@ -436,11 +497,7 @@ impl Mesher<'_> {
             for t in triangles {
                 self.split_triangle_geometry(mesher, t, &mut c)?;
             }
-            if iteration == ITERATIONS_NB {
-                most_nodes = 2 * mesher.mesh_data.nb_nodes();
-            }
-            let is_near_enough = c.max_sq_deflection <= c.sq_deflection;
-            if iteration >= ITERATIONS_NB && (is_near_enough || mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes) {
+            if iteration >= ITERATIONS_NB && mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes {
                 break;
             }
             let is_inserted = self.insert_nodes(&c.control_nodes, mesher)?;
@@ -508,7 +565,7 @@ impl Mesher<'_> {
             if p3[i].square_distance(&p) < c.sq_min_size || p3[j].square_distance(&p) < c.sq_min_size {
                 continue;
             }
-            if self.is_turned(splitter, &p2[i], &p2[j]) {
+            if c.is_angle_checked && self.is_turned(splitter, &p2[i], &p2[j]) {
                 c.control_nodes.push(Pnt2d::from_xy(mid));
             }
         }
@@ -597,9 +654,31 @@ impl Mesher<'_> {
     }
 }
 
+/// Whether the points of the edges of a face lie on its surface where that is asked for them, beyond its bounds too. They do
+/// not where a curve in the parameters is damaged. A ball ends at its poles.
+fn is_on_continuation(splitter: &RangeSplitter, face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> bool {
+    if splitter.kind == SplitterKind::Sphere {
+        return false;
+    }
+    for &(e, _) in face.wires.iter().flat_map(|w| &w.edges) {
+        let edge = &edges[e];
+        let tolerance = 2.0 * splitter.face_tolerance.max(splitter.face_deflection).max(bt::tolerance_edge(&edge.edge));
+        for side in edge.pcurves_on(face_idx) {
+            let mut points = edge.curve.points.iter().zip(&edge.pcurves[side].points);
+            if !points.all(|(p, uv)| splitter.point(uv).is_ok_and(|q| q.distance(p) <= tolerance)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// What BRepMesh_DelaunayDeflectionControlMeshAlgo remembers.
 struct DeflectionControl {
+    /// What is farther off gets a node.
     sq_deflection: f64,
+    /// Whether the normals at the ends of a link may ask for one too.
+    is_angle_checked: bool,
     sq_min_size: f64,
     max_sq_deflection: f64,
     is_all_degenerated: bool,

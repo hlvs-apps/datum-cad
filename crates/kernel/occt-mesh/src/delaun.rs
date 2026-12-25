@@ -111,6 +111,8 @@ pub struct Delaun {
     /// Hanging ends, and links that are left out for a while: meshLeftPolygonOf's.
     dead_links: Marks,
     leprous_links: Marks,
+    /// Frontier links that got no triangle when the constraints were last looked at.
+    bare_frontier: Vec<usize>,
 }
 
 impl Delaun {
@@ -123,6 +125,7 @@ impl Delaun {
             sup_trian: MeshTriangle::default(),
             dead_links: Marks::default(),
             leprous_links: Marks::default(),
+            bare_frontier: Vec::new(),
         }
     }
     /// BRepMesh_Delaun(OldMesh, CellsCountU, CellsCountV, FillCircles): a mesh that is there already.
@@ -503,9 +506,10 @@ impl Delaun {
                 }
             }
             self.remove_free_links(&loop_edges);
-            // Triangles that cross the frontier make room for it.
+            // Triangles that cross the frontier make room for it. (Not those that got none before nodes were added: where the
+            // outline crosses itself each of them walks through the whole mesh, in every round.)
             for &link in &frontier {
-                if self.mesh_data.elements_connected_to(link).is_empty() {
+                if self.mesh_data.elements_connected_to(link).is_empty() && self.bare_frontier.binary_search(&link).is_err() {
                     let is_success = self.mesh_left_polygon_of(link, true, Some(&mut int_frontier_edges))?;
                     if pass == 2 && !is_success {
                         failed_frontiers.push(link);
@@ -523,14 +527,17 @@ impl Delaun {
         if crate::as_occt() {
             return Ok(());
         }
-        self.fill_holes()
+        self.fill_holes()?;
+        self.bare_frontier = frontier.into_iter().filter(|&l| self.mesh_data.elements_connected_to(l).is_empty()).collect();
+        self.bare_frontier.sort_unstable();
+        Ok(())
     }
     /// meshLeftPolygonOf: collects the polygon on the left of the link, where the material is, and fills it.
     fn mesh_left_polygon_of(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&mut Marks>) -> Result<bool> {
         if skipped.as_ref().is_some_and(|s| s.contains(start_edge)) || self.is_point(start_edge) {
             return Ok(true);
         }
-        let Some(mut polygon) = self.left_polygon(start_edge, is_forward, skipped.as_deref())? else { return Ok(false) };
+        let Some(mut polygon) = self.left_polygon(start_edge, is_forward, skipped.as_deref(), false)? else { return Ok(false) };
         // Other than OCCT (DEPARTURES.md): a row of links with its room on the right is no polygon to be filled. OCCT removes
         // the triangles all round it, and puts none in their place.
         if !crate::as_occt() && self.poly_area(&polygon, 0, polygon.len() - 1) < 0.0 {
@@ -545,8 +552,15 @@ impl Delaun {
         let [a, b] = self.oriented_nodes(link as i32).map(|n| self.coord(n));
         Vec2d::from_xy(b.subtracted(a)).square_magnitude() < PRECISION2
     }
+    /// Whether a link, in the direction of `info`, has room on its left that belongs to the face: the outline has it on its
+    /// left.
+    fn is_open(&self, info: i32) -> bool {
+        let is_outside = info < 0 && self.mesh_data.get_link(id(info)).movability() == DegreeOfFreedom::Frontier;
+        !is_outside && self.inner_triangle(info).is_none()
+    }
     /// The first half of meshLeftPolygonOf: the polygon on the left of the link, None where the links do not close one.
-    fn left_polygon(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&Marks>) -> Result<Option<Polygon>> {
+    /// `is_hole`: it goes round room without triangles.
+    fn left_polygon(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&Marks>, is_hole: bool) -> Result<Option<Polygon>> {
         let mut polygon = Polygon::default();
         let [first_node, mut pivot_node] = self.oriented_nodes(oriented(start_edge, is_forward));
         let mut pivot = self.coord(pivot_node);
@@ -558,8 +572,16 @@ impl Delaun {
         self.leprous_links.add(start_edge);
         let mut is_skip_leprous = true;
         while pivot_node != first_node {
-            let next =
-                self.find_next_polygon_link(first_node, pivot_node, &pivot, &ref_link_dir, &polygon, skipped, is_skip_leprous)?;
+            let next = self.find_next_polygon_link(
+                first_node,
+                pivot_node,
+                &pivot,
+                &ref_link_dir,
+                &polygon,
+                skipped,
+                is_skip_leprous,
+                is_hole,
+            )?;
             if let Some((link, node, dir, b)) = next {
                 ref_link_dir = dir;
                 pivot_node = node;
@@ -596,10 +618,8 @@ impl Delaun {
             let element = self.mesh_data.get_element(pair.first_index() as usize);
             let Some(at) = element.edges().iter().position(|&e| e == link) else { continue };
             let is_forward = !element.orientations[at];
-            let Some(mut polygon) = self.left_polygon(link, is_forward, None)? else { continue };
-            // Not where the row of links leads past triangles, as it can where the outline crosses itself.
-            let is_hole = polygon.links.iter().all(|&info| self.inner_triangle(info).is_none());
-            if is_hole && self.poly_area(&polygon, 0, polygon.len() - 1) > 0.0 {
+            let Some(mut polygon) = self.left_polygon(link, is_forward, None, true)? else { continue };
+            if self.poly_area(&polygon, 0, polygon.len() - 1) > 0.0 {
                 self.mesh_polygon(&mut polygon, None)?;
             }
         }
@@ -617,6 +637,7 @@ impl Delaun {
         polygon: &Polygon,
         skipped: Option<&Marks>,
         is_skip_leprous: bool,
+        is_hole: bool,
     ) -> Result<Option<(i32, usize, Vec2d, BndB2d)>> {
         let mut max_angle = f64::MIN;
         let mut next = None;
@@ -629,6 +650,10 @@ impl Delaun {
                 continue;
             }
             let link = self.mesh_data.get_link(link_id);
+            let info = oriented(link_id, link.first_node() == pivot_node);
+            if is_hole && !self.is_open(info) {
+                continue;
+            }
             // Does the link belong to the mesh?
             if link.movability() == DegreeOfFreedom::Free && self.mesh_data.elements_connected_to(link_id).is_empty() {
                 self.dead_links.add(link_id);
@@ -657,7 +682,7 @@ impl Delaun {
             let (is_not_intersect, b) = self.check_intersection(link, polygon, is_check_end_points, is_check_point_on_edge, true);
             if is_not_intersect {
                 max_angle = angle;
-                next = Some((oriented(link_id, link.first_node() == pivot_node), other_node, link_dir, b));
+                next = Some((info, other_node, link_dir, b));
             }
         }
         Ok(next)
