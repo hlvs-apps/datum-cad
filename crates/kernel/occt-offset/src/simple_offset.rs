@@ -2,6 +2,7 @@
 //! `BRepOffset_SimpleOffset.{hxx,cxx}`: moves each face along its normal and keeps the topology. Nothing is intersected.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use occt_bop::OrientedShapeKey;
 use occt_brepadaptor::{CurveAdaptor, CurveOnSurface};
@@ -223,7 +224,10 @@ impl Modification for SimpleOffset {
         _new_f: Option<&Face>,
     ) -> occt_brepbuilder2::Result<Option<(Option<HCurve2d>, f64)>> {
         let tol = self.edge_info.get(&key(e)).map_or_else(|| bt::tolerance_edge(e), |ned| ned.tol);
-        Ok(Some((bt::curve_on_surface(e, f).0, tol)))
+        let (c2d, _, _, stored) = bt::curve_on_surface(e, f);
+        // On a plane without a stored pcurve C++ computes a new curve each time, here two faces could share one.
+        let c2d = if stored { c2d } else { c2d.map(|c| Arc::new(c.as_ref().clone())) };
+        Ok(Some((c2d, tol)))
     }
 
     /// The parameter stays.
