@@ -17,13 +17,14 @@ use crate::error::{Error, Result};
 use crate::result::ResultBase;
 use crate::status::{add, Status};
 use crate::validate_edge::ValidateEdge;
-use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
+use occt_bnd::BndBox;
+use occt_brepadaptor::{BRepAdaptorCurve, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{
     Curve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
     Surface,
 };
-use occt_gp::precision;
+use occt_gp::{precision, Pnt};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum};
@@ -453,24 +454,14 @@ impl EdgeCheck {
                         let ph: HSurface = Arc::new(Surface::Plane(p));
                         let ph = transformed_surface(&ph, floc.multiplied(&tfloc).transformation())?;
                         let Surface::Plane(pp) = &*ph else { unreachable!() };
-                        let gahs = GeomAdaptorSurface::new(&ph)?;
+                        // Without a 3D curve to project, OCCT reads a null handle (a curve on another surface cast to
+                        // GeomAdaptor_Curve).
                         let CurveAdaptor::Geom(gac) = hcurve else {
-                            // OCCT down-casts myHCurve (an Adaptor3d_CurveOnSurface here) to GeomAdaptor_Curve and
-                            // dereferences the null result.
-                            return Err(Error::NotImplemented(
-                                "undefined behaviour in OCCT: BRepCheck_Edge projects a curve-on-surface reference",
-                            ));
+                            add(lst, Status::NoCurveOnSurface);
+                            return Ok(false);
                         };
                         let c3d = gac.curve().expect("GeomAdaptor_Curve::Curve").clone();
-                        let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c3d, first, last, true, true)?.into());
-                        let pos = *pp.pln().position();
-                        let proj = occt_extrema::geom_proj_lib::project_on_plane(&trimmed, &pos, pos.direction(), true)?
-                            .ok_or(Error::Failure("GeomAdaptor_Curve: null projected curve"))?;
-                        let ahcurve = GeomAdaptorCurve::new(&proj)?;
-                        let pr = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(
-                            &gahs, &ahcurve,
-                        )?;
-                        let pc = pr.make_curve()?;
+                        let pc = bt::trimmed_on_plane(c3d, first, last, pp)?;
                         let acs = curve_on_surface(&pc, hcurve.first_parameter(), hcurve.last_parameter(), &ph)?;
                         let mut ve = ValidateEdge::new(hcurve, &acs, same_parameter);
                         ve.set_exit_if_tolerance_exceeded(tol)?;
@@ -573,9 +564,51 @@ impl EdgeCheck {
         Ok(tol_cal.sqrt() * 1.05)
     }
 
-    /// CheckPolygonOnTriangulation(E): occt-topo keeps no polygons on triangulations, so there is nothing to check
-    /// (OCCT returns NoError as well when the edge has none).
-    pub fn check_polygon_on_triangulation(&self, _e: &Edge) -> Status {
-        Status::NoError
+    /// CheckPolygonOnTriangulation(E): whether the edge's polygons on the triangulations of its faces lie along its 3D
+    /// curve, within their deflection.
+    pub fn check_polygon_on_triangulation(&self, e: &Edge) -> Result<Status> {
+        let curves = curves_of(e);
+        if !curves.iter().any(|cr| cr.is_polygon_on_triangulation()) || !curves.iter().any(|cr| cr.curve3d().is_some()) {
+            return Ok(Status::NoError);
+        }
+        let c = BRepAdaptorCurve::new(e)?;
+        if !c.is_3d_curve() {
+            return Ok(Status::NoError);
+        }
+        const NULL: Error = Error::Failure("undefined in OCCT: a polygon without nodes in its triangulation");
+        for cr in curves.iter().filter(|cr| cr.is_polygon_on_triangulation()) {
+            let polygon = cr.polygon_on_triangulation2().or(cr.polygon_on_triangulation()).ok_or(NULL)?;
+            let triangulation = cr.triangulation().ok_or(NULL)?.read();
+            let at = e.location().multiplied(cr.location());
+            let nodes: Option<Vec<Pnt>> =
+                polygon.nodes.iter().map(|&n| triangulation.node(n).map(|p| p.transformed(at.transformation()))).collect();
+            let nodes = nodes.ok_or(NULL)?;
+            let tol = polygon.deflection + bt::tolerance_edge(e);
+            if polygon.has_parameters() {
+                for (u, node) in polygon.parameters.iter().zip(&nodes) {
+                    if c.d0(*u)?.square_distance(node) > tol * tol {
+                        return Ok(Status::InvalidPolygonOnTriangulation);
+                    }
+                }
+                continue;
+            }
+            // Without parameters the curve has to stay in the box of the nodes.
+            let mut b = BndBox::new();
+            nodes.iter().for_each(|p| b.add_pnt(p));
+            b.enlarge(tol);
+            let (first, last) = (c.first_parameter(), c.last_parameter());
+            let step = (last - first) / f64::from(NCONTROL);
+            let mut u = first;
+            for _ in 1..NCONTROL {
+                if b.is_out_pnt(&c.d0(u)?) {
+                    return Ok(Status::InvalidPolygonOnTriangulation);
+                }
+                u += step;
+            }
+            if b.is_out_pnt(&c.d0(last)?) {
+                return Ok(Status::InvalidPolygonOnTriangulation);
+            }
+        }
+        Ok(Status::NoError)
     }
 }

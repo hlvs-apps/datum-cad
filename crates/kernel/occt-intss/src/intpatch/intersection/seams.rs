@@ -6,12 +6,14 @@
 //! is not: the coarse mesh that gives the start points does not see it, and a line of two points is dropped. The loop
 //! stays open, the faces are not cut, and the boolean builds its result from whole faces without an error (two rings
 //! nearly stacked). Here every line that ends on a seam is looked at from the other side of the seam. Where no line
-//! goes on there, it is walked on, to the open end of another line or to the next border.
+//! goes on there, it is walked on, to the end of another line or to the next border. A line that runs along a seam does
+//! not end there.
 //!
 //! `near_parallel_starts`: two cylinders whose axes are nearly parallel. IntPatch_ImpImpIntersection's own method goes
-//! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Such a pair is
-//! walked along the line (IntPatch_PrmPrmIntersection), from start points computed here: at a height of the one
-//! cylinder the other one is a circle, but for 1 - cos(tilt), and two circles cross in no more than two points.
+//! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Points of the
+//! crossing are computed here: at a height of the one cylinder the other one is a circle, but for 1 - cos(tilt), and two
+//! circles cross in no more than two points. Where OCCT's lines do not hold all of them, or go on beyond the ends of the
+//! cylinders, the pair is walked along the line from them (IntPatch_PrmPrmIntersection).
 
 use crate::adaptor::Surface;
 use crate::intpatch::line::{Line, LineTrans};
@@ -22,6 +24,7 @@ use crate::Result;
 use occt_geom::SurfaceType;
 use occt_gp::elslib::{cylinder_d1, parameters_cylinder};
 use occt_gp::Pnt;
+use occt_intana::{QuadQuadGeo, ResultType};
 use std::f64::consts::TAU;
 
 type V = [f64; 3];
@@ -63,7 +66,7 @@ struct Two<'a> {
     tol: f64,
 }
 
-/// The end of a line: where it is, and which way the line leaves there.
+/// The end of a line: where it is, and which way the line goes there.
 #[derive(Clone, Copy)]
 struct End {
     at: Uv,
@@ -150,17 +153,19 @@ impl<'a> Two<'a> {
         Some((g.p, if dot(t, like) < 0.0 { [-t[0], -t[1], -t[2]] } else { t }))
     }
 
-    /// The same place from the other side of the seams it lies on. None where it lies on none.
-    fn over_seam(&self, x: &Uv) -> Option<Uv> {
+    /// The end `x` of a line from the other side of the seams it lies on. None where it lies on none, or where the line,
+    /// which has the point `next` before, runs along the seam.
+    fn over_seam(&self, x: &Uv, next: &Uv) -> Option<Uv> {
         let (mut o, mut any) = (*x, false);
         for i in (0..4).filter(|&i| self.closed[i]) {
             let e = 1e-7 * self.width(i);
+            let along = (next[i] - x[i]).abs() < e;
             if (x[i] - self.lo[i]).abs() < e {
                 o[i] = self.hi[i];
-                any = true;
+                any |= !along;
             } else if (x[i] - self.hi[i]).abs() < e {
                 o[i] = self.lo[i];
-                any = true;
+                any |= !along;
             }
         }
         any.then_some(o)
@@ -170,9 +175,9 @@ impl<'a> Two<'a> {
         (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6 * self.width(i))
     }
 
-    /// The ends beyond whose seam no line goes on, seen from the other side of the seam.
-    fn open_ends(&self, lines: &[Line]) -> Vec<End> {
-        let mut all = Vec::new();
+    /// The ends of all lines, and those of them beyond whose seam no line goes on, seen from the other side of the seam.
+    fn ends(&self, lines: &[Line]) -> (Vec<End>, Vec<End>) {
+        let (mut all, mut over) = (Vec::new(), Vec::new());
         for l in lines {
             let Ok(n) = l.nb_pnts() else { continue };
             if !l.is_point_line() || n < 2 {
@@ -180,23 +185,20 @@ impl<'a> Two<'a> {
             }
             for (at, next) in [(1, 2), (n, n - 1)] {
                 let (Ok(a), Ok(b)) = (l.point(at), l.point(next)) else { continue };
-                let ((u1, v1, u2, v2), p) = (a.parameters(), xyz(a.value()));
-                all.push(End { at: [u1, v1, u2, v2], p, out: sub(p, xyz(b.value())) });
+                let uv = |p: &PntOn2S| <Uv>::from(p.parameters());
+                let p = xyz(a.value());
+                over.push(self.over_seam(&uv(a), &uv(b)));
+                all.push(End { at: uv(a), p, out: sub(p, xyz(b.value())) });
             }
         }
-        let mut open = Vec::new();
-        for (i, e) in all.iter().enumerate() {
-            if let Some(at) = self.over_seam(&e.at) {
-                if !all.iter().enumerate().any(|(k, f)| k != i && self.same(&f.at, &at)) {
-                    open.push(End { at, ..*e });
-                }
-            }
-        }
-        open
+        let goes_on = |i: usize, at: &Uv| all.iter().enumerate().any(|(k, f)| k != i && self.same(&f.at, at));
+        let is_open = |(i, at): (usize, Option<Uv>)| at.filter(|at| !goes_on(i, at)).map(|at| End { at, ..all[i] });
+        let open = over.into_iter().enumerate().filter_map(is_open).collect();
+        (all, open)
     }
 
-    /// The line on from `e`, to one of the other `open` ends or to a border. None where it gets nowhere.
-    fn walk(&self, e: &End, open: &[End]) -> Option<Vec<Uv>> {
+    /// The line on from `e`, to one of the `ends` of others or to a border. None where it gets nowhere.
+    fn walk(&self, e: &End, ends: &[End]) -> Option<Vec<Uv>> {
         let mut x = e.at;
         let (mut p, mut t) = self.tangent(&x, e.out)?;
         if norm(sub(p, e.p)) > 10.0 * self.tol {
@@ -218,7 +220,7 @@ impl<'a> Two<'a> {
                 rate[s + 1] = (dot(t, b) * aa - dot(t, a) * ab) / det;
             }
             let h = (0..4).filter(|&i| rate[i].abs() > 1e-15).map(|i| self.step[i] / rate[i].abs()).fold(1e100, f64::min);
-            // The nearest border ahead, and the nearest open end ahead.
+            // The nearest border ahead, and the nearest end ahead. Lines may run side by side where the surfaces nearly touch.
             let (mut stop, mut border) = (1e100, 0);
             for i in 0..4 {
                 let room = if rate[i] > 0.0 {
@@ -233,9 +235,11 @@ impl<'a> Two<'a> {
                 }
             }
             let mut goal: Option<(f64, &End)> = None;
-            for f in open {
-                let a = dot(sub(f.p, p), t);
-                if a > self.tol && a < 2.5 * h && goal.is_none_or(|(near, _)| a < near) {
+            for f in ends {
+                let to = sub(f.p, p);
+                let a = dot(to, t);
+                let aside = norm(along(to, t, -a));
+                if a > self.tol && a < 2.5 * h && aside < 0.2 * a + self.tol && goal.is_none_or(|(near, _)| a < near) {
                     let by = |i: usize| (f.at[i] - x[i] - rate[i] * a).abs() < 0.5 * (rate[i] * a).abs() + 0.2 * self.step[i] + 1e-7;
                     if (0..4).all(by) {
                         goal = Some((a, f));
@@ -338,18 +342,62 @@ pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut 
         return Ok(0);
     }
     for _ in 0..40 {
-        let open = two.open_ends(lines);
-        let Some(w) = open.iter().find_map(|e| two.walk(e, &open).and_then(|at| two.line(&at))) else { break };
+        let (mut ends, open) = two.ends(lines);
+        ends.extend_from_slice(&open);
+        let Some(w) = open.iter().find_map(|e| two.walk(e, &ends).and_then(|at| two.line(&at))) else { break };
         lines.push(Line::W(w));
         added += 1;
     }
     Ok(added)
 }
 
-/// Whether the two are cylinders that are nearly, not quite parallel; if so, start points of their crossing.
-pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts: &mut Vec<PntOn2S>) -> Result<bool> {
+/// How many of the points lie on none of the lines of two cylinders. All of them are missed when one of the lines is
+/// broken: it goes on beyond the end of a cylinder, where nothing cuts it later, its points are not where their parameters
+/// are, or they are not neighbours on the crossing, which passes beside the middle between them.
+pub(super) fn nb_missed(lines: &[Line], points: &[PntOn2S], s1: &Surface, s2: &Surface, tol: f64) -> Result<usize> {
+    if points.is_empty() {
+        return Ok(0);
+    }
+    let two = Two::new(s1, s2, tol)?;
+    // How far the crossing may be from a straight piece.
+    let bend = |a: V, b: V| (0.01 * norm(sub(b, a))).max(10.0 * tol);
+    let beyond = |v: f64, s: &Surface| v < s.first_v_parameter() - 10.0 * tol || v > s.last_v_parameter() + 10.0 * tol;
+    let mut pieces: Vec<(V, V)> = Vec::new();
+    for l in lines.iter().filter(|l| l.is_point_line()) {
+        let points_of = (1..=l.nb_pnts()?).map(|i| l.point(i)).collect::<Result<Vec<_>>>()?;
+        for p in &points_of {
+            let (u1, v1, u2, v2) = p.parameters();
+            let aside = |q: Pnt| norm(sub(xyz(&q), xyz(p.value()))) > 10.0 * tol;
+            if beyond(v1, s1) || beyond(v2, s2) || aside(s1.value(u1, v1)?) || aside(s2.value(u2, v2)?) {
+                return Ok(points.len());
+            }
+        }
+        for w in points_of.windows(2) {
+            let (a, b) = (xyz(w[0].value()), xyz(w[1].value()));
+            let (x, y) = (Uv::from(w[0].parameters()), Uv::from(w[1].parameters()));
+            let Some(ahead) = unit(sub(b, a), 10.0 * tol) else { continue };
+            let half = 0.5 * norm(sub(b, a));
+            let on = two.solve(std::array::from_fn(|c| 0.5 * (x[c] + y[c])), &Fix::Ahead(a, ahead, half));
+            let on = on.and_then(|x| two.ders(&x)).map(|g| norm(sub(g.p, along(a, ahead, half))));
+            if on.is_none_or(|off| off > bend(a, b)) {
+                return Ok(points.len());
+            }
+            pieces.push((a, b));
+        }
+    }
+    let beside = |p: V, &(a, b): &(V, V)| {
+        let ab = sub(b, a);
+        let w = if dot(ab, ab) > 0.0 { (dot(sub(p, a), ab) / dot(ab, ab)).clamp(0.0, 1.0) } else { 0.0 };
+        norm(sub(p, along(a, ab, w))) <= bend(a, b)
+    };
+    Ok(points.iter().filter(|p| !pieces.iter().any(|x| beside(xyz(p.value()), x))).count())
+}
+
+/// Points of the crossing of two cylinders that are nearly, not quite parallel. None for other surfaces.
+pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64) -> Result<Vec<PntOn2S>> {
+    let mut starts = Vec::new();
     if s1.get_type()? != SurfaceType::Cylinder || s2.get_type()? != SurfaceType::Cylinder {
-        return Ok(false);
+        return Ok(starts);
     }
     let (a, b) = (s1.cylinder()?, s2.cylinder()?);
     let dir = |c: &occt_gp::Cylinder| {
@@ -360,7 +408,12 @@ pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts:
     let long = (s1.last_v_parameter() - s1.first_v_parameter()).max(s2.last_v_parameter() - s2.first_v_parameter());
     // Exactly parallel, to what the ends are off by: straight lines, which the kernel finds.
     if tilt > 0.02 || !long.is_finite() || long >= 1e6 || tilt * long < tol {
-        return Ok(false);
+        return Ok(starts);
+    }
+    // Equal cylinders whose axes meet cross in two ellipses, which IntPatch_ImpImpIntersection knows.
+    let known = QuadQuadGeo::cylinder_cylinder(&a, &b, tol);
+    if known.is_done() && known.type_inter()? != ResultType::NoGeometricSolution {
+        return Ok(starts);
     }
     const HEIGHTS: usize = 9;
     for first in [true, false] {
@@ -425,7 +478,7 @@ pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts:
             }
         }
     }
-    Ok(true)
+    Ok(starts)
 }
 
 /// The angle in the range of the surface, if it has one there.

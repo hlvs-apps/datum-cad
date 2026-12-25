@@ -5,9 +5,10 @@ use std::ops::Sub;
 use std::sync::Arc;
 
 use occt_bnd::BndBox2d;
-use occt_brepadaptor::CurveAdaptor;
+use occt_brepadaptor::{CurveAdaptor, IsoCurve};
 use occt_extrema::curve_tool::CurveTool;
 use occt_extrema::ext_pc::ExtPC;
+use occt_extrema2::int_cs::cvtt;
 use occt_extrema2::locate_ext_pc::LocateExtPC;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::Geom2dAdaptorCurve;
@@ -17,6 +18,7 @@ use occt_int2d::curve_tool::CurveTool as Geom2dCurveTool;
 
 use crate::shape_analysis::adjust_by_period;
 use crate::shape_extend::ComplexCurve;
+use crate::Result;
 
 /// Wrapper adapting `occt_brepadaptor::CurveAdaptor` to `occt_extrema::ext_pc::CurveTool`.
 ///
@@ -33,10 +35,6 @@ impl AdaptorCurveTool {
         let bezier_cache = inner.bezier().ok();
         let bspline_cache = inner.bspline().ok();
         Self { inner, bezier_cache, bspline_cache }
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.inner.is_closed().unwrap_or(false)
     }
 
     pub fn inner(&self) -> &CurveAdaptor {
@@ -106,20 +104,29 @@ impl CurveTool for AdaptorCurveTool {
     }
 }
 
-/// Helper trait for curve projection inside `ShapeAnalysis_Curve`.
+/// A distance, the point on the curve and its parameter.
+pub type Projected = (f64, Pnt, f64);
+
+/// What the projection asks of a curve beyond [`CurveTool`].
 pub trait ProjectableCurve: CurveTool {
-    fn is_closed_curve(&self) -> bool;
+    fn is_closed_curve(&self) -> Result<bool>;
 }
 
 impl ProjectableCurve for GeomAdaptorCurve {
-    fn is_closed_curve(&self) -> bool {
-        self.is_closed().unwrap_or(false)
+    fn is_closed_curve(&self) -> Result<bool> {
+        Ok(self.is_closed()?)
     }
 }
 
 impl ProjectableCurve for AdaptorCurveTool {
-    fn is_closed_curve(&self) -> bool {
-        self.is_closed()
+    fn is_closed_curve(&self) -> Result<bool> {
+        Ok(self.inner.is_closed()?)
+    }
+}
+
+impl ProjectableCurve for IsoCurve<'_> {
+    fn is_closed_curve(&self) -> Result<bool> {
+        Ok(self.is_closed()?)
     }
 }
 
@@ -132,23 +139,22 @@ fn project_on_segments<C: ProjectableCurve + ?Sized>(
     proj_distance: &mut f64,
     proj_point: &mut Pnt,
     proj_param: &mut f64,
-) {
+) -> Result<()> {
     if seg_count <= 0 {
-        return;
+        return Ok(());
     }
     let param_step = (*end_param - *start_param) / seg_count as f64;
     let mut min_sq_dist = (*proj_distance) * (*proj_distance);
     let mut has_changed = false;
     for i in 0..=seg_count {
         let cur_param = *start_param + param_step * i as f64;
-        if let Ok(cur_pt) = curve.value(cur_param) {
-            let cur_sq = cur_pt.square_distance(point);
-            if cur_sq < min_sq_dist {
-                min_sq_dist = cur_sq;
-                *proj_point = cur_pt;
-                *proj_param = cur_param;
-                has_changed = true;
-            }
+        let cur_pt = curve.value(cur_param)?;
+        let cur_sq = cur_pt.square_distance(point);
+        if cur_sq < min_sq_dist {
+            min_sq_dist = cur_sq;
+            *proj_point = cur_pt;
+            *proj_param = cur_param;
+            has_changed = true;
         }
     }
     if has_changed {
@@ -156,6 +162,32 @@ fn project_on_segments<C: ProjectableCurve + ?Sized>(
     }
     *end_param = (*end_param).min(*proj_param + param_step);
     *start_param = (*start_param).max(*proj_param - param_step);
+    Ok(())
+}
+
+/// The curve over a range, a little longer than that when it is open; or the end of a bounded curve that the point
+/// lies on.
+fn range_or_end(c3d: &HCurve, p3d: &Pnt, preci: f64, cf: f64, cl: f64, adjust_to_ends: bool) -> Result<std::result::Result<GeomAdaptorCurve, Projected>> {
+    let (mut u_min, mut u_max) = if cf < cl { (cf, cl) } else { (cl, cf) };
+    let mut gac = GeomAdaptorCurve::with_bounds(c3d, u_min, u_max)?;
+    if is_bounded_curve(c3d) {
+        // Points near an end do not all go to that end unless they shall.
+        let prec = if adjust_to_ends { preci } else { precision::confusion() };
+        let (low, high) = (gac.d0(u_min)?, gac.d0(u_max)?);
+        for (end, u) in [(low, u_min), (high, u_max)] {
+            let dist = end.distance(p3d);
+            if dist <= prec {
+                return Ok(Err((dist, end, u)));
+            }
+        }
+    }
+    if !c3d.is_closed() {
+        let delta = gac.resolution(preci).min((u_max - u_min) * 0.1);
+        u_min -= delta;
+        u_max += delta;
+        gac.load_with_bounds(c3d, u_min, u_max)?;
+    }
+    Ok(Ok(gac))
 }
 
 fn is_bounded_curve(c: &HCurve) -> bool {
@@ -172,131 +204,73 @@ impl ShapeAnalysisCurve {
         Self
     }
 
-    pub fn project(
-        &self,
-        c3d: &HCurve,
-        p3d: &Pnt,
-        preci: f64,
-        adjust_to_ends: bool,
-    ) -> (f64, Pnt, f64) {
-        let u_min = c3d.first_parameter();
-        let u_max = c3d.last_parameter();
-        if u_min < u_max {
-            self.project_range(c3d, p3d, preci, u_min, u_max, adjust_to_ends)
-        } else {
-            self.project_range(c3d, p3d, preci, u_max, u_min, adjust_to_ends)
+    /// Project(C3D, P3D, preci, proj, param, AdjustToEnds)
+    pub fn project(&self, c3d: &HCurve, p3d: &Pnt, preci: f64, adjust_to_ends: bool) -> Result<Projected> {
+        self.project_range(c3d, p3d, preci, c3d.first_parameter(), c3d.last_parameter(), adjust_to_ends)
+    }
+
+    /// Project(C3D, P3D, preci, proj, param, cf, cl, AdjustToEnds)
+    pub fn project_range(&self, c3d: &HCurve, p3d: &Pnt, preci: f64, cf: f64, cl: f64, adjust_to_ends: bool) -> Result<Projected> {
+        match range_or_end(c3d, p3d, preci, cf, cl, adjust_to_ends)? {
+            Err(end) => Ok(end),
+            Ok(gac) => self.project_act(&gac, p3d, preci),
         }
     }
 
-    pub fn project_range(
-        &self,
-        c3d: &HCurve,
-        p3d: &Pnt,
-        preci: f64,
-        cf: f64,
-        cl: f64,
-        adjust_to_ends: bool,
-    ) -> (f64, Pnt, f64) {
-        let mut u_min = if cf < cl { cf } else { cl };
-        let mut u_max = if cf < cl { cl } else { cf };
-        let Ok(mut gac) = GeomAdaptorCurve::with_bounds(c3d, u_min, u_max) else {
-            return (precision::infinite(), Pnt::new(0.0, 0.0, 0.0), 0.0);
-        };
-        if is_bounded_curve(c3d) {
-            let prec = if adjust_to_ends { preci } else { precision::confusion() };
-            if let (Ok(low_bound), Ok(hig_bound)) = (gac.d0(u_min), gac.d0(u_max)) {
-                let d_low = low_bound.distance(p3d);
-                if d_low <= prec {
-                    return (d_low, low_bound, u_min);
-                }
-                let d_hig = hig_bound.distance(p3d);
-                if d_hig <= prec {
-                    return (d_hig, hig_bound, u_max);
-                }
-            }
-        }
-        if !c3d.is_closed() {
-            let res = gac.resolution(preci);
-            let delta = res.min((u_max - u_min) * 0.1);
-            u_min -= delta;
-            u_max += delta;
-            let _ = gac.load_with_bounds(c3d, u_min, u_max);
-        }
-        self.project_act(&gac, p3d, preci)
-    }
-
-    pub fn project_adaptor<C: ProjectableCurve + ?Sized>(
-        &self,
-        c3d: &C,
-        p3d: &Pnt,
-        preci: f64,
-        adjust_to_ends: bool,
-    ) -> (f64, Pnt, f64) {
+    /// Project(Adaptor3d_Curve, P3D, preci, proj, param, AdjustToEnds)
+    pub fn project_adaptor<C: ProjectableCurve + ?Sized>(&self, c3d: &C, p3d: &Pnt, preci: f64, adjust_to_ends: bool) -> Result<Projected> {
         let u_min = c3d.first_parameter();
         let u_max = c3d.last_parameter();
         if precision::is_infinite(u_min) && precision::is_infinite(u_max) {
             return self.project_act(c3d, p3d, preci);
         }
         let prec = if adjust_to_ends { preci } else { precision::confusion() };
-        let low_bound = c3d.value(u_min).unwrap_or(Pnt::new(0.0, 0.0, 0.0));
-        let hig_bound = c3d.value(u_max).unwrap_or(Pnt::new(0.0, 0.0, 0.0));
+        let low_bound = c3d.value(u_min)?;
+        let hig_bound = c3d.value(u_max)?;
         let distmin_l = low_bound.distance(p3d);
         let distmin_h = hig_bound.distance(p3d);
         if distmin_l <= prec {
-            return (distmin_l, low_bound, u_min);
+            return Ok((distmin_l, low_bound, u_min));
         }
         if distmin_h <= prec {
-            return (distmin_h, hig_bound, u_max);
+            return Ok((distmin_h, hig_bound, u_max));
         }
-        let (dist_proj, proj, param) = self.project_act(c3d, p3d, preci);
+        let (dist_proj, proj, param) = self.project_act(c3d, p3d, preci)?;
         if dist_proj < distmin_l + precision::confusion() && dist_proj < distmin_h + precision::confusion() {
-            return (dist_proj, proj, param);
+            return Ok((dist_proj, proj, param));
         }
-        if distmin_l < distmin_h {
-            (distmin_l, low_bound, u_min)
-        } else {
-            (distmin_h, hig_bound, u_max)
-        }
+        Ok(if distmin_l < distmin_h { (distmin_l, low_bound, u_min) } else { (distmin_h, hig_bound, u_max) })
     }
 
-    pub fn project_act<C: ProjectableCurve + ?Sized>(
-        &self,
-        curve: &C,
-        point: &Pnt,
-        tolerance: f64,
-    ) -> (f64, Pnt, f64) {
-        let mut ok = false;
-        let mut proj_param = 0.0;
-        let mut proj_point = Pnt::new(0.0, 0.0, 0.0);
-
-        if let Ok(ext) = ExtPC::new(point, curve, precision::p_confusion()) {
-            if ext.is_done() {
-                if let Ok(nb) = ext.nb_ext() {
-                    if nb > 0 {
-                        let mut min_dist = precision::REAL_LAST;
-                        let mut min_idx = 0;
-                        for i in 1..=nb {
-                            if !ext.is_min(i).unwrap_or(false) {
-                                continue;
-                            }
-                            if let Ok(d2) = ext.square_distance(i) {
-                                if d2 < min_dist {
-                                    min_dist = d2;
-                                    min_idx = i;
-                                }
-                            }
-                        }
-                        if min_idx != 0 {
-                            if let Ok(pt) = ext.point(min_idx) {
-                                proj_param = pt.parameter();
-                                proj_point = pt.value();
-                                ok = true;
-                            }
-                        }
-                    }
-                }
+    /// The nearest minimum that Extrema_ExtPC finds.
+    fn nearest_extremum<C: ProjectableCurve + ?Sized>(curve: &C, point: &Pnt) -> Result<Option<(Pnt, f64)>> {
+        let ext = ExtPC::new(point, curve, 1.0e-10)?;
+        if !ext.is_done() {
+            return Ok(None);
+        }
+        let mut best = None;
+        let mut min_dist = precision::REAL_LAST;
+        for i in 1..=ext.nb_ext()? {
+            if !ext.is_min(i)? {
+                continue;
+            }
+            let d2 = ext.square_distance(i)?;
+            if d2 < min_dist {
+                min_dist = d2;
+                best = Some(i);
             }
         }
+        let Some(i) = best else { return Ok(None) };
+        let p = ext.point(i)?;
+        Ok(Some((p.value(), p.parameter())))
+    }
+
+    /// ProjectAct: always an answer, though it need not be a good one.
+    pub fn project_act<C: ProjectableCurve + ?Sized>(&self, curve: &C, point: &Pnt, tolerance: f64) -> Result<Projected> {
+        // What Extrema cannot do is no failure here.
+        let found = Self::nearest_extremum(curve, point).unwrap_or(None);
+        let mut ok = found.is_some();
+        let (mut proj_point, mut proj_param) = found.unwrap_or((Pnt::new(0.0, 0.0, 0.0), 0.0));
 
         let mut u_min = curve.first_parameter();
         let mut u_max = curve.last_parameter();
@@ -319,7 +293,7 @@ impl ShapeAnalysisCurve {
             if proj_distance > tolerance {
                 ok = false;
             }
-            if curve.is_closed_curve() {
+            if curve.is_closed_curve()? {
                 is_closed_curve = true;
                 curve_period = u_max - u_min;
             }
@@ -329,90 +303,63 @@ impl ShapeAnalysisCurve {
             proj_param = 0.0;
             match curve.get_type() {
                 CurveType::Circle => {
-                    if let Ok(circ) = curve.circle() {
-                        proj_point = *circ.location();
-                        if circ.radius() <= occt_gp::gp::resolution()
-                            || point.square_distance(&proj_point) <= occt_gp::gp::resolution()
-                        {
-                            proj_param = curve.first_parameter();
-                            let d = circ.x_axis().direction().xyz();
-                            proj_point = Pnt::from_xyz(proj_point.xyz().added(d.multiplied(circ.radius())));
-                        } else {
-                            proj_param = elclib::parameter_circ(&circ, point);
-                            proj_point = elclib::value_circ(proj_param, &circ);
-                        }
-                        is_closed_curve = true;
-                        curve_period = 2.0 * std::f64::consts::PI;
+                    let circ = curve.circle()?;
+                    proj_point = *circ.location();
+                    if circ.radius() <= occt_gp::gp::resolution() || point.square_distance(&proj_point) <= occt_gp::gp::resolution() {
+                        proj_param = curve.first_parameter();
+                        let d = circ.x_axis().direction().xyz();
+                        proj_point = Pnt::from_xyz(proj_point.xyz().added(d.multiplied(circ.radius())));
+                    } else {
+                        proj_param = elclib::parameter_circ(&circ, point);
+                        proj_point = elclib::value_circ(proj_param, &circ);
                     }
+                    is_closed_curve = true;
+                    curve_period = 2.0 * std::f64::consts::PI;
                 }
                 CurveType::Hyperbola => {
-                    if let Ok(hypr) = curve.hyperbola() {
-                        proj_param = elclib::parameter_hypr(&hypr, point);
-                        proj_point = elclib::value_hypr(proj_param, &hypr);
-                    }
+                    let hypr = curve.hyperbola()?;
+                    proj_param = elclib::parameter_hypr(&hypr, point);
+                    proj_point = elclib::value_hypr(proj_param, &hypr);
                 }
                 CurveType::Parabola => {
-                    if let Ok(parab) = curve.parabola() {
-                        proj_param = elclib::parameter_parab(&parab, point);
-                        proj_point = elclib::value_parab(proj_param, &parab);
-                    }
+                    let parab = curve.parabola()?;
+                    proj_param = elclib::parameter_parab(&parab, point);
+                    proj_point = elclib::value_parab(proj_param, &parab);
                 }
                 CurveType::Line => {
-                    if let Ok(lin) = curve.line() {
-                        proj_param = elclib::parameter_lin(&lin, point);
-                        proj_point = elclib::value_lin(proj_param, &lin);
-                    }
+                    let lin = curve.line()?;
+                    proj_param = elclib::parameter_lin(&lin, point);
+                    proj_point = elclib::value_lin(proj_param, &lin);
                 }
                 CurveType::Ellipse => {
-                    if let Ok(elips) = curve.ellipse() {
-                        proj_param = elclib::parameter_elips(&elips, point);
-                        proj_point = elclib::value_elips(proj_param, &elips);
-                        is_closed_curve = true;
-                        curve_period = 2.0 * std::f64::consts::PI;
-                    }
+                    let elips = curve.ellipse()?;
+                    proj_param = elclib::parameter_elips(&elips, point);
+                    proj_point = elclib::value_elips(proj_param, &elips);
+                    is_closed_curve = true;
+                    curve_period = 2.0 * std::f64::consts::PI;
                 }
                 _ => {
                     proj_distance = precision::infinite();
-                    project_on_segments(
-                        curve,
-                        point,
-                        25,
-                        &mut u_min,
-                        &mut u_max,
-                        &mut proj_distance,
-                        &mut proj_point,
-                        &mut proj_param,
-                    );
+                    project_on_segments(curve, point, 25, &mut u_min, &mut u_max, &mut proj_distance, &mut proj_point, &mut proj_param)?;
                     if proj_distance <= tolerance {
-                        return (proj_distance, proj_point, proj_param);
+                        return Ok((proj_distance, proj_point, proj_param));
                     }
 
-                    if let Ok(loc) = LocateExtPC::with_range(point, curve, proj_param, u_min, u_max, tolerance) {
-                        if loc.is_done() {
-                            if let Ok(pt) = loc.point() {
-                                proj_param = pt.parameter();
-                                proj_point = pt.value();
-                                let d_newton = point.distance(&proj_point);
-                                if d_newton < mod_min {
-                                    return (d_newton, proj_point, proj_param);
-                                }
-                            }
+                    let loc = LocateExtPC::with_range(point, curve, proj_param, u_min, u_max, tolerance)?;
+                    if loc.is_done() {
+                        let p = loc.point()?;
+                        proj_param = p.parameter();
+                        proj_point = p.value();
+                        let d_newton = point.distance(&proj_point);
+                        if d_newton < mod_min {
+                            return Ok((d_newton, proj_point, proj_param));
                         }
                     }
 
                     for seg_count in [40, 20, 25, 40] {
-                        project_on_segments(
-                            curve,
-                            point,
-                            seg_count,
-                            &mut u_min,
-                            &mut u_max,
-                            &mut proj_distance,
-                            &mut proj_point,
-                            &mut proj_param,
-                        );
+                        project_on_segments(curve, point, seg_count, &mut u_min, &mut u_max, &mut proj_distance, &mut proj_point, &mut proj_param)?;
                         if proj_distance <= tolerance {
-                            return (proj_distance, proj_point, proj_param);
+                            return Ok((proj_distance, proj_point, proj_param));
                         }
                     }
 
@@ -421,7 +368,7 @@ impl ShapeAnalysisCurve {
                         proj_param = computed_param;
                         proj_point = computed_proj;
                     }
-                    return (proj_distance, proj_point, proj_param);
+                    return Ok((proj_distance, proj_point, proj_param));
                 }
             }
         }
@@ -438,63 +385,25 @@ impl ShapeAnalysisCurve {
                 proj_param = old_param;
             }
         }
-        (proj_point.distance(point), proj_point, proj_param)
+        Ok((proj_point.distance(point), proj_point, proj_param))
     }
 
-    pub fn next_project_range(
-        &self,
-        param_prev: f64,
-        c3d: &HCurve,
-        p3d: &Pnt,
-        preci: f64,
-        cf: f64,
-        cl: f64,
-        adjust_to_ends: bool,
-    ) -> (f64, Pnt, f64) {
-        let mut u_min = if cf < cl { cf } else { cl };
-        let mut u_max = if cf < cl { cl } else { cf };
-        let Ok(mut gac) = GeomAdaptorCurve::with_bounds(c3d, u_min, u_max) else {
-            return (precision::infinite(), Pnt::new(0.0, 0.0, 0.0), 0.0);
-        };
-        if is_bounded_curve(c3d) {
-            let prec = if adjust_to_ends { preci } else { precision::confusion() };
-            if let (Ok(low_bound), Ok(hig_bound)) = (gac.d0(u_min), gac.d0(u_max)) {
-                let d_low = low_bound.distance(p3d);
-                if d_low <= prec {
-                    return (d_low, low_bound, u_min);
-                }
-                let d_hig = hig_bound.distance(p3d);
-                if d_hig <= prec {
-                    return (d_hig, hig_bound, u_max);
-                }
-            }
+    /// NextProject(paramPrev, C3D, P3D, preci, proj, param, cf, cl, AdjustToEnds)
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_project_range(&self, param_prev: f64, c3d: &HCurve, p3d: &Pnt, preci: f64, cf: f64, cl: f64, adjust_to_ends: bool) -> Result<Projected> {
+        match range_or_end(c3d, p3d, preci, cf, cl, adjust_to_ends)? {
+            Err(end) => Ok(end),
+            Ok(gac) => self.next_project_adaptor(param_prev, &gac, p3d, preci),
         }
-        if !c3d.is_closed() {
-            let delta = gac.resolution(preci).min((u_max - u_min) * 0.1);
-            u_min -= delta;
-            u_max += delta;
-            let _ = gac.load_with_bounds(c3d, u_min, u_max);
-        }
-        self.next_project_adaptor(param_prev, &gac, p3d, preci)
     }
 
-    pub fn next_project_adaptor<C: ProjectableCurve + ?Sized>(
-        &self,
-        param_prev: f64,
-        c3d: &C,
-        p3d: &Pnt,
-        preci: f64,
-    ) -> (f64, Pnt, f64) {
-        let u_min = c3d.first_parameter();
-        let u_max = c3d.last_parameter();
-        if let Ok(loc) = LocateExtPC::with_range(p3d, c3d, param_prev, u_min, u_max, preci) {
-            if loc.is_done() {
-                if let Ok(pt) = loc.point() {
-                    let proj = pt.value();
-                    let param = pt.parameter();
-                    return (p3d.distance(&proj), proj, param);
-                }
-            }
+    /// NextProject(paramPrev, Adaptor3d_Curve, P3D, preci, proj, param)
+    pub fn next_project_adaptor<C: ProjectableCurve + ?Sized>(&self, param_prev: f64, c3d: &C, p3d: &Pnt, preci: f64) -> Result<Projected> {
+        let loc = LocateExtPC::with_range(p3d, c3d, param_prev, c3d.first_parameter(), c3d.last_parameter(), preci)?;
+        if loc.is_done() {
+            let p = loc.point()?;
+            let (proj, param) = (p.value(), p.parameter());
+            return Ok((p3d.distance(&proj), proj, param));
         }
         self.project_adaptor(c3d, p3d, preci, false)
     }
@@ -595,46 +504,39 @@ impl ShapeAnalysisCurve {
         n_points: i32,
         exact: bool,
         box2d: &mut BndBox2d,
-    ) {
+    ) -> Result<()> {
         if !exact {
             let nseg = if n_points < 2 { 1 } else { n_points - 1 };
             let step = (last - first) / nseg as f64;
             for i in 0..=nseg {
-                let par = first + i as f64 * step;
-                if let Ok(pnt) = c2d.value(par) {
-                    box2d.add_pnt(&pnt);
-                }
+                box2d.add_pnt(&c2d.value(first + i as f64 * step)?);
             }
-            return;
+            return Ok(());
         }
 
-        let Ok(ac) = Geom2dAdaptorCurve::with_bounds(c2d, first, last) else {
-            return;
-        };
-        let nb_int = ac.nb_intervals(occt_geom::Shape::C2).unwrap_or(1);
+        let ac = Geom2dAdaptorCurve::with_bounds(c2d, first, last)?;
+        let nb_int = ac.nb_intervals(occt_geom::Shape::C2)?;
         let nb_samples = if nb_int < 2 { n_points - 1 } else { nb_int };
         let params: Vec<f64> = if nb_samples == nb_int {
-            ac.intervals(occt_geom::Shape::C2).unwrap_or_default()
+            ac.intervals(occt_geom::Shape::C2)?
         } else {
             let step = (last - first) / nb_samples as f64;
             (0..=nb_samples).map(|i| first + i as f64 * step).collect()
         };
         for i in 0..params.len() {
             let par1 = params[i];
-            if let Ok(pnt) = c2d.value(par1) {
-                box2d.add_pnt(&pnt);
-            }
+            box2d.add_pnt(&c2d.value(par1)?);
             if i + 1 < params.len() {
                 let par2 = params[i + 1];
                 let par = (par1 + par2) * 0.5;
-                if let Some(pextr) = search_for_extremum(c2d, par1, par2, Vec2d::new(1.0, 0.0), par) {
-                    box2d.add_pnt(&pextr);
-                }
-                if let Some(pextr) = search_for_extremum(c2d, par1, par2, Vec2d::new(0.0, 1.0), par) {
-                    box2d.add_pnt(&pextr);
+                for dir in [Vec2d::new(1.0, 0.0), Vec2d::new(0.0, 1.0)] {
+                    if let Some(pextr) = search_for_extremum(c2d, par1, par2, dir, par)? {
+                        box2d.add_pnt(&pextr);
+                    }
                 }
             }
         }
+        Ok(())
     }
 
     pub fn select_forward_seam(&self, c1: &HCurve2d, c2: &HCurve2d) -> i32 {
@@ -766,18 +668,19 @@ impl ShapeAnalysisCurve {
         Self::is_planar_points(&seq, normal, precision)
     }
 
-    pub fn get_sample_points_3d(curve: &HCurve, first: f64, last: f64, seq: &mut Vec<Pnt>) -> bool {
+    pub fn get_sample_points_3d(curve: &HCurve, first: f64, last: f64, seq: &mut Vec<Pnt>) -> Result<bool> {
         let adelta = curve.last_parameter() - curve.first_parameter();
         if adelta == 0.0 {
-            return false;
+            return Ok(false);
         }
-        let ak = ((last - first) / adelta).ceil() as i32;
-        let mut nbp = 100 * ak;
+        // A range without an end: the conversion of C gives the smallest number then, and few points are taken.
+        let ak = cvtt(((last - first) / adelta).ceil());
+        let mut nbp = ak.wrapping_mul(100);
         match curve.as_ref() {
             Curve::Line(_) => nbp = 2,
-            Curve::Circle(_) => nbp = 360 * ak,
+            Curve::Circle(_) => nbp = ak.wrapping_mul(360),
             Curve::BSpline(bs) => {
-                nbp = bs.nb_knots() * bs.degree() * ak;
+                nbp = ak.wrapping_mul(bs.nb_knots() * bs.degree());
                 if nbp < 2 {
                     nbp = 2;
                 }
@@ -789,39 +692,27 @@ impl ShapeAnalysisCurve {
             Curve::Trimmed(t) => return Self::get_sample_points_3d(t.basis_curve(), first, last, seq),
             _ => {}
         }
-        let Ok(gac) = GeomAdaptorCurve::new(curve) else {
-            return false;
-        };
-        let step = (last - first) / (nbp - 1) as f64;
-        for i in 0..nbp - 1 {
-            if let Ok(p) = gac.d0(first + step * i as f64) {
-                seq.push(p);
-            }
+        let gac = GeomAdaptorCurve::new(curve)?;
+        let step = (last - first) / f64::from(nbp.wrapping_sub(1));
+        for i in 0..nbp.saturating_sub(1) {
+            seq.push(gac.d0(first + step * i as f64)?);
         }
-        if let Ok(p) = gac.d0(last) {
-            seq.push(p);
-        }
-        true
+        seq.push(gac.d0(last)?);
+        Ok(true)
     }
 
-    pub fn get_sample_points_2d(curve: &HCurve2d, first: f64, last: f64, seq: &mut Vec<Pnt2d>) -> bool {
-        let Ok(c) = Geom2dAdaptorCurve::with_bounds(curve, first, last) else {
-            return false;
-        };
-        let mut nbs = Geom2dCurveTool(&c).nb_samples_all().unwrap_or(2);
+    pub fn get_sample_points_2d(curve: &HCurve2d, first: f64, last: f64, seq: &mut Vec<Pnt2d>) -> Result<bool> {
+        let c = Geom2dAdaptorCurve::with_bounds(curve, first, last)?;
+        let mut nbs = Geom2dCurveTool(&c).nb_samples_all()?;
         if nbs > 2 {
             nbs *= 4;
         }
         let step = (last - first) / (nbs - 1) as f64;
         for i in 0..nbs - 1 {
-            if let Ok(p) = c.d0(first + step * i as f64) {
-                seq.push(p);
-            }
+            seq.push(c.d0(first + step * i as f64)?);
         }
-        if let Ok(p) = c.d0(last) {
-            seq.push(p);
-        }
-        true
+        seq.push(c.d0(last)?);
+        Ok(true)
     }
 
     pub fn is_closed(curve: &HCurve, preci: f64) -> bool {
@@ -869,37 +760,37 @@ fn search_for_extremum(
     last: f64,
     dir: Vec2d,
     mut par: f64,
-) -> Option<Pnt2d> {
+) -> Result<Option<Pnt2d>> {
     let mut nb_out = 0;
     let mut res = Pnt2d::new(0.0, 0.0);
     for _ in 0..10 {
         let prev_par = par;
-        let d2 = c2d.d2(par).ok()?;
+        let d2 = c2d.d2(par)?;
         res = d2.p;
         let det = d2.d2.dot(&dir);
         if det.abs() < 1e-10 {
-            return Some(res);
+            return Ok(Some(res));
         }
         par -= d2.d1.dot(&dir) / det;
         if (par - prev_par).abs() < precision::p_confusion() {
-            return Some(res);
+            return Ok(Some(res));
         }
         if par < first {
             nb_out += 1;
             if nb_out > 3 || prev_par == first {
-                return None;
+                return Ok(None);
             }
             par = first;
         }
         if par > last {
             nb_out += 1;
             if nb_out > 3 || prev_par == last {
-                return None;
+                return Ok(None);
             }
             par = last;
         }
     }
-    Some(res)
+    Ok(Some(res))
 }
 
 fn line_from_curve2d(c: &HCurve2d) -> Option<Line2d> {

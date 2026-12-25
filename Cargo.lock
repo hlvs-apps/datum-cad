@@ -1125,6 +1125,7 @@ dependencies = [
  "datum-core",
  "datum-occt",
  "datum-param",
+ "datum-render",
  "datum-view-proto",
  "flate2",
  "futures-util",
@@ -1227,10 +1228,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "datum-view"
+name = "datum-render"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "datum-core",
+ "datum-occt",
+ "datum-render",
+ "datum-view-proto",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
+name = "datum-view"
+version = "0.0.0"
+dependencies = [
+ "datum-render",
  "datum-view-proto",
  "eframe",
  "egui",
@@ -1240,7 +1254,6 @@ dependencies = [
  "js-sys",
  "log",
  "png",
- "pollster",
  "serde",
  "serde_json",
  "tungstenite 0.24.0",

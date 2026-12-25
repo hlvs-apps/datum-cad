@@ -1,7 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! occt-extrema's BRep_Tool::CurveOnPlane golden (goldens/extrema_curveonplane.json, oracle/extrema_curveonplane.cpp)
-//! re-run with this crate's ProjectOnPlane / ProjectedCurve: every case, including those occt-topo skips because
-//! OCCT approximates them. The edge, location and range handling is occt-topo's (BRep_Tool::Curve + the location
+//! re-run with this crate's ProjectedCurve. The edge, location and range handling is occt-topo's (BRep_Tool::Curve + the location
 //! division), the geometry is geom_proj_lib::curve_on_plane.
 
 #[path = "../../occt-extrema/tests/common/mod.rs"]
@@ -11,10 +10,9 @@ use std::sync::Arc;
 
 use ecommon::{build_curve, run, In, Res};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
-use occt_geom::{GeomCurve, HSurface, Plane, RectangularTrimmedSurface, Surface};
-use occt_projapprox::geom_proj_lib;
+use occt_geom::{HSurface, Plane, RectangularTrimmedSurface, Surface};
+use occt_projapprox::brep_tool::curve_on_plane;
 use occt_gp::{Mat, Trsf, TrsfForm};
-use occt_topo::brep::tool as bt;
 use occt_topo::top_loc::Location;
 use occt_topo::topods::Builder;
 
@@ -40,41 +38,10 @@ fn kind(c: &Curve2d) -> f64 {
         Curve2d::Parabola(_) => 4.,
         Curve2d::Trimmed(_) => 5.,
         Curve2d::Offset(_) => 6.,
+        Curve2d::Other(_) => 9.,
         Curve2d::BSpline(_) => 7.,
         Curve2d::Bezier(_) => 8.,
     }
-}
-
-/// BRep_Tool::CurveOnPlane with occt-topo's edge handling and this crate's projections.
-fn curve_on_plane(
-    e: &occt_topo::topods::Edge,
-    s: &HSurface,
-    l: &Location,
-) -> occt_projapprox::Result<(Option<occt_geom::geom2d::HCurve2d>, f64, f64)> {
-    let gp = match &**s {
-        Surface::Plane(p) => *p,
-        Surface::RectangularTrimmed(t) => match &**t.basis_surface() {
-            Surface::Plane(p) => *p,
-            _ => return Ok((None, 0.0, 0.0)),
-        },
-        _ => return Ok((None, 0.0, 0.0)),
-    };
-    let (c3d, cloc, f, la) = bt::curve(e);
-    let Some(mut c3d) = c3d else { return Ok((None, 0.0, 0.0)) };
-    let cloc = cloc.predivided(l);
-    let (first, last) = (f, la);
-    let (mut f, mut la) = (f, la);
-    if !cloc.is_identity() {
-        let t = cloc.transformation();
-        let tc = c3d.transformed(t)?;
-        f = tc.transformed_parameter(f, t);
-        la = tc.transformed_parameter(la, t);
-        c3d = Arc::new(tc);
-    }
-    if !geom_proj_lib::is_valid_trim_range(&c3d, f, la) {
-        return Ok((None, first, last));
-    }
-    Ok((geom_proj_lib::curve_on_plane(&c3d, f, la, &gp)?, first, last))
 }
 
 fn eval(i: &mut In) -> Result<Vec<f64>, String> {

@@ -112,3 +112,19 @@ impl BlendFuncTensor {
         self.nbmat
     }
 }
+
+impl std::ops::Index<(i32, i32, i32)> for BlendFuncTensor {
+    type Output = f64;
+    /// `Value(Row, Col, Mat)`
+    fn index(&self, i: (i32, i32, i32)) -> &f64 {
+        &self.tab[self.idx(i.0, i.1, i.2)]
+    }
+}
+
+impl std::ops::IndexMut<(i32, i32, i32)> for BlendFuncTensor {
+    /// `ChangeValue(Row, Col, Mat)`
+    fn index_mut(&mut self, i: (i32, i32, i32)) -> &mut f64 {
+        let k = self.idx(i.0, i.1, i.2);
+        &mut self.tab[k]
+    }
+}

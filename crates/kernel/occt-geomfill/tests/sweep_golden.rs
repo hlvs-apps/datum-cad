@@ -226,7 +226,7 @@ fn sweep_golden() {
                     _ => Box::new(ConstantBiNormal::new(&Dir::DZ)),
                 };
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 check_loc(&mut agr, &format!("loc_cat_{kind}"), &mut loc, &c, 0);
                 let (am, av) = loc.get_average_law().unwrap();
                 let mut avg = Vec::new();
@@ -241,7 +241,7 @@ fn sweep_golden() {
                 let hs: HSurface = Arc::new(Surface::Plane(pln));
                 let gas = GeomAdaptorSurface::new(&hs).unwrap();
                 let mut loc = LocationDraft::new(&Dir::DZ, ang).unwrap();
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 loc.set_stop_surf(&gas).unwrap();
                 let intersec = c["intersec"].as_i64().unwrap() != 0;
                 assert_eq!(loc.is_intersec(), intersec, "loc_draft intersec");
@@ -289,7 +289,7 @@ fn sweep_golden() {
                 let ac = GeomAdaptorCurve::with_bounds(&Arc::new(Curve::Line(spine)), 0.0, 5.0).unwrap();
                 let tri = Box::new(Fixed::new(&Vec3::new(0.0, 0.0, 1.0), &Vec3::new(1.0, 0.0, 0.0)).unwrap());
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), 2.0).unwrap();
                 let mut sec = UniformSection::new(&Curve::Circle(circ), 0.0, 5.0).unwrap();
                 let mut sw = Sweep::new(&mut loc, true);
@@ -306,7 +306,7 @@ fn sweep_golden() {
                 let ac = GeomAdaptorCurve::with_bounds(&Arc::new(Curve::Line(spine)), 0.0, 5.0).unwrap();
                 let tri = Box::new(Fixed::new(&Vec3::new(0.0, 0.0, 1.0), &Vec3::new(1.0, 0.0, 0.0)).unwrap());
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let lsec = Line::new(Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::DX));
                 let tsec = TrimmedCurve::new(Arc::new(Curve::Line(lsec)), -1.0, 2.0, true, true).unwrap();
                 let mut sec = UniformSection::new(&Curve::Trimmed(tsec), 0.0, 5.0).unwrap();
@@ -322,7 +322,7 @@ fn sweep_golden() {
                 let ac = GeomAdaptorCurve::with_bounds(&Arc::new(Curve::Circle(spine)), 0.0, 2.0 * PI).unwrap();
                 let tri = Box::new(Frenet::new());
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DY), 1.0).unwrap();
                 let mut sec = UniformSection::new(&Curve::Circle(circ), 0.0, 2.0 * PI).unwrap();
                 let mut sw = Sweep::new(&mut loc, true);
@@ -343,7 +343,7 @@ fn sweep_golden() {
                     _ => Box::new(Fixed::new(&Vec3::new(0.0, 0.0, 1.0), &Vec3::new(1.0, 0.0, 0.0)).unwrap()),
                 };
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let mut sec: Box<dyn SectionLaw> = match mode {
                     0 => {
                         let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), 0.5).unwrap();
@@ -390,7 +390,7 @@ fn sweep_golden() {
                 let ac = bs_adaptor(&c["spine"]);
                 let tri = Box::new(Frenet::new());
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), 0.4).unwrap();
                 let mut sec = UniformSection::new(&Curve::Circle(circ), 0.0, 2.0 * PI).unwrap();
                 let mut sw = Sweep::new(&mut loc, false);
@@ -447,7 +447,7 @@ fn sweep_golden() {
                 let ac = GeomAdaptorCurve::with_bounds(&Arc::new(Curve::Circle(spine)), 0.0, 2.0 * PI).unwrap();
                 let tri = Box::new(Frenet::new());
                 let mut loc = CurveAndTrihedron::new(tri);
-                loc.set_curve(&ac).unwrap();
+                loc.set_curve(&ac.clone().into()).unwrap();
                 let ldir = if kind == 0 { Dir::DY } else { Dir::new(0.5, 1.0, 0.0).unwrap() };
                 let lsec = Line::new(Ax1::new(Pnt::new(0.0, 0.0, 0.0), ldir));
                 let tsec = TrimmedCurve::new(Arc::new(Curve::Line(lsec)), 0.0, 2.0, true, true).unwrap();

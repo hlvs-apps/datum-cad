@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use occt_gp::{gp, Ax1, Ax2, Ax2d, Dir, GTrsf2d, Lin, Pnt, Trsf, Vec3, XYZ, DX2D, ORIGIN2D};
 
-use crate::{Circle, Curve, Error, GeomCurve, GeomSurface, Result, Shape, SurfD1, SurfD2, SurfD3};
+use crate::{Circle, Curve, CurveD1, Error, GeomCurve, GeomSurface, Result, Shape, SurfD1, SurfD2, SurfD3};
 
 /// Geom_SurfaceOfRevolution.
 #[derive(Clone, Debug)]
@@ -46,6 +46,10 @@ fn d1u_local(dir: XYZ, cq: XYZ) -> XYZ {
 }
 
 impl SurfaceOfRevolution {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        SurfaceOfRevolution { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_SurfaceOfRevolution(C, A1). OCCT copies `C`; the basis is shared here (copy on write).
     pub fn new(c: impl Into<Arc<Curve>>, a1: &Ax1) -> SurfaceOfRevolution {
         let basis = c.into();
@@ -86,6 +90,19 @@ impl SurfaceOfRevolution {
     }
 }
 
+impl SurfaceOfRevolution {
+    /// Geom_RevolutionUtils::CalculateD1: from the point and the derivative of the basis curve.
+    #[inline]
+    pub(crate) fn d1_of(&self, c: &CurveD1, u: f64) -> SurfD1 {
+        let cq = c.p.xyz() - self.loc.xyz();
+        let d1u = d1u_local(self.direction.xyz(), cq);
+        let r = rotation(&self.axis(), u);
+        let mut p = c.p;
+        p.transform(&r);
+        SurfD1 { p, d1u: tr(d1u, &r), d1v: tr(c.d1.xyz(), &r) }
+    }
+}
+
 impl GeomSurface for SurfaceOfRevolution {
     #[inline]
     fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
@@ -95,14 +112,7 @@ impl GeomSurface for SurfaceOfRevolution {
     }
     #[inline]
     fn d1(&self, u: f64, v: f64) -> Result<SurfD1> {
-        let c = self.basis.d1(v)?;
-        let axis = self.axis();
-        let cq = c.p.xyz() - self.loc.xyz();
-        let d1u = d1u_local(self.direction.xyz(), cq);
-        let r = rotation(&axis, u);
-        let mut p = c.p;
-        p.transform(&r);
-        Ok(SurfD1 { p, d1u: tr(d1u, &r), d1v: tr(c.d1.xyz(), &r) })
+        Ok(self.d1_of(&self.basis.d1(v)?, u))
     }
     #[inline]
     fn d2(&self, u: f64, v: f64) -> Result<SurfD2> {

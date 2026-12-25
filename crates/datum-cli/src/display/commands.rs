@@ -238,7 +238,10 @@ fn display_render(a: &DisplayRenderArgs) -> Result<ExitCode, Failed> {
 fn draw(exact: &mut Exact, spec: &RenderSpec) -> Result<(Vec<u8>, Legend), Failed> {
     let picture = picture::render(exact, spec).map_err(|e| Failed {
         code: EXIT_INDETERMINATE,
-        why: format!("the picture could not be drawn: {}", e.message),
+        why: match e.code {
+            Some(code) => format!("[{code}] the picture could not be drawn: {}", e.message),
+            None => format!("the picture could not be drawn: {}", e.message),
+        },
     })?;
     let png = picture
         .canvas

@@ -5,17 +5,10 @@
 
 #[path = "cli_mcp/apart.rs"]
 mod apart;
-#[path = "../src/mcp/sample.rs"]
-mod sample;
-// The viewer's own camera, to say where a point of the model is in the user's view.
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/camera.rs"]
-mod camera;
 #[path = "../../datum-view/examples/viewport/demo.rs"]
 mod demo;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/math.rs"]
-mod math;
+#[path = "../src/mcp/sample.rs"]
+mod sample;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -25,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+// The viewer's own camera, to say where a point of the model is in the user's view.
+use datum_render::camera;
 use datum_view_proto::{
     encode_scene, AgentLink, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, MessageRecord,
     MessageState, PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,

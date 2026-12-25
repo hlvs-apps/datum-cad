@@ -10,23 +10,25 @@ description = "The datum viewer: an egui + wgpu app that runs in the browser (wa
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The 3D view: everything from the scene to a texture.
+datum-render = { path = "../datum-render" }
 datum-view-proto = { path = "../datum-view-proto" }
 egui = "0.38"
 # WebGPU with a WebGL2 fallback.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 egui-wgpu = "0.38"
-bytemuck = { version = "1.25", features = ["derive"] }
 ewebsock = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# They draw without a window.
+datum-render = { path = "../datum-render", features = ["offscreen"] }
 # The tests make the scenes they show.
 datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 # The example opens a window; the app's own native features are the packaging's business.
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
-pollster = "1"
 png = "0.18"
 # The version ewebsock uses natively.
 tungstenite = "0.24"

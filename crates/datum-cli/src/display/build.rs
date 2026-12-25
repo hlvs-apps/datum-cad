@@ -17,7 +17,7 @@ use datum_core::ast::{self, Item};
 use datum_core::calibration::discover::{Loaded, Sought};
 use datum_core::configure::ConfigureError;
 use datum_core::diag::SourceMap;
-use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface, PlacedMesh};
+use datum_core::geom::display::PlacedMesh;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
@@ -27,10 +27,8 @@ use datum_core::ride_assembly::note;
 use datum_core::units::Quantity;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
-use datum_view_proto::{
-    BBox, ChunkId, Curve, Diagnostic, Edge, FaceRun, FaceShape, NodeRole, Placement, Scene, Shape,
-    Surface,
-};
+use datum_render::kernel;
+use datum_view_proto::{BBox, ChunkId, Diagnostic, FaceRun, NodeRole, Placement, Scene, Shape};
 use serde::{Deserialize, Serialize};
 
 use super::mounting::{self, Assembled};
@@ -1037,55 +1035,16 @@ struct Meshed {
 impl Meshed {
     /// `part`: what the body is called. The error is one line for people.
     fn of(mesh: &PlacedMesh, part: &str, packing: Option<&Packing>) -> Result<Meshed, String> {
-        let shape = shape(&mesh.mesh);
-        let placement = Placement {
-            turn: mesh.at.rot,
-            shift: mesh.at.trans,
-        };
+        let shape = kernel::shape(&mesh.mesh);
+        let (placement, boxes) = kernel::placement(mesh);
         let packed = packing.map(|p| p.add(part, &mesh.key, &shape, placement));
-        let boxes = mesh.boxes.iter().map(|b| BBox {
-            min: b.min,
-            max: b.max,
-        });
         Ok(Meshed {
             shape,
             chunk: packed.transpose()?.unwrap_or_default(),
             placement,
-            boxes: boxes.filter(|_| !placement.keeps_boxes()).collect(),
+            boxes,
         })
     }
-}
-
-/// What a browser gets of a mesh.
-fn shape(mesh: &DisplayMesh) -> Shape {
-    let mut out = Shape {
-        faces: (mesh.faces.iter())
-            .map(|f| FaceShape {
-                surface: surface(&f.surface),
-                area: f.area,
-                centroid: f.centroid,
-                bbox: BBox {
-                    min: f.bbox_min,
-                    max: f.bbox_max,
-                },
-            })
-            .collect(),
-        mesh: datum_view_proto::Mesh {
-            positions: mesh.positions.clone(),
-            normals: mesh.normals.clone(),
-            triangles: mesh.tris.clone(),
-            triangle_face: mesh.tri_face.clone(),
-            ..Default::default()
-        },
-        edges: Vec::with_capacity(mesh.edges.len()),
-    };
-    for e in &mesh.edges {
-        let points = out.mesh.edge_points.len() as u32;
-        out.mesh.edge_points.extend(&e.points);
-        out.mesh.edge_ends.push(e.ends);
-        out.edges.push(edge(e, points));
-    }
-    out
 }
 
 /// A body on its way into the scene.
@@ -1115,85 +1074,4 @@ struct Members {
     /// Where bolts and springs go: the deliverable's own group.
     group: Option<u32>,
     members: BTreeMap<ShapeId, u32>,
-}
-
-fn edge(e: &DisplayEdge, points: u32) -> Edge {
-    Edge {
-        curve: match &e.curve {
-            EdgeCurve::Line { direction } => Curve::Line {
-                direction: *direction,
-            },
-            EdgeCurve::Circle {
-                center,
-                axis,
-                radius,
-                full,
-            } => Curve::Circle {
-                center: *center,
-                axis: *axis,
-                radius: *radius,
-                full: *full,
-            },
-            EdgeCurve::Other { kind } => Curve::Other { name: kind.clone() },
-        },
-        length: e.length,
-        points,
-        count: e.points.len() as u32,
-        faces: e.faces.clone(),
-        smooth: e.smooth,
-    }
-}
-
-fn surface(s: &FaceSurface) -> Surface {
-    match s {
-        FaceSurface::Plane { origin, normal } => Surface::Plane {
-            origin: *origin,
-            normal: *normal,
-        },
-        FaceSurface::Cylinder {
-            origin,
-            axis,
-            radius,
-            internal,
-        } => Surface::Cylinder {
-            origin: *origin,
-            axis: *axis,
-            radius: *radius,
-            internal: *internal,
-        },
-        FaceSurface::Cone {
-            origin,
-            axis,
-            radius,
-            semi_angle,
-            internal,
-        } => Surface::Cone {
-            origin: *origin,
-            axis: *axis,
-            radius: *radius,
-            half_angle_deg: semi_angle.to_degrees(),
-            internal: *internal,
-        },
-        FaceSurface::Sphere {
-            center,
-            radius,
-            internal,
-        } => Surface::Sphere {
-            center: *center,
-            radius: *radius,
-            internal: *internal,
-        },
-        FaceSurface::Torus {
-            center,
-            axis,
-            major_radius,
-            minor_radius,
-        } => Surface::Torus {
-            center: *center,
-            axis: *axis,
-            major_radius: *major_radius,
-            minor_radius: *minor_radius,
-        },
-        FaceSurface::Other { kind } => Surface::Other { name: kind.clone() },
-    }
 }

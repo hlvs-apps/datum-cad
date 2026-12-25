@@ -6,6 +6,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stro
 
 use super::camera::View;
 use super::math::*;
+use super::render::Theme;
 
 /// Half the cube's side in points.
 const HALF: f32 = 29.0;
@@ -197,19 +198,8 @@ pub fn paint(painter: &Painter, view: &View, area: Rect, dark: bool, hovered: Op
 
 /// The colours of X, Y and Z.
 pub fn axis_colors(dark: bool) -> [Color32; 3] {
-    if dark {
-        [
-            Color32::from_rgb(255, 99, 99),
-            Color32::from_rgb(116, 208, 98),
-            Color32::from_rgb(98, 160, 255),
-        ]
-    } else {
-        [
-            Color32::from_rgb(214, 48, 49),
-            Color32::from_rgb(42, 148, 48),
-            Color32::from_rgb(32, 98, 220),
-        ]
-    }
+    let of = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    Theme::new(dark).axes.map(of)
 }
 
 fn paint_axes(

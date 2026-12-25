@@ -42,19 +42,19 @@ fn topo_shape_suite() {
 
         // ShapeTolerance
         let mut st = ShapeTolerance::new();
-        let tmin = st.tolerance(&shape, -1, ShapeEnum::Shape);
-        let tavg = st.tolerance(&shape, 0, ShapeEnum::Shape);
-        let tmax = st.tolerance(&shape, 1, ShapeEnum::Shape);
-        let fmax = st.tolerance(&shape, 1, ShapeEnum::Face);
-        let emax = st.tolerance(&shape, 1, ShapeEnum::Edge);
-        let vmax = st.tolerance(&shape, 1, ShapeEnum::Vertex);
+        let tmin = st.tolerance(&shape, -1, ShapeEnum::Shape).unwrap();
+        let tavg = st.tolerance(&shape, 0, ShapeEnum::Shape).unwrap();
+        let tmax = st.tolerance(&shape, 1, ShapeEnum::Shape).unwrap();
+        let fmax = st.tolerance(&shape, 1, ShapeEnum::Face).unwrap();
+        let emax = st.tolerance(&shape, 1, ShapeEnum::Edge).unwrap();
+        let vmax = st.tolerance(&shape, 1, ShapeEnum::Vertex).unwrap();
         agr.check_all(
             &format!("tols_{name}"),
             &[tmin, tavg, tmax, fmax, emax, vmax],
             &fv(&c["tols"]),
         );
-        assert_eq!(st.over_tolerance(&shape, 1e-8, ShapeEnum::Edge).len() as i64, c["n_over"].as_i64().unwrap(), "n_over {name}");
-        assert_eq!(st.in_tolerance(&shape, 1e-9, 1e-6, ShapeEnum::Vertex).len() as i64, c["n_in_v"].as_i64().unwrap(), "n_in_v {name}");
+        assert_eq!(st.over_tolerance(&shape, 1e-8, ShapeEnum::Edge).unwrap().len() as i64, c["n_over"].as_i64().unwrap(), "n_over {name}");
+        assert_eq!(st.in_tolerance(&shape, 1e-9, 1e-6, ShapeEnum::Vertex).unwrap().len() as i64, c["n_in_v"].as_i64().unwrap(), "n_in_v {name}");
 
         // ShapeContents
         let mut sc = ShapeContents::new();
@@ -89,7 +89,7 @@ fn topo_shape_suite() {
         assert_eq!(sh_got, fv(&c["shell"]), "shell {name}");
 
         // FreeBounds (shared)
-        let fb = FreeBounds::from_shape_shared(&shape, false, false, false);
+        let fb = FreeBounds::from_shape_shared(&shape, false, false, false).unwrap();
         let fb_c = count_sub(fb.get_closed_wires().as_shape(), ShapeEnum::Wire);
         let fb_o = count_sub(fb.get_open_wires().as_shape(), ShapeEnum::Wire);
         assert_eq!(vec![fb_c as f64, fb_o as f64], fv(&c["fb"]), "fb {name}");
@@ -108,31 +108,31 @@ fn topo_face_wire_edge() {
             let tag = format!("{}_{}", c["name"].as_str().unwrap(), c["fi"].as_i64().unwrap());
             let f_sh = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
             let face = Face::try_from(f_sh).unwrap();
-            let (umin, umax, vmin, vmax) = get_face_uv_bounds(&face);
+            let (umin, umax, vmin, vmax) = get_face_uv_bounds(&face).unwrap();
             agr.check_all(&format!("uvb_{tag}"), &[umin, umax, vmin, vmax], &fv(&c["uvb"]));
             let is_out = is_outer_bound(&face).unwrap();
             assert_eq!(i64::from(is_out), c["is_out"].as_i64().unwrap(), "is_out {tag}");
-            let ow = outer_wire(&face);
-            let ca = contour_area(&ow);
+            let ow = outer_wire(&face).unwrap();
+            let ca = contour_area(&ow).unwrap();
             let (sewd, _) = WireData::from_wire(&ow, true, true);
-            let tc = tot_cross_2d(&sewd, &face);
+            let tc = tot_cross_2d(&sewd, &face).unwrap();
             agr.check(|| format!("ca_{tag}"), ca, f(&c["ca"]));
             agr.check(|| format!("tc_{tag}"), tc, f(&c["tc"]));
 
-            let mut saw = ShapeAnalysisWire::from_wire_face(&ow, &face, 1e-6);
-            let ch_ord = saw.check_order(true, true);
+            let mut saw = ShapeAnalysisWire::from_wire_face(&ow, &face, 1e-6).unwrap();
+            let ch_ord = saw.check_order(true, true).unwrap();
             let st_ord = (saw.status_order & 0x00ff) != 0;
-            let ch_conn = saw.check_connected(1e-6);
-            let ch_gaps3 = saw.check_gaps_3d();
+            let ch_conn = saw.check_connected(1e-6).unwrap();
+            let ch_gaps3 = saw.check_gaps_3d().unwrap();
             let max3 = saw.max_distance_3d();
-            let ch_gaps2 = saw.check_gaps_2d();
+            let ch_gaps2 = saw.check_gaps_2d().unwrap();
             let max2 = saw.max_distance_2d();
-            let ch_cg = saw.check_curve_gaps();
+            let ch_cg = saw.check_curve_gaps().unwrap();
             let maxcg = saw.max_distance_3d();
-            let ch_small = saw.check_small(1e-6);
-            let ch_deg = saw.check_degenerated();
-            let ch_lack = saw.check_lacking();
-            let ch_ob = saw.check_outer_bound(false);
+            let ch_small = saw.check_small(1e-6).unwrap();
+            let ch_deg = saw.check_degenerated().unwrap();
+            let ch_lack = saw.check_lacking().unwrap();
+            let ch_ob = saw.check_outer_bound(false).unwrap();
             let w_flags = vec![
                 f64::from(i32::from(ch_ord)), f64::from(i32::from(st_ord)),
                 f64::from(i32::from(ch_conn)), f64::from(i32::from(ch_gaps3)),
@@ -149,15 +149,15 @@ fn topo_face_wire_edge() {
             let hasp = sae.has_pcurve_face(&e0, &face);
             let seam = sae.is_seam_face(&e0, &face);
             let cl3 = sae.is_closed3d(&e0);
-            let (cvt, t1, t2) = sae.check_vertex_tolerance_face(&e0, &face);
-            let (csp, maxdev) = sae.check_same_parameter_face(&e0, &face, 23);
-            let got_t = sae.get_end_tangent2d_face(&e0, &face, false, 0.0);
+            let (cvt, t1, t2) = sae.check_vertex_tolerance_face(&e0, &face).unwrap();
+            let (csp, maxdev) = sae.check_same_parameter_face(&e0, &face, 23).unwrap();
+            let got_t = sae.get_end_tangent2d_face(&e0, &face, false, 0.0).unwrap();
             let (px, py, vx, vy) = match got_t {
                 Some((p, v)) => (p.x(), p.y(), v.x(), v.y()),
                 None => (0.0, 0.0, 0.0, 0.0),
             };
-            let tpp = TransferParametersProj::from_edge_face(&e0, &face);
-            let tp_mid = tpp.perform(0.5, true);
+            let tpp = TransferParametersProj::from_edge_face(&e0, &face).unwrap();
+            let tp_mid = tpp.perform(0.5, true).unwrap();
             let tp_sr = tpp.is_same_range();
             let e_flags = vec![
                 f64::from(i32::from(has3)), f64::from(i32::from(hasp)),
@@ -182,7 +182,7 @@ fn topo_face_wire_edge() {
                 edges.push(it.value().clone());
                 it.next();
             }
-            let wires = FreeBounds::connect_edges_to_wires(&mut edges, 1e-4, false);
+            let wires = FreeBounds::connect_edges_to_wires(&mut edges, 1e-4, false).unwrap();
             let mut c_cl = Compound::default();
             let mut c_op = Compound::default();
             FreeBounds::dispatch_wires(&wires, &mut c_cl, &mut c_op);
@@ -211,8 +211,6 @@ fn topo_face_wire_edge() {
             assert_eq!(i64::from(sae.is_closed3d(&e_empty)), c["empty_closed3"].as_i64().unwrap());
         }
     }
-    // Dependency-gated paths explicitly return Err(Error::NotImplemented).
-    assert!(FreeBounds::from_shape_toler(&occt_topo::Shape::default(), 1e-6, false, false).is_err());
     assert!(is_outer_bound(&occt_topo::Face::default()).is_err());
     assert_eq!(seen, 11);
     agr.assert_within("topo_face_wire_edge", 0);

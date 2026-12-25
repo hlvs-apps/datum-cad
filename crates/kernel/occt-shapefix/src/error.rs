@@ -40,6 +40,12 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Whether an error says that something is not ported. Such a one is no exception of OCCT and never swallowed.
+pub fn is_not_ported(e: &Error) -> bool {
+    let text = format!("{e:?}");
+    text.contains("NotImplemented") || text.contains("not ported")
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
@@ -78,3 +84,10 @@ from_err!(occt_check::Error, Check);
 from_err!(occt_classify::Error, Classify);
 from_err!(occt_sewing::Error, Sewing);
 from_err!(occt_shapeanalysis::Error, ShapeAnalysis);
+
+/// Bnd_Box::Get of a void box throws Standard_ConstructionError.
+impl From<occt_bnd::bnd_box::VoidBox> for Error {
+    fn from(_: occt_bnd::bnd_box::VoidBox) -> Self {
+        Error::Construction("Bnd_Box::Get: the box is void")
+    }
+}

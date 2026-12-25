@@ -9,6 +9,7 @@ use crate::bopds::ds::DS;
 use crate::bopds::pair::Pair;
 use crate::bopds::tools::Tools;
 use crate::boptools::box_tree::BoxTree;
+use crate::error::Result;
 
 /// Computes bounding-box-overlapping pairs between two sub-sets of DS indices
 /// (`BOPDS_SubIterator`).
@@ -73,11 +74,11 @@ impl SubIterator {
         self.list.len()
     }
 
-    pub fn prepare(&mut self, ds: &DS) {
+    pub fn prepare(&mut self, ds: &DS) -> Result<()> {
         self.list.clear();
         self.cursor = 0;
         if self.sub_set1.is_empty() || self.sub_set2.is_empty() {
-            return;
+            return Ok(());
         }
 
         let mut trees = [
@@ -87,13 +88,14 @@ impl SubIterator {
         for (idx, subset) in [&self.sub_set1, &self.sub_set2].iter().enumerate() {
             for &ns in *subset {
                 let si = ds.shape_info(ns);
-                trees[idx].add_bnd(ns, si.bnd_box());
+                trees[idx].add_bnd(ns, si.bnd_box())?;
             }
             trees[idx].build();
         }
 
         let mut raw_pairs = Vec::new();
         BoxTree::select_pairs(&trees[0], &trees[1], false, &mut raw_pairs);
+        raw_pairs.sort_unstable();
 
         let mut fence: HashSet<Pair> = HashSet::new();
         for (id1, id2) in raw_pairs {
@@ -113,5 +115,6 @@ impl SubIterator {
             }
             self.list.push(dspair);
         }
+        Ok(())
     }
 }

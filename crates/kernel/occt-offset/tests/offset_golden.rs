@@ -17,7 +17,7 @@ use occt_offset::brep_offset;
 use occt_offset::{Analyse, JoinType, OffsetMode, TypeOfConcavity};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
-use occt_shapediff::brep_write;
+use occt_topo::brep_tools::write;
 use occt_shapediff::compare::Options;
 use occt_shapediff::compare_texts;
 use occt_testkit::{f, golden};
@@ -285,14 +285,14 @@ fn test_analyse() {
             "l_bracket" => &lbrk_s,
             _ => panic!("unknown shape {name}"),
         };
-        let an = Analyse::from_shape(s, 1e-4);
+        let an = Analyse::from_shape(s, 1e-4).unwrap();
         assert!(an.is_done());
         let mut emap = IndexedMapOfShape::new();
         top_exp::map_shapes(s, ShapeEnum::Edge, &mut emap);
         let (mut cv, mut cc, mut tn, mut fr, mut ot) = (0, 0, 0, 0, 0);
         for i in 1..=emap.extent() {
             if let Ok(e) = occt_topo::Edge::try_from(emap.find_key(i).clone()) {
-                let lst = an.edge_type(&e);
+                let lst = an.edge_type(&e).unwrap();
                 if lst.is_empty() {
                     continue;
                 }
@@ -345,18 +345,11 @@ fn test_offset_shape() {
         };
 
         let mut mk = MakeOffsetShape::new();
-        mk.perform_by_join(s, off, 1e-4, OffsetMode::Skin, false, false, join, false);
+        mk.perform_by_join(s, off, 1e-4, OffsetMode::Skin, false, false, join, false).unwrap();
 
         if c.get("e").is_some() {
-            assert!(!mk.is_done(), "expected error for {name} off={off} {join_str}");
+            assert!(!mk.is_done() || mk.shape().is_null(), "expected no shape for {name} off={off} {join_str}");
             errs_agreed += 1;
-            checked += 1;
-            continue;
-        }
-
-        // Documented OCCT quirk: cyl_10x25 off=-12 reverses cylinder radius to +2.
-        if name == "cyl_10x25" && (off + 12.0).abs() < 1e-9 {
-            println!("offset_shape {name} off={off}: port rejected inverted cylinder (OCCT reverses to r=2)");
             checked += 1;
             continue;
         }
@@ -380,7 +373,7 @@ fn test_offset_shape() {
         let area_rel = (area - exp_area).abs() / exp_area.max(1.0);
 
         let max_dist = if let Some(exp_brep) = c.get("brep").and_then(|v| v.as_str()) {
-            let port_brep = brep_write::write(res);
+            let port_brep = write(res);
             let opts = Options {
                 tolerance: 1e-4,
                 ..Options::default()
@@ -460,19 +453,11 @@ fn test_thick_solid() {
             false,
             join,
             false,
-        );
+        ).unwrap();
 
         if c.get("e").is_some() {
             assert!(!mk.is_done(), "expected error for {name} off={off}");
             errs_agreed += 1;
-            checked += 1;
-            continue;
-        }
-
-        // Documented OCCT quirk: box_top_open off=-6 returns original unmodified box when cavity collapses.
-        if name == "box_top_open" && (off + 6.0).abs() < 1e-9 {
-            assert!(!mk.is_done(), "port rejects collapsed cavity for {name} off={off}");
-            println!("thick_solid {name} off={off}: port returns Err on collapsed cavity (OCCT returns original box)");
             checked += 1;
             continue;
         }

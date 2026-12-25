@@ -6,7 +6,6 @@
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_brepadaptor::brep::BRepAdaptorCurve;
@@ -30,9 +29,10 @@ use occt_gp::{Dir, Pnt, Trsf};
 use occt_topo::brep::tool;
 use occt_topo::top_abs::Orientation;
 use occt_topo::top_exp;
+use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Shape, Vertex, Wire};
 
-use crate::helpers::{brep_lprop_continuity, edge_to_bspline, tshape_key, wire_edges};
+use crate::helpers::{bind, brep_lprop_continuity, edge_to_bspline, point, vertex_tolerance, wire_edges};
 use crate::{Error, Result};
 
 /// Trait porting `BRepFill_SectionLaw`.
@@ -48,7 +48,7 @@ pub trait SectionLaw {
     fn is_constant(&self) -> bool;
     fn vertex(&mut self, index: usize, param: f64) -> Result<Vertex>;
     fn vertex_tol(&mut self, index: usize, param: f64) -> Result<f64>;
-    fn concatened_law(&self) -> Result<Option<Box<dyn GeomSectionLaw>>>;
+    fn concatened_law(&self) -> Result<Box<dyn GeomSectionLaw>>;
     fn continuity(&self, index: usize, tol_angular: f64) -> Result<GeomShape>;
     fn d0(&mut self, param: f64) -> Result<Shape>;
     fn edge(&self, index: usize) -> Option<&Edge>;
@@ -135,7 +135,7 @@ fn check_wire_u_closed(w: &Wire, first_e: &Edge, last_e: &Edge) -> Result<bool> 
     let c2 = BRepAdaptorCurve::new(first_e)?;
     let u1 = tool::parameter(&v1, last_e)?;
     let u2 = tool::parameter(&v2, first_e)?;
-    let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
+    let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
     Ok(c1.d0(u1)?.is_equal(&c2.d0(u2)?, eps))
 }
 
@@ -148,7 +148,7 @@ pub struct ShapeLaw {
     my_shape: Shape,
     my_laws: Vec<Box<dyn GeomSectionLaw>>,
     my_edges: Vec<Shape>,
-    my_indices: HashMap<usize, i32>,
+    my_indices: IndexedDataMapOfShape<i32>,
     the_law: Option<LawFunc>,
     uclosed: bool,
     vclosed: bool,
@@ -163,10 +163,10 @@ impl ShapeLaw {
         let mut my_laws: Vec<Box<dyn GeomSectionLaw>> = Vec::new();
         if build {
             let d = Dir::new(1.0, 0.0, 0.0)?;
-            let l: HCurve = Arc::new(Curve::Line(Line::new(occt_gp::Ax1::new(tool::pnt(v), d))));
-            let last = 2.0 * tool::tolerance_vertex(v) + p_confusion();
+            let l: HCurve = Arc::new(Curve::Line(Line::new(occt_gp::Ax1::new(point(v)?, d))));
+            let last = 2.0 * vertex_tolerance(v)? + p_confusion();
             let tc: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(
-                l, 0.0, last, true, false,
+                l, 0.0, last, true, true,
             )?));
             my_laws.push(Box::new(UniformSection::new(&tc, 0.0, 1.0)?));
         }
@@ -174,7 +174,7 @@ impl ShapeLaw {
             my_shape: v.as_shape().clone(),
             my_laws,
             my_edges: vec![v.as_shape().clone()],
-            my_indices: HashMap::new(),
+            my_indices: IndexedDataMapOfShape::new(),
             the_law: None,
             uclosed: false,
             vclosed: true,
@@ -197,7 +197,7 @@ impl ShapeLaw {
     fn from_wire_and_opt_law(w: &Wire, the_law: Option<LawFunc>, build: bool) -> Result<Self> {
         let mut my_edges = Vec::new();
         let mut my_laws: Vec<Box<dyn GeomSectionLaw>> = Vec::new();
-        let mut my_indices = HashMap::new();
+        let mut my_indices = IndexedDataMapOfShape::new();
         let mut ii = 0usize;
         for e in wire_edges(w)? {
             if e.is_null() || tool::degenerated(&e) {
@@ -209,7 +209,7 @@ impl ShapeLaw {
             };
             ii += 1;
             my_edges.push(e.as_shape().clone());
-            my_indices.insert(tshape_key(e.as_shape()), ii as i32);
+            bind(&mut my_indices, e.as_shape(), ii as i32);
             if build {
                 if e.orientation() == Orientation::Reversed {
                     let mut cbis = (*c).clone();
@@ -225,7 +225,7 @@ impl ShapeLaw {
                 }
                 if ii > 1 || !is_closed {
                     c = Arc::new(Curve::Trimmed(TrimmedCurve::new(
-                        c, first, last, true, false,
+                        c, first, last, true, true,
                     )?));
                 }
                 if let Some(ref lf) = the_law {
@@ -285,7 +285,7 @@ impl SectionLaw for ShapeLaw {
     }
 
     fn index_of_edge(&self, edge: &Edge) -> Option<i32> {
-        self.my_indices.get(&tshape_key(edge.as_shape())).copied()
+        self.my_indices.seek(edge.as_shape()).copied()
     }
 
     fn is_u_closed(&self) -> bool {
@@ -336,8 +336,8 @@ impl SectionLaw for ShapeLaw {
 
         if let Some(ref mut lf) = self.the_law {
             let mut t = Trsf::default();
-            t.set_scale(&Pnt::new(0.0, 0.0, 0.0), lf.value(param)?)?;
-            let tr = Transform::new(v.as_shape(), &t, true)?;
+            t.set_scale_nc(&Pnt::new(0.0, 0.0, 0.0), lf.value(param)?);
+            let tr = Transform::new(v.as_shape(), &t, false)?;
             v = occt_topo::topods::vertex(tr.shape()?)?;
         }
         Ok(v)
@@ -347,46 +347,32 @@ impl SectionLaw for ShapeLaw {
         compute_vertex_tol(&mut self.my_laws, self.uclosed, index, param)
     }
 
-    fn concatened_law(&self) -> Result<Option<Box<dyn GeomSectionLaw>>> {
+    fn concatened_law(&self) -> Result<Box<dyn GeomSectionLaw>> {
         if self.my_laws.len() == 1 {
-            return Err(Error::NotImplemented(
-                "ShapeLaw::concatened_law single-law clone (use law(1) directly)",
-            ));
+            return Ok(self.my_laws[0].copy_box());
         }
-        if occt_topo::topods::wire(&self.my_shape).is_ok() && !self.my_edges.is_empty() {
-            let e1 = occt_topo::topods::edge(&self.my_edges[0])?;
-            let (c_opt, _l, f, l) = tool::curve(&e1);
-            let c = c_opt.ok_or(Error::NullObject("ShapeLaw::ConcatenedLaw"))?;
-            let tc = Curve::Trimmed(TrimmedCurve::new(c, f, l, true, false)?);
-            let mut concat = CompCurveToBSplineCurve::new(ParameterisationType::RationalC1);
-            let _ = concat.add(&tc, confusion(), true, false, 20)?;
-            for ii in 1..self.my_edges.len() {
-                let prev = occt_topo::topods::edge(&self.my_edges[ii - 1])?;
-                let cur = occt_topo::topods::edge(&self.my_edges[ii])?;
-                let (c_opt, _l, f, l) = tool::curve(&cur);
-                let c = c_opt.ok_or(Error::NullObject("ShapeLaw::ConcatenedLaw"))?;
-                let tc = Curve::Trimmed(TrimmedCurve::new(c, f, l, true, false)?);
-                let eps_v = match top_exp::common_vertex(&prev, &cur) {
-                    Some(v) => tool::tolerance_vertex(&v),
-                    None => 10.0 * p_confusion(),
-                };
-                if !concat.add(&tc, eps_v, true, false, 20)? {
-                    let _ = concat.add(&tc, 200.0 * eps_v, true, false, 20)?;
-                }
-            }
-            let bs_raw = concat
-                .bspline_curve()
-                .ok_or(Error::Failure("ShapeLaw::ConcatenedLaw empty"))?
-                .clone();
-            let bs: HCurve = Arc::new(Curve::BSpline(bs_raw));
-            let law: Box<dyn GeomSectionLaw> = if let Some(ref lf) = self.the_law {
-                Box::new(EvolvedSection::new(&bs, lf)?)
-            } else {
-                Box::new(UniformSection::new(&bs, 0.0, 1.0)?)
+        let edges: Vec<Edge> = self.my_edges.iter().map(occt_topo::topods::edge).collect::<std::result::Result<_, _>>()?;
+        let trimmed = |e: &Edge| -> Result<Curve> {
+            let (c, f, l) = tool::curve_transformed(e)?;
+            Ok(Curve::Trimmed(TrimmedCurve::with_defaults(c.ok_or(Error::NullObject("BRepFill_ShapeLaw::ConcatenedLaw"))?, f, l)?))
+        };
+        let first = edges.first().ok_or(Error::NullObject("BRepFill_ShapeLaw::ConcatenedLaw"))?;
+        let mut concat = CompCurveToBSplineCurve::with_curve(&trimmed(first)?, ParameterisationType::TgtThetaOver2)?;
+        for pair in edges.windows(2) {
+            let tc = trimmed(&pair[1])?;
+            let eps_v = match top_exp::common_vertex(&pair[0], &pair[1]) {
+                Some(v) => vertex_tolerance(&v)?,
+                None => 10.0 * p_confusion(),
             };
-            return Ok(Some(law));
+            if !concat.add(&tc, eps_v, true, false, 20)? && !concat.add(&tc, 200.0 * eps_v, true, false, 20)? {
+                break;
+            }
         }
-        Ok(None)
+        let bs: HCurve = Arc::new(Curve::BSpline(concat.bspline_curve().ok_or(Error::Failure("ShapeLaw::ConcatenedLaw empty"))?.clone()));
+        Ok(match &self.the_law {
+            Some(lf) => Box::new(EvolvedSection::new(&bs, lf)?),
+            None => Box::new(UniformSection::new(&bs, 0.0, 1.0)?),
+        })
     }
 
     fn continuity(&self, index: usize, tol_angular: f64) -> Result<GeomShape> {
@@ -418,17 +404,15 @@ impl SectionLaw for ShapeLaw {
         };
         let u1 = tool::parameter(&v1, &e1)?;
         let u2 = tool::parameter(&v2, &e2)?;
-        let c1 = BRepAdaptorCurve::new(&e1)?;
-        let c2 = BRepAdaptorCurve::new(&e2)?;
-        let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
-        brep_lprop_continuity(&c1, &c2, u1, u2, eps, tol_angular)
+        let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
+        brep_lprop_continuity(&e1, &e2, u1, u2, eps, tol_angular)
     }
 
     fn d0(&mut self, u: f64) -> Result<Shape> {
         if let Some(ref mut lf) = self.the_law {
             let mut t = Trsf::default();
-            t.set_scale(&Pnt::new(0.0, 0.0, 0.0), lf.value(u)?)?;
-            let tr = Transform::new(&self.my_shape, &t, true)?;
+            t.set_scale_nc(&Pnt::new(0.0, 0.0, 0.0), lf.value(u)?);
+            let tr = Transform::new(&self.my_shape, &t, false)?;
             Ok(tr.shape()?.clone())
         } else {
             Ok(self.my_shape.clone())
@@ -501,8 +485,8 @@ fn totalsurf(
     let mut jfin = nb_sects;
 
     let make_point_bs = |edge: &Edge| -> Result<BSplineCurve> {
-        let (vl, vf) = top_exp::vertices(edge, true);
-        let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
+        let (vl, vf) = top_exp::vertices(edge, false);
+        let poles = vec![point(&vf)?, point(&vl)?];
         let knots = vec![0.0, 1.0];
         let mults = vec![2, 2];
         Ok(BSplineCurve::new(poles, knots, mults, 1, false)?)
@@ -521,20 +505,20 @@ fn totalsurf(
     let mut bs1: Option<HCurve> = None;
     for j in jdeb..jfin {
         if j + 1 == jfin && v_closed {
-            if let Some(ref b) = bs1 {
-                section.add_curve(b)?;
-            }
+            // A closed path that starts and ends in a point has no such curve; OCCT follows a null pointer then.
+            section.add_curve(bs1.as_ref().ok_or(Error::NullObject("BRepFill_NSections: a point at both ends of a closed path"))?)?;
         } else {
             let mut prev_edge = edges[0][j].clone();
-            let first_bs = edge_to_bspline(&prev_edge)?;
-            let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::RationalC1);
+            let no_curve = || Error::NullObject("EdgeToBSpline: null 3D curve");
+            let first_bs = edge_to_bspline(&prev_edge, false)?.ok_or_else(no_curve)?;
+            let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::TgtThetaOver2);
             let _ = comp.add(&Curve::BSpline(first_bs), confusion(), true, false, 1)?;
             for i in 1..nb_edges {
                 let next_edge = edges[i][j].clone();
-                let next_bs = edge_to_bspline(&next_edge)?;
+                let next_bs = edge_to_bspline(&next_edge, false)?.ok_or_else(no_curve)?;
                 let c_next = Curve::BSpline(next_bs);
                 let eps_v = match top_exp::common_vertex(&prev_edge, &next_edge) {
-                    Some(v) => tool::tolerance_vertex(&v),
+                    Some(v) => vertex_tolerance(&v)?,
                     None => confusion(),
                 };
                 if !comp.add(&c_next, eps_v, true, false, 1)? {
@@ -652,7 +636,7 @@ pub struct NSections {
     my_surface: Option<BSplineSurface>,
     my_edges: Vec<Vec<Edge>>, // [nb_edges][nb_sects]
     my_laws: Vec<Box<dyn GeomSectionLaw>>,
-    my_indices: HashMap<usize, i32>,
+    my_indices: IndexedDataMapOfShape<i32>,
     uclosed: bool,
     vclosed: bool,
     my_done: bool,
@@ -672,7 +656,7 @@ impl NSections {
             my_surface: None,
             my_edges: Vec::new(),
             my_laws: Vec::new(),
-            my_indices: HashMap::new(),
+            my_indices: IndexedDataMapOfShape::new(),
             uclosed: false,
             vclosed: false,
             my_done: false,
@@ -692,7 +676,9 @@ impl NSections {
         vl: f64,
         build: bool,
     ) -> Result<Self> {
-        let ok = params.windows(2).all(|w| w[0] < w[1]);
+        // Sections at one place make no law. OCCT asks for equal parameters only: where rounding keeps them apart, it runs
+        // out of the knots of its surface.
+        let ok = params.windows(2).all(|w| w[1] - w[0] > p_confusion());
         let mut slf = Self {
             my_shapes: shapes.to_vec(),
             my_params: params.to_vec(),
@@ -702,7 +688,7 @@ impl NSections {
             my_surface: None,
             my_edges: Vec::new(),
             my_laws: Vec::new(),
-            my_indices: HashMap::new(),
+            my_indices: IndexedDataMapOfShape::new(),
             uclosed: false,
             vclosed: false,
             my_done: false,
@@ -758,7 +744,7 @@ impl NSections {
                     } else {
                         -((ii + 1) as i32)
                     };
-                    self.my_indices.insert(tshape_key(e.as_shape()), sign);
+                    bind(&mut self.my_indices, e.as_shape(), sign);
                 }
                 ii += 1;
             }
@@ -806,13 +792,13 @@ impl NSections {
                 for jj in 0..nb_sects {
                     let e = &self.my_edges[ii][jj];
                     let c: Curve = if tool::degenerated(e) {
-                        let (vl, vf) = top_exp::vertices(e, true);
-                        let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
+                        let (vl, vf) = top_exp::vertices(e, false);
+                        let poles = vec![point(&vf)?, point(&vl)?];
                         let knots = vec![0.0, 1.0];
                         let mults = vec![2, 2];
                         Curve::BSpline(BSplineCurve::new(poles, knots, mults, 1, false)?)
                     } else {
-                        let (c_opt, _l, mut first, mut last) = tool::curve(e);
+                        let (c_opt, mut first, mut last) = tool::curve_transformed(e)?;
                         let mut cv = c_opt.ok_or(Error::NullObject("NSections: null curve"))?;
                         if e.orientation() == Orientation::Reversed {
                             let mut cbis = (*cv).clone();
@@ -823,7 +809,7 @@ impl NSections {
                             cv = Arc::new(cbis);
                         }
                         if ii > 0 || !tool::is_closed(e.as_shape()) {
-                            Curve::Trimmed(TrimmedCurve::new(cv, first, last, true, false)?)
+                            Curve::Trimmed(TrimmedCurve::new(cv, first, last, true, true)?)
                         } else {
                             (*cv).clone()
                         }
@@ -873,7 +859,7 @@ impl SectionLaw for NSections {
     }
 
     fn index_of_edge(&self, edge: &Edge) -> Option<i32> {
-        self.my_indices.get(&tshape_key(edge.as_shape())).copied()
+        self.my_indices.seek(edge.as_shape()).copied()
     }
 
     fn is_u_closed(&self) -> bool {
@@ -922,7 +908,10 @@ impl SectionLaw for NSections {
         compute_vertex_tol(&mut self.my_laws, self.uclosed, index, param)
     }
 
-    fn concatened_law(&self) -> Result<Option<Box<dyn GeomSectionLaw>>> {
+    fn concatened_law(&self) -> Result<Box<dyn GeomSectionLaw>> {
+        if self.my_laws.len() == 1 {
+            return Ok(self.my_laws[0].copy_box());
+        }
         let surf = self
             .my_surface
             .as_ref()
@@ -942,7 +931,7 @@ impl SectionLaw for NSections {
             vl,
             Some(surf.clone()),
         )?;
-        Ok(Some(Box::new(ns)))
+        Ok(Box::new(ns))
     }
 
     fn continuity(&self, index: usize, tol_angular: f64) -> Result<GeomShape> {
@@ -972,10 +961,8 @@ impl SectionLaw for NSections {
             } else {
                 let u1 = tool::parameter(&v1, e1)?;
                 let u2 = tool::parameter(&v2, e2)?;
-                let c1 = BRepAdaptorCurve::new(e1)?;
-                let c2 = BRepAdaptorCurve::new(e2)?;
-                let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
-                brep_lprop_continuity(&c1, &c2, u1, u2, eps, tol_angular)?
+                let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
+                brep_lprop_continuity(e1, e2, u1, u2, eps, tol_angular)?
             };
             if jj == 0 || (cont as i32) > (cont_jj as i32) {
                 cont = cont_jj;

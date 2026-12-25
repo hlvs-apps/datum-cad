@@ -86,6 +86,15 @@ impl Dir {
     pub fn from_vec(v: Vec3) -> Result<Dir> {
         Dir::new(v.0.x, v.0.y, v.0.z)
     }
+    /// gp_Dir(gp_XYZ) as the release build of OCCT has it, without the check of the length: a null vector gives NaN.
+    pub fn from_xyz_no_check(v: XYZ) -> Dir {
+        let sq = v.square_modulus();
+        let r = crate::gp::resolution();
+        if sq >= (1.0 - r) && sq <= (1.0 + r) {
+            return Dir(v);
+        }
+        Dir(v.divided(sq.sqrt()))
+    }
     /// Wraps coordinates that are already a unit vector (no check, no normalisation): restores an exact state.
     #[inline]
     pub const fn from_xyz_unchecked(v: XYZ) -> Dir {
@@ -363,10 +372,10 @@ impl std::ops::Neg for Dir {
 }
 
 impl Dir {
-    /// OCCT's arithmetic without the zero-norm check (what a `No_Exception` build computes). For internal callers
-    /// whose inputs cannot be null.
+    /// gp_Dir(X, Y, Z) without the zero check (what library code compiled with `No_Exception` does): the direction of a
+    /// null vector is no number, and every comparison with it is false.
     #[inline]
-    pub(crate) fn new_nc(x: f64, y: f64, z: f64) -> Dir {
+    pub fn new_nc(x: f64, y: f64, z: f64) -> Dir {
         let sq = x * x + y * y + z * z;
         if sq >= (1.0 - RESOLUTION) && sq <= (1.0 + RESOLUTION) {
             return Dir(XYZ::new(x, y, z));

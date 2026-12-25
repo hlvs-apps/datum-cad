@@ -1,0 +1,121 @@
+# Pairs of cones whose sides stand at 45 degrees (#86). The volumes come from `occt-probe truth <shape>`.
+{"name": "86-00-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -1.0 -0.5 4.5 (rot 0 1 0 270 (cone 7.0 2.0 5.0))))"], "volume": 50.7596866, "within": 0.00103}
+{"name": "86-00-common", "run": ["body", "(common (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -1.0 -0.5 4.5 (rot 0 1 0 270 (cone 7.0 2.0 5.0))))"], "volume": 16.2609555, "within": 0.000723}
+{"name": "86-00-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -1.0 -0.5 4.5 (rot 0 1 0 270 (cone 7.0 2.0 5.0))))"], "volume": 401.570823, "within": 0.00472}
+{"name": "86-01-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move 2.0 -5.5 -1.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 347.081777, "within": 0.00364}
+{"name": "86-01-common", "run": ["body", "(common (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move 2.0 -5.5 -1.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 3.72940928, "within": 0.000142}
+{"name": "86-01-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move 2.0 -5.5 -1.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 385.828315, "within": 0.00636}
+{"name": "86-02-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 7.0 6.0 1.0)) (move 5.5 6.0 0.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 132.994317, "within": 0.00373}
+{"name": "86-02-common", "run": ["body", "(common (rot 1 0 0 60 (cone 7.0 6.0 1.0)) (move 5.5 6.0 0.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-02-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 7.0 6.0 1.0)) (move 5.5 6.0 0.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 140.324378, "within": 0.0021, "solids": 2}
+{"name": "86-03-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 3.5 1.0 2.5 (rot 1 0 0 60 (cone 10.0 3.0 7.0))))"], "volume": 17.5253614, "within": 0.000279}
+{"name": "86-03-common", "run": ["body", "(common (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 3.5 1.0 2.5 (rot 1 0 0 60 (cone 10.0 3.0 7.0))))"], "volume": 10.7489713, "within": 0.000211}
+{"name": "86-03-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 3.5 1.0 2.5 (rot 1 0 0 60 (cone 10.0 3.0 7.0))))"], "volume": 1036.44877, "within": 0.0129}
+{"name": "86-04-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 3.0 -3.5 4.5 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 2.00059085, "within": 0.000122}
+{"name": "86-04-common", "run": ["body", "(common (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 3.0 -3.5 4.5 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 6.37698942, "within": 0.000171}
+{"name": "86-04-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 3.0 -3.5 4.5 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 634.507738, "within": 0.0078}
+{"name": "86-05-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 9.0 3.0 6.0)) (move 6.0 -1.0 -2.0 (rot 1 0 0 60 (cone 7.0 2.0 5.0))))"], "volume": 733.20994, "within": 0.00763}
+{"name": "86-05-common", "run": ["body", "(common (rot 0 1 0 270 (cone 9.0 3.0 6.0)) (move 6.0 -1.0 -2.0 (rot 1 0 0 60 (cone 7.0 2.0 5.0))))"], "volume": 1.92277478, "within": 0.000174}
+{"name": "86-05-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 9.0 3.0 6.0)) (move 6.0 -1.0 -2.0 (rot 1 0 0 60 (cone 7.0 2.0 5.0))))"], "volume": 1084.02072, "within": 0.014}
+{"name": "86-06-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 9.0 1.0 8.0)) (move 6.0 3.0 5.5 (rot 0 1 0 270 (cone 9.0 7.0 2.0))))"], "volume": 714.502694, "within": 0.0099}
+{"name": "86-06-common", "run": ["body", "(common (rot 1 0 0 60 (cone 9.0 1.0 8.0)) (move 6.0 3.0 5.5 (rot 0 1 0 270 (cone 9.0 7.0 2.0))))"], "volume": 47.8574115, "within": 0.000654}
+{"name": "86-06-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 9.0 1.0 8.0)) (move 6.0 3.0 5.5 (rot 0 1 0 270 (cone 9.0 7.0 2.0))))"], "volume": 1118.71947, "within": 0.0223}
+{"name": "86-07-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move 2.5 -6.0 3.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 358.053558, "within": 0.00375}
+{"name": "86-07-common", "run": ["body", "(common (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move 2.5 -6.0 3.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 0.0880118295, "within": 0.000102}
+{"name": "86-07-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move 2.5 -6.0 3.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 386.327752, "within": 0.00536}
+{"name": "86-08-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 12.0 1.0 11.0)) (move -4.5 4.5 3.5 (rot 0 1 0 270 (cone 7.0 4.0 3.0))))"], "volume": 1739.47034, "within": 0.027}
+{"name": "86-08-common", "run": ["body", "(common (rot 1 0 0 60 (cone 12.0 1.0 11.0)) (move -4.5 4.5 3.5 (rot 0 1 0 270 (cone 7.0 4.0 3.0))))"], "volume": 69.0405285, "within": 0.000845}
+{"name": "86-08-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 12.0 1.0 11.0)) (move -4.5 4.5 3.5 (rot 0 1 0 270 (cone 7.0 4.0 3.0))))"], "volume": 2031.6369, "within": 0.0304}
+{"name": "86-09-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 6.0 3.0 3.0)) (move -0.5 4.0 -3.0 (rot 1 0 0 60 (cone 12.0 6.0 6.0))))"], "volume": 73.2056843, "within": 0.000875, "solids": 2}
+{"name": "86-09-common", "run": ["body", "(common (rot 0 1 0 270 (cone 6.0 3.0 3.0)) (move -0.5 4.0 -3.0 (rot 1 0 0 60 (cone 12.0 6.0 6.0))))"], "volume": 124.714657, "within": 0.00138}
+{"name": "86-09-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 6.0 3.0 3.0)) (move -0.5 4.0 -3.0 (rot 1 0 0 60 (cone 12.0 6.0 6.0))))"], "volume": 1656.56829, "within": 0.0176}
+{"name": "86-10-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move -2.5 -4.5 -3.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 122.522019, "within": 0.00228}
+{"name": "86-10-common", "run": ["body", "(common (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move -2.5 -4.5 -3.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-10-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move -2.5 -4.5 -3.5 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 129.852506, "within": 0.00152, "solids": 2}
+{"name": "86-11-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move -3.5 6.0 4.5 (rot 1 0 0 60 (cone 11.0 7.0 4.0))))"], "volume": 723.166541, "within": 0.00758}
+{"name": "86-11-common", "run": ["body", "(common (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move -3.5 6.0 4.5 (rot 1 0 0 60 (cone 11.0 7.0 4.0))))"], "volume": 134.488301, "within": 0.00159}
+{"name": "86-11-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move -3.5 6.0 4.5 (rot 1 0 0 60 (cone 11.0 7.0 4.0))))"], "volume": 1757.79993, "within": 0.0397}
+{"name": "86-12-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 5.0 1.0 4.0)) (move -0.5 1.5 5.0 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 84.256597, "within": 0.00135}
+{"name": "86-12-common", "run": ["body", "(common (rot 1 0 0 60 (cone 5.0 1.0 4.0)) (move -0.5 1.5 5.0 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 45.595876, "within": 0.000631}
+{"name": "86-12-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 5.0 1.0 4.0)) (move -0.5 1.5 5.0 (rot 0 1 0 270 (cone 9.0 5.0 4.0))))"], "volume": 716.763758, "within": 0.00972}
+{"name": "86-13-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 11.0 2.0 9.0)) (move -3.5 -3.0 -3.5 (rot 1 0 0 60 (cone 3.0 2.0 1.0))))"], "volume": 1366.73275, "within": 0.0141}
+{"name": "86-13-common", "run": ["body", "(common (rot 0 1 0 270 (cone 11.0 2.0 9.0)) (move -3.5 -3.0 -3.5 (rot 1 0 0 60 (cone 3.0 2.0 1.0))))"], "volume": 18.709624, "within": 0.00029}
+{"name": "86-13-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 11.0 2.0 9.0)) (move -3.5 -3.0 -3.5 (rot 1 0 0 60 (cone 3.0 2.0 1.0))))"], "volume": 1386.6289, "within": 0.02}
+{"name": "86-14-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 4.0 1.5 -1.5 (rot 0 1 0 270 (cone 3.0 1.0 2.0))))"], "volume": 8.37758026, "within": 0.000189}
+{"name": "86-14-common", "run": ["body", "(common (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 4.0 1.5 -1.5 (rot 0 1 0 270 (cone 3.0 1.0 2.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-14-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 4.0 1.5 -1.5 (rot 0 1 0 270 (cone 3.0 1.0 2.0))))"], "volume": 35.6046995, "within": 0.000606, "solids": 2}
+{"name": "86-15-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 4.0 2.0 2.0))))"], "volume": 27.2271372, "within": 0.000377}
+{"name": "86-15-common", "run": ["body", "(common (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 4.0 2.0 2.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-15-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 4.0 2.0 2.0))))"], "volume": 85.8701011, "within": 0.00206, "solids": 2}
+{"name": "86-16-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 12.0 3.0 9.0)) (move 4.0 -1.0 2.5 (rot 0 1 0 270 (cone 10.0 2.0 8.0))))"], "volume": 1193.44205, "within": 0.0195}
+{"name": "86-16-common", "run": ["body", "(common (rot 1 0 0 60 (cone 12.0 3.0 9.0)) (move 4.0 -1.0 2.5 (rot 0 1 0 270 (cone 10.0 2.0 8.0))))"], "volume": 587.841683, "within": 0.0061}
+{"name": "86-16-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 12.0 3.0 9.0)) (move 4.0 -1.0 2.5 (rot 0 1 0 270 (cone 10.0 2.0 8.0))))"], "volume": 2232.26238, "within": 0.0314}
+{"name": "86-17-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 10.0 5.0 5.0)) (move 6.0 -1.5 3.0 (rot 1 0 0 60 (cone 7.0 5.0 2.0))))"], "volume": 914.375099, "within": 0.00973}
+{"name": "86-17-common", "run": ["body", "(common (rot 0 1 0 270 (cone 10.0 5.0 5.0)) (move 6.0 -1.5 3.0 (rot 1 0 0 60 (cone 7.0 5.0 2.0))))"], "volume": 1.92277647, "within": 0.00014}
+{"name": "86-17-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 10.0 5.0 5.0)) (move 6.0 -1.5 3.0 (rot 1 0 0 60 (cone 7.0 5.0 2.0))))"], "volume": 1142.66526, "within": 0.023}
+{"name": "86-18-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move 0.0 6.0 -5.5 (rot 0 1 0 270 (cone 10.0 5.0 5.0))))"], "volume": 110.892696, "within": 0.00216}
+{"name": "86-18-common", "run": ["body", "(common (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move 0.0 6.0 -5.5 (rot 0 1 0 270 (cone 10.0 5.0 5.0))))"], "volume": 11.6293232, "within": 0.000228}
+{"name": "86-18-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 5.0 2.0 3.0)) (move 0.0 6.0 -5.5 (rot 0 1 0 270 (cone 10.0 5.0 5.0))))"], "volume": 1027.19167, "within": 0.0204}
+{"name": "86-19-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move -4.5 6.0 0.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 358.141572, "within": 0.00375}
+{"name": "86-19-common", "run": ["body", "(common (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move -4.5 6.0 0.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-19-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 7.0 1.0 6.0)) (move -4.5 6.0 0.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 386.415796, "within": 0.00486, "solids": 2}
+{"name": "86-20-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 8.0 2.0 6.0)) (move -1.5 -4.0 2.5 (rot 0 1 0 270 (cone 7.0 3.0 4.0))))"], "volume": 418.363984, "within": 0.00613}
+{"name": "86-20-common", "run": ["body", "(common (rot 1 0 0 60 (cone 8.0 2.0 6.0)) (move -1.5 -4.0 2.5 (rot 0 1 0 270 (cone 7.0 3.0 4.0))))"], "volume": 109.423711, "within": 0.00158}
+{"name": "86-20-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 8.0 2.0 6.0)) (move -1.5 -4.0 2.5 (rot 0 1 0 270 (cone 7.0 3.0 4.0))))"], "volume": 749.277373, "within": 0.0161}
+{"name": "86-21-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 3.0 -5.5 5.0 (rot 1 0 0 60 (cone 5.0 1.0 4.0))))"], "volume": 27.2271372, "within": 0.000377}
+{"name": "86-21-common", "run": ["body", "(common (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 3.0 -5.5 5.0 (rot 1 0 0 60 (cone 5.0 1.0 4.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-21-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 3.0 1.0 2.0)) (move 3.0 -5.5 5.0 (rot 1 0 0 60 (cone 5.0 1.0 4.0))))"], "volume": 157.079527, "within": 0.00297, "solids": 2}
+{"name": "86-22-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move 2.5 -4.0 4.0 (rot 0 1 0 270 (cone 7.0 6.0 1.0))))"], "volume": 17.2592792, "within": 0.000358, "solids": 2}
+{"name": "86-22-common", "run": ["body", "(common (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move 2.5 -4.0 4.0 (rot 0 1 0 270 (cone 7.0 6.0 1.0))))"], "volume": 2.6374657, "within": 0.000129}
+{"name": "86-22-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move 2.5 -4.0 4.0 (rot 0 1 0 270 (cone 7.0 6.0 1.0))))"], "volume": 150.253544, "within": 0.00345}
+{"name": "86-23-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move 2.0 -4.0 -3.0 (rot 1 0 0 60 (cone 8.0 0.0 8.0))))"], "volume": 750.173336, "within": 0.00825}
+{"name": "86-23-common", "run": ["body", "(common (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move 2.0 -4.0 -3.0 (rot 1 0 0 60 (cone 8.0 0.0 8.0))))"], "volume": 107.482019, "within": 0.00517}
+{"name": "86-23-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 11.0 8.0 3.0)) (move 2.0 -4.0 -3.0 (rot 1 0 0 60 (cone 8.0 0.0 8.0))))"], "volume": 1286.34036, "within": 0.0325}
+{"name": "86-24-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move -5.0 1.5 -6.0 (rot 0 1 0 270 (cone 8.0 0.0 8.0))))"], "volume": 19.8967449, "within": 0.000379}
+{"name": "86-24-common", "run": ["body", "(common (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move -5.0 1.5 -6.0 (rot 0 1 0 270 (cone 8.0 0.0 8.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-24-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 3.0 2.0 1.0)) (move -5.0 1.5 -6.0 (rot 0 1 0 270 (cone 8.0 0.0 8.0))))"], "volume": 556.061413, "within": 0.00976, "solids": 2}
+{"name": "86-25-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 8.0 1.0 7.0)) (move 0.0 1.5 -5.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 519.778275, "within": 0.00548}
+{"name": "86-25-common", "run": ["body", "(common (rot 0 1 0 270 (cone 8.0 1.0 7.0)) (move 0.0 1.5 -5.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 15.339686, "within": 0.000265}
+{"name": "86-25-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 8.0 1.0 7.0)) (move 0.0 1.5 -5.0 (rot 1 0 0 60 (cone 4.0 3.0 1.0))))"], "volume": 558.524464, "within": 0.00639}
+{"name": "86-26-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -2.5 -2.0 1.0 (rot 0 1 0 270 (cone 2.0 0.0 2.0))))"], "volume": 66.3299743, "within": 0.00079}
+{"name": "86-26-common", "run": ["body", "(common (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -2.5 -2.0 1.0 (rot 0 1 0 270 (cone 2.0 0.0 2.0))))"], "volume": 0.690669517, "within": 0.000108}
+{"name": "86-26-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 4.0 0.0 4.0)) (move -2.5 -2.0 1.0 (rot 0 1 0 270 (cone 2.0 0.0 2.0))))"], "volume": 74.7075512, "within": 0.000883}
+{"name": "86-27-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 10.0 3.0 7.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 10.0 0.0 10.0))))"], "volume": 929.131384, "within": 0.00959}
+{"name": "86-27-common", "run": ["body", "(common (rot 0 1 0 270 (cone 10.0 3.0 7.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 10.0 0.0 10.0))))"], "volume": 89.791797, "within": 0.00106}
+{"name": "86-27-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 10.0 3.0 7.0)) (move 5.5 -3.0 0.0 (rot 1 0 0 60 (cone 10.0 0.0 10.0))))"], "volume": 1976.33033, "within": 0.0354}
+{"name": "86-28-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 3.0 1.0 2.0)) (move 1.0 -2.0 -0.5 (rot 0 1 0 270 (cone 3.0 0.0 3.0))))"], "volume": 18.2346131, "within": 0.000527}
+{"name": "86-28-common", "run": ["body", "(common (rot 1 0 0 60 (cone 3.0 1.0 2.0)) (move 1.0 -2.0 -0.5 (rot 0 1 0 270 (cone 3.0 0.0 3.0))))"], "volume": 8.99254517, "within": 0.000222}
+{"name": "86-28-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 3.0 1.0 2.0)) (move 1.0 -2.0 -0.5 (rot 0 1 0 270 (cone 3.0 0.0 3.0))))"], "volume": 46.5088953, "within": 0.000785}
+{"name": "86-29-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 10.0 6.0 4.0)) (move -3.5 -3.0 2.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 802.5203, "within": 0.00873}
+{"name": "86-29-common", "run": ["body", "(common (rot 0 1 0 270 (cone 10.0 6.0 4.0)) (move -3.5 -3.0 2.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 18.4825131, "within": 0.000395}
+{"name": "86-29-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 10.0 6.0 4.0)) (move -3.5 -3.0 2.0 (rot 1 0 0 60 (cone 3.0 0.0 3.0))))"], "volume": 830.794692, "within": 0.00847}
+{"name": "86-30-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 6.0 5.0 -3.0 (rot 0 1 0 270 (cone 5.0 3.0 2.0))))"], "volume": 8.37758026, "within": 0.000189}
+{"name": "86-30-common", "run": ["body", "(common (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 6.0 5.0 -3.0 (rot 0 1 0 270 (cone 5.0 3.0 2.0))))"], "volume": 0, "within": 0.0001}
+{"name": "86-30-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 6.0 5.0 -3.0 (rot 0 1 0 270 (cone 5.0 3.0 2.0))))"], "volume": 111.003081, "within": 0.00261, "solids": 2}
+{"name": "86-31-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 12.0 7.0 5.0)) (move -1.5 3.5 -4.0 (rot 1 0 0 60 (cone 7.0 4.0 3.0))))"], "volume": 1297.16735, "within": 0.0201}
+{"name": "86-31-common", "run": ["body", "(common (rot 0 1 0 270 (cone 12.0 7.0 5.0)) (move -1.5 3.5 -4.0 (rot 1 0 0 60 (cone 7.0 4.0 3.0))))"], "volume": 153.200885, "within": 0.00438}
+{"name": "86-31-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 12.0 7.0 5.0)) (move -1.5 3.5 -4.0 (rot 1 0 0 60 (cone 7.0 4.0 3.0))))"], "volume": 1589.33648, "within": 0.0192}
+{"name": "86-32-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 4.0 1.0 3.0)) (move 3.0 -3.5 -3.5 (rot 0 1 0 270 (cone 5.0 2.0 3.0))))"], "volume": 59.9007177, "within": 0.000979}
+{"name": "86-32-common", "run": ["body", "(common (rot 1 0 0 60 (cone 4.0 1.0 3.0)) (move 3.0 -3.5 -3.5 (rot 0 1 0 270 (cone 5.0 2.0 3.0))))"], "volume": 6.07275502, "within": 0.000163}
+{"name": "86-32-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 4.0 1.0 3.0)) (move 3.0 -3.5 -3.5 (rot 0 1 0 270 (cone 5.0 2.0 3.0))))"], "volume": 182.422736, "within": 0.00247}
+{"name": "86-33-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 5.0 3.0 2.0)) (move 1.5 1.0 -1.5 (rot 1 0 0 60 (cone 11.0 8.0 3.0))))"], "volume": 55.8260145, "within": 0.000695, "solids": 2}
+{"name": "86-33-common", "run": ["body", "(common (rot 0 1 0 270 (cone 5.0 3.0 2.0)) (move 1.5 1.0 -1.5 (rot 1 0 0 60 (cone 11.0 8.0 3.0))))"], "volume": 46.7993439, "within": 0.000586}
+{"name": "86-33-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 5.0 3.0 2.0)) (move 1.5 1.0 -1.5 (rot 1 0 0 60 (cone 11.0 8.0 3.0))))"], "volume": 913.480058, "within": 0.0167}
+{"name": "86-34-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 12.0 5.0 7.0)) (move -0.5 -2.0 -1.0 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 1671.82314, "within": 0.0243}
+{"name": "86-34-common", "run": ["body", "(common (rot 1 0 0 60 (cone 12.0 5.0 7.0)) (move -0.5 -2.0 -1.0 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 6.83530083, "within": 0.00017}
+{"name": "86-34-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 12.0 5.0 7.0)) (move -0.5 -2.0 -1.0 (rot 0 1 0 270 (cone 2.0 1.0 1.0))))"], "volume": 1679.15353, "within": 0.0244}
+{"name": "86-35-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 8.0 4.0 4.0)) (move -2.0 -2.5 -3.5 (rot 1 0 0 60 (cone 10.0 4.0 6.0))))"], "volume": 304.37728, "within": 0.00333}
+{"name": "86-35-common", "run": ["body", "(common (rot 0 1 0 270 (cone 8.0 4.0 4.0)) (move -2.0 -2.5 -3.5 (rot 1 0 0 60 (cone 10.0 4.0 6.0))))"], "volume": 164.767234, "within": 0.00182}
+{"name": "86-35-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 8.0 4.0 4.0)) (move -2.0 -2.5 -3.5 (rot 1 0 0 60 (cone 10.0 4.0 6.0))))"], "volume": 1284.55352, "within": 0.0189}
+{"name": "86-36-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 10.0 1.0 9.0)) (move 0.0 3.0 -3.0 (rot 0 1 0 270 (cone 11.0 1.0 10.0))))"], "volume": 798.317425, "within": 0.011}
+{"name": "86-36-common", "run": ["body", "(common (rot 1 0 0 60 (cone 10.0 1.0 9.0)) (move 0.0 3.0 -3.0 (rot 0 1 0 270 (cone 11.0 1.0 10.0))))"], "volume": 247.832686, "within": 0.00266}
+{"name": "86-36-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 10.0 1.0 9.0)) (move 0.0 3.0 -3.0 (rot 0 1 0 270 (cone 11.0 1.0 10.0))))"], "volume": 2191.08844, "within": 0.0405}
+{"name": "86-37-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 1.5 4.5 -2.5 (rot 1 0 0 60 (cone 11.0 4.0 7.0))))"], "volume": 1.65435178, "within": 0.000118}
+{"name": "86-37-common", "run": ["body", "(common (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 1.5 4.5 -2.5 (rot 1 0 0 60 (cone 11.0 4.0 7.0))))"], "volume": 26.619981, "within": 0.000371}
+{"name": "86-37-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 3.0 0.0 3.0)) (move 1.5 4.5 -2.5 (rot 1 0 0 60 (cone 11.0 4.0 7.0))))"], "volume": 1328.45368, "within": 0.0143}
+{"name": "86-38-cut", "run": ["body", "(cut (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 1.0 -4.5 3.0 (rot 0 1 0 270 (cone 8.0 2.0 6.0))))"], "volume": 0.99026023, "within": 0.000112, "solids": 2}
+{"name": "86-38-common", "run": ["body", "(common (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 1.0 -4.5 3.0 (rot 0 1 0 270 (cone 8.0 2.0 6.0))))"], "volume": 7.38732003, "within": 0.000179}
+{"name": "86-38-fuse", "run": ["body", "(fuse (rot 1 0 0 60 (cone 2.0 0.0 2.0)) (move 1.0 -4.5 3.0 (rot 0 1 0 270 (cone 8.0 2.0 6.0))))"], "volume": 528.777831, "within": 0.00543}
+{"name": "86-39-cut", "run": ["body", "(cut (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move -1.0 -1.0 2.0 (rot 1 0 0 60 (cone 11.0 2.0 9.0))))"], "volume": 256.500989, "within": 0.00271}
+{"name": "86-39-common", "run": ["body", "(common (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move -1.0 -1.0 2.0 (rot 1 0 0 60 (cone 11.0 2.0 9.0))))"], "volume": 94.3101974, "within": 0.00107}
+{"name": "86-39-fuse", "run": ["body", "(fuse (rot 0 1 0 270 (cone 7.0 2.0 5.0)) (move -1.0 -1.0 2.0 (rot 1 0 0 60 (cone 11.0 2.0 9.0))))"], "volume": 1641.94269, "within": 0.023}

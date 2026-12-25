@@ -12,7 +12,8 @@ occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-gprop = { path = "../occt-gprop" }
 occt-bnd = { path = "../occt-bnd" }
-occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]

@@ -746,7 +746,14 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            self.min_eigen_value = values[values.min()];
+            let smallest = values.min();
+            if smallest == 0 {
+                // No eigenvalue is a number. OCCT reads outside the vector here.
+                self.done = false;
+                self.status = Status::FunctionError;
+                return;
+            }
+            self.min_eigen_value = values[smallest];
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {
@@ -803,12 +810,17 @@ impl NewtonMinimum {
             loop {
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
-                let has_problem = !f.value(&pts[suiv], &mut self.minimum);
-                if has_problem {
-                    self.step.divide(2.0).unwrap();
-                } else {
+                if f.value(&pts[suiv], &mut self.minimum) {
                     break;
                 }
+                // Half of a step that is null, endless or no number is that step again.
+                let half = self.step.multiplied(0.5);
+                if half.as_slice().iter().zip(self.step.as_slice()).all(|(h, s)| h == s || h.is_nan()) {
+                    self.done = false;
+                    self.status = Status::FunctionError;
+                    return;
+                }
+                self.step.assign(&half);
             }
             if converged(self) {
                 nb_conv += 1;

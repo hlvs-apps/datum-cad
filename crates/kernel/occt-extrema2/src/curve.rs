@@ -6,6 +6,7 @@
 
 use occt_brepadaptor::{CurveAdaptor, CurveOnSurface};
 use occt_extrema::curve_tool::CurveTool;
+use occt_extrema::gcpnts::AbscissaPoint;
 use occt_geom::{BSplineCurve, BezierCurve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, Shape};
 
 use crate::ext_pc2d::ExtPC2d;
@@ -59,19 +60,6 @@ impl Curve3 for GeomAdaptorCurve {
     }
 }
 
-pub(crate) fn ext_err(e: occt_brepadaptor::Error) -> occt_extrema::Error {
-    match e {
-        occt_brepadaptor::Error::Geom(g) => occt_extrema::Error::Geom(g),
-        occt_brepadaptor::Error::Gp(g) => occt_extrema::Error::Gp(g),
-        occt_brepadaptor::Error::NoSuchObject(m) => occt_extrema::Error::NoSuchObject(m),
-        occt_brepadaptor::Error::NotImplemented(m) => occt_extrema::Error::NotImplemented(m),
-        occt_brepadaptor::Error::Domain(m) => occt_extrema::Error::Domain(m),
-        occt_brepadaptor::Error::OutOfRange(m) => occt_extrema::Error::OutOfRange(m),
-        occt_brepadaptor::Error::Construction(m) => occt_extrema::Error::Construction(m),
-        _ => occt_extrema::Error::NoSuchObject("BRepAdaptor_Curve"),
-    }
-}
-
 /// A `CurveAdaptor` (BRepAdaptor_Curve and friends) seen as an Extrema curve. The B-spline / Bezier forms are
 /// built once, up front, so that `bspline()` / `bezier()` can lend them.
 #[derive(Clone)]
@@ -103,48 +91,48 @@ impl CurveTool for AdCurve {
         self.c.get_type()
     }
     fn nb_intervals(&self, s: Shape) -> ER<i32> {
-        self.c.nb_intervals(s).map_err(ext_err)
+        self.c.nb_intervals(s).map_err(occt_extrema::Error::from)
     }
     fn intervals(&self, s: Shape) -> ER<Vec<f64>> {
-        self.c.intervals(s).map_err(ext_err)
+        self.c.intervals(s).map_err(occt_extrema::Error::from)
     }
     fn is_periodic(&self) -> ER<bool> {
-        self.c.is_periodic().map_err(ext_err)
+        self.c.is_periodic().map_err(occt_extrema::Error::from)
     }
     fn period(&self) -> ER<f64> {
-        self.c.period().map_err(ext_err)
+        self.c.period().map_err(occt_extrema::Error::from)
     }
     fn resolution(&self, r3d: f64) -> f64 {
         self.c.resolution(r3d).unwrap_or(0.0)
     }
     fn value(&self, u: f64) -> ER<Pnt> {
-        self.c.d0(u).map_err(ext_err)
+        self.c.d0(u).map_err(occt_extrema::Error::from)
     }
     fn d1(&self, u: f64) -> ER<(Pnt, Vec3)> {
-        let r = self.c.d1(u).map_err(ext_err)?;
+        let r = self.c.d1(u).map_err(occt_extrema::Error::from)?;
         Ok((r.p, r.d1))
     }
     fn d2(&self, u: f64) -> ER<(Pnt, Vec3, Vec3)> {
-        let r = self.c.d2(u).map_err(ext_err)?;
+        let r = self.c.d2(u).map_err(occt_extrema::Error::from)?;
         Ok((r.p, r.d1, r.d2))
     }
     fn dn(&self, u: f64, n: i32) -> ER<Vec3> {
-        self.c.dn(u, n).map_err(ext_err)
+        self.c.dn(u, n).map_err(occt_extrema::Error::from)
     }
     fn line(&self) -> ER<Lin> {
-        self.c.line().map_err(ext_err)
+        self.c.line().map_err(occt_extrema::Error::from)
     }
     fn circle(&self) -> ER<Circ> {
-        self.c.circle().map_err(ext_err)
+        self.c.circle().map_err(occt_extrema::Error::from)
     }
     fn ellipse(&self) -> ER<Elips> {
-        self.c.ellipse().map_err(ext_err)
+        self.c.ellipse().map_err(occt_extrema::Error::from)
     }
     fn hyperbola(&self) -> ER<Hypr> {
-        self.c.hyperbola().map_err(ext_err)
+        self.c.hyperbola().map_err(occt_extrema::Error::from)
     }
     fn parabola(&self) -> ER<Parab> {
-        self.c.parabola().map_err(ext_err)
+        self.c.parabola().map_err(occt_extrema::Error::from)
     }
     fn bezier(&self) -> ER<&BezierCurve> {
         self.bezier.as_ref().ok_or(occt_extrema::Error::NoSuchObject("Adaptor3d_Curve::Bezier"))
@@ -156,23 +144,23 @@ impl CurveTool for AdCurve {
 
 impl Curve3 for AdCurve {
     fn is_closed(&self) -> ER<bool> {
-        self.c.is_closed().map_err(ext_err)
+        self.c.is_closed().map_err(occt_extrema::Error::from)
     }
     fn degree(&self) -> ER<i32> {
-        self.c.degree().map_err(ext_err)
+        self.c.degree().map_err(occt_extrema::Error::from)
     }
     fn nb_poles(&self) -> ER<i32> {
-        self.c.nb_poles().map_err(ext_err)
+        self.c.nb_poles().map_err(occt_extrema::Error::from)
     }
     fn is_rational(&self) -> ER<bool> {
-        self.c.is_rational().map_err(ext_err)
+        self.c.is_rational().map_err(occt_extrema::Error::from)
     }
     fn is_as_recognised(&self) -> bool {
         let on_surface = match &self.c {
             CurveAdaptor::OnSurface(c) => Some(&**c),
             CurveAdaptor::Transformed(c) => c.curve_on_surface(),
             CurveAdaptor::BRep(c) => c.curve_on_surface(),
-            CurveAdaptor::Geom(_) | CurveAdaptor::Comp(_) => None,
+            CurveAdaptor::Geom(_) | CurveAdaptor::Comp(_) | CurveAdaptor::Spine(_) => None,
         };
         let surface = on_surface.and_then(CurveOnSurface::get_surface);
         surface.is_none_or(|s| s.get_type().is_ok_and(|t| t == s.eval_type()))
@@ -188,6 +176,8 @@ pub trait Curve2: Curve2dTool {
     fn degree(&self) -> crate::Result<i32>;
     fn nb_poles(&self) -> crate::Result<i32>;
     fn is_rational(&self) -> crate::Result<bool>;
+    /// GCPnts_AbscissaPoint::Length(C)
+    fn length(&self) -> crate::Result<f64>;
 }
 
 impl Curve2 for Geom2dAdaptorCurve {
@@ -202,6 +192,9 @@ impl Curve2 for Geom2dAdaptorCurve {
     }
     fn is_rational(&self) -> crate::Result<bool> {
         Ok(Geom2dAdaptorCurve::is_rational(self))
+    }
+    fn length(&self) -> crate::Result<f64> {
+        Ok(AbscissaPoint::length_all(self, None)?)
     }
 }
 
@@ -232,7 +225,7 @@ impl<C: Curve2 + ?Sized> crate::gen_ext_cc::CcCurve for Cv2<'_, C> {
         self.0.is_closed()
     }
     fn cc_length(&self) -> crate::Result<f64> {
-        crate::gcpnts::length2d(self.0)
+        self.0.length()
     }
     fn cc_d0(&self, u: f64) -> crate::Result<[f64; 3]> {
         let p = self.0.value(u)?;

@@ -176,9 +176,10 @@ impl ShapeContents {
         while exp.more() {
             let mut face_sh = exp.current().clone();
             self.nb_faces += 1;
+            face_sh.set_location(Location::default());
+            // The surface is the same without the location, and the edges below have none either.
             let face = face_sh.clone().try_into().expect("Face explorer yields faces");
             let (mut surf, _) = bt::surface(&face);
-            face_sh.set_location(Location::default());
             mapsh.add(&face_sh);
             if let Some(s) = surf.clone() {
                 if let Surface::RectangularTrimmed(rt) = s.as_ref() {
@@ -239,7 +240,7 @@ impl ShapeContents {
                                 }
                             }
                         }
-                        let (c2d, _, _, _) = bt::curve_on_surface(&edge, &face);
+                        let (c2d, _, _, _) = crate::prelude::curve_on_surface(&edge, &face);
                         match c2d {
                             None => self.nb_no_pcurve += 1,
                             Some(c) => match c.as_ref() {

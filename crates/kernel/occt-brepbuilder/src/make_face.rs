@@ -4,16 +4,17 @@
 //! boundary), or by wires given (CheckInside reverses the wires when the infinite point classifies IN, through
 //! BRepTopAdaptor_FClass2d of occt-classify), or a copy of a face with more wires.
 //!
-//! Not ported: MakeFace(wire, OnlyPlane) (BRepLib_FindSurface, then BRepLib::UpdateTolerances and
-//! BRepLib::SameParameter), and bounded faces on offset surfaces (they end with BRepLib::SameParameter): both
-//! return Err(NotImplemented).
+//! Not here: MakeFace(wire, OnlyPlane) (BRepLib_FindSurface, then BRepLib::UpdateTolerances and
+//! BRepLib::SameParameter). Bounded faces on offset surfaces end with BRepLib::SameParameter, which lies above this
+//! crate: `occt_brepbuilder2::brep_lib::make_face` makes them.
 
 use crate::error::{Error, Result};
+use occt_approx2::geomlib;
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{
     ConicalSurface, CurveType, CylindricalSurface, GeomAdaptorCurve, GeomSurface, HCurve, HSurface, Plane,
-    SphericalSurface, Surface, ToroidalSurface,
+    RectangularTrimmedSurface, SphericalSurface, Surface, ToroidalSurface,
 };
 use occt_gp::{elclib, precision as prec, Cone, Cylinder, Dir2d, Pln, Pnt2d, Sphere, Torus};
 use occt_topo::topods::Iterator as TIter;
@@ -116,17 +117,46 @@ impl MakeFace {
 
     /// MakeFace(S, UMin, UMax, VMin, VMax, TolDegen).
     pub fn surface_bounds(ss: &HSurface, um: f64, uu: f64, vm: f64, vv: f64, tol_degen: f64) -> Result<MakeFace> {
+        if Self::is_on_offset(ss) {
+            return Err(Error::NotImplemented("BRepLib_MakeFace on an offset surface: BRepLib::SameParameter"));
+        }
+        Self::before_same_parameter(ss, um, uu, vm, vv, tol_degen)
+    }
+
+    /// Whether the surface is an offset surface, trimmed or not.
+    pub fn is_on_offset(ss: &HSurface) -> bool {
+        match &**ss {
+            Surface::RectangularTrimmed(rs) => matches!(&**rs.basis_surface(), Surface::Offset(_)),
+            s => matches!(s, Surface::Offset(_)),
+        }
+    }
+
+    /// Init(S, UMin, UMax, VMin, VMax, TolDegen) without its last step: the face on an offset surface still has to go
+    /// through BRepLib::SameParameter.
+    pub fn before_same_parameter(ss: &HSurface, um: f64, uu: f64, vm: f64, vv: f64, tol_degen: f64) -> Result<MakeFace> {
         let (mut umin_, mut umax_, mut vmin_, mut vmax_) = (um, uu, vm, vv);
-        let s = ss.clone();
+        let mut s = ss.clone();
         let bs = match &**ss {
             Surface::RectangularTrimmed(rs) => rs.basis_surface().clone(),
             _ => ss.clone(),
         };
-        if matches!(&*bs, Surface::Offset(_)) {
-            return Err(Error::NotImplemented("BRepLib_MakeFace on an offset surface: BRepLib::SameParameter"));
-        }
         let epsilon = prec::p_confusion();
         let (umin, umax, vmin, vmax) = bs.bounds();
+        if let Surface::Offset(os) = &*bs {
+            let in_v = |s: &HSurface| RectangularTrimmedSurface::new_one_direction(s.clone(), vm, vv, false, true);
+            let infinite = |a: f64, b: f64| prec::is_infinite(a) || prec::is_infinite(b);
+            let trimmed = match &**os.basis_surface() {
+                Surface::LinearExtrusion(_) if infinite(umin, umax) => {
+                    Some(RectangularTrimmedSurface::with_bounds(bs.clone(), um, uu, vm, vv)?)
+                }
+                Surface::LinearExtrusion(_) => Some(in_v(&bs)?),
+                Surface::Revolution(_) if infinite(vmin, vmax) => Some(in_v(&bs)?),
+                _ => None,
+            };
+            if let Some(t) = trimmed {
+                s = Arc::new(Surface::RectangularTrimmed(t));
+            }
+        }
         if s.is_u_periodic() {
             (umin_, umax_) = elclib::adjust_periodic(umin, umax, epsilon, umin_, umax_);
         } else if umin_ > umax_ {
@@ -157,22 +187,22 @@ impl MakeFace {
         let (mut dumin, mut dumax, mut dvmin, mut dvmax) = (false, false, false, false);
         let (mut umin_tol, mut umax_tol, mut vmin_tol, mut vmax_tol) = (conf, conf, conf, conf);
         if !umininf {
-            let c: HCurve = Arc::new(s.u_iso(u_min)?);
+            let c: HCurve = Arc::new(geomlib::u_iso(&s, u_min)?);
             (dumin, umin_tol) = is_degenerated(&c, max_tol)?;
             cumin = Some(c);
         }
         if !umaxinf {
-            let c: HCurve = Arc::new(s.u_iso(u_max)?);
+            let c: HCurve = Arc::new(geomlib::u_iso(&s, u_max)?);
             (dumax, umax_tol) = is_degenerated(&c, max_tol)?;
             cumax = Some(c);
         }
         if !vmininf {
-            let c: HCurve = Arc::new(s.v_iso(v_min)?);
+            let c: HCurve = Arc::new(geomlib::v_iso(&s, v_min)?);
             (dvmin, vmin_tol) = is_degenerated(&c, max_tol)?;
             cvmin = Some(c);
         }
         if !vmaxinf {
-            let c: HCurve = Arc::new(s.v_iso(v_max)?);
+            let c: HCurve = Arc::new(geomlib::v_iso(&s, v_max)?);
             (dvmax, vmax_tol) = is_degenerated(&c, max_tol)?;
             cvmax = Some(c);
         }

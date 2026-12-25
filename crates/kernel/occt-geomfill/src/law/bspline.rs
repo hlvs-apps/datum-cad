@@ -1157,18 +1157,38 @@ impl LawBSpline {
         )
     }
 
+    /// `MovePointAndTangent`: the law goes through `p` with slope `tangent` at `u`. The answer is OCCT's error status,
+    /// 0 when the law was changed.
     pub fn move_point_and_tangent(
         &mut self,
-        _u: f64,
-        _p: f64,
-        _tangent: f64,
-        _tolerance: f64,
-        _starting_condition: i32,
-        _ending_condition: i32,
-    ) -> Result<i32> {
-        Err(Error::NotImplemented(
-            "BSplCLib::MovePointAndTangent not yet in occt-bspl",
-        ))
+        u: f64,
+        p: f64,
+        tangent: f64,
+        tolerance: f64,
+        starting_condition: i32,
+        ending_condition: i32,
+    ) -> i32 {
+        let (value, slope) = self.d1(u);
+        let moved = bsplclib::move_point_and_tangent(
+            u,
+            1,
+            &[p - value],
+            &[tangent - slope],
+            tolerance,
+            self.deg,
+            starting_condition,
+            ending_condition,
+            &self.poles,
+            self.weights.as_deref(),
+            &self.flatknots,
+        );
+        match moved {
+            Ok(poles) => {
+                self.poles = poles;
+                0
+            }
+            Err(status) => status,
+        }
     }
 }
 

@@ -99,11 +99,9 @@ impl ShapeAnalysisShell {
         while exs.more() {
             let sh = exs.current();
             if check_edges(sh, &mut self.bad, &mut dirs, &mut revs, &mut ints) {
-                let prev = self.shells.extent();
+                // NCollection_IndexedMap::Add gives the index, which is never 0: also for a shell that is loaded already.
                 self.shells.add(sh);
-                if self.shells.extent() > prev {
-                    res = true;
-                }
+                res = true;
             }
             exs.next();
         }

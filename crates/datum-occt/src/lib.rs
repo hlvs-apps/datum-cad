@@ -24,7 +24,6 @@ use datum_core::text::Edge;
 use shared_meshes::MeshOf;
 
 mod brep;
-mod display;
 mod display_meshes;
 mod fem;
 mod geom_cache;
@@ -235,8 +234,8 @@ pub use fem::{
     FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
 };
 
-// `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
-// once cxx adds the `self` receiver), one over clippy's default — the up vector is the
+// `project_hlr` takes a handle + a view dir + a page-up (8 args once cxx adds the `self`
+// receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
@@ -397,17 +396,8 @@ mod ffi {
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
         fn last_facts_shapes() -> u64;
 
-        /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
-        /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
-        fn render_uses_x11() -> bool;
-
         /// The XCAF documents open in the process-wide OCCT application session.
         fn xcaf_open_documents() -> usize;
-
-        /// The MIT-MAGIC-COOKIE-1 every later X connection of this process presents
-        /// (Xlib's `XSetAuthorization`): the cookie of datum's private Xvfb
-        /// (`display.rs`). A no-op where the render does not use Xlib.
-        fn set_x_authorization(cookie: &[u8]);
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn cone(self: Pin<&mut OcctCtx>, base_r: f64, top_r: f64, height: f64) -> Result<usize>;
@@ -527,25 +517,6 @@ mod ffi {
             uz: f64,
         ) -> Result<Vec<f64>>;
         fn offset_shape(self: Pin<&mut OcctCtx>, h: usize, dist: f64) -> Result<usize>;
-        // OFFSCREEN SHADED RENDER of solid `h` along `(dx,dy,dz)` with page-up
-        // `(ux,uy,uz)` into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, row-major
-        // top-down). OCCT's real GL renderer (V3d_View::ToPixMap) — holes / shading /
-        // hidden-surface removal all correct in one pass. The shim serializes every
-        // render under a process-wide mutex (GL is not thread-safe). `Vec<u8>` is a cxx
-        // built-in, so this is a plain bridge MEMBER (no free-function workaround).
-        fn render_shaded(
-            self: Pin<&mut OcctCtx>,
-            h: usize,
-            dx: f64,
-            dy: f64,
-            dz: f64,
-            ux: f64,
-            uy: f64,
-            uz: f64,
-            w: usize,
-            hgt: usize,
-            display: &str,
-        ) -> Result<Vec<u8>>;
         fn shell(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -1360,8 +1331,6 @@ unsafe impl Send for SendBundle {}
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
-    /// The meshes `render_ids` drew last.
-    picture_meshes: cxx::UniquePtr<viewer::PictureMeshes>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
@@ -1890,7 +1859,6 @@ impl OcctBackend {
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
-            picture_meshes: viewer::new_picture_meshes(),
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
@@ -3739,61 +3707,6 @@ impl GeometryBackend for OcctBackend {
         Ok(out)
     }
 
-    /// Offscreen SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`
-    /// with page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster — the `--color` path
-    /// of `datum draw`. Returns `w * hgt * 3` bytes (row-major, top-down, R,G,B per
-    /// pixel) from OCCT's real GL renderer, so holes / shading / hidden-surface removal
-    /// are all correct in one pass (replacing the broken painter's-fill `project_faces`).
-    ///
-    /// Determinism caveat: a GPU render is per-machine reproducible, NOT byte-identical
-    /// across drivers/platforms — the SAME category the OCCT measurements already accept
-    /// (callers assert structure, never cross-platform bytes).
-    // handle + view dir (3) + page-up (3) + raster size (2): the M11 view-orientation
-    // contract, not accidental bloat — the same reason the ffi bridge module is allowed.
-    #[allow(clippy::too_many_arguments)]
-    fn render_shaded(
-        &mut self,
-        h: Handle,
-        dx: f64,
-        dy: f64,
-        dz: f64,
-        ux: f64,
-        uy: f64,
-        uz: f64,
-        w: u32,
-        hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        // Where OCCT's GL driver is GLX: `DISPLAY`, else this process's private Xvfb. Where
-        // it is not (macOS), no X server is asked for at all.
-        let display = display::for_render().map_err(GeometryError::new)?;
-        let rgb = self
-            .ctx
-            .pin_mut()
-            .render_shaded(
-                h.0,
-                dx,
-                dy,
-                dz,
-                ux,
-                uy,
-                uz,
-                w as usize,
-                hgt as usize,
-                &display,
-            )
-            .map_err(err)?;
-        // The shim contract is exactly w*hgt*3 RGB bytes; a short/over buffer is a bug,
-        // surfaced as a clean Err (never a silently-malformed raster downstream).
-        let expected = (w as usize) * (hgt as usize) * 3;
-        if rgb.len() != expected {
-            return Err(GeometryError::new(format!(
-                "render_shaded: expected {expected} RGB bytes for {w}x{hgt}, got {}",
-                rgb.len()
-            )));
-        }
-        Ok(rgb)
-    }
-
     fn offset_shape(&mut self, h: Handle, dist: f64) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -5163,16 +5076,6 @@ impl GeometryBackend for OcctBackend {
             .map(Handle)
             .map_err(err)
     }
-
-    fn render_ids(
-        &mut self,
-        items: &[datum_core::geom::display::IdColored],
-        view: &datum_core::geom::display::RenderView,
-        w: u32,
-        hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        viewer::render_ids(&self.ctx, &self.picture_meshes, items, view, w, hgt)
-    }
 }
 
 #[cfg(test)]
@@ -5710,6 +5613,33 @@ mod tests {
         let _ = std::fs::remove_file(&stl);
     }
 
+    /// Ruled walls between turned copies of the profile: half way between two of them each corner lies in the middle of
+    /// a chord, so the section there is the profile times cos(turn / 2) (Simpson's rule is exact for the volume).
+    #[test]
+    fn a_twisted_gear_with_many_teeth_has_the_volume_of_its_sections() {
+        let profile = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians());
+        let next = profile.iter().skip(1).chain(&profile[..1]);
+        let area = profile
+            .iter()
+            .zip(next)
+            .map(|(p, q)| p.0 * q.1 - p.1 * q.0)
+            .sum::<f64>()
+            .abs()
+            / 2.0;
+        for (height, twist) in [(10.0, 0.55), (20.0, -1.1), (6.0, 0.3)] {
+            let sections = (f64::abs(twist) / 0.12).ceil().max(2.0);
+            let middle = area * (twist / sections / 2.0).cos().powi(2);
+            let right = height / 6.0 * (2.0 * area + 4.0 * middle);
+            let mut b = OcctBackend::new();
+            let gear = b.gear_prism(&profile, height, twist).unwrap();
+            let got = b.volume(gear).unwrap();
+            assert!(
+                (got - right).abs() < 1e-6 * right,
+                "twist {twist}: volume {got}, right is {right}"
+            );
+        }
+    }
+
     #[test]
     fn gear_prism_rejects_a_degenerate_profile_not_crashing() {
         let mut b = OcctBackend::new();
@@ -5977,82 +5907,6 @@ mod tests {
     fn out_of_range_handle_is_an_error() {
         let mut b = OcctBackend::new();
         assert!(b.cut(Handle(99), Handle(100)).is_err());
-    }
-
-    // ---- M11: render_shaded — the PROOF that offscreen GL runs under cargo test ----
-    //
-    // The critical step-1 gate: the OCCT shaded-render op (V3d_View::ToPixMap over an
-    // OpenGl_GraphicDriver) must link AND actually run a GL render INSIDE the parallel
-    // `cargo test` harness — not just in a standalone binary. Build a box with a
-    // through-bore, render it at an iso direction into a 200x150 RGB raster, and assert
-    // the render produced real, varied, deterministic content. If offscreen GL could not
-    // initialize in the harness this test would Err/panic loudly — exactly the signal
-    // the feature design needs before wiring the rest of the pipeline.
-    #[test]
-    fn render_shaded_runs_a_real_gl_render_under_cargo_test() {
-        // A 40x30x10 box with a Ø12 bore cut through it (the hole is the interesting
-        // case — a correct render shows it as a real hole, not a painted-over disc).
-        let mut b = OcctBackend::new();
-        let blank = b.box3(40.0, 30.0, 10.0).expect("box");
-        let bore = b.cylinder(12.0, 20.0).expect("bore cutter");
-        // Center the bore on the box top and overshoot through it.
-        let bore = b.translate(bore, 20.0, 15.0, -5.0).expect("place bore");
-        let part = b.cut(blank, bore).expect("cut the bore");
-
-        // Iso direction (+X, -Y, +Z) with page-up +Z — the standard iso the line drawing
-        // uses, so the shaded render reads the same way.
-        let (w, hgt) = (200u32, 150u32);
-        let rgb = b
-            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
-            .expect("render_shaded must run a real GL render under cargo test");
-
-        // (1) Exact RGB length.
-        let expected = (w as usize) * (hgt as usize) * 3;
-        assert_eq!(
-            rgb.len(),
-            expected,
-            "render_shaded must return exactly w*hgt*3 RGB bytes"
-        );
-
-        // (2) NON-BLANK: a real shaded render has variation (shading + edges + the white
-        // background), so the bytes are not all one value. An all-identical buffer would
-        // mean the GL render produced nothing.
-        let min = *rgb.iter().min().expect("non-empty raster");
-        let max = *rgb.iter().max().expect("non-empty raster");
-        assert!(
-            min != max,
-            "a real shaded render has pixel variation (min {min} != max {max}); \
-             an all-identical buffer means GL rendered nothing"
-        );
-
-        // (3) DETERMINISM on THIS machine: a second identical render yields the same
-        // bytes (same driver + same scene => same pixels). The determinism caveat is
-        // cross-PLATFORM, not same-machine; this asserts the per-machine guarantee.
-        let rgb2 = b
-            .render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
-            .expect("second render_shaded");
-        assert_eq!(
-            rgb, rgb2,
-            "the same scene + view must render bit-identically on this machine"
-        );
-
-        // (4) Guarded failures, never panics: a zero direction and a bad handle are clean
-        // Errs (the mutex + 3-arm catch keep GL faults out of the process).
-        assert!(
-            b.render_shaded(part, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, w, hgt)
-                .is_err(),
-            "a zero view direction is a clean Err, not a crash"
-        );
-        assert!(
-            b.render_shaded(Handle(9999), 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, w, hgt)
-                .is_err(),
-            "an out-of-range handle is a clean Err, not a crash"
-        );
-        assert!(
-            b.render_shaded(part, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 0, hgt)
-                .is_err(),
-            "a zero-width raster is a clean Err, not a crash"
-        );
     }
 
     // Value: protects=a part whose flat faces are skewed bilinear B-spline patches (a tapered loft's trapezoid sides) keeps its collision mesh, with a deviation still bounded by the measured surface; fails_when=collision_mesh takes BRepMesh's figure for a provably planar face, whose in-plane parametric offset rejects the whole mesh (every sweep of the part then runs the kernel); why_new=the formwork's ruled panels lost their meshes when BRepMesh's figure was added; seam=none; no_claim=does not prove a curved face's figure (kept as before).

@@ -16,17 +16,21 @@ pub enum Error {
     /// Standard_NotImplemented, or a branch whose dependency is not ported yet.
     NotImplemented(&'static str),
     Failure(&'static str),
+    /// What a modification of a crate above this one failed with.
+    Modification(String),
     Geom(occt_geom::Error),
     Gp(occt_gp::Error),
     Math(occt_math::Error),
     Topo(occt_topo::Error),
     Bnd(occt_bnd::Error),
     Extrema(occt_extrema::Error),
+    Extrema2(occt_extrema2::Error),
     Adaptor(occt_brepadaptor::Error),
     Classify(occt_classify::Error),
     Builder(occt_brepbuilder::Error),
     Approx2(occt_approx2::Error),
     Check(occt_check::Error),
+    ProjApprox(occt_projapprox::Error),
 }
 
 impl fmt::Display for Error {
@@ -51,10 +55,12 @@ from_err!(occt_math::Error, Math);
 from_err!(occt_topo::Error, Topo);
 from_err!(occt_bnd::Error, Bnd);
 from_err!(occt_extrema::Error, Extrema);
+from_err!(occt_extrema2::Error, Extrema2);
 from_err!(occt_brepadaptor::Error, Adaptor);
 from_err!(occt_classify::Error, Classify);
 from_err!(occt_brepbuilder::Error, Builder);
 from_err!(occt_approx2::Error, Approx2);
 from_err!(occt_check::Error, Check);
+from_err!(occt_projapprox::Error, ProjApprox);
 
 pub type Result<T> = std::result::Result<T, Error>;

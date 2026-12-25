@@ -221,7 +221,12 @@ impl Svd {
         Ok(())
     }
     fn zero_small(&mut self, eps: f64) {
-        let wmin = eps * self.diag[self.diag.max()];
+        let largest = self.diag.max();
+        // Every value is NaN: no comparison below would hold.
+        if largest < self.diag.lower() {
+            return;
+        }
+        let wmin = eps * self.diag[largest];
         for x in self.diag.as_mut_slice() {
             if *x < wmin {
                 *x = 0.0;
@@ -444,6 +449,11 @@ impl Jacobi {
     pub fn vectors(&self) -> Result<&Matrix> {
         not_done_if(!self.done)?;
         Ok(&self.vectors)
+    }
+    /// The values and vectors as far as they are found, for callers in OCCT that do not ask IsDone: its library leaves
+    /// out the check in Values() and Vectors().
+    pub fn unchecked(&self) -> (&Vector, &Matrix) {
+        (&self.values, &self.vectors)
     }
     /// Vector(Num, V): the Num-th eigenvector (a column).
     pub fn vector(&self, num: i32) -> Result<Vector> {

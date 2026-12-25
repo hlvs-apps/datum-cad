@@ -18,7 +18,7 @@ use crate::error::Result;
 pub fn c0_bspline_to_sequence_of_c1_bspline_curve_3d(
     bs: &BSplineCurve,
 ) -> Result<Option<Vec<BSplineCurve>>> {
-    if bs.is_cn(1).unwrap_or(false) {
+    if bs.is_cn(1)? {
         return Ok(None);
     }
 
@@ -105,7 +105,7 @@ pub fn c0_bspline_to_sequence_of_c1_bspline_curve_3d(
 pub fn c0_bspline_to_sequence_of_c1_bspline_curve_2d(
     bs: &BSplineCurve2d,
 ) -> Result<Option<Vec<BSplineCurve2d>>> {
-    if bs.is_cn(1).unwrap_or(false) {
+    if bs.is_cn(1)? {
         return Ok(None);
     }
 

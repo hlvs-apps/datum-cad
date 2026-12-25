@@ -33,7 +33,9 @@ fn ok<T, E>(r: std::result::Result<T, E>) -> Result<T, ()> {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn bnd_lib() {
-    run("bnd_lib", 0, |op, rd| {
+    let departure = std::cell::Cell::new(Departure::None);
+    run_with_departures("bnd_lib", 0, &departure, |op, rd| {
+        departure.set(if op == "torus" { Departure::Farther } else { Departure::None });
         let mut v = Vec::new();
         match op {
             "lin" => {

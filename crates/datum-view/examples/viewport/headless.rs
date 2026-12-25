@@ -2,50 +2,11 @@
 
 #![allow(dead_code)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
+use datum_render::offscreen;
 use datum_view::viewport::{Look, Viewport, ViewportOutput};
 use egui_wgpu::wgpu;
-
-/// The first device that opens, with the limits egui asks for: a graphics card before a
-/// software driver, Vulkan before GL.
-async fn open_device() -> Result<egui_wgpu::WgpuSetupExisting, String> {
-    let setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    let backends = setup.instance_descriptor.backends;
-    let limits = setup.device_descriptor.clone();
-    let instance = egui_wgpu::WgpuSetup::from(setup).new_instance().await;
-    let mut adapters = instance.enumerate_adapters(backends).await;
-    adapters.sort_by_key(|a| {
-        let info = a.get_info();
-        (
-            info.device_type == wgpu::DeviceType::Cpu,
-            info.backend == wgpu::Backend::Gl,
-        )
-    });
-    let mut refused = Vec::new();
-    for adapter in adapters {
-        match adapter.request_device(&limits(&adapter)).await {
-            Ok((device, queue)) => {
-                return Ok(egui_wgpu::WgpuSetupExisting {
-                    instance,
-                    adapter,
-                    device,
-                    queue,
-                })
-            }
-            Err(e) => refused.push(format!("{}: {e}", adapter.get_info().name)),
-        }
-    }
-    Err(format!(
-        "no graphics device to draw with ({}). Without a GPU, install Mesa's software driver \
-         (package mesa-vulkan-drivers, which has lavapipe).",
-        if refused.is_empty() {
-            "none found".into()
-        } else {
-            refused.join("; ")
-        }
-    ))
-}
 
 pub struct Headless {
     pub state: egui_wgpu::RenderState,
@@ -81,12 +42,7 @@ impl Picture {
 impl Headless {
     /// `WGPU_BACKEND=gl` draws with the limits of WebGL2.
     pub fn new(size: [u32; 2], pixels_per_point: f32, dark: bool) -> Result<Headless, String> {
-        // One device for all: drivers have been seen to hang when several threads open and
-        // close their own.
-        static DEVICE: OnceLock<Result<egui_wgpu::WgpuSetupExisting, String>> = OnceLock::new();
-        let device = DEVICE
-            .get_or_init(|| pollster::block_on(open_device()))
-            .clone()?;
+        let device = offscreen::device()?.clone();
         // Put together by hand: `RenderState::create` looks for adapters again, which EGL
         // refuses to do from two threads at once.
         let target_format = wgpu::TextureFormat::Rgba8Unorm;
@@ -237,48 +193,15 @@ impl Headless {
                 .forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
-        let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read back"),
-            size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
-            },
-            extent,
-        );
         queue.submit([encoder.finish()]);
         for id in &full.textures_delta.free {
             renderer.free_texture(id);
         }
         full.textures_delta.clear();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| {
-            r.expect("the picture can be read back");
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the device finishes the picture");
-        let data = buffer
-            .slice(..)
-            .get_mapped_range()
-            .expect("the picture is mapped");
-        let rgba = data
-            .chunks(row as usize)
-            .flat_map(|r| &r[..4 * width as usize])
-            .copied()
-            .collect();
+        let pixels = offscreen::read_back(device, queue, &target).expect("read back");
         Picture {
             size: self.size,
-            rgba,
+            rgba: pixels.into_flattened(),
         }
     }
 }

@@ -11,6 +11,7 @@ use crate::bopds::iterator::Iterator;
 use crate::bopds::pair::Pair;
 use crate::bopds::tools::Tools;
 use crate::boptools::box_tree::BoxTree;
+use crate::error::Result;
 
 /// Self-intersection bounding-box iterator (`BOPDS_IteratorSI`).
 #[derive(Default)]
@@ -62,6 +63,11 @@ impl IteratorSI {
         self.inner.collect_pairs(ds, t1, t2)
     }
 
+    /// The iterator over these pairs (`BOPDS_Iterator`, the base class).
+    pub(crate) fn into_iterator(self) -> Iterator {
+        self.inner
+    }
+
     /// Clears lists for interference types strictly above `level`.
     pub fn update_by_level_of_check(&mut self, level: i32) {
         let nb = DS::nb_interf_types();
@@ -75,10 +81,10 @@ impl IteratorSI {
     pub fn prepare(
         &mut self,
         ds: &DS,
-        _ctx: Option<&mut Context>,
-        _check_obb: bool,
-        _fuzzy_value: f64,
-    ) {
+        ctx: Option<&mut Context>,
+        check_obb: bool,
+        fuzzy_value: f64,
+    ) -> Result<()> {
         for list in self.inner.lists_mut() {
             list.clear();
         }
@@ -91,12 +97,13 @@ impl IteratorSI {
             if !si.is_interfering() {
                 continue;
             }
-            bb_tree.add_bnd(i, si.bnd_box());
+            bb_tree.add_bnd(i, si.bnd_box())?;
         }
         bb_tree.build();
 
         let mut raw_pairs = Vec::new();
         BoxTree::select_pairs(&bb_tree, &bb_tree, true, &mut raw_pairs);
+        raw_pairs.sort_unstable();
 
         let lists = self.inner.lists_mut();
         for (id1, id2) in raw_pairs {
@@ -114,5 +121,9 @@ impl IteratorSI {
                 lists[ix as usize].push(Pair::from_indices(id1.min(id2), id1.max(id2)));
             }
         }
+        if let (true, Some(ctx)) = (check_obb, ctx) {
+            self.inner.keep_meeting_obbs(ds, ctx, fuzzy_value)?;
+        }
+        Ok(())
     }
 }

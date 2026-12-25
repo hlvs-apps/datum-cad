@@ -259,6 +259,21 @@ impl TShape {
             _ => None,
         }
     }
+    /// The BRep_TEdge data, to change its polygons. This does not count as a change of the shape (`changes`), as no
+    /// other geometry depends on them.
+    pub(crate) fn edge_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TEdge>> {
+        match &self.data {
+            TData::Edge(e) => Some(e.write().unwrap()),
+            _ => None,
+        }
+    }
+    /// The BRep_TFace data, to change its triangulations, which counts as little.
+    pub(crate) fn face_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TFace>> {
+        match &self.data {
+            TData::Face(f) => Some(f.write().unwrap()),
+            _ => None,
+        }
+    }
     /// The BRep_TFace data, if this is a face.
     pub fn face_data(&self) -> Option<RwLockReadGuard<'_, TFace>> {
         match &self.data {
@@ -734,6 +749,9 @@ impl Builder {
     /// go into `shape` (both thrown by release OCCT too). The child is stored relative to `shape`: reversed when
     /// `shape` is REVERSED, moved by the inverse of `shape`'s location.
     pub fn add(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() || component.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Add"));
+        }
         component.ts().set_free(false);
         let ts = shape.ts();
         if !ts.free() {
@@ -773,8 +791,11 @@ impl Builder {
 
     /// TopoDS_Builder::Remove: removes the first child equal (IsEqual) to the component expressed relative to
     /// `shape`. Err(FrozenShape) when `shape` is not Free (a check that release OCCT compiles out: it removes
-    /// anyway). Removing a shape that is not a child does nothing.
+    /// anyway). Removing a shape that is not a child, or a null shape, does nothing.
     pub fn remove(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Remove"));
+        }
         let ts = shape.ts();
         if !ts.free() {
             return Err(Error::FrozenShape("TopoDS_Builder::Remove"));

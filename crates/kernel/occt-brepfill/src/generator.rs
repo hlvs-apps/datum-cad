@@ -3,11 +3,10 @@
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_brepadaptor::wire_explorer::WireExplorer;
-use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
+use occt_brepbuilder2::brep_lib::same_parameter::{same_parameter_shape, same_parameter_shape_reshaped};
 use occt_brepbuilder2::reshape::ReShape;
 use occt_geom::geom2d::{BezierCurve2d, Curve2d, HCurve2d, Line2d};
 use occt_geom::{
@@ -21,11 +20,18 @@ use occt_topo::brep::tool;
 use occt_topo::top_abs::Orientation;
 use occt_topo::top_exp;
 use occt_topo::top_loc::Location;
-use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Shell, Vertex, Wire};
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedMapOfShape};
+use occt_topo::topods::{Builder, Edge, Shape, Shell, Vertex, Wire};
 
 use crate::enums::ThruSectionErrorStatus;
-use crate::helpers::{curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, tshape_key};
+use crate::helpers::{bind, children, curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, point};
 use crate::{Error, Result};
+
+/// The direction of a vector without the check for a null one, as OCCT's libraries take it: no comparison with such a
+/// direction holds, so two sections at one place are no particular case.
+fn direction(v: &Vec3) -> Dir {
+    Dir::new_nc(v.x(), v.y(), v.z())
+}
 
 /// Port of `DetectKPart` in `BRepFill_Generator.cxx`.
 /// Returns: -1 null 3d curve error, 0 general, 1 cylinder, 2 cone, -2 cone (degen start), 4 plane.
@@ -42,7 +48,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
     if degen1 {
         i_type = -2;
         let (v1, _) = top_exp::vertices(edge1, false);
-        pos1 = tool::pnt(&v1);
+        pos1 = point(&v1)?;
     } else {
         let (c_opt, loc, f1, l1) = tool::curve(edge1);
         let Some(c_raw) = c_opt else {
@@ -75,7 +81,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                 let pl = ac1.d0(last1)?;
                 dist1 = pf.distance(&pl);
                 let vec = Vec3::from_points(&pf, &pl);
-                let dir = Dir::from_xyz(vec.xyz())?;
+                let dir = direction(&vec);
                 axe1 = Ax1::new(pf, dir);
             }
             _ => {
@@ -89,13 +95,13 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
         let degen2 = tool::degenerated(edge2);
         if degen2 {
             let (v1, _) = top_exp::vertices(edge2, false);
-            let pos = tool::pnt(&v1);
+            let pos = point(&v1)?;
             if i_type == 1 {
                 if pos.is_equal(&pos1, confusion()) {
                     i_type = 0;
                 } else {
                     let vec = Vec3::from_points(&pos1, &pos);
-                    let dir = Dir::from_xyz(vec.xyz())?;
+                    let dir = direction(&vec);
                     let axe = Ax1::new(pos1, dir);
                     if axe.is_parallel(&axe1, angular()) {
                         i_type = 2;
@@ -136,7 +142,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                         let d1 = ac1.d1(m1)?;
                         let p2 = adc.d0(m2)?;
                         let same = same_param_len
-                            && Vec3::from_points(&d1.p, &p2).is_normal(&d1.d1, angular())?;
+                            && direction(&Vec3::from_points(&d1.p, &p2)).is_normal(&direction(&d1.d1), angular());
                         if (circ2.radius() - dist1).abs() < confusion() {
                             i_type = if same { 1 } else { 0 };
                         } else {
@@ -159,14 +165,12 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                     let pl2 = adc.d0(last2)?;
                     let dist = pf2.distance(&pl2);
                     let vec = Vec3::from_points(&pf2, &pl2);
-                    let a_dir = Dir::from_xyz(vec.xyz())?;
+                    let a_dir = direction(&vec);
                     let axe = Ax1::new(pf2, a_dir);
                     if axe.is_parallel(&axe1, angular()) {
                         if (dist - dist1).abs() < confusion() {
                             let ac1 = adc1.as_ref().unwrap();
-                            let dir = Dir::from_xyz(
-                                Vec3::from_points(&ac1.d0(first1)?, &pf2).xyz(),
-                            )?;
+                            let dir = direction(&Vec3::from_points(&ac1.d0(first1)?, &pf2));
                             if dir.is_normal(&a_dir, angular()) {
                                 i_type = 4;
                             } else {
@@ -190,7 +194,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                         i_type = 0;
                     } else {
                         let vec = Vec3::from_points(&pos1, &pos);
-                        let dir = Dir::from_xyz(vec.xyz())?;
+                        let dir = direction(&vec);
                         let axe1_c = Ax1::new(pos1, dir);
                         if axe.is_parallel(&axe1_c, angular()) {
                             i_type = -2;
@@ -308,7 +312,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
             let mut ak1 = Ax3::from_ax2(k1.position());
             let (mut v, rad) = if degen2 {
                 (
-                    Vec3::from_points(k1.location(), &tool::pnt(&v2f))
+                    Vec3::from_points(k1.location(), &point(&v2f)?)
                         .dot(&Vec3::from_dir(ak1.direction())),
                     -k1.radius(),
                 )
@@ -338,7 +342,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
         -2 => {
             let k2 = ac2.as_ref().unwrap().circle()?;
             let mut ak2 = Ax3::from_ax2(k2.position());
-            let p1 = tool::pnt(&v1f);
+            let p1 = point(&v1f)?;
             ak2.set_location(p1);
             let mut v = Vec3::from_points(&p1, k2.location())
                 .dot(&Vec3::from_dir(ak2.direction()));
@@ -361,18 +365,18 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
                 ac1.as_ref().unwrap().line()?
             };
             let p1 = if degen1 {
-                tool::pnt(&v1f)
+                point(&v1f)?
             } else {
                 *ac1.as_ref().unwrap().line()?.location()
             };
             let p2 = if degen2 {
-                tool::pnt(&v2f)
+                point(&v2f)?
             } else {
                 *ac2.as_ref().unwrap().line()?.location()
             };
             let p1p2 = Vec3::from_points(&p1, &p2);
             let d1 = *a_line.direction();
-            let norm = Dir::from_xyz(Vec3::from_dir(&d1).crossed(&p1p2).xyz())?;
+            let norm = d1.crossed(&Dir::from_vec(p1p2)?)?;
             let ax = Ax3::new(*a_line.location(), norm, d1)?;
             Some(Arc::new(Surface::Plane(Plane::new(ax))))
         }
@@ -381,35 +385,23 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
     Ok(surf)
 }
 
-fn create_new_edge(
-    the_edge: &Edge,
-    copied_edges: &mut HashMap<usize, Shape>,
-    the_wire: &Wire,
-    modif_wires: &mut Vec<(usize, Wire)>,
-    modif_set: &mut HashMap<usize, ()>,
-) -> Result<Edge> {
-    let b = Builder;
-    let new_edge = the_edge.empty_copied();
-    let mut it = TIterator::new(the_edge.as_shape(), true, true);
-    while it.more() {
-        b.add(new_edge.as_shape(), it.value())?;
-        it.next();
+/// `CreateNewEdge`: a copy of an edge that must stay as it is.
+fn create_new_edge(edge: &Edge, copied: &mut IndexedDataMapOfShape<Shape>, wire: &Wire, modified_wires: &mut IndexedMapOfShape) -> Result<Edge> {
+    let copy = edge.empty_copied();
+    for c in children(edge.as_shape()) {
+        Builder.add(copy.as_shape(), &c)?;
     }
-    copied_edges.insert(tshape_key(the_edge.as_shape()), new_edge.as_shape().clone());
-    let wk = tshape_key(the_wire.as_shape());
-    if let std::collections::hash_map::Entry::Vacant(e) = modif_set.entry(wk) {
-        e.insert(());
-        modif_wires.push((wk, the_wire.clone()));
-    }
-    Ok(new_edge)
+    bind(copied, edge.as_shape(), copy.as_shape().clone());
+    modified_wires.add(wire.as_shape());
+    Ok(copy)
 }
 
 /// Port of `BRepFill_Generator`.
 pub struct Generator {
     my_wires: Vec<Wire>,
     my_shell: Shell,
-    my_map: HashMap<usize, Vec<Shape>>,
-    my_old_new_shapes: HashMap<usize, Shape>,
+    my_map: IndexedDataMapOfShape<Vec<Shape>>,
+    my_old_new_shapes: IndexedDataMapOfShape<Shape>,
     my_reshaper: ReShape,
     my_mutable_input: bool,
     my_status: ThruSectionErrorStatus,
@@ -426,8 +418,8 @@ impl Generator {
         Self {
             my_wires: Vec::new(),
             my_shell: Shell::default(),
-            my_map: HashMap::new(),
-            my_old_new_shapes: HashMap::new(),
+            my_map: IndexedDataMapOfShape::new(),
+            my_old_new_shapes: IndexedDataMapOfShape::new(),
             my_reshaper: ReShape::new(),
             my_mutable_input: true,
             my_status: ThruSectionErrorStatus::NotDone,
@@ -455,18 +447,11 @@ impl Generator {
     }
 
     pub fn generated_shapes(&self, section: &Shape) -> &[Shape] {
-        self.my_map
-            .get(&tshape_key(section))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.my_map.seek(section).map_or(&[], Vec::as_slice)
     }
 
     pub fn result_shape(&self, shape: &Shape) -> Shape {
-        let mut a_new = self
-            .my_old_new_shapes
-            .get(&tshape_key(shape))
-            .cloned()
-            .unwrap_or_else(|| shape.clone());
+        let mut a_new = self.my_old_new_shapes.seek(shape).unwrap_or(shape).clone();
         loop {
             let prev = a_new.clone();
             a_new = self.my_reshaper.value(&a_new);
@@ -487,8 +472,7 @@ impl Generator {
             return Ok(());
         }
 
-        let mut modif_wires: Vec<(usize, Wire)> = Vec::new();
-        let mut modif_set: HashMap<usize, ()> = HashMap::new();
+        let mut modif_wires = IndexedMapOfShape::new();
         let mut a_first_wire = true;
         let mut u_closed = false;
         let mut degen_first = false;
@@ -528,7 +512,8 @@ impl Generator {
 
             let mut ex1 = WireExplorer::new(&wire1)?;
             let mut ex2 = WireExplorer::new(&wire2)?;
-            let mut map: HashMap<usize, Edge> = HashMap::new();
+            // The long edges made for this pair of sections, by a vertex of the first.
+            let mut map: IndexedDataMapOfShape<Edge> = IndexedDataMapOfShape::new();
             let mut tantque = ex1.more() && ex2.more();
 
             while tantque {
@@ -543,8 +528,7 @@ impl Generator {
                     b.add(e.as_shape(), v1f.oriented(Orientation::Forward).as_shape())?;
                     b.add(e.as_shape(), v1l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e, 0.0, 1.0, false)?;
-                    self.my_old_new_shapes
-                        .insert(tshape_key(an_or_edge1.as_shape()), e.as_shape().clone());
+                    bind(&mut self.my_old_new_shapes, an_or_edge1.as_shape(), e.as_shape().clone());
                     e
                 } else {
                     an_or_edge1.clone()
@@ -556,8 +540,7 @@ impl Generator {
                     b.add(e.as_shape(), v2f.oriented(Orientation::Forward).as_shape())?;
                     b.add(e.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e, 0.0, 1.0, false)?;
-                    self.my_old_new_shapes
-                        .insert(tshape_key(an_or_edge2.as_shape()), e.as_shape().clone());
+                    bind(&mut self.my_old_new_shapes, an_or_edge2.as_shape(), e.as_shape().clone());
                     e
                 } else {
                     an_or_edge2.clone()
@@ -603,8 +586,8 @@ impl Generator {
 
                     let c1_raw: HCurve = if degen1 {
                         Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                            tool::pnt(&v1f),
-                            tool::pnt(&v1l),
+                            point(&v1f)?,
+                            point(&v1l)?,
                         ])?))
                     } else {
                         let (co, lo, ff, ll) = tool::curve(&edge1);
@@ -620,8 +603,8 @@ impl Generator {
 
                     let c2_raw: HCurve = if degen2 {
                         Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                            tool::pnt(&v2l),
-                            tool::pnt(&v2f),
+                            point(&v2l)?,
+                            point(&v2f)?,
                         ])?))
                     } else {
                         let (co, lo, ff, ll) = tool::curve(&edge2);
@@ -636,17 +619,14 @@ impl Generator {
                     };
 
                     let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1)?;
-                    if !loc1.is_identity() {
-                        curve_transform_inplace(&mut c1, loc1.transformation())?;
-                    }
+                    // Also without a location, as in OCCT: this makes the axes of a conic anew, to the last digit.
+                    curve_transform_inplace(&mut c1, loc1.transformation())?;
                     if edge1.orientation() == Orientation::Reversed {
                         curve_reverse_inplace(&mut c1);
                     }
 
                     let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2)?;
-                    if !loc2.is_identity() {
-                        curve_transform_inplace(&mut c2, loc2.transformation())?;
-                    }
+                    curve_transform_inplace(&mut c2, loc2.transformation())?;
                     if edge2.orientation() == Orientation::Reversed {
                         curve_reverse_inplace(&mut c2);
                     }
@@ -677,8 +657,7 @@ impl Generator {
                     (0.0, 1.0)
                 };
 
-                let kf = tshape_key(vf_to_map.as_shape());
-                let edge3 = if let Some(prev_e) = map.get(&kf) {
+                let edge3 = if let Some(prev_e) = map.seek(vf_to_map.as_shape()) {
                     prev_e.reversed()
                 } else {
                     let e3 = if v1f.is_same(&v2f) {
@@ -690,8 +669,8 @@ impl Generator {
                             Arc::new(surf.u_iso(sf1)?)
                         } else {
                             Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                                tool::pnt(&v1f),
-                                tool::pnt(&v2f),
+                                point(&v1f)?,
+                                point(&v2f)?,
                             ])?))
                         };
                         b.make_edge(Some(cc), confusion())
@@ -700,19 +679,16 @@ impl Generator {
                     b.add(e3.as_shape(), v2f.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e3, first, last, false)?;
                     let e3 = e3.reversed();
-                    map.insert(kf, e3.clone());
+                    map.add(vf_to_map.as_shape(), e3.clone());
                     e3
                 };
 
-                let kl = tshape_key(vl_to_map.as_shape());
-                let mut common_edge = false;
-                if let Some(ce) = map.get(&kl) {
-                    let rev = ce.reversed();
-                    let (cv1, cv2) = top_exp::vertices(&rev, false);
-                    common_edge = cv1.is_same(&v1l) && cv2.is_same(&v2l);
-                }
-                let edge4 = if common_edge {
-                    map[&kl].reversed()
+                let common = map.seek(vl_to_map.as_shape()).map(Edge::reversed).filter(|e| {
+                    let (a, b) = top_exp::vertices(e, false);
+                    a.is_same(&v1l) && b.is_same(&v2l)
+                });
+                let edge4 = if let Some(e) = common {
+                    e
                 } else {
                     let e4 = if v1l.is_same(&v2l) {
                         let e = b.make_edge_empty();
@@ -723,8 +699,8 @@ impl Generator {
                             Arc::new(surf.u_iso(sl1)?)
                         } else {
                             Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                                tool::pnt(&v1l),
-                                tool::pnt(&v2l),
+                                point(&v1l)?,
+                                point(&v2l)?,
                             ])?))
                         };
                         b.make_edge(Some(cc), confusion())
@@ -732,14 +708,13 @@ impl Generator {
                     b.add(e4.as_shape(), v1l.oriented(Orientation::Forward).as_shape())?;
                     b.add(e4.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
                     b.range(&e4, first, last, false)?;
-                    map.insert(kl, e4.clone());
+                    bind(&mut map, vl_to_map.as_shape(), e4.clone());
                     e4
                 };
 
                 if !self.my_mutable_input {
                     if !degen1 {
-                        let k1 = tshape_key(edge1.as_shape());
-                        if let Some(existing) = self.my_old_new_shapes.get(&k1) {
+                        if let Some(existing) = self.my_old_new_shapes.seek(edge1.as_shape()) {
                             edge1 = occt_topo::topods::edge(existing)?;
                         } else if a_first_wire
                             && (i_type != 4
@@ -751,13 +726,11 @@ impl Generator {
                                 &mut self.my_old_new_shapes,
                                 &wire1,
                                 &mut modif_wires,
-                                &mut modif_set,
                             )?;
                         }
                     }
                     if !degen2 {
-                        let k2 = tshape_key(edge2.as_shape());
-                        if let Some(existing) = self.my_old_new_shapes.get(&k2) {
+                        if let Some(existing) = self.my_old_new_shapes.seek(edge2.as_shape()) {
                             edge2 = occt_topo::topods::edge(existing)?;
                         } else if i_type != 4
                             || tool::same_parameter(&edge2)
@@ -768,7 +741,6 @@ impl Generator {
                                 &mut self.my_old_new_shapes,
                                 &wire2,
                                 &mut modif_wires,
-                                &mut modif_set,
                             )?;
                         }
                     }
@@ -875,10 +847,8 @@ impl Generator {
 
                 if !degen1 || i_type != 4 {
                     let a_red = if degen1 { &edge1 } else { &an_or_edge1 };
-                    self.my_map
-                        .entry(tshape_key(a_red.as_shape()))
-                        .or_default()
-                        .push(face.as_shape().clone());
+                    let i = self.my_map.add(a_red.as_shape(), Vec::new());
+                    self.my_map.change_from_index(i).push(face.as_shape().clone());
                 }
 
                 tantque = if w_point1 {
@@ -895,12 +865,10 @@ impl Generator {
         if self.my_mutable_input {
             same_parameter_shape(self.my_shell.as_shape(), 1.0e-5, false)?;
         } else {
-            for v in self.my_old_new_shapes.values() {
-                let _ = v;
+            for (old, new) in self.my_old_new_shapes.iter() {
+                self.my_reshaper.replace(old, new);
             }
-            // Note: BRepLib::SameParameter with ReShape — apply on shell directly
-            // without mutating caller's input shapes (already empty-copied above).
-            same_parameter_shape(self.my_shell.as_shape(), 1.0e-5, false)?;
+            same_parameter_shape_reshaped(self.my_shell.as_shape(), &mut self.my_reshaper, 1.0e-5, false)?;
             let applied = self.my_reshaper.apply(self.my_shell.as_shape(), occt_topo::top_abs::ShapeEnum::Shape)?;
             self.my_shell = occt_topo::topods::shell(&applied)?;
         }
@@ -909,13 +877,10 @@ impl Generator {
             self.my_shell.set_closed(true);
         }
 
-        for (wk, cur_wire) in modif_wires {
+        for cur_wire in modif_wires.iter() {
             let new_wire = b.make_wire();
-            let mut it = TIterator::new(cur_wire.as_shape(), true, true);
-            while it.more() {
-                let new_e = self.result_shape(it.value());
-                b.add(new_wire.as_shape(), &new_e)?;
-                it.next();
+            for e in children(cur_wire) {
+                b.add(new_wire.as_shape(), &self.result_shape(&e))?;
             }
             new_wire.set_free(cur_wire.free());
             new_wire.set_modified(cur_wire.modified());
@@ -924,7 +889,7 @@ impl Generator {
             new_wire.set_closed(cur_wire.closed());
             new_wire.set_infinite(cur_wire.infinite());
             new_wire.set_convex(cur_wire.convex());
-            self.my_old_new_shapes.insert(wk, new_wire.into_shape());
+            bind(&mut self.my_old_new_shapes, cur_wire, new_wire.into_shape());
         }
 
         Ok(())

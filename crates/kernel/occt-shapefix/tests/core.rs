@@ -4,8 +4,9 @@
 use occt_gp::precision;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
 use occt_shapeanalysis::shape_extend::WireData;
+use occt_shapefix::shapefix::{encode_regularity, least_edge_size};
 use occt_shapefix::{
-    encode_regularity, least_edge_size, ShapeFixEdge, ShapeFixEdgeConnect, ShapeFixEdgeProjAux,
+    ShapeFixEdge, ShapeFixEdgeConnect, ShapeFixEdgeProjAux,
     ShapeFixRoot, ShapeFixShapeTolerance, ShapeFixWireSegment, ShapeFixWireVertex,
 };
 use occt_testkit::{f, golden, Agreement};
@@ -133,7 +134,7 @@ fn least_edge_size_test() {
             continue;
         }
         let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
-        let got = least_edge_size(&s);
+        let got = least_edge_size(&s).unwrap();
         agr.check(|| "least_edge_size".to_string(), got, f(&c["out"]));
     }
     agr.assert_within("least_edge_size", 0);
@@ -210,12 +211,15 @@ fn wire_vertex_test() {
         let w = Wire::try_from(s).unwrap();
         let prec = f(&c["prec"]);
         let mut wv = ShapeFixWireVertex::new();
-        wv.init_wire(&w, prec);
+        for e in Explorer::find(&w, ShapeEnum::Edge) {
+            e.set_free(true);
+        }
+        wv.init_wire(&w, prec).unwrap();
         let stats: Vec<f64> = (1..=wv.analyzer().nb_edges())
             .map(|i| wv.analyzer().status(i) as f64)
             .collect();
         agr.check_all("stats", &stats, &fv(&c["stats"]));
-        let nfix = wv.fix_same();
+        let nfix = wv.fix_same().unwrap_or(-1);
         let exp_nfix = c["nfix_same"].as_i64().unwrap() as i32;
         assert_eq!(nfix, exp_nfix, "nfix_same mismatch on {prec}");
         let stats_after: Vec<f64> = (1..=wv.analyzer().nb_edges())
@@ -237,7 +241,7 @@ fn edge_connect_test() {
         let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
         let mut ec = ShapeFixEdgeConnect::new();
         ec.add_shape(&s);
-        ec.build();
+        ec.build().unwrap();
         let vtols = collect_tols(&s, ShapeEnum::Vertex);
         let max_t = vtols.iter().copied().fold(0.0f64, f64::max);
         assert_eq!(vtols.len() as i64, c["n_verts"].as_i64().unwrap());
@@ -257,7 +261,7 @@ fn edge_ops_and_proj_aux_and_regularity() {
                 let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
                 let e = Edge::try_from(s).unwrap();
                 let mut sfe = ShapeFixEdge::new();
-                let r = sfe.fix_add_curve3d(&e);
+                let r = sfe.fix_add_curve3d(&e).unwrap();
                 let sae = ShapeAnalysisEdge::new();
                 assert_eq!(r, c["ret"].as_i64().unwrap() != 0);
                 assert_eq!(sae.has_curve3d(&e), c["has_c3d"].as_i64().unwrap() != 0);
@@ -270,10 +274,10 @@ fn edge_ops_and_proj_aux_and_regularity() {
                 let mut ex = Explorer::find(&s, ShapeEnum::Edge);
                 while ex.more() {
                     if let Ok(e) = Edge::try_from(ex.current().clone()) {
-                        if sfe.fix_vertex_tolerance(&e) {
+                        if sfe.fix_vertex_tolerance(&e).unwrap() {
                             n_vt += 1;
                         }
-                        if sfe.fix_same_parameter(&e, precision::confusion()) {
+                        if sfe.fix_same_parameter(&e, precision::confusion()).unwrap() {
                             n_sp += 1;
                         }
                     }
@@ -289,7 +293,7 @@ fn edge_ops_and_proj_aux_and_regularity() {
                 let face = Face::try_from(f_s).unwrap();
                 let edge = Edge::try_from(e_s).unwrap();
                 let mut aux = ShapeFixEdgeProjAux::from_face_edge(&face, &edge);
-                aux.compute(1e-6);
+                aux.compute(1e-6).unwrap();
                 assert_eq!(aux.is_first_done(), c["first_done"].as_i64().unwrap() != 0);
                 assert_eq!(aux.is_last_done(), c["last_done"].as_i64().unwrap() != 0);
                 agr.check(|| "first".to_string(), aux.first_param(), f(&c["first"]));
@@ -298,7 +302,7 @@ fn edge_ops_and_proj_aux_and_regularity() {
             }
             "encode_regularity" => {
                 let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
-                encode_regularity(&s, 1e-4);
+                encode_regularity(&s, 1e-4).unwrap();
                 let mut map_ef = occt_topo::IndexedDataMapOfShape::new();
                 top_exp::map_shapes_and_ancestors(&s, ShapeEnum::Edge, ShapeEnum::Face, &mut map_ef);
                 let (mut n_c0, mut n_g1, mut n_other) = (0, 0, 0);

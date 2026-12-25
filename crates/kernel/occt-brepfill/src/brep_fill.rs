@@ -12,7 +12,7 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
 use occt_brepbuilder2::find_surface::{make_face_wire, FindSurface};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
-use occt_extrema2::brep_extrema::{DistShapeShape, ExtPC, SupportType};
+use occt_brepextrema::{DistShapeShape, ExtPC, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};
@@ -27,7 +27,7 @@ use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Shape, Shell, Vertex, Wire};
 
 use crate::helpers::{
-    curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, wire_edges,
+    curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, not_null, point, vertex_tolerance, wire_edges,
     wire_edges_and_vertices, GcBRepCurve,
 };
 use crate::{Error, Result};
@@ -58,7 +58,7 @@ fn make_wire_from_edges(edges: &[Edge], rangdeb: usize, forward: bool) -> Result
 
 fn cut_edge(current_edge: &Edge, param: f64, v_ref: &Vertex) -> Result<(Edge, Edge)> {
     let b = Builder;
-    let (c_opt, _loc, first, last) = tool::curve(current_edge);
+    let (c_opt, first, last) = tool::curve_transformed(current_edge)?;
     let c = c_opt.ok_or(Error::NullObject("BRepFill CutEdge: null curve"))?;
     let p = c.value(param)?;
     let vi = b.make_vertex(&p, confusion());
@@ -83,7 +83,7 @@ fn trim_edge(
 ) -> Result<Vec<Edge>> {
     let mut s = Vec::new();
     let ndec = cut_values.len();
-    let (c_opt, _loc, first, last) = tool::curve(current_edge);
+    let (c_opt, first, last) = tool::curve_transformed(current_edge)?;
     let c = c_opt.ok_or(Error::NullObject("BRepFill TrimEdge: null curve"))?;
     let (vf, vl) = top_exp::vertices(current_edge, false);
     let current_orient = current_edge.orientation();
@@ -148,7 +148,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
     };
 
     let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1_par)?;
-    if !same_loc && !l1.is_identity() {
+    if !same_loc {
         curve_transform_inplace(&mut c1, l1.transformation())?;
     }
     let (v1f, v1l) = if edge1.orientation() == Orientation::Reversed {
@@ -160,7 +160,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
     };
 
     let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2_par)?;
-    if !same_loc && !l2.is_identity() {
+    if !same_loc {
         curve_transform_inplace(&mut c2, l2.transformation())?;
     }
     let (v2f, v2l) = if edge2.orientation() == Orientation::Reversed {
@@ -187,7 +187,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
     let (sf1, sl1, sf2, sl2) = surf.bounds();
 
     let iso3 = surf.u_iso(sf1)?;
-    let tol3 = tool::tolerance_vertex(&v1f).max(tool::tolerance_vertex(&v2f));
+    let tol3 = vertex_tolerance(&v1f)?.max(vertex_tolerance(&v2f)?);
     let mut edge3 = if iso3.value(sf2)?.distance(&iso3.value(sl2)?) > tol3 {
         b.make_edge(Some(Arc::new(iso3)), confusion())
     } else {
@@ -203,7 +203,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
         edge3.clone()
     } else {
         let iso4 = surf.u_iso(sl1)?;
-        let tol4 = tool::tolerance_vertex(&v1l).max(tool::tolerance_vertex(&v2l));
+        let tol4 = vertex_tolerance(&v1l)?.max(vertex_tolerance(&v2l)?);
         let e4 = if iso4.value(sl2)?.distance(&iso4.value(sf2)?) > tol4 {
             b.make_edge(Some(Arc::new(iso4)), confusion())
         } else {
@@ -279,7 +279,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
 pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
     let b = Builder;
     let sh = b.make_shell();
-    let closed = wire1.closed() && wire2.closed();
+    let closed = not_null(wire1)?.closed() && not_null(wire2)?.closed();
     let mut the_first = true;
     let mut couture = Edge::default();
     let mut edge4 = Edge::default();
@@ -315,7 +315,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
         };
 
         let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1_par)?;
-        if !same_loc && !l1.is_identity() {
+        if !same_loc {
             curve_transform_inplace(&mut c1, l1.transformation())?;
         }
         let (v1f, v1l) = if edge1.orientation() == Orientation::Reversed {
@@ -327,7 +327,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
         };
 
         let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2_par)?;
-        if !same_loc && !l2.is_identity() {
+        if !same_loc {
             curve_transform_inplace(&mut c2, l2.transformation())?;
         }
         let (v2f, v2l) = if edge2.orientation() == Orientation::Reversed {
@@ -352,7 +352,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
 
         let edge3 = if the_first {
             let iso = surf.u_iso(sf1)?;
-            let tol = tool::tolerance_vertex(&v1f).max(tool::tolerance_vertex(&v2f));
+            let tol = vertex_tolerance(&v1f)?.max(vertex_tolerance(&v2f)?);
             let e3 = if iso.value(sf2)?.distance(&iso.value(sl2)?) > tol {
                 b.make_edge(Some(Arc::new(iso)), confusion())
             } else {
@@ -376,7 +376,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
             couture.clone()
         } else {
             let iso = surf.u_iso(sl1)?;
-            let tol = tool::tolerance_vertex(&v1l).max(tool::tolerance_vertex(&v2l));
+            let tol = vertex_tolerance(&v1l)?.max(vertex_tolerance(&v2l)?);
             let e4 = if iso.value(sl2)?.distance(&iso.value(sf2)?) > tol {
                 b.make_edge(Some(Arc::new(iso)), confusion())
             } else {
@@ -500,11 +500,11 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
     let mut matched_v = Vertex::default();
     while se.more() {
         let v1 = occt_topo::topods::vertex(se.current())?;
-        let p1 = tool::pnt(&v1);
+        let p1 = point(&v1)?;
         let mut pe = Explorer::new(profile.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
         while pe.more() {
             let v2 = occt_topo::topods::vertex(pe.current())?;
-            let p2 = tool::pnt(&v2);
+            let p2 = point(&v2)?;
             if p1.square_distance(&p2) <= tol2 {
                 is_on_vertex = true;
                 matched_v = v1.clone();
@@ -572,7 +572,7 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
         while pe.more() {
             let e = occt_topo::topods::edge(pe.current())?;
             let (v1, v2) = top_exp::vertices(&e, false);
-            let vec = Vec3::from_points(&tool::pnt(&v1), &tool::pnt(&v2));
+            let vec = Vec3::from_points(&point(&v1)?, &point(&v2)?);
             sca1 += tang1.dot(&vec).abs();
             sca2 += tang2.dot(&vec).abs();
             pe.next();
@@ -594,12 +594,13 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
                 let mut dist = infinite();
                 let mut par = 0.0;
                 let v = occt_topo::topods::vertex(pe.current())?;
-                if let Ok(be) = ExtPC::new(&v, &e) {
-                    if be.is_done() {
-                        let nb = be.nb_ext().unwrap_or(0);
-                        if nb >= 1 {
-                            dist = be.square_distance(1)?.sqrt();
-                            par = be.parameter(1)?;
+                let be = ExtPC::new(&v, &e)?;
+                if be.is_done() {
+                    for i in 1..=be.nb_ext()? {
+                        if be.is_min(i)? {
+                            dist = be.square_distance(i)?.sqrt();
+                            par = be.parameter(i)?;
+                            break;
                         }
                     }
                 }
@@ -664,11 +665,11 @@ pub fn search_origin(w: &Wire, p: &Pnt, dir: &Vec3, tol: f64) -> Result<Wire> {
         } else {
             let e = occt_topo::topods::edge(&supp)?;
             let (vf, vl) = top_exp::vertices(&e, false);
-            let mut dist = p.distance(&tool::pnt(&vf));
+            let mut dist = p.distance(&point(&vf)?);
             if dist < tol {
                 v = vl.clone();
             }
-            let d = p.distance(&tool::pnt(&vl));
+            let d = p.distance(&point(&vl)?);
             if d < tol && d < dist {
                 v = vf;
                 dist = d;

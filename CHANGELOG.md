@@ -4,6 +4,49 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.1.0] - 2026-12-25
+
+### Fixed
+
+- **Helical gears have the right size.** Where the teeth turn by more than about a third of a tooth from one section to the
+  next, the corners of the two sections were matched wrongly, and the gear came out too large without a word: the gear
+  of `examples/helical_gear.datum` by 1.3 % of its volume. Gears that were exported or printed before may be affected.
+
+### Internal
+
+- **The Rust kernel in `crates/kernel` is a full port now.** Fillets and chamfers, shells and offsets, STEP with names,
+  colours and assemblies, hidden lines, sweeps, shape repair and the checks of a body follow OpenCASCADE 8.0.2 class by
+  class, where stand-ins were before. datum does not use it yet. `crates/kernel/DEPARTURES.md` lists where it is right
+  and OpenCASCADE is not.
+
+## [0.44.0.0] - 2026-12-25
+
+### Changed
+
+- **All pictures come from the viewer's own renderer.** `datum draw --color`, `datum configure --render`, the sheets of
+  `datum robot-plan` and the viewer's pictures for agents were drawn by OpenCASCADE's OpenGL renderer. They are clearer
+  now: faces seen from the front are shaded instead of white, the flanks of gears are no longer black with lines, the
+  edges of fillets are faint, and the seam of a cylinder is gone. Views stand on the sheet exactly where the line drawing
+  has them, so grip marks and axes of robot-plan sheets lie on the part.
+- **No X server any more.** datum does not start Xvfb and does not read `DISPLAY` or `DATUM_XVFB`. A machine without a
+  graphics card needs Mesa's software Vulkan driver (`sudo apt install mesa-vulkan-drivers`); without any device `--color`
+  ends with E0471, which names the package.
+
+## [0.43.3.1] - 2026-12-25
+
+### Added
+
+- **`examples/gripper.datum`**, a robot gripper with parallel jaws: a stepper motor, a pinion and a rack, bought screws
+  and a robot flange to ISO 9409-1-50-4-M6. `datum assembly` moves it through its whole stroke and finds a mounting
+  order. [How an LLM built it](docs/GRIPPER.md) shows what datum caught on the way and what it did not.
+
+### Changed
+
+- **A new README**: short, with pictures, for somebody who sees datum for the first time. What it held before has moved:
+  the viewer's manual to [docs/VIEWER.md](docs/VIEWER.md), building from source to
+  [docs/BUILDING.md](docs/BUILDING.md), the milestones to [VISION.md](VISION.md#what-has-shipped). The commands and the
+  language are in [AGENTS.md](AGENTS.md) and [LANGUAGE.md](LANGUAGE.md), as before.
+
 ## [0.43.3.0] - 2026-12-25
 
 ### Fixed

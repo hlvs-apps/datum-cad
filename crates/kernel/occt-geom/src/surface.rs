@@ -132,6 +132,19 @@ macro_rules! dispatch {
     };
 }
 
+impl Surface {
+    /// Geom_Geometry::Copy: a surface that shares nothing with this one. (`clone` shares the basis curve or surface.)
+    pub fn copy(&self) -> Surface {
+        match self {
+            Surface::RectangularTrimmed(s) => s.copy().into(),
+            Surface::Offset(s) => s.copy().into(),
+            Surface::LinearExtrusion(s) => s.copy().into(),
+            Surface::Revolution(s) => s.copy().into(),
+            _ => self.clone(),
+        }
+    }
+}
+
 impl GeomSurface for Surface {
     #[inline]
     fn d0(&self, u: f64, v: f64) -> Result<Pnt> {

@@ -1,66 +1,90 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `BRepOffset_MakeOffset.hxx` / `BRepOffset_MakeOffset.cxx` /
-//! `BRepOffset_MakeOffset_1.cxx`.
+//! `BRepOffset_MakeOffset.{hxx,cxx}`: the offset of a shell or a solid, and the solid between a shell and its offset.
+//! `BRepOffset_MakeOffset_1.cxx` is `make_offset_1`.
 //!
-//! Computes 3D offset shapes and thick solids (hollowed solids with closing
-//! faces removed) for planar polyhedra (boxes, prisms, L-brackets, arbitrary
-//! convex/concave polyhedra with degree-3 vertices) and analytic curved solids
-//! (cylinders, spheres, cones, tori), supporting `Arc`, `Tangent`, and
-//! `Intersection` join types as well as positive and negative offsets.
-//!
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! `make_offset_shape` and `make_thick_solid` show the order of the steps.
 
-use std::collections::{HashMap, HashSet};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use occt_bop::{Common, Cut, Fuse, ShapeKey};
-use occt_brepbuilder::{MakeEdge, MakeFace};
-use occt_geom::geom2d::GeomCurve2d;
+use occt_approx2::geomlib::build_curve3d;
+use occt_bop::{Builder as BopBuilder, MakerVolume};
+use occt_bopds::AlgoTools;
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, CurveOnSurface, WireExplorer};
+use occt_brepalgo::{AsDes, HAsDes, Image};
+use occt_brepbuilder::{tools, MakeEdge, MakeFace, MakeVertex};
+use occt_brepbuilder2::brep_lib;
+use occt_brepbuilder2::find_surface::{make_face_wire, FindSurface};
+use occt_brepbuilder2::reshape::Substitution;
+use occt_check::{EdgeCheck, VertexCheck};
+use occt_classify::brep_class3d::SolidClassifier;
+use occt_extrema::geom_api::ProjectPointOnCurve;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{
-    Circle, ConicalSurface, Curve, CylindricalSurface, GeomSurface, Line, Plane, SphericalSurface,
-    Surface, SurfaceOfRevolution, ToroidalSurface,
+    ConicalSurface, Curve, CurveType, CylindricalSurface, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomCurve,
+    GeomSurface, HCurve, HSurface, Plane, SphericalSurface, Surface, SurfaceType, TrimmedCurve,
 };
-use occt_gp::{precision, Ax1, Ax2, Ax3, Dir, Pnt, Vec3};
-use occt_prim::api::{MakeBox, MakeOneAxis};
-use occt_sewing::Sewing;
-use occt_topo::brep::tool as bt;
+use occt_geomfill::profiler::GeomFillGenerator;
+use occt_gp::{
+    elslib, gp, precision, Ax1, Ax2, Ax3, Cylinder, Dir, Dir2d, Lin, Pln, Pnt, Pnt2d, Sphere, Vec3,
+};
+use occt_sewing::{Quilt, Sewing};
+use occt_topo::brep::{tool as bt, Continuity};
 use occt_topo::{
-    top_exp, Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Shell, Solid, Vertex,
-    Wire,
+    top_exp, topods, Builder, Compound, DataMapOfShape, Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape,
+    IndexedMapOfShape, Location, MapOfShape, Orientation, Shape, ShapeEnum, Solid, State, Vertex,
 };
 
 use crate::analyse::Analyse;
-use crate::enums::{JoinType, OffsetMode};
-use crate::error::OffsetError;
+use crate::enums::{JoinType, OffsetMode, OffsetStatus, TypeOfConcavity};
+use crate::error::{Error, Error::NotImplemented, OffsetError, Result};
+use crate::gce;
+use crate::inter2d;
 use crate::inter3d::Inter3d;
+use crate::make_loops::MakeLoops;
 use crate::offset::Offset;
-use crate::shape_maps::{oriented_clone, AsDes, Image};
-use crate::shell_builders;
+use crate::shape_maps::{DataMapOfShapeListOfShape, DataMapOfShapeOffset, DataMapOfShapeReal, DataMapOfShapeShape};
+use crate::tool;
 
-/// Port of `BRepOffset_MakeOffset`.
+/// `BRepOffset_MakeOffset`. The fields are the members of the C++ class, in its order.
 pub struct MakeOffset {
     offset: f64,
     tol: f64,
-    shape_in: Shape,
+    initial_shape: Shape,
+    /// The shape without the closing faces.
+    shape: Shape,
+    /// The faces of `shape`, with plane faces in place of those that are flat within the tolerance.
+    face_comp: Compound,
     mode: OffsetMode,
+    is_linearization_allowed: bool,
     inter: bool,
     self_inter: bool,
     join: JoinType,
     thickening: bool,
     remove_int_edges: bool,
-
-    face_offset: HashMap<ShapeKey, f64>,
-    faces: Vec<Shape>, // closing faces
+    face_offset: DataMapOfShapeReal,
+    faces: IndexedMapOfShape,
+    original_faces: IndexedMapOfShape,
     analyse: Analyse,
-
     offset_shape: Shape,
     init_offset_face: Image,
     init_offset_edge: Image,
-    image_init: Image,
+    image_offset: Image,
+    image_vv: Image,
+    walls: Vec<Shape>,
+    as_des: HAsDes,
+    edge_int_edges: DataMapOfShapeListOfShape,
     done: bool,
     error: OffsetError,
+    make_loops: MakeLoops,
+    /// Bad walls of a thick solid are repaired by sewing.
+    is_perform_sewing: bool,
+    is_planar: bool,
     bad_shape: Shape,
+    face_planface_map: DataMapOfShapeShape,
+    generated: Vec<Shape>,
+    /// The subshapes of the result.
+    res_map: MapOfShape,
 }
 
 impl Default for MakeOffset {
@@ -70,73 +94,323 @@ impl Default for MakeOffset {
 }
 
 impl MakeOffset {
+    /// The members that C++ leaves unset have the values of the enums' zero.
     pub fn new() -> Self {
         Self {
             offset: 0.0,
-            tol: precision::confusion(),
-            shape_in: Shape::default(),
+            tol: 0.0,
+            initial_shape: Shape::default(),
+            shape: Shape::default(),
+            face_comp: Compound::default(),
             mode: OffsetMode::Skin,
+            is_linearization_allowed: true,
             inter: false,
             self_inter: false,
             join: JoinType::Arc,
             thickening: false,
             remove_int_edges: false,
-            face_offset: HashMap::new(),
-            faces: Vec::new(),
+            face_offset: DataMapOfShape::new(),
+            faces: IndexedMapOfShape::new(),
+            original_faces: IndexedMapOfShape::new(),
             analyse: Analyse::new(),
             offset_shape: Shape::default(),
             init_offset_face: Image::new(),
             init_offset_edge: Image::new(),
-            image_init: Image::new(),
+            image_offset: Image::new(),
+            image_vv: Image::new(),
+            walls: Vec::new(),
+            as_des: AsDes::new(),
+            edge_int_edges: DataMapOfShape::new(),
             done: false,
             error: OffsetError::NoError,
+            make_loops: MakeLoops::new(),
+            is_perform_sewing: false,
+            is_planar: false,
             bad_shape: Shape::default(),
+            face_planface_map: DataMapOfShape::new(),
+            generated: Vec::new(),
+            res_map: MapOfShape::new(),
         }
     }
 
+    /// The constructor that computes the offset shape at once.
+    pub fn from_shape(
+        s: &Shape,
+        offset: f64,
+        tol: f64,
+        mode: OffsetMode,
+        inter: bool,
+        self_inter: bool,
+        join: JoinType,
+        thickening: bool,
+        remove_int_edges: bool,
+    ) -> Result<Self> {
+        let mut m = Self::new();
+        m.initialize(s, offset, tol, mode, inter, self_inter, join, thickening, remove_int_edges);
+        m.make_offset_shape()?;
+        Ok(m)
+    }
+
+    /// `BRepOffset_MakeOffset::Initialize`. C++ defaults: `mode` = Skin, `inter`, `self_inter` = false, `join` = Arc,
+    /// `thickening`, `remove_int_edges` = false.
     pub fn initialize(
         &mut self,
         s: &Shape,
         offset: f64,
         tol: f64,
         mode: OffsetMode,
-        intersection: bool,
+        inter: bool,
         self_inter: bool,
         join: JoinType,
         thickening: bool,
         remove_int_edges: bool,
     ) {
-        self.clear();
-        self.shape_in = s.clone();
         self.offset = offset;
-        self.tol = tol.max(precision::confusion());
+        self.initial_shape = s.clone();
+        self.shape = s.clone();
+        self.tol = tol;
         self.mode = mode;
-        self.inter = intersection;
+        self.inter = inter;
         self.self_inter = self_inter;
         self.join = join;
         self.thickening = thickening;
         self.remove_int_edges = remove_int_edges;
+        self.is_linearization_allowed = true;
+        self.done = false;
+        self.is_perform_sewing = false;
+        self.is_planar = false;
+        self.clear();
     }
 
     pub fn clear(&mut self) {
-        self.done = false;
-        self.error = OffsetError::NoError;
         self.offset_shape = Shape::default();
-        self.bad_shape = Shape::default();
-        self.face_offset.clear();
-        self.faces.clear();
-        self.analyse.clear();
         self.init_offset_face.clear();
         self.init_offset_edge.clear();
-        self.image_init.clear();
+        self.image_offset.clear();
+        self.image_vv.clear();
+        self.faces.clear();
+        self.original_faces.clear();
+        self.face_offset.clear();
+        self.edge_int_edges.clear();
+        self.as_des.clear();
+        self.done = false;
+        self.generated.clear();
+        self.res_map.clear();
     }
 
+    /// Whether faces that are flat within the tolerance may become plane faces.
+    pub fn allow_linearization(&mut self, the_is_allowed: bool) {
+        self.is_linearization_allowed = the_is_allowed;
+    }
+
+    /// Adds a closing face: it gets no parallel face, but bounds the result.
     pub fn add_face(&mut self, f: &Face) {
-        self.faces.push(f.as_shape().clone());
+        self.original_faces.add(f);
     }
 
+    /// Gives the face `f` an offset of its own.
     pub fn set_offset_on_face(&mut self, f: &Face, off: f64) {
-        self.face_offset.insert(ShapeKey(f.as_shape().clone()), off);
+        self.face_offset.bind(f, off);
+    }
+
+    fn set_faces(&mut self) -> Result<()> {
+        for ii in 1..=self.original_faces.extent() {
+            let mut face = self.original_faces.find_key(ii).clone();
+            if let Some(planface) = self.face_planface_map.seek(&face) {
+                face = planface.clone();
+            }
+            self.faces.add(&face);
+            self.init_offset_face.set_root(&face);
+            self.init_offset_face.bind(&face, &face)?;
+            self.image_offset.set_root(&face);
+        }
+        Ok(())
+    }
+
+    fn set_faces_with_offset(&mut self) {
+        for (face, planface) in self.face_planface_map.iter() {
+            if let Some(&offset) = self.face_offset.seek(face) {
+                self.face_offset.unbind(face);
+                self.face_offset.bind(planface, offset);
+            }
+        }
+    }
+
+    /// `BRepOffset_MakeOffset::MakeOffsetShape`: computes the parallel shell. Ask `is_done` and `error` afterwards.
+    pub fn make_offset_shape(&mut self) -> Result<()> {
+        self.done = false;
+        // Does the shape consist of plane faces only?
+        self.is_planar = self.is_planar()?;
+        self.set_faces()?;
+        self.set_faces_with_offset();
+        self.build_face_comp()?;
+        // The shape without the closing faces.
+        if !self.faces.is_empty() {
+            remove_corks(&mut self.shape, &mut self.original_faces)?;
+            let mut face_comp = self.face_comp.as_shape().clone();
+            remove_corks(&mut face_comp, &mut self.faces)?;
+            self.face_comp = topods::compound(&face_comp)?;
+        }
+        if !self.check_input_data()? || self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        self.error = OffsetError::NoError;
+        let side = if self.offset < 0.0 { State::Out } else { State::In };
+        eval_max(&self.shape, &mut self.tol)?;
+        let tol_angle_coeff = cmin(self.tol / ((self.offset * 0.5).abs() + precision::confusion()), 1.0);
+        let tol_angle = 4.0 * tol_angle_coeff.asin();
+        if self.join == JoinType::Intersection && self.inter && self.is_planar {
+            self.analyse.set_offset_value(self.offset);
+            self.analyse.set_face_offset_map(&self.face_offset);
+        }
+        self.analyse.perform(&self.face_comp, tol_angle)?;
+        for e in Explorer::find(&self.face_comp, ShapeEnum::Edge) {
+            if self.analyse.edge_type(&topods::edge(&e)?)?.last().is_some_and(|i| i.kind() == TypeOfConcavity::Mixed) {
+                self.error = OffsetError::MixedConnectivity;
+                return Ok(());
+            }
+        }
+        self.update_face_offset()?;
+        match self.join {
+            JoinType::Arc => self.build_offset_by_arc()?,
+            JoinType::Intersection => self.build_offset_by_inter()?,
+            JoinType::Tangent => {}
+        }
+        if self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        // Intersection in space.
+        let mut inter = Inter3d::new(&self.as_des, side, self.tol);
+        self.intersection_3d(&mut inter)?;
+        if self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        // Intersection in the faces.
+        if !inter.touched.is_empty() {
+            self.intersection_2d(&inter.touched, &inter.new_edges)?;
+            if self.error != OffsetError::NoError {
+                return Ok(());
+            }
+        }
+        // The faces that were cut.
+        self.make_loops(&inter.touched)?;
+        if self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        // The faces that were not cut, but have an edge with one that was.
+        if !inter.touched.is_empty() {
+            self.make_faces(&inter.touched)?;
+            if self.error != OffsetError::NoError {
+                return Ok(());
+            }
+        }
+        if self.thickening {
+            self.make_missing_walls()?;
+            if self.error != OffsetError::NoError {
+                return Ok(());
+            }
+        }
+        self.make_shells()?;
+        if self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        if self.offset_shape.is_null() {
+            self.done = false;
+            return Ok(());
+        }
+        self.select_shells()?;
+        if self.remove_int_edges {
+            self.remove_internal_edges()?;
+        }
+        self.encode_regularity()?;
+        self.replace_roots()?;
+        self.make_solid()?;
+        if self.error != OffsetError::NoError {
+            return Ok(());
+        }
+        if !self.offset_shape.is_null() {
+            if self.thickening {
+                update_tolerance(&self.offset_shape, &self.faces, &self.shape)?;
+            } else {
+                update_tolerance(&self.offset_shape, &self.faces, &Shape::default())?;
+            }
+            occt_brepbuilder::brep_lib::update_tolerances(&self.offset_shape, false)?;
+        }
+        self.correct_conical_faces()?;
+        if self.thickening && self.is_perform_sewing {
+            let mut sew = Sewing::new(self.tol, true, true, true, false);
+            sew.add(&self.offset_shape)?;
+            sew.perform()?;
+            self.offset_shape = sew.sewed_shape().clone();
+            if self.offset_shape.is_null() {
+                return Err(Error::NullObject("BRepOffset_MakeOffset::MakeOffsetShape"));
+            }
+            // The shape is expected to be closed after sewing.
+            self.offset_shape.set_closed(true);
+            self.make_solid()?;
+            if self.error != OffsetError::NoError {
+                return Ok(());
+            }
+        }
+        self.done = true;
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::MakeThickSolid`: computes the solid between the shell and its parallel shell. Ask
+    /// `is_done` and `error` afterwards.
+    pub fn make_thick_solid(&mut self) -> Result<()> {
+        self.make_offset_shape()?;
+        if !self.done {
+            return Ok(());
+        }
+        // The solid of the initial shell and the parallel shell, bounded by the closing faces.
+        if !self.faces.is_empty() {
+            let b = Builder;
+            let mut nb_f = self.faces.extent();
+            let res = b.make_solid();
+            let mut glue = Quilt::new();
+            for f in Explorer::find(&self.shape, ShapeEnum::Face) {
+                nb_f += 1;
+                glue.add(&f)?;
+            }
+            let mut ya_result = false;
+            if !self.offset_shape.is_null() {
+                for f in Explorer::find(&self.offset_shape, ShapeEnum::Face) {
+                    ya_result = true;
+                    glue.add(&f.reversed())?;
+                }
+            }
+            if !ya_result {
+                self.done = false;
+                self.error = OffsetError::UnknownError;
+                return Ok(());
+            }
+            self.offset_shape = glue.shells()?;
+            for s in Explorer::find(&self.offset_shape, ShapeEnum::Shell) {
+                b.add(&res, &s)?;
+            }
+            res.set_closed(true);
+            self.offset_shape = res.into_shape();
+            // A thick solid has more faces than the initial one.
+            let nb_of = Explorer::find(&self.offset_shape, ShapeEnum::Face).count();
+            if nb_of < nb_f {
+                self.done = false;
+                self.error = OffsetError::UnknownError;
+                return Ok(());
+            }
+            if nb_of == nb_f {
+                self.offset = 0.0;
+            }
+        }
+        if self.offset > 0.0 {
+            self.offset_shape.reverse();
+        }
+        self.done = true;
+        Ok(())
+    }
+
+    pub fn get_analyse(&self) -> &Analyse {
+        &self.analyse
     }
 
     pub fn is_done(&self) -> bool {
@@ -147,5056 +421,2451 @@ impl MakeOffset {
         self.error
     }
 
+    /// The result. (The field `shape` is what is left of the input.)
+    #[allow(clippy::misnamed_getters)]
     pub fn shape(&self) -> &Shape {
         &self.offset_shape
     }
 
-    pub fn bad_shape(&self) -> &Shape {
-        &self.bad_shape
+    pub fn init_shape(&self) -> &Shape {
+        &self.initial_shape
+    }
+
+    /// Links each face to its offset faces.
+    pub fn offset_faces_from_shapes(&self) -> &Image {
+        &self.init_offset_face
     }
 
     pub fn get_join_type(&self) -> JoinType {
         self.join
     }
 
-    pub fn closing_faces(&self) -> &[Shape] {
-        &self.faces
+    /// Links each edge to its offset edges.
+    pub fn offset_edges_from_shapes(&self) -> &Image {
+        &self.init_offset_edge
     }
 
-    pub fn offset_faces_from_shapes(&self) -> &Image {
-        &self.init_offset_face
+    pub fn closing_faces(&self) -> &IndexedMapOfShape {
+        &self.original_faces
     }
 
-    pub fn generated(&self, s: &Shape) -> Vec<Shape> {
-        if self.init_offset_face.has_image(s) {
-            self.init_offset_face.image(s)
-        } else if self.init_offset_edge.has_image(s) {
-            self.init_offset_edge.image(s)
-        } else {
-            Vec::new()
-        }
+    /// The shape in which `check_input_data` found a fault.
+    pub fn get_bad_shape(&self) -> &Shape {
+        &self.bad_shape
     }
 
-    pub fn modified(&self, s: &Shape) -> Vec<Shape> {
-        if self.image_init.has_image(s) {
-            self.image_init.image(s)
-        } else {
-            Vec::new()
+    /// `BRepOffset_MakeOffset::MakeOffsetFaces`: makes the face parallel to each face. The images of edges and vertices
+    /// that tangent faces share are made once.
+    pub fn make_offset_faces(&mut self, the_map_sf: &mut DataMapOfShapeOffset) -> Result<()> {
+        let mut shape_tgt = DataMapOfShapeShape::new();
+        let offset_outside = self.offset > 0.0;
+        for f in occt_brepbuilder::brep_lib::sort_faces(&self.face_comp)? {
+            let cur_offset = self.face_offset.seek(&f).copied().unwrap_or(self.offset);
+            let mut of = Offset::new();
+            of.init_face_with_created(&f, cur_offset, &shape_tgt, offset_outside, self.join)?;
+            let mut le_tang = Vec::new();
+            self.analyse.edges_of_face(&f, TypeOfConcavity::Tangential, &mut le_tang)?;
+            for cur in &le_tang {
+                if shape_tgt.is_bound(cur) || self.analyse.has_generated(cur) {
+                    continue;
+                }
+                let ote = topods::edge(&of.generated(cur)?)?;
+                shape_tgt.bind(cur, ote.as_shape().clone());
+                let (v1, v2) = top_exp::vertices(&topods::edge(cur)?, false);
+                let (ov1, ov2) = top_exp::vertices(&ote, false);
+                for (v, ov) in [(v1, ov1), (v2, ov2)] {
+                    if !shape_tgt.is_bound(&v) {
+                        let mut le = Vec::new();
+                        self.analyse.edges_of_vertex(&v, TypeOfConcavity::Tangential, &mut le)?;
+                        if le.len() == self.analyse.ancestors(&v)?.len() {
+                            shape_tgt.bind(&v, ov.into_shape());
+                        }
+                    }
+                }
+            }
+            the_map_sf.bind(&f, of);
         }
+        for x in self.analyse.new_faces() {
+            let f = topods::face(x)?;
+            let mut of = Offset::new();
+            of.init_face_with_created(&f, 0.0, &shape_tgt, offset_outside, self.join)?;
+            the_map_sf.bind(&f, of);
+        }
+        Ok(())
     }
 
-    pub fn is_deleted(&self, s: &Shape) -> bool {
-        self.faces.iter().any(|cf| cf.is_same(s))
-    }
+    /// `BRepOffset_MakeOffset::BuildOffsetByInter`: makes the parallel faces larger, intersects them with their
+    /// neighbours, and cuts them along the crossings.
+    pub fn build_offset_by_inter(&mut self) -> Result<()> {
+        let mut map_sf = DataMapOfShapeOffset::new();
+        self.make_offset_faces(&mut map_sf)?;
+        // Offset shape: the larger one.
+        let mut mes = DataMapOfShapeShape::new();
+        // Subshape of the initial shape: the edge, or the compound of edges, that the intersection made for it.
+        let mut build = DataMapOfShapeShape::new();
+        let mut failed: Vec<Shape> = Vec::new();
+        let as_des = AsDes::new();
 
-    pub fn make_offset_shape(&mut self) {
-        self.done = false;
-        self.error = OffsetError::NoError;
-        self.offset_shape = Shape::default();
+        // Larger faces, and the edges in which they meet.
+        let extent_context = self.offset > 0.0;
+        let mut inter3 = Inter3d::new(&as_des, State::In, self.tol);
+        inter3.connex_int_by_int(
+            &self.face_comp,
+            &map_sf,
+            &self.analyse,
+            &mut mes,
+            &mut build,
+            &mut failed,
+            self.is_planar,
+        )?;
+        inter3.context_int_by_int(
+            &self.faces,
+            extent_context,
+            &map_sf,
+            &self.analyse,
+            &mut mes,
+            &mut build,
+            &mut failed,
+            self.is_planar,
+        )?;
 
-        if self.shape_in.is_null() {
-            self.error = OffsetError::UnknownError;
-            return;
+        let mut l_faces: Vec<Shape> = Explorer::find(&self.face_comp, ShapeEnum::Face).collect();
+        l_faces.extend_from_slice(self.analyse.new_faces());
+        // The edges next to the new ones, made longer and intersected with each other.
+        let as_des2d = AsDes::new();
+        self.intersect_edges(&l_faces, &mut map_sf, &mut mes, &mut build, &as_des, &as_des2d)?;
+        if self.error != OffsetError::NoError {
+            return Ok(());
         }
-        let has_nonzero_face_offset = self
-            .face_offset
-            .values()
-            .any(|&v| v.abs() > precision::confusion());
-        if self.offset.abs() <= precision::confusion() && !has_nonzero_face_offset {
-            self.error = OffsetError::NullOffset;
-            return;
-        }
-        if self.mode != OffsetMode::Skin {
-            self.error = OffsetError::UnknownError;
-            return;
-        }
-
-        // Fast path: single face offset.
-        if self.shape_in.shape_type() == ShapeEnum::Face {
-            if let Ok(face) = Face::try_from(self.shape_in.clone()) {
-                let d = self
-                    .face_offset
-                    .get(&ShapeKey(face.as_shape().clone()))
-                    .copied()
-                    .unwrap_or(self.offset);
-                if let Ok(off) = Offset::from_face(&face, d, true, self.join) {
-                    if !off.face().as_shape().is_null() {
-                        self.offset_shape = off.face().as_shape().clone();
-                        let _ = self.init_offset_face.bind(face.as_shape(), &self.offset_shape);
-                        self.done = true;
-                        return;
-                    }
-                }
-            }
-            self.error = OffsetError::UnknownError;
-            return;
-        }
-
-        // Multi-shell solid with closed internal void(s) (OCCT #1905):
-        // offset the outer shell by `+offset` and each internal void shell by `-offset`,
-        // then subtract the surviving offset void(s) from the offset outer solid.
-        if let Some((outer_solid, void_solids)) = extract_solid_with_voids(&self.shape_in) {
-            match self.offset_solid_with_voids(&outer_solid, &void_solids) {
-                Ok(res) => {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-                Err(err) => {
-                    self.error = err;
-                    return;
-                }
-            }
-        }
-
-        // Analyse input topology & edge concavities.
-        self.analyse.perform(&self.shape_in, self.tol);
-
-        // Try exact analytic box offset (handles both Intersection and Arc joins).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_axis_aligned_box(&self.shape_in) {
-                match offset_box(&info, self.offset, self.join, self.tol) {
-                    Ok(res) => {
-                        self.offset_shape = res;
-                        self.done = true;
-                        return;
-                    }
-                    Err(err) => {
-                        self.error = err;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Try exact analytic uniformly rounded box offset (handles t < R, t == R, t > R, and Arc growth).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_rounded_box(&self.shape_in, self.tol) {
-                if let Ok(res) = offset_rounded_box(&info, self.offset, self.join, self.tol) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic box with cylindrical blind bore offset (sharp or uniformly filleted).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_bored_box(&self.shape_in, self.tol) {
-                if let Ok(res) = offset_bored_box(&info, self.offset, self.join, self.tol) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic drilled plate (1..N circular through-holes + 0..K cylindrical posts) Arc offset.
-        if self.offset > 0.0 && matches!(self.join, JoinType::Arc) && self.face_offset.is_empty() {
-            if let Some(info) = detect_drilled_plate_with_posts(&self.shape_in, self.tol) {
-                if let Ok(res) = offset_drilled_plate_with_posts(&info, self.offset, self.tol) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic countersunk / axisymmetric-through-holed plate offset (grown Arc or shrunk).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_countersunk_plate(&self.shape_in, self.tol) {
-                if let Ok(res) =
-                    offset_countersunk_plate(&info, self.offset, self.join, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic box with slanted/inclined cylindrical through-hole shrink offset.
-        if self.offset < 0.0 && self.face_offset.is_empty() {
-            if let Some(info) = detect_slanted_drilled_box(&self.shape_in, self.tol) {
-                if let Ok(res) = offset_slanted_drilled_box(&info, self.offset, self.tol) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic cylinder offset (handles both Intersection and Arc joins).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_cylinder(&self.shape_in) {
-                match offset_cylinder(&info, self.offset, self.join, self.tol) {
-                    Ok(res) => {
-                        self.offset_shape = res;
-                        self.done = true;
-                        return;
-                    }
-                    Err(err) => {
-                        self.error = err;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Try exact analytic sphere offset.
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_sphere(&self.shape_in) {
-                let nr = info.radius + self.offset;
-                if nr <= precision::confusion() {
-                    self.error = OffsetError::UnknownError;
-                    return;
-                }
-                let ax2 = Ax2::new(info.center, Dir::DZ, Dir::DX).unwrap();
-                if let Ok(s) = MakeOneAxis::sphere_axes(ax2, nr).solid() {
-                    self.offset_shape = s.as_shape().clone();
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // Try exact analytic torus offset (ring torus, horn torus nr == R, spindle torus nr > R).
-        if self.face_offset.is_empty() {
-            if let Some(info) = detect_torus(&self.shape_in) {
-                match offset_torus(&info, self.offset, self.tol) {
-                    Ok(res) => {
-                        self.offset_shape = res;
-                        self.done = true;
-                        return;
-                    }
-                    Err(err) => {
-                        self.error = err;
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Try exact curved-surface & canal-surface solid offsets:
-        // 1. Slant-cut cylinder Arc growth (exact canal surface along oblique ellipse),
-        // 2. Elliptic cylinder Arc growth & curvature-trimmed shrinkage,
-        // 3. Spheroid (revolved ellipse) outward & inward offset,
-        // 4. Orthogonal solid with concave vertical rounds grown past corner radius,
-        // 5. Spherical polytopes & Meissner bodies Arc growth.
-        if self.face_offset.is_empty() {
-            if let Some(res) = crate::curved_offsets::try_offset_slant_cut_cylinder(
-                &self.shape_in,
-                self.offset,
-                self.join,
-                self.tol,
-            )
-            .or_else(|| {
-                crate::curved_offsets::try_offset_elliptic_cylinder(
-                    &self.shape_in,
-                    self.offset,
-                    self.join,
-                    self.tol,
-                )
-            })
-            .or_else(|| {
-                crate::curved_offsets::try_offset_spheroid(&self.shape_in, self.offset, self.tol)
-            })
-            .or_else(|| {
-                crate::curved_offsets::try_offset_rounded_concave_orthogonal_arc(
-                    &self.shape_in,
-                    self.offset,
-                    self.join,
-                    self.tol,
-                )
-            })
-            .or_else(|| {
-                crate::curved_offsets::try_offset_spherical_polytope_arc(
-                    &self.shape_in,
-                    self.offset,
-                    self.join,
-                    self.tol,
-                )
-            }) {
-                self.offset_shape = res;
-                self.done = true;
-                return;
-            }
-        }
-
-        // Try general prismatic solid offset (extruded polygons, holes, rounded corners).
-        if let Some(info) = shell_builders::detect_prism(&self.shape_in, self.tol) {
-            if let Ok(res) = shell_builders::offset_prism(
-                &info,
-                self.offset,
-                &self.face_offset,
-                self.join,
-                self.tol,
-            ) {
-                self.offset_shape = res;
-                self.done = true;
-                return;
-            }
-        }
-
-        // Try axisymmetric / revolved solid offset (stepped shafts, cones, frustums).
-        if let Some(info) = shell_builders::detect_revolved(&self.shape_in, self.tol) {
-            if let Ok(res) = shell_builders::offset_revolved(
-                &info,
-                self.offset,
-                &self.face_offset,
-                self.join,
-                self.tol,
-            ) {
-                self.offset_shape = res;
-                self.done = true;
-                return;
-            }
-        }
-
-        // Try convex planar polyhedron offset:
-        // - Arc + positive uniform offset: exact Minkowski sum P ⊕ B_r (planes + cylinders + spheres)
-        // - Otherwise: exact 3D half-space clipping (handles degree > 3, ridges, collapsed chamfers).
-        if shell_builders::is_convex_polyhedron(&self.shape_in, self.tol) {
-            let is_uniform = self.face_offset.is_empty()
-                || self
-                    .face_offset
-                    .values()
-                    .all(|&v| (v - self.offset).abs() <= precision::confusion());
-            let res_opt = if self.offset > 0.0 && matches!(self.join, JoinType::Arc) && is_uniform {
-                shell_builders::offset_convex_polyhedron_arc(&self.shape_in, self.offset, self.tol)
-            } else if !(self.offset > 0.0 && matches!(self.join, JoinType::Arc)) {
-                shell_builders::offset_convex_polyhedron(
-                    &self.shape_in,
-                    self.offset,
-                    &HashSet::new(),
-                    &self.face_offset,
-                    0.0,
-                    self.tol,
-                )
-            } else {
-                Err(OffsetError::UnknownError)
-            };
-            if let Ok(res) = res_opt {
-                self.offset_shape = res;
-                self.done = true;
-                return;
-            }
-        }
-
-        // Try general planar polyhedron offset.
-        if is_all_planar(&self.shape_in) {
-            if self.offset > 0.0 && matches!(self.join, JoinType::Arc) {
-                // Exact Minkowski sum via 3D box decomposition for orthogonal solids
-                // (plates with square holes, square pocketed blocks, stepped blocks).
-                let is_uniform = self.face_offset.is_empty()
-                    || self
-                        .face_offset
-                        .values()
-                        .all(|&v| (v - self.offset).abs() <= precision::confusion());
-                if is_uniform {
-                    if let Ok(res) = shell_builders::offset_orthogonal_polyhedron_arc(
-                        &self.shape_in,
-                        self.offset,
-                        self.tol,
-                    ) {
-                        self.offset_shape = res;
-                        self.done = true;
-                        return;
-                    }
-                }
-                self.error = OffsetError::UnknownError;
-                return;
-            }
-            if let Ok(res) = offset_polyhedron(
-                &self.shape_in,
-                self.offset,
-                &HashSet::new(),
-                &self.face_offset,
-                0.0,
-                self.tol,
-            ) {
-                if shell_builders::is_valid_positive_solid(&res, self.tol) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-            self.error = OffsetError::UnknownError;
-            return;
-        }
-
-        // Try general mixed analytic solid offset via BOP General Fuse + BuilderSolid
-        // (only valid when no spherical/cylindrical Arc edge rounding is needed).
-        if !(self.offset > 0.0 && matches!(self.join, JoinType::Arc)) {
-            if let Ok(res) = shell_builders::offset_general_bop(
-                &self.shape_in,
-                self.offset,
-                &HashSet::new(),
-                &self.face_offset,
-                0.0,
-                self.tol,
-            ) {
-                if shell_builders::is_shell_closed_manifold(&res)
-                    && shell_builders::is_valid_positive_solid(&res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // General fallback: offset each face + Inter3d + Sew.
-        // For solid inputs, enforce closed-manifold + valid positive-volume checks so
-        // unsolvable cases cleanly decline (`is_done() == false`) instead of emitting an
-        // invalid open shell.
-        let input_has_solid = Explorer::find(&self.shape_in, ShapeEnum::Solid).more();
-        let mut off_faces = Vec::new();
-        let mut exp = Explorer::find(&self.shape_in, ShapeEnum::Face);
-        while exp.more() {
-            if let Ok(face) = Face::try_from(exp.current().clone()) {
-                let d = self
-                    .face_offset
-                    .get(&ShapeKey(face.as_shape().clone()))
-                    .copied()
-                    .unwrap_or(self.offset);
-                if let Ok(off) = Offset::from_face(&face, d, true, self.join) {
-                    if !off.face().as_shape().is_null() {
-                        let _ = self.init_offset_face.bind(face.as_shape(), off.face().as_shape());
-                        off_faces.push(off.face().clone());
-                    }
-                }
-            }
-            exp.next();
-        }
-        if off_faces.is_empty() {
-            self.error = OffsetError::UnknownError;
-            return;
-        }
-        let mut inter3d = Inter3d::new(AsDes::new(), 1, self.tol);
-        inter3d.compute_faces(&off_faces, &self.init_offset_face);
-
-        let mut sewing = Sewing::new(self.tol * 10.0, true, true, true, false);
-        for f in &off_faces {
-            let _ = sewing.add(f.as_shape());
-        }
-        if sewing.perform().is_ok() {
-            let sewed = sewing.sewed_shape().clone();
-            if input_has_solid {
-                if let Ok(solid) = wrap_shell_as_solid(&sewed) {
-                    if shell_builders::is_shell_closed_manifold(&solid)
-                        && shell_builders::is_valid_positive_solid(&solid, self.tol)
-                    {
-                        self.offset_shape = solid;
-                        self.done = true;
-                        return;
-                    }
-                }
-                self.error = OffsetError::UnknownError;
-                return;
-            }
-            self.offset_shape = sewed;
-            self.done = true;
-        } else {
-            self.error = OffsetError::UnknownError;
-        }
-    }
-
-    pub fn make_thick_solid(&mut self) {
-        self.done = false;
-        self.error = OffsetError::NoError;
-        self.offset_shape = Shape::default();
-
-        if self.shape_in.is_null() {
-            self.error = OffsetError::UnknownError;
-            return;
-        }
-        let has_nonzero_face_offset = self
-            .face_offset
-            .values()
-            .any(|&v| v.abs() > precision::confusion());
-        if self.offset.abs() <= precision::confusion() && !has_nonzero_face_offset {
-            self.error = OffsetError::NullOffset;
-            return;
-        }
-        if self.faces.is_empty() {
-            // No closing faces: behaves identically to MakeOffsetShape.
-            self.make_offset_shape();
-            return;
-        }
-
-        let closing_set: HashSet<ShapeKey> = self
-            .faces
-            .iter()
-            .cloned()
-            .map(ShapeKey)
-            .collect();
-
-        // Multi-shell solid with closed internal void(s) (OCCT #1905):
-        // offset the outer shell by `+offset` and each internal void shell by `-offset`,
-        // then subtract the surviving offset void(s) from the offset outer solid.
-        if let Some((outer_solid, void_solids)) = extract_solid_with_voids(&self.shape_in) {
-            match self.offset_solid_with_voids(&outer_solid, &void_solids) {
-                Ok(res) => {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-                Err(err) => {
-                    self.error = err;
-                    return;
-                }
-            }
-        }
-
-        // Analyse input topology & edge concavities.
-        self.analyse.perform(&self.shape_in, self.tol);
-
-        // 1. Box thick solid (exact analytic cavity/outer + occt-bop Cut).
-        if let Some(info) = detect_axis_aligned_box(&self.shape_in) {
-            match thick_solid_box(
-                &self.shape_in,
-                &info,
-                &closing_set,
-                self.offset,
-                self.join,
-                self.inter,
-                self.tol,
-            ) {
-                Ok(res) => {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-                Err(err) => {
-                    self.error = err;
-                    return;
-                }
-            }
-        }
-
-        // 1b. Rounded-floor-and-vertical-corners box tray thick solid (open at the unfilleted top face).
-        if let Some(info) = detect_rounded_floor_tray(&self.shape_in, self.tol) {
-            if let Ok(res) = thick_solid_rounded_floor_tray(
-                &self.shape_in,
-                &info,
-                &closing_set,
-                self.offset,
-                self.tol,
-            ) {
-                if self.offset >= 0.0
-                    || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // 1c. General polygonal rounded-floor tray thick solid (e.g. L-tray with rounded vertical
-        //     corners and rounded floor rim).
-        if let Some(res) = crate::curved_offsets::try_thick_solid_rounded_floor_polygon_tray(
-            &self.shape_in,
-            &closing_set,
+        // The new edges get their ends.
+        // Offset edge: initial edges.
+        let mut edges_origins = DataMapOfShapeListOfShape::new();
+        let mut new_edges = IndexedMapOfShape::new();
+        // Edge cut at its crossings with others: the edge before.
+        let mut e_trim_e_inf = DataMapOfShapeShape::new();
+        if !trim_edges(
+            &self.face_comp,
             self.offset,
-            self.tol,
-        ) {
-            if self.offset >= 0.0
-                || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-            {
-                self.offset_shape = res;
-                self.done = true;
-                return;
-            }
+            &self.analyse,
+            &map_sf,
+            &mes,
+            &build,
+            &as_des,
+            &as_des2d,
+            &mut new_edges,
+            &mut e_trim_e_inf,
+            &mut edges_origins,
+        )? {
+            self.error = OffsetError::CannotTrimEdges;
+            return Ok(());
         }
 
-        // 2. Cylinder thick solid (exact analytic inner/outer cylinder + occt-bop Cut).
-        if let Some(info) = detect_cylinder(&self.shape_in) {
-            match thick_solid_cylinder(&self.shape_in, &info, &closing_set, self.offset, self.join, self.tol) {
-                Ok(res) => {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-                Err(err) => {
-                    self.error = err;
-                    return;
-                }
+        // Intersection of the edges in the faces.
+        let mut dmvv = IndexedDataMapOfShapeListOfShape::new();
+        // Offset face: initial face.
+        let mut faces_origins = DataMapOfShapeShape::new();
+        let mut lfe: Vec<Shape> = Vec::new();
+        let mut imoe = Image::new();
+        get_enlarged_faces(&l_faces, &map_sf, &mes, &mut faces_origins, &mut imoe, &mut lfe)?;
+        for x in lfe.iter().chain(self.faces.iter()) {
+            let f = topods::face(x)?;
+            inter2d::compute(&as_des, &f, &new_edges, bt::tolerance_face(&f), &self.edge_int_edges, &mut dmvv)?;
+        }
+        inter2d::fuse_vertices(&dmvv, &as_des, &mut self.image_vv)?;
+
+        // The larger faces are cut.
+        let mut mf_done = MapOfShape::new();
+        if self.join == JoinType::Intersection && self.inter && self.is_planar {
+            Self::build_splits_of_extended_faces(
+                &lfe,
+                &self.analyse,
+                &as_des,
+                &mut edges_origins,
+                &mut faces_origins,
+                &mut e_trim_e_inf,
+                &mut imoe,
+            )?;
+            for s in &lfe {
+                mf_done.add(s);
             }
+        } else {
+            self.make_loops.build(&lfe, &as_des, &mut imoe, &mut self.image_vv)?;
         }
 
-        // 2b. Cut sphere / spherical cap / hemisphere thick solid (exact analytic revolved shell
-        //     or internal void when the inner cavity does not reach the cut plane).
-        if let Some(info) = detect_cut_sphere(&self.shape_in, self.tol) {
-            if let Ok(res) = thick_solid_cut_sphere(
-                &self.shape_in,
-                &info,
-                &closing_set,
-                self.offset,
-                self.tol,
-            ) {
-                if self.offset >= 0.0
-                    || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // 2c. Partial torus (e.g. half-torus) thick solid open at both flat end caps.
-        if let Some(info) = detect_partial_torus(&self.shape_in, self.tol) {
-            if let Ok(res) = thick_solid_partial_torus(
-                &info,
-                &closing_set,
-                self.offset,
-                self.tol,
-            ) {
-                if self.offset >= 0.0
-                    || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // 3. General prismatic solid thick solid (L-brackets, concave/self-intersecting
-        //    polygons, plates with through-holes, rounded-corner plates with t < R and
-        //    t >= R, open-ended frames, multi-face openings, outward shells).
-        if let Some(info) = shell_builders::detect_prism(&self.shape_in, self.tol) {
-            if let Ok(res) = shell_builders::thick_solid_prism(
-                &self.shape_in,
-                &info,
-                &closing_set,
-                self.offset,
-                &self.face_offset,
-                self.join,
-                self.tol,
-            ) {
-                if self.offset >= 0.0
-                    || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // 4. Axisymmetric / revolved solid thick solid (stepped shafts, cones, frustums,
-        //    filleted cylinders, hemispheres).
-        if let Some(info) = shell_builders::detect_revolved(&self.shape_in, self.tol) {
-            if let Ok(res) = shell_builders::thick_solid_revolved(
-                &self.shape_in,
-                &info,
-                &closing_set,
-                self.offset,
-                &self.face_offset,
-                self.join,
-                self.inter,
-                self.tol,
-            ) {
-                if self.offset >= 0.0
-                    || (self.inter && res.is_same(&self.shape_in))
-                    || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol)
-                {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
-                }
-            }
-        }
-
-        // 5. Convex planar polyhedron thick solid via exact 3D half-space clipping + Cut.
-        if shell_builders::is_convex_polyhedron(&self.shape_in, self.tol) {
-            let ext = self.offset.abs().max(1.0);
-            let cut_pair = if self.offset < 0.0 {
-                shell_builders::offset_convex_polyhedron(
-                    &self.shape_in,
-                    self.offset,
-                    &closing_set,
-                    &self.face_offset,
-                    ext,
-                    self.tol,
-                )
-                .map(|cavity| (self.shape_in.clone(), cavity))
-            } else {
-                let outer = shell_builders::offset_convex_polyhedron(
-                    &self.shape_in,
-                    self.offset,
-                    &closing_set,
-                    &self.face_offset,
-                    0.0,
-                    self.tol,
-                );
-                let inner = shell_builders::offset_convex_polyhedron(
-                    &self.shape_in,
-                    0.0,
-                    &closing_set,
-                    &HashMap::new(),
-                    ext,
-                    self.tol,
-                );
-                outer.and_then(|o| inner.map(|i| (o, i)))
+        // History of the faces.
+        for fi in &l_faces {
+            self.init_offset_face.set_root(fi);
+            let of = map_sf.find(fi)?.face().as_shape().clone();
+            let Some(of) = mes.seek(&of) else {
+                self.init_offset_face.bind(fi, &of)?;
+                self.image_offset.set_root(&of);
+                self.add_edges_of_face(&of);
+                continue;
             };
-            if let Ok((tool_a, tool_b)) = cut_pair {
-                let run_cut = |a: Shape, b: Shape| -> Option<Shape> {
-                    let mut cut = Cut::new(a, b);
-                    cut.build();
-                    if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-                        let res = cut.shape().clone();
-                        if shell_builders::is_valid_positive_solid(&res, self.tol)
-                            && (self.offset >= 0.0
-                                || inward_thick_solid_removed_material(
-                                    &self.shape_in,
-                                    &res,
-                                    self.tol,
-                                ))
-                        {
-                            return Some(res);
-                        }
-                    }
-                    None
-                };
-                if let Some(res) = run_cut(tool_a, tool_b.clone()) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
+            if imoe.has_image(of) {
+                let lofe = imoe.image(of);
+                self.init_offset_face.bind_list(fi, &lofe)?;
+                for ofe in &lofe {
+                    self.image_offset.set_root(ofe);
+                    self.add_edges_of_face(ofe);
                 }
-                // Retry with clean analytic Plane polyhedron if input had planar BSpline faces
-                // (e.g. from ThruSections lofted hoppers).
-                if self.offset < 0.0 {
-                    if let Ok(clean_in) = shell_builders::offset_convex_polyhedron(
-                        &self.shape_in,
-                        0.0,
-                        &HashSet::new(),
-                        &HashMap::new(),
-                        0.0,
-                        self.tol,
-                    ) {
-                        if let Some(res) = run_cut(clean_in, tool_b) {
-                            self.offset_shape = res;
-                            self.done = true;
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. General non-prismatic planar polyhedron thick solid (e.g. 3D stepped solid).
-        if is_all_planar(&self.shape_in) {
-            let ext = self.offset.abs().max(1.0);
-            let cut_pair = if self.offset < 0.0 {
-                offset_polyhedron(
-                    &self.shape_in,
-                    self.offset,
-                    &closing_set,
-                    &self.face_offset,
-                    ext,
-                    self.tol,
-                )
-                .map(|cavity| (self.shape_in.clone(), cavity))
             } else {
-                let outer = offset_polyhedron(
-                    &self.shape_in,
-                    self.offset,
-                    &closing_set,
-                    &self.face_offset,
-                    0.0,
-                    self.tol,
-                );
-                let inner = offset_polyhedron(
-                    &self.shape_in,
-                    0.0,
-                    &closing_set,
-                    &HashMap::new(),
-                    ext,
-                    self.tol,
-                );
-                outer.and_then(|o| inner.map(|i| (o, i)))
-            };
-            if let Ok((tool_a, tool_b)) = cut_pair {
-                let run_cut = |a: Shape, b: Shape| -> Option<Shape> {
-                    let mut cut = Cut::new(a, b);
-                    cut.build();
-                    if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-                        let res = cut.shape().clone();
-                        if shell_builders::is_valid_positive_solid(&res, self.tol)
-                            && (self.offset >= 0.0
-                                || inward_thick_solid_removed_material(
-                                    &self.shape_in,
-                                    &res,
-                                    self.tol,
-                                ))
-                        {
-                            return Some(res);
-                        }
-                    }
-                    None
-                };
-                if let Some(res) = run_cut(tool_a, tool_b.clone()) {
-                    self.offset_shape = res;
-                    self.done = true;
-                    return;
+                if mf_done.contains(of) {
+                    continue;
                 }
-                // Retry with clean analytic Plane polyhedron if input had planar BSpline faces
-                // (e.g. from ThruSections lofted hoppers).
-                if self.offset < 0.0 {
-                    if let Ok(clean_in) = shell_builders::offset_convex_polyhedron(
-                        &self.shape_in,
-                        0.0,
-                        &HashSet::new(),
-                        &HashMap::new(),
-                        0.0,
-                        self.tol,
-                    ) {
-                        if let Some(res) = run_cut(clean_in, tool_b) {
-                            self.offset_shape = res;
-                            self.done = true;
-                            return;
+                self.init_offset_face.bind(fi, of)?;
+                self.image_offset.set_root(of);
+                for oe in as_des.descendant(of) {
+                    if imoe.has_image(&oe) {
+                        for coe in imoe.image(&oe) {
+                            let coe = coe.oriented(oe.orientation());
+                            self.as_des.add(of, &coe);
+                            self.add_vertices_of_edge(&coe);
                         }
+                    } else {
+                        self.as_des.add(of, &oe);
+                        self.as_des.add_list(&oe, &as_des.descendant(&oe));
                     }
                 }
             }
         }
 
-        // 7. General mixed analytic solid thick solid fallback (e.g. 3D filleted box,
-        //    arbitrary planar/cylindrical/conical/spherical/toroidal solids) via
-        //    offset surfaces + occt-bop General Fuse & BuilderSolid + Cut.
-        if let Ok(res) = shell_builders::thick_solid_general_bop(
-            &self.shape_in,
-            &closing_set,
-            self.offset,
-            &self.face_offset,
-            self.tol,
-        ) {
-            if self.offset >= 0.0 || inward_thick_solid_removed_material(&self.shape_in, &res, self.tol) {
-                self.offset_shape = res;
-                self.done = true;
-                return;
+        // History of the edges.
+        let mut map_edges = MapOfShape::new();
+        for face_ref in &l_faces {
+            for edge_ref in Explorer::find(&face_ref.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                if !map_edges.add(&edge_ref) {
+                    continue;
+                }
+                self.init_offset_edge.set_root(&edge_ref);
+                if let Some(new_shape) = build.seek(&edge_ref) {
+                    if new_shape.shape_type() == ShapeEnum::Edge {
+                        // `image` is the shape itself when it has none.
+                        self.init_offset_edge.bind_list(&edge_ref, &imoe.image(new_shape))?;
+                    } else {
+                        let mut l_new_edge = Vec::new();
+                        for res_edge in Explorer::find(new_shape, ShapeEnum::Edge) {
+                            l_new_edge.extend(imoe.image(&res_edge));
+                        }
+                        self.init_offset_edge.bind_list(&edge_ref, &l_new_edge)?;
+                    }
+                } else {
+                    // A free border.
+                    let mut new_edge = map_sf.find(face_ref)?.generated(&edge_ref)?;
+                    if let Some(e) = mes.seek(&new_edge) {
+                        new_edge = e.clone();
+                    }
+                    self.init_offset_edge.bind_list(&edge_ref, &imoe.image(&new_edge))?;
+                }
             }
         }
 
-        self.error = OffsetError::UnknownError;
+        // The edges of the closing faces.
+        for cork in self.faces.iter() {
+            for oe in as_des.descendant(cork) {
+                if imoe.has_image(&oe) {
+                    for coe in imoe.image(&oe) {
+                        self.as_des.add(cork, &coe.oriented(oe.orientation()));
+                        self.add_vertices_of_edge(&coe);
+                    }
+                } else {
+                    self.as_des.add(cork, &oe);
+                    self.as_des.add_list(&oe, &as_des.descendant(&oe));
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn offset_solid_with_voids(
-        &self,
-        outer_solid: &Shape,
-        void_solids: &[Shape],
-    ) -> std::result::Result<Shape, OffsetError> {
-        let mut outer_mk = MakeOffset::new();
-        outer_mk.initialize(
-            outer_solid,
-            self.offset,
-            self.tol,
-            self.mode,
-            self.inter,
-            self.self_inter,
-            self.join,
-            self.thickening,
-            self.remove_int_edges,
-        );
-        for (k, &v) in &self.face_offset {
-            outer_mk.face_offset.insert(k.clone(), v);
+    /// Puts the edges of the face and their vertices into the AsDes.
+    fn add_edges_of_face(&self, f: &Shape) {
+        for coe in Explorer::find(&f.oriented(Orientation::Forward), ShapeEnum::Edge) {
+            self.as_des.add(f, &coe);
+            self.add_vertices_of_edge(&coe);
         }
-        outer_mk.make_offset_shape();
-        if !outer_mk.is_done() {
-            return Err(if outer_mk.error() != OffsetError::NoError {
-                outer_mk.error()
-            } else {
-                OffsetError::UnknownError
-            });
+    }
+
+    /// Puts the ends of the edge into the AsDes, unless something is there.
+    fn add_vertices_of_edge(&self, coe: &Shape) {
+        if self.as_des.has_descendant(coe) {
+            return;
         }
-        let mut result_solid = outer_mk.shape().clone();
+        let (cv1, cv2) = top_exp::vertices(&Edge::from_shape_unchecked(coe.clone()), false);
+        if !cv1.is_null() {
+            self.as_des.add(coe, &cv1.oriented(Orientation::Forward));
+        }
+        if !cv2.is_null() {
+            self.as_des.add(coe, &cv2.oriented(Orientation::Reversed));
+        }
+    }
 
-        let outer_was_valid = shell_builders::is_valid_positive_solid(&result_solid, self.tol);
-
-        for void_solid in void_solids {
-            let mut void_mk = MakeOffset::new();
-            void_mk.initialize(
-                void_solid,
-                -self.offset,
-                self.tol,
-                self.mode,
-                self.inter,
-                self.self_inter,
-                self.join,
-                self.thickening,
-                self.remove_int_edges,
-            );
-            void_mk.make_offset_shape();
-            if !void_mk.is_done() {
-                if self.offset > 0.0 {
-                    // Only treat as "completely filled void" if the void's smallest
-                    // bounding-box half-extent is actually <= self.offset (so we never
-                    // silently drop an unsupported void like an oblate spheroid).
-                    let mut vbb = occt_bnd::BndBox::new();
-                    let _ = occt_bnd::brep_bnd_lib::add(void_solid, &mut vbb, false);
-                    let could_collapse = vbb
-                        .get()
-                        .map(|(x0, y0, z0, x1, y1, z1)| {
-                            let min_half = 0.5 * (x1 - x0).min(y1 - y0).min(z1 - z0);
-                            min_half <= self.offset + self.tol * 10.0
-                        })
-                        .unwrap_or(false);
-                    if could_collapse {
+    /// `BRepOffset_MakeOffset::ReplaceRoots`: puts the original faces and edges in place of the artificial ones in the
+    /// images of the initial shape.
+    fn replace_roots(&mut self) -> Result<()> {
+        let mut view = MapOfShape::new();
+        // C++ explores the edges of the edges found here, which are the edges themselves.
+        for f in Explorer::find(&self.face_comp, ShapeEnum::Edge) {
+            for e in Explorer::find(&f, ShapeEnum::Edge) {
+                if !view.add(&e) {
+                    continue;
+                }
+                let f_gen = self.analyse.generated(&e);
+                if f_gen.is_null() {
+                    continue;
+                }
+                self.init_offset_face.replace_root(&f_gen, &e)?;
+                for v in topods::Iterator::of(&e) {
+                    if !view.add(&v) {
                         continue;
                     }
+                    let e_gen = self.analyse.generated(&v);
+                    if e_gen.is_null() {
+                        continue;
+                    }
+                    self.init_offset_edge.replace_root(&e_gen, &v)?;
                 }
-                return Err(if void_mk.error() != OffsetError::NoError {
-                    void_mk.error()
-                } else {
-                    OffsetError::UnknownError
-                });
             }
-            let offset_void = void_mk.shape().clone();
-            if let Some(combined) =
-                try_insert_disjoint_void(&result_solid, &offset_void, self.tol)
-            {
-                result_solid = combined;
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::BuildFaceComp`: puts the faces to work on into one compound, plane faces in place of
+    /// those they stand for.
+    fn build_face_comp(&mut self) -> Result<()> {
+        let bb = Builder;
+        self.face_comp = bb.make_compound();
+        for f in Explorer::find(&self.shape, ShapeEnum::Face) {
+            let or = f.orientation();
+            let f = self.face_planface_map.seek(&f).unwrap_or(&f);
+            bb.add(&self.face_comp, &f.oriented(or))?;
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::BuildOffsetByArc`: the parallel faces, pipes round the edges where they part, and spheres
+    /// round the vertices.
+    pub fn build_offset_by_arc(&mut self) -> Result<()> {
+        let mut done = MapOfShape::new();
+        let mut map_sf = DataMapOfShapeOffset::new();
+        self.make_offset_faces(&mut map_sf)?;
+        // Pipes.
+        let ot = if self.offset < 0.0 { TypeOfConcavity::Concave } else { TypeOfConcavity::Convex };
+        for x in Explorer::find(&self.face_comp, ShapeEnum::Edge) {
+            let e = topods::edge(&x)?;
+            if !done.add(&e) {
+                continue;
+            }
+            let anc = self.analyse.ancestors(&e)?;
+            if let [first, last] = anc {
+                if self.analyse.edge_type(&e)?.first().is_none_or(|i| i.kind() != ot) {
+                    continue;
+                }
+                let cur_offset = self.face_offset.seek(first).copied().unwrap_or(self.offset);
+                let e_on1 = topods::edge(&map_sf.find(first)?.generated(&e)?)?;
+                let e_on2 = topods::edge(&map_sf.find(last)?.generated(&e)?)?;
+                let (v1f, v1l) = top_exp::vertices(&e, false);
+                // The end edge of a pipe that is there already on a tangent edge.
+                let end_edge = |v: &Vertex| -> Result<Edge> {
+                    let mut tang_e = Vec::new();
+                    self.analyse.tangent_edges(&e, v, &mut tang_e)?;
+                    for t in &tang_e {
+                        if let Some(of) = map_sf.seek(t) {
+                            return Ok(topods::edge(&of.generated(v)?)?);
+                        }
+                    }
+                    Ok(Edge::default())
+                };
+                let e1f = end_edge(&v1f)?;
+                let e1l = end_edge(&v1l)?;
+                let mut of = Offset::new();
+                of.init_edge_between(&e, &e_on1, &e_on2, cur_offset, &e1f, &e1l, false, 1.0e-4, Continuity::C1)?;
+                map_sf.bind(&e, of);
             } else {
-                let mut cut = Cut::new(result_solid, offset_void);
-                cut.build();
-                if !cut.is_done() || cut.has_errors() || cut.shape().is_null() {
-                    return Err(OffsetError::UnknownError);
-                }
-                result_solid = cut.shape().clone();
+                // A free border.
+                let first = anc.first().ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::BuildOffsetByArc"))?;
+                let e_on1 = topods::edge(&map_sf.find(first)?.generated(&e)?)?;
+                self.init_offset_edge.set_root(&e);
+                self.init_offset_edge.bind(&e, &e_on1)?;
             }
         }
 
-        let pos_vol = occt_gprop::brep_gprop::volume_properties(&result_solid, false, false)
-            .map(|gp| gp.mass() > self.tol * self.tol * self.tol)
-            .unwrap_or(false);
-        if pos_vol
-            && (!outer_was_valid
-                || self.join == JoinType::Arc
-                || shell_builders::is_valid_positive_solid(&result_solid, self.tol))
-        {
-            Ok(result_solid)
-        } else {
-            Err(OffsetError::UnknownError)
-        }
-    }
-}
-
-// ===========================================================================
-// Analytic Box detection & offsetting
-// ===========================================================================
-
-struct BoxInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-}
-
-fn is_all_planar(shape: &Shape) -> bool {
-    let mut count = 0usize;
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        count += 1;
-        let Ok(f) = Face::try_from(exp.current().clone()) else {
-            return false;
-        };
-        if shell_builders::face_outward_plane(&f).is_none() {
-            return false;
-        }
-        exp.next();
-    }
-    count > 0
-}
-
-fn face_outward_normal(f: &Face) -> Option<(Vec3, Pnt)> {
-    shell_builders::face_outward_plane(f)
-}
-
-fn detect_axis_aligned_box(shape: &Shape) -> Option<BoxInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 6 {
-        return None;
-    }
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut seen_dir = [false; 6]; // -x, +x, -y, +y, -z, +z
-    for f in &faces {
-        let (n, p) = face_outward_normal(f)?;
-        let c = [n.x(), n.y(), n.z()];
-        let coord = [p.x(), p.y(), p.z()];
-        let mut matched = false;
-        for axis in 0..3 {
-            if (c[axis].abs() - 1.0).abs() < 1e-9 {
-                let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                seen_dir[slot] = true;
-                if c[axis] > 0.0 {
-                    max[axis] = coord[axis];
-                } else {
-                    min[axis] = coord[axis];
+        // Spheres.
+        done.clear();
+        for x in Explorer::find(&self.face_comp, ShapeEnum::Vertex) {
+            let v = topods::vertex(&x)?;
+            if !done.add(&v) {
+                continue;
+            }
+            let la = self.analyse.ancestors(&v)?;
+            let mut le = Vec::new();
+            self.analyse.edges_of_vertex(&v, ot, &mut le)?;
+            if le.len() >= 3 && le.len() == la.len() {
+                // The edges at the ends of the pipes.
+                let mut loe = Vec::new();
+                for e in &le {
+                    loe.push(map_sf.find(e)?.generated(&v)?.reversed());
                 }
-                matched = true;
+                let ff = self.analyse.ancestors(&la[0])?.first();
+                let ff = ff.ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::BuildOffsetByArc"))?;
+                let cur_offset = self.face_offset.seek(ff).copied().unwrap_or(self.offset);
+                let mut of = Offset::new();
+                of.init_vertex(&v, &loe, cur_offset, false, 1.0e-4, Continuity::C1)?;
+                map_sf.bind(&v, of);
+            }
+            // A vertex on a free border.
+            let mut lbf = Vec::new();
+            self.analyse.edges_of_vertex(&v, TypeOfConcavity::FreeBound, &mut lbf)?;
+            if !lbf.is_empty() {
+                for (i, e) in le.iter().enumerate() {
+                    let g = map_sf.find(e)?.generated(&v)?;
+                    if i == 0 {
+                        self.init_offset_edge.set_root(&v);
+                        self.init_offset_edge.bind(&v, &g)?;
+                    } else {
+                        self.init_offset_edge.add(&v, &g)?;
+                    }
+                }
+            }
+        }
+
+        // The faces next to closing faces are made larger and leave `map_sf`.
+        if !self.faces.is_empty() {
+            self.to_context(&mut map_sf)?;
+        }
+
+        // History.
+        let rt = if self.offset < 0.0 { TypeOfConcavity::Convex } else { TypeOfConcavity::Concave };
+        for (si, sf) in map_sf.iter() {
+            if matches!(sf.status(), OffsetStatus::Reversed | OffsetStatus::Degenerated) {
+                continue;
+            }
+            let of = sf.face();
+            self.init_offset_face.bind(si, of)?;
+            self.init_offset_face.set_root(si);
+            self.image_offset.set_root(of);
+            if si.shape_type() == ShapeEnum::Face {
+                // The edges that bound the face. Those without a pipe or a tangent face are left out.
+                for e in Explorer::find(&si.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                    if self.analyse.edge_type(&topods::edge(&e)?)?.first().is_some_and(|i| i.kind() != rt) {
+                        let oe = topods::edge(&sf.generated(&e)?)?;
+                        self.as_des.add(of, &oe.oriented(e.orientation()));
+                    }
+                }
+            } else {
+                for e in Explorer::find(&of.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                    self.as_des.add(of, &e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::SelfInter` throws `Standard_NotImplemented` in C++ too; nothing calls it.
+    pub fn self_inter(&mut self, _modif: &mut MapOfShape) -> Result<()> {
+        Err(NotImplemented("BRepOffset_MakeOffset::SelfInter"))
+    }
+
+    /// `BRepOffset_MakeOffset::ToContext`: makes the faces next to closing faces larger, up to the closing faces.
+    pub fn to_context(&mut self, map_sf: &mut DataMapOfShapeOffset) -> Result<()> {
+        let mut created = DataMapOfShapeShape::new();
+        let mut mef = DataMapOfShapeShape::new();
+        let mut faces_to_build = IndexedMapOfShape::new();
+        let side = State::Out;
+
+        // The edges and faces that an intersection has to make again.
+        for cf in self.faces.iter() {
+            for x in Explorer::find(&cf.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                let e = topods::edge(&x)?;
+                if !self.analyse.has_ancestor(&e) {
+                    continue;
+                }
+                for f in self.analyse.ancestors(&e)? {
+                    let of = map_sf.find(f)?;
+                    faces_to_build.add(f);
+                    mef.bind(&of.generated(&e)?, cf.clone());
+                }
+                let (v1, v2) = top_exp::vertices(&e, false);
+                for v in [v1, v2] {
+                    for ev in self.analyse.ancestors(&v)? {
+                        if let Some(of) = map_sf.seek(ev) {
+                            faces_to_build.add(ev);
+                            mef.bind(&of.generated(&v)?, cf.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Each of the faces.
+        let rt = if self.offset < 0.0 { TypeOfConcavity::Convex } else { TypeOfConcavity::Concave };
+        for s in faces_to_build.iter() {
+            let bof = map_sf.find(s)?.clone();
+            let nf = tool::extent_face(bof.face(), &mut created, &mut mef, side, self.tol)?;
+            map_sf.unbind(s);
+            self.init_offset_face.bind(s, &nf)?;
+            self.init_offset_face.set_root(s);
+            self.image_offset.set_root(&nf);
+            if s.shape_type() == ShapeEnum::Face {
+                for e in Explorer::find(&s.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                    let or = e.orientation();
+                    let oe = bof.generated(&e)?.oriented(or);
+                    if self.analyse.edge_type(&topods::edge(&e)?)?.first().is_some_and(|i| i.kind() != rt) {
+                        match created.seek(&oe) {
+                            Some(ne) => self.as_des.add(&nf, &turned_as(ne, or)),
+                            None => self.as_des.add(&nf, &oe),
+                        }
+                    }
+                }
+            } else {
+                // A pipe.
+                for e in Explorer::find(&nf.oriented(Orientation::Forward), ShapeEnum::Edge) {
+                    self.as_des.add(&nf, &e);
+                }
+            }
+        }
+
+        // Free borders.
+        for (oe, ne) in created.iter() {
+            if self.init_offset_edge.is_image(oe) {
+                let e = self.init_offset_edge.image_from(oe)?.clone();
+                let or = self.init_offset_edge.image(&e)[0].orientation();
+                self.init_offset_edge.remove(oe)?;
+                self.init_offset_edge.bind(&e, &turned_as(ne, or))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::UpdateFaceOffset`: gives the faces tangent to a face with an offset of its own the same
+    /// offset.
+    fn update_face_offset(&mut self) -> Result<()> {
+        let mut m = MapOfShape::new();
+        let copied_map = self.face_offset.clone();
+        let rt = if self.offset < 0.0 { TypeOfConcavity::Concave } else { TypeOfConcavity::Convex };
+        let build = Builder;
+        for (s, &cur_offset) in copied_map.iter() {
+            let f = topods::face(s)?;
+            if !m.add(&f) {
+                continue;
+            }
+            let co = build.make_compound();
+            let mut dummy = MapOfShape::new();
+            build.add(&co, &f)?;
+            if self.join == JoinType::Arc {
+                self.analyse.add_faces_two(&f, &co, &mut dummy, TypeOfConcavity::Tangential, rt)?;
+            } else {
+                self.analyse.add_faces(&f, &co, &mut dummy, TypeOfConcavity::Tangential)?;
+            }
+            for ff in Explorer::find(&co, ShapeEnum::Face) {
+                if !m.add(&ff) {
+                    continue;
+                }
+                self.face_offset.unbind(&ff);
+                self.face_offset.bind(&ff, cur_offset);
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::CorrectConicalFaces`: an edge of a pipe that is a point in the pcurve but an arc in space
+    /// becomes the arc of a sphere round the vertex, and the piece of the sphere closes the gap.
+    pub fn correct_conical_faces(&mut self) -> Result<()> {
+        if self.offset_shape.is_null() {
+            return Ok(());
+        }
+        let tol_apex = 1.0e-5;
+        // Vertex of the initial shape: the faces that have such an edge for it.
+        let mut faces_of_cone = DataMapOfShapeListOfShape::new();
+        if self.join == JoinType::Arc {
+            for f in Explorer::find(&self.offset_shape, ShapeEnum::Face) {
+                let face = topods::face(&f)?;
+                let mut emap = IndexedMapOfShape::new();
+                top_exp::map_shapes(&face, ShapeEnum::Edge, &mut emap);
+                for e in emap.iter() {
+                    let edge = topods::edge(e)?;
+                    if !bt::degenerated(&edge) {
+                        continue;
+                    }
+                    let c = BRepAdaptorCurve::on_face(&edge, &face)?;
+                    let p_first = c.d0(c.first_parameter())?;
+                    let p_last = c.d0(c.last_parameter())?;
+                    let p_mid = c.d0((c.first_parameter() + c.last_parameter()) / 2.0)?;
+                    if p_first.distance(&p_last) <= tol_apex && p_first.distance(&p_mid) <= tol_apex {
+                        continue;
+                    }
+                    let or_edge = topods::edge(self.init_offset_edge.root(&edge)?)?;
+                    let vf = top_exp::first_vertex(&or_edge, false);
+                    faces_of_cone.bound_or_default(&vf).push(f.clone());
+                }
+            }
+        }
+
+        let mut is_modified = false;
+        for (apex, faces) in faces_of_cone.iter() {
+            self.add_sphere_piece(&topods::vertex(apex)?, faces)?;
+            is_modified = true;
+        }
+        if is_modified && (self.shape.shape_type() == ShapeEnum::Solid || self.thickening) {
+            self.offset_shape = self.solid_of_shells(false, true)?;
+        }
+        Ok(())
+    }
+
+    /// The body of the loop over the cones in `CorrectConicalFaces`.
+    fn add_sphere_piece(&mut self, apex: &Vertex, faces: &[Shape]) -> Result<()> {
+        use std::f64::consts::PI;
+        let bb = Builder;
+        let l = Location::default();
+        let no_curve = Error::NullObject("BRepOffset_MakeOffset::CorrectConicalFaces");
+        let sphere_wire = bb.make_wire();
+        let mut first: Option<(Sphere, HSurface, Pnt, Vertex)> = None;
+        let mut cur_first_vertex = Vertex::default();
+        for f in faces {
+            let face = topods::face(f)?;
+            let mut deg_edge = Edge::default();
+            for e in Explorer::find(&face, ShapeEnum::Edge) {
+                deg_edge = topods::edge(&e)?;
+                if bt::degenerated(&deg_edge) {
+                    let or_edge = topods::edge(self.init_offset_edge.root(&deg_edge)?)?;
+                    if top_exp::first_vertex(&or_edge, false).is_same(apex) {
+                        break;
+                    }
+                }
+            }
+            let cur_edge = deg_edge.oriented(Orientation::Forward);
+            bb.degenerated(&cur_edge, false)?;
+            bb.same_range(&cur_edge, false)?;
+            bb.same_parameter(&cur_edge, false)?;
+            let (f_pnt, m_pnt, l_pnt) = get_edge_points(&cur_edge, &face)?;
+            if first.is_none() {
+                let norm = Vec3::from_points(&f_pnt, &m_pnt).crossed(&Vec3::from_points(&f_pnt, &l_pnt));
+                let the_apex = bt::pnt(apex);
+                let y_dir = norm.crossed(&Vec3::from_points(&the_apex, &f_pnt));
+                let x_dir = y_dir.crossed(&norm);
+                let ax2 = Ax2::new(the_apex, Dir::from_vec(norm)?, Dir::from_vec(x_dir)?)?;
+                let sphere = Sphere::new(Ax3::from_ax2(&ax2), self.offset)?;
+                let surf: HSurface = Arc::new(Surface::Sphere(SphericalSurface::from_sphere(&sphere)));
+                let v = MakeVertex::new(&f_pnt);
+                cur_first_vertex = v.clone();
+                first = Some((sphere, surf, f_pnt, v));
+            }
+            let Some((sphere, sph_surf, first_point, first_vertex)) = &first else {
+                return Err(no_curve);
+            };
+
+            let (v1, v2) = top_exp::vertices(&cur_edge, false);
+            let first_vert = cur_first_vertex.clone();
+            let end_vert = if l_pnt.distance(first_point) <= precision::confusion() {
+                first_vertex.clone()
+            } else {
+                MakeVertex::new(&l_pnt)
+            };
+            cur_edge.set_free(true);
+            bb.remove(&cur_edge, &v1)?;
+            bb.remove(&cur_edge, &v2)?;
+            bb.add(&cur_edge, &first_vert.oriented(Orientation::Forward))?;
+            bb.add(&cur_edge, &end_vert.oriented(Orientation::Reversed))?;
+            // The curve is one of the sphere.
+            let (uf, vf) = elslib::parameters_sphere(sphere, &f_pnt);
+            let (mut ul, _) = elslib::parameters_sphere(sphere, &l_pnt);
+            if ul.abs() <= precision::confusion() {
+                ul = 2.0 * PI;
+            }
+            let trim_curv = TrimmedCurve::with_defaults(sph_surf.v_iso(vf)?, uf, ul)?;
+            bb.update_edge_curve(&cur_edge, Some(Arc::new(Curve::Trimmed(trim_curv))), &l, precision::confusion())?;
+            bb.range(&cur_edge, uf, ul, true)?;
+            let lin2d = Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, vf), Dir2d::DX));
+            let trim_lin2d: HCurve2d = Arc::new(Curve2d::Trimmed(TrimmedCurve2d::with_defaults(lin2d, uf, ul)?));
+            bb.update_edge_pcurve(&cur_edge, Some(trim_lin2d), Some(sph_surf), &l, precision::confusion())?;
+            bb.range_on_surface(&cur_edge, Some(sph_surf), &l, uf, ul)?;
+            brep_lib::same_parameter_edge(&cur_edge, 1.0e-5)?;
+            bb.add(&sphere_wire, &cur_edge)?;
+
+            // The other edges of the face that end at the point get the new vertices.
+            let ac2d = BRepAdaptorCurve2d::new(&cur_edge, &face)?;
+            let f_pnt2d = ac2d.value(ac2d.first_parameter())?;
+            let mut emap = IndexedMapOfShape::new();
+            top_exp::map_shapes(&face, ShapeEnum::Edge, &mut emap);
+            let mut ee = Vec::new();
+            for e in emap.iter() {
+                let edge = topods::edge(e)?;
+                if !bt::degenerated(&edge) {
+                    let (a, b) = top_exp::vertices(&edge, false);
+                    if a.is_same(&v1) || b.is_same(&v1) {
+                        ee.push(edge);
+                    }
+                }
+            }
+            for e in &ee {
+                let e_forward = e.oriented(Orientation::Forward);
+                e_forward.set_free(true);
+                let (a, b) = top_exp::vertices(&e_forward, false);
+                let eec = BRepAdaptorCurve2d::new(&e_forward, &face)?;
+                let is_first = a.is_same(&v1);
+                let (par, old_v, or) = if is_first {
+                    (eec.first_parameter(), a, Orientation::Forward)
+                } else {
+                    (eec.last_parameter(), b, Orientation::Reversed)
+                };
+                let new_v = if eec.value(par)?.distance(&f_pnt2d) <= precision::confusion() {
+                    &first_vert
+                } else {
+                    &end_vert
+                };
+                bb.remove(&e_forward, &old_v)?;
+                bb.add(&e_forward, &new_v.oriented(or))?;
+            }
+            cur_first_vertex = end_vert;
+        }
+        let Some((_, sph_surf, _, _)) = &first else {
+            return Err(no_curve);
+        };
+
+        // The piece of the sphere.
+        let ends = |e: &Edge| -> Result<(Pnt2d, Pnt2d)> {
+            let (c, f, l, _) = bt::curve_on_surface_sl(e, Some(sph_surf), &Location::default());
+            let c = c.ok_or(Error::NullObject("BRepOffset_MakeOffset::CorrectConicalFaces"))?;
+            Ok((c.value(f)?, c.value(l)?))
+        };
+        let (mut u_first, mut u_last) = (precision::REAL_LAST, precision::REAL_FIRST);
+        let mut edges_of_wire = Vec::new();
+        for x in topods::Iterator::of(&sphere_wire) {
+            let edge = topods::edge(&x)?;
+            let (p1, p2) = ends(&edge)?;
+            edges_of_wire.push(edge);
+            for p in [p1, p2] {
+                if p.x() < u_first {
+                    u_first = p.x();
+                }
+                if p.x() > u_last {
+                    u_last = p.x();
+                }
+            }
+        }
+        let mut new_edges: Vec<Shape> = Vec::new();
+        let mut first_edge = Edge::default();
+        let mut p2d1 = Pnt2d::default();
+        for i in 0..edges_of_wire.len() {
+            first_edge = edges_of_wire[i].clone();
+            p2d1 = ends(&first_edge)?.0;
+            if (p2d1.x() - u_first).abs() <= precision::confusion() {
+                edges_of_wire.remove(i);
                 break;
             }
         }
-        if !matched {
-            return None;
-        }
-    }
-    if !seen_dir.iter().all(|&b| b) {
-        return None;
-    }
-    for i in 0..3 {
-        if max[i] - min[i] <= precision::confusion() {
-            return None;
-        }
-    }
-    Some(BoxInfo { min, max })
-}
-
-fn offset_box(info: &BoxInfo, offset: f64, join: JoinType, tol: f64) -> std::result::Result<Shape, OffsetError> {
-    let [x0, y0, z0] = info.min;
-    let [x1, y1, z1] = info.max;
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let dz = z1 - z0;
-
-    if offset < 0.0 || matches!(join, JoinType::Intersection | JoinType::Tangent) {
-        let nx0 = x0 - offset;
-        let nx1 = x1 + offset;
-        let ny0 = y0 - offset;
-        let ny1 = y1 + offset;
-        let nz0 = z0 - offset;
-        let nz1 = z1 + offset;
-        if nx1 - nx0 <= tol || ny1 - ny0 <= tol || nz1 - nz0 <= tol {
-            return Err(OffsetError::UnknownError);
-        }
-        let s = MakeBox::from_corners(&Pnt::new(nx0, ny0, nz0), &Pnt::new(nx1, ny1, nz1))
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        return Ok(s.as_shape().clone());
-    }
-
-    // Arc join with positive offset: exact 26-face Minkowski sum of box + sphere(r).
-    let r = offset;
-    let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-
-    let add_plane_rect = |sw: &mut Sewing,
-                          origin: Pnt,
-                          normal: Dir,
-                          xdir: Dir,
-                          u0: f64,
-                          u1: f64,
-                          v0: f64,
-                          v1: f64| {
-        if let Ok(ax3) = Ax3::new(origin, normal, xdir) {
-            let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-            if let Ok(mf) = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol) {
-                if let Ok(f) = mf.face_result() {
-                    let _ = sw.add(f.as_shape());
-                }
+        new_edges.push(first_edge.oriented(Orientation::Forward).into_shape());
+        let (vf1, mut cur_vertex) = top_exp::vertices(&first_edge, false);
+        for edge in &edges_of_wire {
+            let (v1, v2) = top_exp::vertices(edge, false);
+            if v1.is_same(&cur_vertex) || v2.is_same(&cur_vertex) {
+                new_edges.push(edge.oriented(Orientation::Forward).into_shape());
+                cur_vertex = if v1.is_same(&cur_vertex) { v2 } else { v1 };
             }
         }
-    };
-
-    // 6 offset planar faces.
-    add_plane_rect(&mut sewing, Pnt::new(x0, y0, z1 + r), Dir::DZ, Dir::DX, 0.0, dx, 0.0, dy);
-    add_plane_rect(&mut sewing, Pnt::new(x0, y0, z0 - r), Dir::DZ.reversed(), Dir::DX, 0.0, dx, -dy, 0.0);
-    add_plane_rect(&mut sewing, Pnt::new(x1 + r, y0, z0), Dir::DX, Dir::DY, 0.0, dy, 0.0, dz);
-    add_plane_rect(&mut sewing, Pnt::new(x0 - r, y0, z0), Dir::DX.reversed(), Dir::DY, 0.0, dy, -dz, 0.0);
-    add_plane_rect(&mut sewing, Pnt::new(x0, y1 + r, z0), Dir::DY, Dir::DZ, 0.0, dz, 0.0, dx);
-    add_plane_rect(&mut sewing, Pnt::new(x0, y0 - r, z0), Dir::DY.reversed(), Dir::DZ, 0.0, dz, -dx, 0.0);
-
-    // 12 quarter-cylinder edge fillets.
-    let add_edge_cyl = |sw: &mut Sewing, origin: Pnt, axis_z: Dir, x_start: Dir, len: f64| {
-        if let Ok(ax3) = Ax3::new(origin, axis_z, x_start) {
-            if let Ok(cyl) = CylindricalSurface::new(ax3, r) {
-                let surf = Arc::new(Surface::Cylinder(cyl));
-                if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, FRAC_PI_2, 0.0, len, tol) {
-                    if let Ok(f) = mf.face_result() {
-                        let _ = sw.add(f.as_shape());
-                    }
-                }
+        let (v_first, v_last) = if p2d1.y() > 0.0 { (p2d1.y(), PI / 2.0) } else { (-PI / 2.0, p2d1.y()) };
+        let mf = MakeFace::surface_bounds(sph_surf, u_first, u_last, v_first, v_last, precision::confusion())?;
+        let mut new_spherical_face = mf.face_result()?.clone();
+        let mut deg_edge = Edge::default();
+        for e in Explorer::find(&new_spherical_face, ShapeEnum::Edge) {
+            deg_edge = topods::edge(&e)?;
+            if bt::degenerated(&deg_edge) {
+                break;
             }
         }
-    };
-
-    let nx = Dir::DX.reversed();
-    let ny = Dir::DY.reversed();
-    let nz = Dir::DZ.reversed();
-
-    // 4 edges parallel to Z
-    add_edge_cyl(&mut sewing, Pnt::new(x1, y1, z0), Dir::DZ, Dir::DX, dz);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DZ, Dir::DY, dz);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DZ, nx, dz);
-    add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DZ, ny, dz);
-
-    // 4 edges parallel to X
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z1), Dir::DX, Dir::DY, dx);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DX, Dir::DZ, dx);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DX, ny, dx);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DX, nz, dx);
-
-    // 4 edges parallel to Y
-    add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z1), Dir::DY, Dir::DZ, dy);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DY, nx, dy);
-    add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DY, nz, dy);
-    add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DY, Dir::DX, dy);
-
-    // 8 eighth-sphere corner patches.
-    let corners = [
-        (Pnt::new(x1, y1, z1), 0.0, FRAC_PI_2, 0.0, FRAC_PI_2),
-        (Pnt::new(x0, y1, z1), FRAC_PI_2, PI, 0.0, FRAC_PI_2),
-        (Pnt::new(x0, y0, z1), PI, 3.0 * FRAC_PI_2, 0.0, FRAC_PI_2),
-        (Pnt::new(x1, y0, z1), 3.0 * FRAC_PI_2, TAU, 0.0, FRAC_PI_2),
-        (Pnt::new(x1, y1, z0), 0.0, FRAC_PI_2, -FRAC_PI_2, 0.0),
-        (Pnt::new(x0, y1, z0), FRAC_PI_2, PI, -FRAC_PI_2, 0.0),
-        (Pnt::new(x0, y0, z0), PI, 3.0 * FRAC_PI_2, -FRAC_PI_2, 0.0),
-        (Pnt::new(x1, y0, z0), 3.0 * FRAC_PI_2, TAU, -FRAC_PI_2, 0.0),
-    ];
-    for (cp, u0, u1, v0, v1) in corners {
-        if let Ok(ax3) = Ax3::new(cp, Dir::DZ, Dir::DX) {
-            if let Ok(sph) = SphericalSurface::new(ax3, r) {
-                let surf = Arc::new(Surface::Sphere(sph));
-                if let Ok(mf) = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol) {
-                    if let Ok(f) = mf.face_result() {
-                        // Drop the zero-length degenerated pole edge from each spherical triangle wire
-                        // so sewing matches OCCT's exact 48-edge (3-sided octant) topology.
-                        let bb = Builder;
-                        let clean_f = bb.make_face(Some(Arc::clone(&surf)), tol);
-                        let mut exp_w = Explorer::find(f.as_shape(), ShapeEnum::Wire);
-                        while exp_w.more() {
-                            let new_w = bb.make_wire();
-                            let mut exp_e = Explorer::find(exp_w.current(), ShapeEnum::Edge);
-                            while exp_e.more() {
-                                if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-                                    if !bt::degenerated(&e) {
-                                        let _ = bb.add(new_w.as_shape(), e.as_shape());
-                                    }
-                                }
-                                exp_e.next();
-                            }
-                            let ws = new_w.as_shape().clone();
-                            ws.set_closed(true);
-                            let _ = bb.add(clean_f.as_shape(), new_w.as_shape());
-                            exp_w.next();
-                        }
-                        let _ = sewing.add(clean_f.as_shape());
-                    }
-                }
+        let deg_vertex = top_exp::first_vertex(&deg_edge, false);
+        let mut old_edge = Edge::default();
+        for e in Explorer::find(&new_spherical_face, ShapeEnum::Edge) {
+            old_edge = topods::edge(&e)?;
+            let (v1, v2) = top_exp::vertices(&old_edge, false);
+            if !v1.is_same(&deg_vertex) && !v2.is_same(&deg_vertex) {
+                break;
             }
         }
+        let (v1, v2) = top_exp::vertices(&old_edge, false);
+        let mut substitutor = Substitution::new();
+        substitutor.substitute(
+            &v1.oriented(Orientation::Forward),
+            &[vf1.oriented(Orientation::Forward).into_shape()],
+        );
+        if !v1.is_same(&v2) {
+            substitutor.substitute(
+                &v2.oriented(Orientation::Forward),
+                &[cur_vertex.oriented(Orientation::Forward).into_shape()],
+            );
+        }
+        substitutor.substitute(&old_edge.oriented(Orientation::Forward), &new_edges);
+        substitutor.build(&new_spherical_face)?;
+        if substitutor.is_copied(&new_spherical_face) {
+            let copy = substitutor.copy(&new_spherical_face)?.first().cloned();
+            new_spherical_face = topods::face(&copy.ok_or(Error::NoSuchObject("BRepTools_Substitution::Copy"))?)?;
+        }
+
+        // It goes into the shell.
+        let shell = Iterator::next(&mut Explorer::find(&self.offset_shape, ShapeEnum::Shell));
+        let shell = shell.ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::CorrectConicalFaces"))?;
+        shell.set_free(true);
+        bb.add(&shell, &new_spherical_face)?;
+        if !shell.closed() && bt::is_closed(&shell) {
+            shell.set_closed(true);
+        }
+        Ok(())
     }
 
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    let sewed = sewing.sewed_shape();
-    wrap_shell_as_solid(sewed)
-}
-
-fn thick_solid_box(
-    input: &Shape,
-    info: &BoxInfo,
-    closing: &HashSet<ShapeKey>,
-    offset: f64,
-    join: JoinType,
-    inter: bool,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let mut bmin = info.min;
-    let mut bmax = info.max;
-    let ext = offset.abs().max(1.0);
-
-    // Determine which of the 6 box faces are closing faces.
-    let mut is_closing = [false; 6]; // -x, +x, -y, +y, -z, +z
-    let mut exp = Explorer::find(input, ShapeEnum::Face);
-    while exp.more() {
-        let fk = ShapeKey(exp.current().clone());
-        if closing.contains(&fk) {
-            if let Ok(f) = Face::try_from(exp.current().clone()) {
-                if let Some((n, _)) = face_outward_normal(&f) {
-                    let c = [n.x(), n.y(), n.z()];
-                    for axis in 0..3 {
-                        if (c[axis].abs() - 1.0).abs() < 1e-9 {
-                            let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                            is_closing[slot] = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        exp.next();
-    }
-
-    if offset < 0.0 {
-        let t = -offset;
-        for axis in 0..3 {
-            let unext_min = if is_closing[axis * 2] {
-                info.min[axis]
-            } else {
-                info.min[axis] + t
-            };
-            let unext_max = if is_closing[axis * 2 + 1] {
-                info.max[axis]
-            } else {
-                info.max[axis] - t
-            };
-            if unext_max - unext_min <= tol {
-                // With `Intersection = true` (full global intersection mode), an inward shell
-                // whose walls meet or cross so the cavity vanishes leaves the solid unchanged
-                // (e.g. `shell/box-walls-meeting`). With `Intersection = false`, fail cleanly
-                // per OCCT #1910.
-                if inter {
-                    return Ok(input.clone());
-                }
-                return Err(OffsetError::UnknownError);
-            }
-            if is_closing[axis * 2] {
-                bmin[axis] -= ext;
-            } else {
-                bmin[axis] += t;
-            }
-            if is_closing[axis * 2 + 1] {
-                bmax[axis] += ext;
-            } else {
-                bmax[axis] -= t;
-            }
-            if bmax[axis] - bmin[axis] <= tol {
-                return Err(OffsetError::UnknownError);
-            }
-        }
-        let cavity = MakeBox::from_corners(
-            &Pnt::new(bmin[0], bmin[1], bmin[2]),
-            &Pnt::new(bmax[0], bmax[1], bmax[2]),
-        )
-        .solid()
-        .map_err(|_| OffsetError::UnknownError)?;
-        let mut cut = Cut::new(input.clone(), cavity.as_shape().clone());
-        cut.build();
-        if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-            let res = cut.shape().clone();
-            if inward_thick_solid_removed_material(input, &res, tol) {
-                Ok(res)
-            } else {
-                Err(OffsetError::UnknownError)
-            }
-        } else {
-            Err(OffsetError::UnknownError)
-        }
-    } else {
-        // Positive offset thick solid: outer solid expanded on kept faces, flush on closing faces,
-        // cut by original solid extended on closing faces so closing openings remain open.
-        let mut imin = info.min;
-        let mut imax = info.max;
-        for axis in 0..3 {
-            if is_closing[axis * 2] {
-                imin[axis] -= ext;
-            }
-            if is_closing[axis * 2 + 1] {
-                imax[axis] += ext;
-            }
-        }
-        let inner = MakeBox::from_corners(
-            &Pnt::new(imin[0], imin[1], imin[2]),
-            &Pnt::new(imax[0], imax[1], imax[2]),
-        )
-        .solid()
-        .map_err(|_| OffsetError::UnknownError)?;
-
-        let outer_shape = if matches!(join, JoinType::Arc) {
-            // Extend box outward on closing faces before taking the exact Minkowski sum,
-            // then clip flush at each closing face plane so kept edges/corners are rounded
-            // with radius `offset` while openings remain flat and flush.
-            let ext_pad = offset + 1.0;
-            let clip_pad = offset + 2.0;
-            let mut emin = info.min;
-            let mut emax = info.max;
-            let mut cmin = info.min;
-            let mut cmax = info.max;
-            for axis in 0..3 {
-                if is_closing[axis * 2] {
-                    emin[axis] -= ext_pad;
-                } else {
-                    cmin[axis] -= clip_pad;
-                }
-                if is_closing[axis * 2 + 1] {
-                    emax[axis] += ext_pad;
-                } else {
-                    cmax[axis] += clip_pad;
-                }
-            }
-            let ext_info = BoxInfo { min: emin, max: emax };
-            let rounded = offset_box(&ext_info, offset, JoinType::Arc, tol)?;
-            let clip_box = MakeBox::from_corners(
-                &Pnt::new(cmin[0], cmin[1], cmin[2]),
-                &Pnt::new(cmax[0], cmax[1], cmax[2]),
-            )
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-            let mut cmn = Common::new(rounded, clip_box.as_shape().clone());
-            cmn.build();
-            if !cmn.is_done() || cmn.has_errors() || cmn.shape().is_null() {
-                return Err(OffsetError::UnknownError);
-            }
-            cmn.shape().clone()
-        } else {
-            let mut omin = info.min;
-            let mut omax = info.max;
-            for axis in 0..3 {
-                if !is_closing[axis * 2] {
-                    omin[axis] -= offset;
-                }
-                if !is_closing[axis * 2 + 1] {
-                    omax[axis] += offset;
-                }
-            }
-            MakeBox::from_corners(
-                &Pnt::new(omin[0], omin[1], omin[2]),
-                &Pnt::new(omax[0], omax[1], omax[2]),
-            )
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?
-            .as_shape()
-            .clone()
-        };
-
-        let mut cut = Cut::new(outer_shape, inner.as_shape().clone());
-        cut.build();
-        if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-            Ok(cut.shape().clone())
-        } else {
-            Err(OffsetError::UnknownError)
-        }
-    }
-}
-
-// ===========================================================================
-// Analytic Cylinder detection & offsetting
-// ===========================================================================
-
-struct CylinderInfo {
-    axis: Ax3,
-    radius: f64,
-    z_min: f64,
-    z_max: f64,
-    cyl_face: Face,
-    bottom_face: Option<Face>,
-    top_face: Option<Face>,
-}
-
-fn detect_cylinder(shape: &Shape) -> Option<CylinderInfo> {
-    let mut cyl_face: Option<Face> = None;
-    let mut cyl_surf: Option<CylindricalSurface> = None;
-    let mut planes: Vec<(Face, Vec3, Pnt)> = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        let f = Face::try_from(exp.current().clone()).ok()?;
-        let surf = bt::surface_transformed(&f).ok().flatten()?;
-        match surf.as_ref() {
-            Surface::Cylinder(c) => {
-                if cyl_face.is_some() {
-                    return None;
-                }
-                cyl_face = Some(f);
-                cyl_surf = Some(*c);
-            }
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(&f)?;
-                planes.push((f, n, p));
-            }
-            _ => return None,
-        }
-        exp.next();
-    }
-    let cyl_f = cyl_face?;
-    let cyl = cyl_surf?;
-    if planes.len() != 2 {
-        return None;
-    }
-
-    let z_dir = Vec3::from_dir(cyl.position().direction());
-    let origin = *cyl.position().location();
-    let mut z_min = f64::INFINITY;
-    let mut z_max = f64::NEG_INFINITY;
-    let mut bottom_face = None;
-    let mut top_face = None;
-
-    for (pf, pn, pp) in planes {
-        if pn.dot(&z_dir).abs() < 1.0 - 1e-9 {
-            return None;
-        }
-        let z = Vec3::from_points(&origin, &pp).dot(&z_dir);
-        if z < z_min {
-            z_min = z;
-            bottom_face = Some(pf.clone());
-        }
-        if z > z_max {
-            z_max = z;
-            top_face = Some(pf);
-        }
-    }
-    if z_max - z_min <= precision::confusion() {
-        return None;
-    }
-    Some(CylinderInfo {
-        axis: *cyl.position(),
-        radius: cyl.radius(),
-        z_min,
-        z_max,
-        cyl_face: cyl_f,
-        bottom_face,
-        top_face,
-    })
-}
-
-fn offset_cylinder(
-    info: &CylinderInfo,
-    offset: f64,
-    join: JoinType,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let nr = info.radius + offset;
-    let h = info.z_max - info.z_min;
-    let z_dir = Vec3::from_dir(info.axis.direction());
-    let origin = *info.axis.location();
-
-    if offset < 0.0 || matches!(join, JoinType::Intersection | JoinType::Tangent) {
-        let nh = h + 2.0 * offset;
-        if nr <= tol || nh <= tol {
-            return Err(OffsetError::UnknownError);
-        }
-        let new_origin = origin.translated(&z_dir.multiplied(info.z_min - offset));
-        let ax2 = Ax2::new(
-            new_origin,
-            *info.axis.direction(),
-            *info.axis.x_direction(),
-        )
-        .map_err(|_| OffsetError::UnknownError)?;
-        let s = MakeOneAxis::cylinder_axes(ax2, nr, nh)
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        return Ok(s.as_shape().clone());
-    }
-
-    // Arc join with positive offset: cylinder + 2 disk caps + 2 quarter-torus rim fillets.
-    let r = offset;
-    let major = info.radius;
-    let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-
-    // Outer cylinder wall (radius R + r, height H)
-    let wall_origin = origin.translated(&z_dir.multiplied(info.z_min));
-    if let Ok(ax3) = Ax3::new(wall_origin, *info.axis.direction(), *info.axis.x_direction()) {
-        if let Ok(cyl) = CylindricalSurface::new(ax3, major + r) {
-            let surf = Arc::new(Surface::Cylinder(cyl));
-            if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, h, tol) {
-                if let Ok(f) = mf.face_result() {
-                    let _ = sewing.add(f.as_shape());
-                }
-            }
-        }
-    }
-
-    // Top & bottom quarter-torus fillets
-    for (z_pos, v0, v1) in [(info.z_max, 0.0, FRAC_PI_2), (info.z_min, -FRAC_PI_2, 0.0)] {
-        let tor_origin = origin.translated(&z_dir.multiplied(z_pos));
-        if let Ok(ax3) = Ax3::new(tor_origin, *info.axis.direction(), *info.axis.x_direction()) {
-            if let Ok(tor) = ToroidalSurface::new(ax3, major, r) {
-                let surf = Arc::new(Surface::Torus(tor));
-                if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, TAU, v0, v1, tol) {
-                    if let Ok(f) = mf.face_result() {
-                        let _ = sewing.add(f.as_shape());
-                    }
-                }
-            }
-        }
-    }
-
-    // Top & bottom circular disk caps (radius R)
-    let add_disk = |sw: &mut Sewing, z_pos: f64, reverse: bool| {
-        let p = origin.translated(&z_dir.multiplied(z_pos));
-        let n = if reverse {
-            info.axis.direction().reversed()
-        } else {
-            *info.axis.direction()
-        };
-        if let Ok(ax3) = Ax3::new(p, n, *info.axis.x_direction()) {
-            let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-            if let Ok(ax2) = Ax2::new(p, n, *info.axis.x_direction()) {
-                if let Ok(circ) = Circle::new(ax2, major) {
-                    let ch = Arc::new(Curve::Circle(circ));
-                    if let Ok(me) = MakeEdge::curve_params(&ch, 0.0, TAU) {
-                        if let Ok(e) = me.edge() {
-                            let bb = Builder;
-                            let w = bb.make_wire();
-                            let _ = bb.add(w.as_shape(), e.as_shape());
-                            let ws = w.as_shape().clone();
-                            ws.set_closed(true);
-                            if let Ok(mf) = MakeFace::surface_wire(&surf, &w, true) {
-                                if let Ok(f) = mf.face_result() {
-                                    let _ = sw.add(f.as_shape());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
-    add_disk(&mut sewing, info.z_max + r, false);
-    add_disk(&mut sewing, info.z_min - r, true);
-
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    wrap_shell_as_solid(sewing.sewed_shape())
-}
-
-fn thick_solid_cylinder(
-    input: &Shape,
-    info: &CylinderInfo,
-    closing: &HashSet<ShapeKey>,
-    offset: f64,
-    _join: JoinType,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let ext = offset.abs().max(1.0);
-    let close_bot = info
-        .bottom_face
-        .as_ref()
-        .is_some_and(|f| closing.contains(&ShapeKey(f.as_shape().clone())));
-    let close_top = info
-        .top_face
-        .as_ref()
-        .is_some_and(|f| closing.contains(&ShapeKey(f.as_shape().clone())));
-    let close_cyl = closing.contains(&ShapeKey(info.cyl_face.as_shape().clone()));
-
-    let z_dir = Vec3::from_dir(info.axis.direction());
-    let origin = *info.axis.location();
-
-    if close_cyl {
-        let ax_dir = *info.axis.direction();
-        let ax_x = *info.axis.x_direction();
-        if offset < 0.0 {
-            let t = -offset;
-            let unext_z0 = if close_bot {
-                info.z_min
-            } else {
-                info.z_min + t
-            };
-            let unext_z1 = if close_top {
-                info.z_max
-            } else {
-                info.z_max - t
-            };
-            if unext_z1 - unext_z0 <= tol {
-                return Err(OffsetError::UnknownError);
-            }
-            let mut lumps: Vec<Shape> = Vec::new();
-            if !close_bot {
-                let o_bot = origin.translated(&z_dir.multiplied(info.z_min));
-                let ax2 = Ax2::new(o_bot, ax_dir, ax_x).map_err(|_| OffsetError::UnknownError)?;
-                let d = MakeOneAxis::cylinder_axes(ax2, info.radius, t)
-                    .solid()
-                    .map_err(|_| OffsetError::UnknownError)?;
-                lumps.push(d.as_shape().clone());
-            }
-            if !close_top {
-                let o_top = origin.translated(&z_dir.multiplied(info.z_max - t));
-                let ax2 = Ax2::new(o_top, ax_dir, ax_x).map_err(|_| OffsetError::UnknownError)?;
-                let d = MakeOneAxis::cylinder_axes(ax2, info.radius, t)
-                    .solid()
-                    .map_err(|_| OffsetError::UnknownError)?;
-                lumps.push(d.as_shape().clone());
-            }
-            if lumps.is_empty() {
-                return Err(OffsetError::UnknownError);
-            }
-            if lumps.len() == 1 {
-                return Ok(lumps.into_iter().next().unwrap());
-            }
-            let bb = Builder;
-            let comp = bb.make_compound();
-            for s in lumps {
-                let _ = bb.add(comp.as_shape(), &s);
-            }
-            return Ok(comp.as_shape().clone());
-        } else {
-            let t = offset;
-            let mut lumps: Vec<Shape> = Vec::new();
-            if !close_bot {
-                let o_bot = origin.translated(&z_dir.multiplied(info.z_min - t));
-                let ax2 = Ax2::new(o_bot, ax_dir, ax_x).map_err(|_| OffsetError::UnknownError)?;
-                let d = MakeOneAxis::cylinder_axes(ax2, info.radius, t)
-                    .solid()
-                    .map_err(|_| OffsetError::UnknownError)?;
-                lumps.push(d.as_shape().clone());
-            }
-            if !close_top {
-                let o_top = origin.translated(&z_dir.multiplied(info.z_max));
-                let ax2 = Ax2::new(o_top, ax_dir, ax_x).map_err(|_| OffsetError::UnknownError)?;
-                let d = MakeOneAxis::cylinder_axes(ax2, info.radius, t)
-                    .solid()
-                    .map_err(|_| OffsetError::UnknownError)?;
-                lumps.push(d.as_shape().clone());
-            }
-            if lumps.is_empty() {
-                return Err(OffsetError::UnknownError);
-            }
-            if lumps.len() == 1 {
-                return Ok(lumps.into_iter().next().unwrap());
-            }
-            let bb = Builder;
-            let comp = bb.make_compound();
-            for s in lumps {
-                let _ = bb.add(comp.as_shape(), &s);
-            }
-            return Ok(comp.as_shape().clone());
-        }
-    }
-
-    if offset < 0.0 {
-        let t = -offset;
-        let nr = info.radius - t;
-        let unext_z0 = if close_bot {
-            info.z_min
-        } else {
-            info.z_min + t
-        };
-        let unext_z1 = if close_top {
-            info.z_max
-        } else {
-            info.z_max - t
-        };
-        if nr <= tol || unext_z1 - unext_z0 <= tol {
-            return Err(OffsetError::UnknownError);
-        }
-        let z0 = if close_bot {
-            info.z_min - ext
-        } else {
-            info.z_min + t
-        };
-        let z1 = if close_top {
-            info.z_max + ext
-        } else {
-            info.z_max - t
-        };
-        if z1 - z0 <= tol {
-            return Err(OffsetError::UnknownError);
-        }
-        let new_origin = origin.translated(&z_dir.multiplied(z0));
-        let ax2 = Ax2::new(
-            new_origin,
-            *info.axis.direction(),
-            *info.axis.x_direction(),
-        )
-        .map_err(|_| OffsetError::UnknownError)?;
-        let cavity = MakeOneAxis::cylinder_axes(ax2, nr, z1 - z0)
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        let mut cut = Cut::new(input.clone(), cavity.as_shape().clone());
-        cut.build();
-        if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-            let res = cut.shape().clone();
-            if inward_thick_solid_removed_material(input, &res, tol) {
-                Ok(res)
-            } else {
-                Err(OffsetError::UnknownError)
-            }
-        } else {
-            Err(OffsetError::UnknownError)
-        }
-    } else {
-        let nr = info.radius + offset;
-        let oz0 = if close_bot {
-            info.z_min
-        } else {
-            info.z_min - offset
-        };
-        let oz1 = if close_top {
-            info.z_max
-        } else {
-            info.z_max + offset
-        };
-        let iz0 = if close_bot {
-            info.z_min - ext
-        } else {
-            info.z_min
-        };
-        let iz1 = if close_top {
-            info.z_max + ext
-        } else {
-            info.z_max
-        };
-        let o_origin = origin.translated(&z_dir.multiplied(oz0));
-        let i_origin = origin.translated(&z_dir.multiplied(iz0));
-        let o_ax2 = Ax2::new(o_origin, *info.axis.direction(), *info.axis.x_direction())
-            .map_err(|_| OffsetError::UnknownError)?;
-        let i_ax2 = Ax2::new(i_origin, *info.axis.direction(), *info.axis.x_direction())
-            .map_err(|_| OffsetError::UnknownError)?;
-        let outer = MakeOneAxis::cylinder_axes(o_ax2, nr, oz1 - oz0)
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        let inner = MakeOneAxis::cylinder_axes(i_ax2, info.radius, iz1 - iz0)
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        let mut cut = Cut::new(outer.as_shape().clone(), inner.as_shape().clone());
-        cut.build();
-        if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-            Ok(cut.shape().clone())
-        } else {
-            Err(OffsetError::UnknownError)
-        }
-    }
-}
-
-// ===========================================================================
-// Analytic Sphere detection
-// ===========================================================================
-
-struct SphereInfo {
-    center: Pnt,
-    radius: f64,
-}
-
-fn detect_sphere(shape: &Shape) -> Option<SphereInfo> {
-    let mut sph = None;
-    let mut count = 0usize;
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        count += 1;
-        let f = Face::try_from(exp.current().clone()).ok()?;
-        let surf = bt::surface_transformed(&f).ok().flatten()?;
-        match surf.as_ref() {
-            Surface::Sphere(s) => {
-                sph = Some(SphereInfo {
-                    center: *s.position().location(),
-                    radius: s.radius(),
-                });
-            }
-            Surface::BSpline(_) | Surface::Bezier(_) => {
-                // Recognize an exact full sphere represented as a rational NURBS/Bezier surface.
-                let (u0, u1, v0, v1) = surf.bounds();
-                let nu = 12usize;
-                let nv = 8usize;
-                let mut pts: Vec<Pnt> = Vec::with_capacity((nu + 1) * (nv + 1));
-                let mut xmin = f64::INFINITY;
-                let mut xmax = f64::NEG_INFINITY;
-                let mut ymin = f64::INFINITY;
-                let mut ymax = f64::NEG_INFINITY;
-                let mut zmin = f64::INFINITY;
-                let mut zmax = f64::NEG_INFINITY;
-                for iu in 0..=nu {
-                    let u = u0 + (u1 - u0) * (iu as f64) / (nu as f64);
-                    for iv in 0..=nv {
-                        let v = v0 + (v1 - v0) * (iv as f64) / (nv as f64);
-                        let p = surf.value(u, v).ok()?;
-                        xmin = xmin.min(p.x());
-                        xmax = xmax.max(p.x());
-                        ymin = ymin.min(p.y());
-                        ymax = ymax.max(p.y());
-                        zmin = zmin.min(p.z());
-                        zmax = zmax.max(p.z());
-                        pts.push(p);
-                    }
-                }
-                let rx = 0.5 * (xmax - xmin);
-                let ry = 0.5 * (ymax - ymin);
-                let rz = 0.5 * (zmax - zmin);
-                let r = (rx + ry + rz) / 3.0;
-                if r <= 1e-6
-                    || (rx - r).abs() > 1e-4 * r
-                    || (ry - r).abs() > 1e-4 * r
-                    || (rz - r).abs() > 1e-4 * r
-                {
-                    return None;
-                }
-                let center = Pnt::new(0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax));
-                for p in &pts {
-                    if (p.distance(&center) - r).abs() > 1e-5 * r.max(1.0) {
-                        return None;
-                    }
-                }
-                sph = Some(SphereInfo { center, radius: r });
-            }
-            _ => return None,
-        }
-        exp.next();
-    }
-    if count == 1 { sph } else { None }
-}
-
-// ===========================================================================
-// General planar polyhedron offset (exact 3-plane vertex intersections)
-// ===========================================================================
-
-fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let inv = 1.0 / det;
-    let x = (b[0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (b[1] * a[2][2] - a[1][2] * b[2])
-        + a[0][2] * (b[1] * a[2][1] - a[1][1] * b[2]))
-        * inv;
-    let y = (a[0][0] * (b[1] * a[2][2] - a[1][2] * b[2])
-        - b[0] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * b[2] - b[1] * a[2][0]))
-        * inv;
-    let z = (a[0][0] * (a[1][1] * b[2] - b[1] * a[2][1])
-        - a[0][1] * (a[1][0] * b[2] - b[1] * a[2][0])
-        + b[0] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-        * inv;
-    Some([x, y, z])
-}
-
-/// Offsets a closed manifold polyhedron with planar faces by shifting every face
-/// plane along its outward normal and recomputing every vertex as the exact
-/// intersection of its incident offset planes.
-fn offset_polyhedron(
-    shape: &Shape,
-    default_offset: f64,
-    closing_faces: &HashSet<ShapeKey>,
-    face_offset: &HashMap<ShapeKey, f64>,
-    closing_extend: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    // Collect faces and their offset planes: n · p = d_new.
-    let mut faces: Vec<Face> = Vec::new();
-    let mut planes: Vec<(Vec3, f64, Orientation)> = Vec::new();
-    let mut face_idx_map: HashMap<ShapeKey, usize> = HashMap::new();
-    let mut vert_faces: HashMap<ShapeKey, Vec<usize>> = HashMap::new();
-
-    let mut exp_f = Explorer::find(shape, ShapeEnum::Face);
-    while exp_f.more() {
-        let Ok(f) = Face::try_from(exp_f.current().clone()) else {
-            return Err(OffsetError::UnknownError);
-        };
-        let Some((n, p)) = face_outward_normal(&f) else {
-            return Err(OffsetError::UnknownError);
-        };
-        let fk = ShapeKey(f.as_shape().clone());
-        let shift = if closing_faces.contains(&fk) {
-            closing_extend
-        } else {
-            face_offset.get(&fk).copied().unwrap_or(default_offset)
-        };
-        let d_new = n.x() * p.x() + n.y() * p.y() + n.z() * p.z() + shift;
-        let idx = faces.len();
-        face_idx_map.insert(fk, idx);
-        faces.push(f.clone());
-        planes.push((n, d_new, f.orientation()));
-
-        let mut exp_v = Explorer::find(f.as_shape(), ShapeEnum::Vertex);
-        while exp_v.more() {
-            let vk = ShapeKey(exp_v.current().clone());
-            let entry = vert_faces.entry(vk).or_default();
-            if !entry.contains(&idx) {
-                entry.push(idx);
-            }
-            exp_v.next();
-        }
-        exp_f.next();
-    }
-
-    if faces.is_empty() {
-        return Err(OffsetError::UnknownError);
-    }
-
-    // Recompute every vertex via 3-plane intersection.
-    let bb = Builder;
-    let mut new_verts: HashMap<ShapeKey, Vertex> = HashMap::new();
-    for (vk, fidxs) in &vert_faces {
-        if fidxs.len() < 3 {
-            return Err(OffsetError::UnknownError);
-        }
-        // Pick 3 non-coplanar planes.
-        let mut solved = None;
-        'outer: for i in 0..fidxs.len() {
-            for j in (i + 1)..fidxs.len() {
-                for k in (j + 1)..fidxs.len() {
-                    let (n0, d0, _) = planes[fidxs[i]];
-                    let (n1, d1, _) = planes[fidxs[j]];
-                    let (n2, d2, _) = planes[fidxs[k]];
-                    if let Some(pt) = solve_3x3(
-                        [
-                            [n0.x(), n0.y(), n0.z()],
-                            [n1.x(), n1.y(), n1.z()],
-                            [n2.x(), n2.y(), n2.z()],
-                        ],
-                        [d0, d1, d2],
-                    ) {
-                        solved = Some(Pnt::new(pt[0], pt[1], pt[2]));
-                        break 'outer;
-                    }
-                }
-            }
-        }
-        let Some(new_pt) = solved else {
-            return Err(OffsetError::UnknownError);
-        };
-        new_verts.insert(vk.clone(), bb.make_vertex(&new_pt, tol));
-    }
-
-    // Rebuild shared edges and faces.
-    let mut edge_map: HashMap<ShapeKey, Edge> = HashMap::new();
-    let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-
-    for (fi, orig_f) in faces.iter().enumerate() {
-        let (n, d_new, _f_ori) = planes[fi];
-        let p_on = Pnt::new(n.x() * d_new, n.y() * d_new, n.z() * d_new);
-        let plane_n = Dir::from_vec(n).map_err(|_| OffsetError::UnknownError)?;
-        let surf: Arc<Surface> = Arc::new(Surface::Plane(Plane::from_pnt_dir(p_on, plane_n)));
-
-        // Explore the original face oriented FORWARD so edge orientations compose
-        // wire orientation * edge orientation relative to the outward normal `n`.
-        let fwd_orig_f = oriented_clone(orig_f.as_shape(), Orientation::Forward);
-        let mut new_f_wires: Vec<Wire> = Vec::new();
-        let mut exp_w = Explorer::find(&fwd_orig_f, ShapeEnum::Wire);
-        while exp_w.more() {
-            if let Ok(orig_w) = Wire::try_from(exp_w.current().clone()) {
-                let new_w = bb.make_wire();
-                let mut exp_e = Explorer::find(orig_w.as_shape(), ShapeEnum::Edge);
-                while exp_e.more() {
-                    if let Ok(orig_e) = Edge::try_from(exp_e.current().clone()) {
-                        let ek = ShapeKey(orig_e.as_shape().clone());
-                        let new_e = if let Some(existing) = edge_map.get(&ek) {
-                            Edge::try_from(oriented_clone(
-                                existing.as_shape(),
-                                orig_e.orientation(),
-                            ))
-                            .map_err(|_| OffsetError::UnknownError)?
-                        } else {
-                            let (v1, v2) = top_exp::vertices(&orig_e, false);
-                            let nv1 = new_verts
-                                .get(&ShapeKey(v1.as_shape().clone()))
-                                .ok_or(OffsetError::UnknownError)?;
-                            let nv2 = new_verts
-                                .get(&ShapeKey(v2.as_shape().clone()))
-                                .ok_or(OffsetError::UnknownError)?;
-                            let p1 = bt::pnt(nv1);
-                            let p2 = bt::pnt(nv2);
-                            let orig_dir = Vec3::from_points(&bt::pnt(&v1), &bt::pnt(&v2));
-                            let new_dir = Vec3::from_points(&p1, &p2);
-                            if new_dir.magnitude() <= tol || new_dir.dot(&orig_dir) <= 0.0 {
-                                // Edge collapsed or flipped direction.
-                                return Err(OffsetError::UnknownError);
-                            }
-                            let me = MakeEdge::from_vertices(nv1, nv2)
-                                .map_err(|_| OffsetError::UnknownError)?;
-                            let e_fwd = me.edge().map_err(|_| OffsetError::UnknownError)?.clone();
-                            edge_map.insert(ek, e_fwd.clone());
-                            Edge::try_from(oriented_clone(
-                                e_fwd.as_shape(),
-                                orig_e.orientation(),
-                            ))
-                            .map_err(|_| OffsetError::UnknownError)?
-                        };
-                        let _ = bb.add(new_w.as_shape(), new_e.as_shape());
-                    }
-                    exp_e.next();
-                }
-                let ws = new_w.as_shape().clone();
-                ws.set_closed(true);
-                new_f_wires.push(new_w);
-            }
-            exp_w.next();
-        }
-
-        // Flip wires if original face was REVERSED so every face's wire is CCW around outward normal `n`.
-        let new_f = bb.make_face(Some(Arc::clone(&surf)), tol);
-        let need_flip_wires = planes[fi].2 == Orientation::Reversed;
-        for w in new_f_wires {
-            if need_flip_wires {
-                let rw = crate::shape_maps::reversed_clone(w.as_shape());
-                let _ = bb.add(new_f.as_shape(), &rw);
-            } else {
-                let _ = bb.add(new_f.as_shape(), w.as_shape());
-            }
-        }
-        // Build exact 2D pcurves for every edge on the planar face.
-        let mut sfe = occt_shapefix::edge::ShapeFixEdge::new();
-        let mut exp_ef = Explorer::find(new_f.as_shape(), ShapeEnum::Edge);
-        while exp_ef.more() {
-            if let Ok(e) = Edge::try_from(exp_ef.current().clone()) {
-                let _ = sfe.fix_add_pcurve_face(&e, &new_f, false, tol);
-                let _ = sfe.fix_same_parameter_face(&e, &new_f, tol);
-            }
-            exp_ef.next();
-        }
-        let _ = sewing.add(new_f.as_shape());
-    }
-
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    wrap_shell_as_solid(sewing.sewed_shape())
-}
-
-fn wrap_shell_as_solid(sewed: &Shape) -> std::result::Result<Shape, OffsetError> {
-    let bb = Builder;
-    let exp = Explorer::find(sewed, ShapeEnum::Shell);
-    if exp.more() {
-        let mut sh = Shell::try_from(exp.current().clone()).map_err(|_| OffsetError::UnknownError)?;
-        // Ensure positive outward orientation using signed volume.
-        let solid_tmp: Solid = bb.make_solid();
-        let _ = bb.add(solid_tmp.as_shape(), sh.as_shape());
-        if let Ok(gp) = occt_gprop::brep_gprop::volume_properties(solid_tmp.as_shape(), false, false)
+    /// `BRepOffset_MakeOffset::Intersection3D`: intersects the parallel faces with each other and with the closing
+    /// faces.
+    pub fn intersection_3d(&mut self, inter: &mut Inter3d) -> Result<()> {
+        // `build_shells_complete_inter` does it for solids of plane faces, under the same conditions as there.
+        if self.inter
+            && self.join == JoinType::Intersection
+            && self.is_planar
+            && !self.thickening
+            && self.faces.is_empty()
+            && is_solid(&self.shape)
         {
-            if gp.mass() < 0.0 {
-                sh = Shell::try_from(crate::shape_maps::reversed_clone(sh.as_shape()))
-                    .map_err(|_| OffsetError::UnknownError)?;
-                let solid: Solid = bb.make_solid();
-                let _ = bb.add(solid.as_shape(), sh.as_shape());
-                return Ok(solid.as_shape().clone());
-            }
+            return Ok(());
         }
-        Ok(solid_tmp.as_shape().clone())
-    } else {
-        Ok(sewed.clone())
-    }
-}
-
-fn inward_thick_solid_removed_material(input: &Shape, res: &Shape, tol: f64) -> bool {
-    let Ok(gp_in) = occt_gprop::brep_gprop::volume_properties(input, false, false) else {
-        return false;
-    };
-    let Ok(gp_res) = occt_gprop::brep_gprop::volume_properties(res, false, false) else {
-        return false;
-    };
-    let v_in = gp_in.mass();
-    let v_res = gp_res.mass();
-    if v_in <= 0.0 {
-        return false;
-    }
-    let min_vol = (v_in * 1e-7).min(tol * tol * tol).max(v_in * 1e-12);
-    v_res > min_vol && v_res < v_in - min_vol
-}
-
-/// If `shape` represents a single solid with one outer shell and one or more
-/// closed internal void shells, returns `(outer_solid, void_solids)` where every
-/// returned solid has positive outward volume.
-fn extract_solid_with_voids(shape: &Shape) -> Option<(Shape, Vec<Shape>)> {
-    let mut solids = Vec::new();
-    let mut exp_sol = Explorer::find(shape, ShapeEnum::Solid);
-    while exp_sol.more() {
-        solids.push(exp_sol.current().clone());
-        exp_sol.next();
-    }
-    if solids.len() != 1 {
-        return None;
-    }
-    let solid = &solids[0];
-    let mut shells = Vec::new();
-    let mut exp_sh = Explorer::find(solid, ShapeEnum::Shell);
-    while exp_sh.more() {
-        shells.push(exp_sh.current().clone());
-        exp_sh.next();
-    }
-    if shells.len() < 2 {
-        return None;
-    }
-
-    let bb = Builder;
-    let mut outer: Option<(Shape, f64)> = None;
-    let mut voids: Vec<Shape> = Vec::new();
-    let solid_rev = solid.orientation() == Orientation::Reversed;
-
-    for sh in shells {
-        let sh_eff = if solid_rev {
-            crate::shape_maps::reversed_clone(&sh)
+        let mut offset_faces = Vec::new();
+        make_list(&mut offset_faces, &self.init_offset_face, &self.faces);
+        if !self.faces.is_empty() && self.join == JoinType::Arc {
+            let in_side = self.offset < 0.0;
+            inter.context_int_by_arc(
+                &self.faces,
+                in_side,
+                &self.analyse,
+                &self.init_offset_face,
+                &mut self.init_offset_edge,
+            )?;
+        }
+        if self.inter {
+            inter.complet_int(&offset_faces, &self.init_offset_face)?;
+            if self.join == JoinType::Intersection {
+                tool::correct_orientation(
+                    &self.face_comp,
+                    &inter.new_edges,
+                    &self.as_des,
+                    &mut self.init_offset_face,
+                    self.offset,
+                )?;
+            }
         } else {
-            sh
-        };
-        let tmp_solid: Solid = bb.make_solid();
-        let _ = bb.add(tmp_solid.as_shape(), &sh_eff);
-        let vol = occt_gprop::brep_gprop::volume_properties(tmp_solid.as_shape(), false, false)
-            .ok()?
-            .mass();
-        if vol > 0.0 {
-            if outer.is_some() {
-                return None;
-            }
-            outer = Some((tmp_solid.as_shape().clone(), vol));
-        } else if vol < 0.0 {
-            let rev_sh = crate::shape_maps::reversed_clone(&sh_eff);
-            let void_solid: Solid = bb.make_solid();
-            let _ = bb.add(void_solid.as_shape(), &rev_sh);
-            voids.push(void_solid.as_shape().clone());
+            // Only neighbours.
+            inter.connex_int_by_arc(&offset_faces, &self.face_comp, &self.analyse, &self.init_offset_face)?;
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::Intersection2D`: intersects the edges in each face that was cut.
+    pub fn intersection_2d(&mut self, modif: &IndexedMapOfShape, new_edges: &IndexedMapOfShape) -> Result<()> {
+        let mut dmvv = IndexedDataMapOfShapeListOfShape::new();
+        for x in modif.iter() {
+            let f = topods::face(x)?;
+            inter2d::compute(&self.as_des, &f, new_edges, self.tol, &self.edge_int_edges, &mut dmvv)?;
+        }
+        inter2d::fuse_vertices(&dmvv, &self.as_des, &mut self.image_vv)?;
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::MakeLoops`: cuts the faces of `modif` and the closing faces.
+    pub fn make_loops(&mut self, modif: &IndexedMapOfShape) -> Result<()> {
+        let lf: Vec<Shape> = modif.iter().filter(|f| !self.faces.contains(f)).cloned().collect();
+        if self.join == JoinType::Intersection && self.inter && self.is_planar {
+            Self::build_splits_of_trimmed_faces(&lf, &self.as_des, &mut self.image_offset)?;
         } else {
-            return None;
+            self.make_loops.build(&lf, &self.as_des, &mut self.image_offset, &mut self.image_vv)?;
         }
+        let in_side = !(self.offset > 0.0);
+        self.make_loops.build_on_context(
+            self.faces.keys(),
+            &self.analyse,
+            &self.as_des,
+            &mut self.image_offset,
+            in_side,
+        )
     }
 
-    let (outer_solid, _) = outer?;
-    if voids.is_empty() {
-        return None;
-    }
-    Some((outer_solid, voids))
-}
-
-/// If `void_solid` is strictly contained inside `host_solid` with pairwise disjoint
-/// face bounding boxes, directly adds `reversed(void_shell)` as an internal void shell
-/// of `host_solid` (avoiding unnecessary BOP intersections on disjoint shells).
-fn try_insert_disjoint_void(host_solid: &Shape, void_solid: &Shape, tol: f64) -> Option<Shape> {
-    let mut host_solids = Vec::new();
-    let mut exp_hs = Explorer::find(host_solid, ShapeEnum::Solid);
-    while exp_hs.more() {
-        host_solids.push(exp_hs.current().clone());
-        exp_hs.next();
-    }
-    if host_solids.len() != 1 {
-        return None;
-    }
-    let mut void_shells = Vec::new();
-    let mut exp_vs = Explorer::find(void_solid, ShapeEnum::Shell);
-    while exp_vs.more() {
-        void_shells.push(exp_vs.current().clone());
-        exp_vs.next();
-    }
-    if void_shells.len() != 1 {
-        return None;
-    }
-
-    let pad = tol.max(1e-4);
-    let mut host_face_boxes = Vec::new();
-    let mut exp_hf = Explorer::find(&host_solids[0], ShapeEnum::Face);
-    while exp_hf.more() {
-        let mut bb = occt_bnd::BndBox::new();
-        let _ = occt_bnd::brep_bnd_lib::add(exp_hf.current(), &mut bb, false);
-        bb.enlarge(pad);
-        host_face_boxes.push(bb);
-        exp_hf.next();
-    }
-    let mut exp_vf = Explorer::find(&void_shells[0], ShapeEnum::Face);
-    while exp_vf.more() {
-        let mut vbb = occt_bnd::BndBox::new();
-        let _ = occt_bnd::brep_bnd_lib::add(exp_vf.current(), &mut vbb, false);
-        vbb.enlarge(pad);
-        for hbb in &host_face_boxes {
-            if !vbb.is_out(hbb) {
-                return None;
+    /// `BRepOffset_MakeOffset::MakeFaces`: makes the faces again that were not cut, but have edges that were. C++ does
+    /// not use its argument.
+    pub fn make_faces(&mut self, _modif: &IndexedMapOfShape) -> Result<()> {
+        let mut lof = Vec::new();
+        for r in self.init_offset_face.roots() {
+            let image = self.init_offset_face.image(r);
+            let f = topods::face(image.first().ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::MakeFaces"))?)?;
+            if !self.image_offset.has_image(&f) {
+                lof.push(f.into_shape());
             }
         }
-        exp_vf.next();
-    }
-
-    // Confirm a sample vertex of `void_solid` lies strictly inside `host_solid`.
-    let exp_v = Explorer::find(&void_shells[0], ShapeEnum::Vertex);
-    if !exp_v.more() {
-        return None;
-    }
-    let v0 = Vertex::try_from(exp_v.current().clone()).ok()?;
-    let p0 = bt::pnt(&v0);
-    let mut clf = occt_classify::brep_class3d::SolidClassifier::new(&host_solids[0]).ok()?;
-    if clf.perform(&p0, tol).is_err() || clf.state() != occt_topo::State::In {
-        return None;
-    }
-
-    // Assemble a new solid containing all existing host shells plus the reversed void shell.
-    let bb = Builder;
-    let new_solid: Solid = bb.make_solid();
-    let host_rev = host_solids[0].orientation() == Orientation::Reversed;
-    let mut exp_sh = Explorer::find(&host_solids[0], ShapeEnum::Shell);
-    while exp_sh.more() {
-        let sh = if host_rev {
-            crate::shape_maps::reversed_clone(exp_sh.current())
+        if self.join == JoinType::Intersection && self.inter && self.is_planar {
+            Self::build_splits_of_trimmed_faces(&lof, &self.as_des, &mut self.image_offset)
         } else {
-            exp_sh.current().clone()
-        };
-        let _ = bb.add(new_solid.as_shape(), &sh);
-        exp_sh.next();
-    }
-
-    // Ensure the void shell has negative signed volume (normals pointing into the void).
-    let mut void_sh = void_shells[0].clone();
-    let tmp_v: Solid = bb.make_solid();
-    let _ = bb.add(tmp_v.as_shape(), &void_sh);
-    if let Ok(gp) = occt_gprop::brep_gprop::volume_properties(tmp_v.as_shape(), false, false) {
-        if gp.mass() > 0.0 {
-            void_sh = crate::shape_maps::reversed_clone(&void_sh);
-        }
-    }
-    let _ = bb.add(new_solid.as_shape(), &void_sh);
-    Some(new_solid.as_shape().clone())
-}
-
-#[allow(dead_code)]
-fn _keep_types_used(_: (&ConicalSurface, &Line)) {}
-
-// ===========================================================================
-// Analytic Box (sharp or uniformly filleted) with Cylindrical Blind Bore
-// ===========================================================================
-
-struct BoredBoxInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    fillet: f64,
-    /// `axis * 2 + (1 if +axis else 0)` for the face containing the bore opening.
-    bore_slot: usize,
-    /// Bore center projected onto the bored face plane.
-    bore_center: Pnt,
-    bore_radius: f64,
-    bore_depth: f64,
-}
-
-fn detect_bored_box(shape: &Shape, tol: f64) -> Option<BoredBoxInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 8 && faces.len() != 28 {
-        return None;
-    }
-
-    // Classify planar faces by axis-aligned outward normal slot (0:-x,1:+x,2:-y,3:+y,4:-z,5:+z).
-    let mut slot_planes: [Vec<(Face, f64, Vec3, Pnt)>; 6] = Default::default();
-    let mut cyl_faces: Vec<(Face, CylindricalSurface)> = Vec::new();
-    let mut other_faces: Vec<Face> = Vec::new();
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        slot_planes[slot].push((f.clone(), coord[axis], n, p));
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
-                }
-            }
-            Surface::Cylinder(cyl) => {
-                cyl_faces.push((f.clone(), *cyl));
-            }
-            _ => {
-                other_faces.push(f.clone());
-            }
+            self.make_loops.build_faces(&lof, &self.as_des, &mut self.image_offset)
         }
     }
 
-    // Must have 6 outer planes + 1 bore floor plane (in one of the 6 slots).
-    let mut min = [0.0f64; 3];
-    let mut max = [0.0f64; 3];
-    let mut bore_slot_opt: Option<usize> = None;
-    let mut bore_floor_coord = 0.0f64;
-    let mut bore_floor_face: Option<Face> = None;
-
-    for axis in 0..3 {
-        let neg = &slot_planes[axis * 2];
-        let pos = &slot_planes[axis * 2 + 1];
-        if neg.is_empty() || pos.is_empty() || neg.len() > 2 || pos.len() > 2 {
-            return None;
+    /// `BRepOffset_MakeOffset::MakeMissingWalls`: the walls between the free borders of the shell and those of the
+    /// parallel shell.
+    pub fn make_missing_walls(&mut self) -> Result<()> {
+        // The vertex where a border starts: its edges, one after the other.
+        let mut contours = IndexedDataMapOfShapeListOfShape::new();
+        // Edge of a border: its face.
+        let mut map_ef = DataMapOfShapeShape::new();
+        fill_contours(&self.face_comp, &self.analyse, &mut contours, &mut map_ef)?;
+        for (start_vertex, contour) in contours.iter() {
+            self.make_walls_of_contour(&topods::vertex(start_vertex)?, contour, &map_ef)?;
         }
-        // For -axis slot, outermost plane has minimum coordinate; inner plane (larger coord) is bore floor.
-        if neg.len() == 1 {
-            min[axis] = neg[0].1;
-        } else {
-            if bore_slot_opt.is_some() {
-                return None;
-            }
-            bore_slot_opt = Some(axis * 2);
-            if neg[0].1 <= neg[1].1 {
-                min[axis] = neg[0].1;
-                bore_floor_coord = neg[1].1;
-                bore_floor_face = Some(neg[1].0.clone());
-            } else {
-                min[axis] = neg[1].1;
-                bore_floor_coord = neg[0].1;
-                bore_floor_face = Some(neg[0].0.clone());
-            }
-        }
-        // For +axis slot, outermost plane has maximum coordinate; inner plane (smaller coord) is bore floor.
-        if pos.len() == 1 {
-            max[axis] = pos[0].1;
-        } else {
-            if bore_slot_opt.is_some() {
-                return None;
-            }
-            bore_slot_opt = Some(axis * 2 + 1);
-            if pos[0].1 >= pos[1].1 {
-                max[axis] = pos[0].1;
-                bore_floor_coord = pos[1].1;
-                bore_floor_face = Some(pos[1].0.clone());
-            } else {
-                max[axis] = pos[1].1;
-                bore_floor_coord = pos[0].1;
-                bore_floor_face = Some(pos[0].0.clone());
-            }
-        }
-        if max[axis] - min[axis] <= tol * 10.0 {
-            return None;
-        }
+        Ok(())
     }
 
-    let bore_slot = bore_slot_opt?;
-    let bore_floor = bore_floor_face?;
-    let bore_axis = bore_slot / 2;
-    let bore_pos = (bore_slot % 2) == 1;
-    let bore_depth = if bore_pos {
-        max[bore_axis] - bore_floor_coord
-    } else {
-        bore_floor_coord - min[bore_axis]
-    };
-    if bore_depth <= tol * 10.0 || bore_depth >= (max[bore_axis] - min[bore_axis]) - tol * 10.0 {
-        return None;
-    }
-
-    // Extract bore center and radius from the circular edge of the bore floor face.
-    let mut bore_circle: Option<(Pnt, f64)> = None;
-    let mut exp_fe = Explorer::find(bore_floor.as_shape(), ShapeEnum::Edge);
-    while exp_fe.more() {
-        if let Ok(e) = Edge::try_from(exp_fe.current().clone()) {
-            if !bt::degenerated(&e) {
-                if let Ok((Some(c), u0, u1)) = bt::curve_transformed(&e) {
-                    let inner_c = match c.as_ref() {
-                        Curve::Trimmed(tc) => tc.basis_curve().as_ref(),
-                        other => other,
-                    };
-                    if let Curve::Circle(circ) = inner_c {
-                        if (u1 - u0).abs() >= TAU - 1e-3 {
-                            bore_circle = Some((*circ.location(), circ.radius()));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        exp_fe.next();
-    }
-    let (floor_center, bore_radius) = bore_circle?;
-    if bore_radius <= tol * 10.0 {
-        return None;
-    }
-
-    // Identify the inward-facing bore cylinder and any outer fillet cylinders.
-    let mut bore_dir_arr = [0.0; 3];
-    bore_dir_arr[bore_axis] = if bore_pos { 1.0 } else { -1.0 };
-    let bore_dir = Vec3::new(bore_dir_arr[0], bore_dir_arr[1], bore_dir_arr[2]);
-
-    let mut found_bore_cyl = false;
-    let mut outer_cyl_radii: Vec<f64> = Vec::new();
-    for (cf, cyl) in &cyl_faces {
-        let c_dir = Vec3::from_dir(cyl.position().direction());
-        let is_inward = cf.orientation() == Orientation::Reversed;
-        if is_inward
-            && c_dir.dot(&bore_dir).abs() > 1.0 - 1e-6
-            && (cyl.radius() - bore_radius).abs() < 1e-4
-        {
-            let diff = Vec3::from_points(cyl.location(), &floor_center);
-            let radial = diff.subtracted(&c_dir.multiplied(diff.dot(&c_dir)));
-            if radial.magnitude() < 1e-4 && !found_bore_cyl {
-                found_bore_cyl = true;
+    /// The body of the loop over the contours in `MakeMissingWalls`.
+    fn make_walls_of_contour(
+        &mut self,
+        start_vertex: &Vertex,
+        contour: &[Shape],
+        map_ef: &DataMapOfShapeShape,
+    ) -> Result<()> {
+        let null = Error::NullObject("BRepOffset_MakeOffset::MakeMissingWalls");
+        let bb = Builder;
+        let loc = Location::default();
+        let conf = precision::confusion();
+        let offset_val = self.offset.abs();
+        let mut start_edge = Edge::default();
+        let mut first_step = true;
+        let mut prev_edge = Edge::default();
+        let mut prev_vertex = start_vertex.clone();
+        // The offset edge is not parallel to the edge.
+        let mut is_build_from_scratch = false;
+        for x in contour {
+            let an_edge = topods::edge(x)?;
+            let face_of_edge = topods::face(map_ef.find(&an_edge)?)?;
+            if !self.init_offset_edge.has_image(&an_edge) {
                 continue;
             }
-        }
-        if !is_inward {
-            outer_cyl_radii.push(cyl.radius());
-        } else {
-            return None;
-        }
-    }
-    if !found_bore_cyl {
-        return None;
-    }
-
-    let fillet = if outer_cyl_radii.is_empty() && other_faces.is_empty() {
-        0.0
-    } else if outer_cyl_radii.len() == 12 && other_faces.len() == 8 {
-        let f_rad = outer_cyl_radii[0];
-        if f_rad <= tol * 10.0
-            || !outer_cyl_radii.iter().all(|&r| (r - f_rad).abs() < 1e-4)
-        {
-            return None;
-        }
-        for axis in 0..3 {
-            if max[axis] - min[axis] <= 2.0 * f_rad + tol * 10.0 {
-                return None;
+            let (mut loe, mut loe2) = (Vec::new(), Vec::new());
+            self.init_offset_edge.last_image(&an_edge, &mut loe);
+            self.image_offset.last_image(loe.last().ok_or(null.clone())?, &mut loe2);
+            let mut oe = there(topods::edge(loe2.last().ok_or(null.clone())?)?, "BRepOffset_MakeOffset::MakeMissingWalls")?;
+            let (mut v4, mut v3) = top_exp::vertices(&oe, false);
+            let (mut v1, mut v2) = top_exp::vertices(&an_edge, false);
+            if v1.is_null() || v2.is_null() {
+                return Err(null);
             }
-        }
-        f_rad
-    } else {
-        return None;
-    };
-
-    // Project floor_center onto the bored outer face plane.
-    let mut bc = [floor_center.x(), floor_center.y(), floor_center.z()];
-    bc[bore_axis] = if bore_pos { max[bore_axis] } else { min[bore_axis] };
-    let bore_center = Pnt::new(bc[0], bc[1], bc[2]);
-
-    // Verify bore opening lies strictly inside the flat portion of the bored face.
-    for axis in 0..3 {
-        if axis == bore_axis {
-            continue;
-        }
-        if bc[axis] - bore_radius <= min[axis] + fillet + tol * 10.0
-            || bc[axis] + bore_radius >= max[axis] - fillet - tol * 10.0
-        {
-            return None;
-        }
-    }
-
-    Some(BoredBoxInfo {
-        min,
-        max,
-        fillet,
-        bore_slot,
-        bore_center,
-        bore_radius,
-        bore_depth,
-    })
-}
-
-fn make_box_face_with_circular_hole(
-    origin: Pnt,
-    normal: Dir,
-    xdir: Dir,
-    u0: f64,
-    u1: f64,
-    v0: f64,
-    v1: f64,
-    hole_center: Pnt,
-    hole_radius: f64,
-    _tol: f64,
-) -> std::result::Result<Face, OffsetError> {
-    let ax3 = Ax3::new(origin, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-    let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-    let ux = Vec3::from_dir(&xdir);
-    let vy = Vec3::from_dir(ax3.y_direction());
-    let pt_uv = |u: f64, v: f64| -> Pnt {
-        origin.translated(&ux.multiplied(u).added(&vy.multiplied(v)))
-    };
-    let p00 = pt_uv(u0, v0);
-    let p10 = pt_uv(u1, v0);
-    let p11 = pt_uv(u1, v1);
-    let p01 = pt_uv(u0, v1);
-
-    let bb = Builder;
-    let outer_w = bb.make_wire();
-    for (a, b) in [(p00, p10), (p10, p11), (p11, p01), (p01, p00)] {
-        let me = MakeEdge::from_points(&a, &b).map_err(|_| OffsetError::UnknownError)?;
-        let e = me.edge().map_err(|_| OffsetError::UnknownError)?;
-        let _ = bb.add(outer_w.as_shape(), e.as_shape());
-    }
-    outer_w.as_shape().set_closed(true);
-
-    // Inner hole circle oriented CW around `normal` (Reversed).
-    let circ_ax2 = Ax2::new(hole_center, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-    let circ = Circle::new(circ_ax2, hole_radius).map_err(|_| OffsetError::UnknownError)?;
-    let ch = Arc::new(Curve::Circle(circ));
-    let me_c = MakeEdge::curve_params(&ch, 0.0, TAU).map_err(|_| OffsetError::UnknownError)?;
-    let e_c = me_c.edge().map_err(|_| OffsetError::UnknownError)?;
-    let e_c_rev = crate::shape_maps::reversed_clone(e_c.as_shape());
-    let inner_w = bb.make_wire();
-    let _ = bb.add(inner_w.as_shape(), &e_c_rev);
-    inner_w.as_shape().set_closed(true);
-
-    let mut mf =
-        MakeFace::surface_wire(&surf, &outer_w, true).map_err(|_| OffsetError::UnknownError)?;
-    let _ = mf.add(&inner_w);
-    mf.face_result()
-        .map_err(|_| OffsetError::UnknownError)
-        .cloned()
-}
-
-fn add_rounded_box_faces_with_hole(
-    sewing: &mut Sewing,
-    cmin: [f64; 3],
-    cmax: [f64; 3],
-    r_fillet: f64,
-    hole_slot: usize,
-    hole_center: Pnt,
-    hole_radius: f64,
-    tol: f64,
-) -> std::result::Result<(), OffsetError> {
-    let [x0, y0, z0] = cmin;
-    let [x1, y1, z1] = cmax;
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let dz = z1 - z0;
-    let r = r_fillet;
-
-    // Verify hole fits strictly inside the flat rectangle of `hole_slot`.
-    let hole_axis = hole_slot / 2;
-    let hc = [hole_center.x(), hole_center.y(), hole_center.z()];
-    for axis in 0..3 {
-        if axis == hole_axis {
-            continue;
-        }
-        if hc[axis] - hole_radius <= cmin[axis] + tol * 10.0
-            || hc[axis] + hole_radius >= cmax[axis] - tol * 10.0
-        {
-            return Err(OffsetError::UnknownError);
-        }
-    }
-
-    // 6 planar faces indexed by slot: 0:-x, 1:+x, 2:-y, 3:+y, 4:-z, 5:+z.
-    let nx = Dir::DX.reversed();
-    let ny = Dir::DY.reversed();
-    let nz = Dir::DZ.reversed();
-    let face_specs: [(usize, Pnt, Dir, Dir, f64, f64, f64, f64); 6] = [
-        (0, Pnt::new(x0 - r, y0, z0), nx, Dir::DY, 0.0, dy, -dz, 0.0),
-        (1, Pnt::new(x1 + r, y0, z0), Dir::DX, Dir::DY, 0.0, dy, 0.0, dz),
-        (2, Pnt::new(x0, y0 - r, z0), ny, Dir::DZ, 0.0, dz, -dx, 0.0),
-        (3, Pnt::new(x0, y1 + r, z0), Dir::DY, Dir::DZ, 0.0, dz, 0.0, dx),
-        (4, Pnt::new(x0, y0, z0 - r), nz, Dir::DX, 0.0, dx, -dy, 0.0),
-        (5, Pnt::new(x0, y0, z1 + r), Dir::DZ, Dir::DX, 0.0, dx, 0.0, dy),
-    ];
-
-    for (slot, origin, normal, xdir, u0, u1, v0, v1) in face_specs {
-        if slot == hole_slot {
-            let f = make_box_face_with_circular_hole(
-                origin,
-                normal,
-                xdir,
-                u0,
-                u1,
-                v0,
-                v1,
-                hole_center,
-                hole_radius,
-                tol,
-            )?;
-            let _ = sewing.add(f.as_shape());
-        } else {
-            let ax3 = Ax3::new(origin, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-            let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-            let mf = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol)
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-            let _ = sewing.add(f.as_shape());
-        }
-    }
-
-    if r <= tol {
-        return Ok(());
-    }
-
-    // 12 quarter-cylinder edge fillets.
-    let add_edge_cyl = |sw: &mut Sewing, origin: Pnt, axis_z: Dir, x_start: Dir, len: f64| {
-        if let Ok(ax3) = Ax3::new(origin, axis_z, x_start) {
-            if let Ok(cyl) = CylindricalSurface::new(ax3, r) {
-                let surf = Arc::new(Surface::Cylinder(cyl));
-                if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, FRAC_PI_2, 0.0, len, tol) {
-                    if let Ok(f) = mf.face_result() {
-                        let _ = sw.add(f.as_shape());
-                    }
+            let (c, af, al) = bt::curve_transformed(&an_edge)?;
+            if v3.is_null() && v4.is_null() {
+                // The offset edge gets its vertices when it is cut at its crossings. Where that has failed, it gets
+                // vertices at the parameters of the edge, which may be wrong points.
+                let oe_ori = oe.orientation();
+                oe.set_orientation(Orientation::Forward);
+                let oec = bt::curve_transformed(&oe)?.0.ok_or(null.clone())?;
+                let tol = cmax(bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
+                let oev1 = bb.make_vertex(&oec.value(af)?, tol);
+                let oev2 = bb.make_vertex(&oec.value(al)?, tol);
+                bb.add(&oe, &oev1.oriented(Orientation::Forward))?;
+                bb.add(&oe, &oev2.oriented(Orientation::Reversed))?;
+                bb.range(&oe, af, al, false)?;
+                oe.set_orientation(oe_ori);
+                (v4, v3) = top_exp::vertices(&oe, false);
+            }
+            if v3.is_null() || v4.is_null() {
+                return Err(null);
+            }
+            if let Some(c) = c.as_ref().filter(|c| !c.is_closed() && !c.is_periodic()) {
+                let pnt_f = bt::pnt(&v1);
+                let pnt_l = bt::pnt(&v2);
+                let dist_e = pnt_f.square_distance(&pnt_l);
+                if dist_e < precision::square_confusion() {
+                    // Not closed, but both ends at one point.
+                    continue;
                 }
-            }
-        }
-    };
-    add_edge_cyl(sewing, Pnt::new(x1, y1, z0), Dir::DZ, Dir::DX, dz);
-    add_edge_cyl(sewing, Pnt::new(x0, y1, z0), Dir::DZ, Dir::DY, dz);
-    add_edge_cyl(sewing, Pnt::new(x0, y0, z0), Dir::DZ, nx, dz);
-    add_edge_cyl(sewing, Pnt::new(x1, y0, z0), Dir::DZ, ny, dz);
-
-    add_edge_cyl(sewing, Pnt::new(x0, y1, z1), Dir::DX, Dir::DY, dx);
-    add_edge_cyl(sewing, Pnt::new(x0, y0, z1), Dir::DX, Dir::DZ, dx);
-    add_edge_cyl(sewing, Pnt::new(x0, y0, z0), Dir::DX, ny, dx);
-    add_edge_cyl(sewing, Pnt::new(x0, y1, z0), Dir::DX, nz, dx);
-
-    add_edge_cyl(sewing, Pnt::new(x1, y0, z1), Dir::DY, Dir::DZ, dy);
-    add_edge_cyl(sewing, Pnt::new(x0, y0, z1), Dir::DY, nx, dy);
-    add_edge_cyl(sewing, Pnt::new(x0, y0, z0), Dir::DY, nz, dy);
-    add_edge_cyl(sewing, Pnt::new(x1, y0, z0), Dir::DY, Dir::DX, dy);
-
-    // 8 eighth-sphere corner patches.
-    let corners = [
-        (Pnt::new(x1, y1, z1), 0.0, FRAC_PI_2, 0.0, FRAC_PI_2),
-        (Pnt::new(x0, y1, z1), FRAC_PI_2, PI, 0.0, FRAC_PI_2),
-        (Pnt::new(x0, y0, z1), PI, 3.0 * FRAC_PI_2, 0.0, FRAC_PI_2),
-        (Pnt::new(x1, y0, z1), 3.0 * FRAC_PI_2, TAU, 0.0, FRAC_PI_2),
-        (Pnt::new(x1, y1, z0), 0.0, FRAC_PI_2, -FRAC_PI_2, 0.0),
-        (Pnt::new(x0, y1, z0), FRAC_PI_2, PI, -FRAC_PI_2, 0.0),
-        (Pnt::new(x0, y0, z0), PI, 3.0 * FRAC_PI_2, -FRAC_PI_2, 0.0),
-        (Pnt::new(x1, y0, z0), 3.0 * FRAC_PI_2, TAU, -FRAC_PI_2, 0.0),
-    ];
-    let bb = Builder;
-    for (cp, u0, u1, v0, v1) in corners {
-        if let Ok(ax3) = Ax3::new(cp, Dir::DZ, Dir::DX) {
-            if let Ok(sph) = SphericalSurface::new(ax3, r) {
-                let surf = Arc::new(Surface::Sphere(sph));
-                if let Ok(mf) = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol) {
-                    if let Ok(f) = mf.face_result() {
-                        let clean_f = bb.make_face(Some(Arc::clone(&surf)), tol);
-                        let mut exp_w = Explorer::find(f.as_shape(), ShapeEnum::Wire);
-                        while exp_w.more() {
-                            let new_w = bb.make_wire();
-                            let mut exp_e = Explorer::find(exp_w.current(), ShapeEnum::Edge);
-                            while exp_e.more() {
-                                if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-                                    if !bt::degenerated(&e) {
-                                        let _ = bb.add(new_w.as_shape(), e.as_shape());
-                                    }
-                                }
-                                exp_e.next();
-                            }
-                            let ws = new_w.as_shape().clone();
-                            ws.set_closed(true);
-                            let _ = bb.add(clean_f.as_shape(), new_w.as_shape());
-                            exp_w.next();
+                let edge_tol = bt::tolerance_edge(&an_edge);
+                if dist_e < edge_tol {
+                    let pnt_of = bt::pnt(&v4);
+                    let pnt_ol = bt::pnt(&v3);
+                    if pnt_of.square_distance(&pnt_ol) > gp::resolution() {
+                        let sin_value = cmin(2.0 * edge_tol / pnt_of.distance(&pnt_ol), 1.0);
+                        let max_angle = cmin(sin_value.asin().abs(), std::f64::consts::FRAC_PI_4);
+                        let current_angle =
+                            Vec3::from_points(&pnt_f, &pnt_l).angle(&Vec3::from_points(&pnt_of, &pnt_ol))?;
+                        if matches!(c.as_ref(), Curve::Line(_)) && current_angle.abs() > max_angle {
+                            is_build_from_scratch = true;
+                            self.is_perform_sewing = true;
+                            continue;
                         }
-                        let _ = sewing.add(clean_f.as_shape());
+                    }
+                }
+            }
+
+            let mut to_reverse = false;
+            if !v1.is_same(&prev_vertex) {
+                std::mem::swap(&mut v1, &mut v2);
+                std::mem::swap(&mut v3, &mut v4);
+                to_reverse = true;
+            }
+
+            oe.set_orientation(an_edge.orientation().reverse());
+            let arc_on_v2 = self.join == JoinType::Arc && self.init_offset_edge.has_image(&v2);
+            let mut e4 = if first_step || is_build_from_scratch {
+                let e4 = MakeEdge::from_vertices(&v1, &v4)?.edge()?.clone();
+                if first_step {
+                    start_edge = e4.clone();
+                }
+                e4
+            } else {
+                prev_edge.clone()
+            };
+            let mut e3 = if v2.is_same(start_vertex) && !arc_on_v2 {
+                start_edge.clone()
+            } else {
+                MakeEdge::from_vertices(&v2, &v3)?.edge()?.clone()
+            };
+            e4.reverse();
+            if is_build_from_scratch {
+                e3.reverse();
+                e4.reverse();
+            }
+
+            let edge_fwd = an_edge.oriented(Orientation::Forward);
+            let par_v1 = bt::parameter(&v1, &edge_fwd)?;
+            let par_v2 = bt::parameter(&v2, &edge_fwd)?;
+            let mut the_wire = bb.make_wire();
+            for e in [&an_edge, &e3, &oe, &e4] {
+                if to_reverse {
+                    bb.add(&the_wire, &e.reversed())?;
+                } else {
+                    bb.add(&the_wire, e)?;
+                }
+            }
+            brep_lib::build_curves3d(&the_wire, self.tol, Continuity::C1, 14, 0)?;
+            the_wire.set_closed(true);
+            let mut new_face = Face::default();
+            let mut the_surf: Option<HSurface> = None;
+            let ba_curve = BRepAdaptorCurve::new(&an_edge)?;
+            let ba_curve_oe = BRepAdaptorCurve::new(&oe)?;
+            let mut fpar = ba_curve.first_parameter();
+            let mut lpar = ba_curve.last_parameter();
+            let p_on_e = ba_curve.d0(fpar)?;
+            let p_on_oe = ba_curve_oe.d0(fpar)?;
+            // gce_MakeDir leaves the direction X when the points coincide.
+            let offset_dir = if p_on_e.distance(&p_on_oe) <= gp::resolution() {
+                Dir::DX
+            } else {
+                Dir::from_xyz(p_on_oe.xyz() - p_on_e.xyz())?
+            };
+            let mut edge_line2d: Option<HCurve2d> = None;
+            let mut oe_line2d: Option<HCurve2d> = None;
+            let mut is_planar = false;
+            if ba_curve.get_type() == CurveType::Circle && ba_curve_oe.get_type() == CurveType::Circle {
+                let circ = ba_curve.circle()?;
+                let circ_oe = ba_curve_oe.circle()?;
+                let axis_line = Lin::new(*circ.axis());
+                let mut circ_axis_dir = *circ.axis().direction();
+                if circ.axis().is_parallel(circ_oe.axis(), conf) && axis_line.contains(circ_oe.location(), conf) {
+                    if (circ.radius() - circ_oe.radius()).abs() <= conf {
+                        let cyl = Cylinder::new(Ax3::from_ax2(circ.position()), circ.radius())?;
+                        the_surf = Some(Arc::new(Surface::Cylinder(CylindricalSurface::from_cylinder(&cyl))));
+                    } else if circ.location().distance(circ_oe.location()) <= conf {
+                        // A plane ring, made here when the circles are whole.
+                        is_planar = true;
+                        if ba_curve.d0(lpar)?.distance(&p_on_e) <= precision::p_confusion() {
+                            let (outer, inner) =
+                                if circ.radius() > circ_oe.radius() { (&an_edge, &oe) } else { (&oe, &an_edge) };
+                            let pl: HSurface =
+                                Arc::new(Surface::Plane(Plane::from_pnt_dir(*circ.location(), circ_axis_dir)));
+                            let mut wires = Vec::new();
+                            for (i, e) in [outer, inner].into_iter().enumerate() {
+                                let mut w = bb.make_wire();
+                                bb.add(&w, e)?;
+                                let face = bb.make_face(Some(pl.clone()), conf);
+                                bb.add(&face, &w)?;
+                                let is_hole = occt_inttools::fclass2d::FClass2d::new(&face, conf)?.is_hole();
+                                if is_hole == (i == 0) {
+                                    w = bb.make_wire();
+                                    bb.add(&w, &e.reversed())?;
+                                }
+                                wires.push(w);
+                            }
+                            new_face = bb.make_face(Some(pl), conf);
+                            for w in &wires {
+                                bb.add(&new_face, w)?;
+                            }
+                        }
+                    } else {
+                        let mut the_cone =
+                            gce::make_cone(circ.location(), circ_oe.location(), circ.radius(), circ_oe.radius())?;
+                        let mut the_ax3 = Ax3::from_ax2(circ.position());
+                        if circ_axis_dir.dot(the_cone.axis().direction()) < 0.0 {
+                            the_ax3.z_reverse();
+                            circ_axis_dir.reverse();
+                        }
+                        the_cone.set_position(the_ax3);
+                        the_surf = Some(Arc::new(Surface::Cone(ConicalSurface::from_cone(&the_cone))));
+                    }
+                    if !is_planar {
+                        let surf = the_surf.as_ref().ok_or(null.clone())?;
+                        let el = line2d(0.0, 0.0, Dir2d::DX);
+                        bb.update_edge_pcurve(&an_edge, Some(el.clone()), Some(surf), &loc, conf)?;
+                        edge_line2d = Some(el);
+                        let coeff = if offset_dir.dot(&circ_axis_dir) > 0.0 { 1.0 } else { -1.0 };
+                        let ol = line2d(0.0, offset_val * coeff, Dir2d::DX);
+                        bb.update_edge_pcurve(&oe, Some(ol.clone()), Some(surf), &loc, conf)?;
+                        oe_line2d = Some(ol);
+                        let a_line2d = line2d(par_v2, 0.0, Dir2d::new(0.0, coeff)?);
+                        let a_line2d2 = line2d(par_v1, 0.0, Dir2d::new(0.0, coeff)?);
+                        if e3.is_same(&e4) {
+                            if coeff > 0.0 {
+                                bb.update_edge_pcurves(&e3, Some(a_line2d), Some(a_line2d2), Some(surf), &loc, conf)?;
+                            } else {
+                                bb.update_edge_pcurves(&e3, Some(a_line2d2), Some(a_line2d), Some(surf), &loc, conf)?;
+                                the_wire = bb.make_wire();
+                                bb.add(&the_wire, &an_edge.oriented(Orientation::Reversed))?;
+                                bb.add(&the_wire, &e4)?;
+                                bb.add(&the_wire, &oe.oriented(Orientation::Forward))?;
+                                bb.add(&the_wire, &e3)?;
+                                the_wire.set_closed(true);
+                            }
+                        } else {
+                            for e in [&e3, &e4] {
+                                bb.same_parameter(e, false)?;
+                                bb.same_range(e, false)?;
+                            }
+                            bb.update_edge_pcurve(&e3, Some(a_line2d), Some(surf), &loc, conf)?;
+                            bb.range_on_surface(&e3, Some(surf), &loc, 0.0, offset_val)?;
+                            bb.update_edge_pcurve(&e4, Some(a_line2d2), Some(surf), &loc, conf)?;
+                            bb.range_on_surface(&e4, Some(surf), &loc, 0.0, offset_val)?;
+                        }
+                        new_face = MakeFace::surface_wire(surf, &the_wire, true)?.face_result()?.clone();
+                    }
+                }
+            }
+            if new_face.is_null() {
+                let edge_tol = bt::tolerance_edge(&an_edge);
+                // MakeFace would raise the tolerances of the input shape.
+                let find_plane = FindSurface::new(&the_wire, edge_tol, true, false)?;
+                is_planar = false;
+                if find_plane.found() && find_plane.tolerance_reached() <= edge_tol {
+                    let (gc, f, l) = bt::curve_transformed(&an_edge)?;
+                    let Some(Surface::Plane(pln)) = find_plane.surface().map(AsRef::as_ref) else {
+                        return Err(null);
+                    };
+                    let pln = pln.pln();
+                    if compute_max_dist(&pln, &gc.ok_or(null.clone())?, f, l)? <= edge_tol {
+                        let mf = MakeFace::surface_wire(
+                            &Arc::new(Surface::Plane(Plane::from_pln(&pln))),
+                            &the_wire,
+                            true,
+                        )?;
+                        if mf.is_done() {
+                            new_face = mf.face_result()?.clone();
+                            for x in topods::Iterator::of(&the_wire) {
+                                let e = topods::edge(&x)?;
+                                if e.is_same(&an_edge) {
+                                    continue;
+                                }
+                                let (gc, f, l) = bt::curve_transformed(&e)?;
+                                bb.update_edge_tol(&e, compute_max_dist(&pln, &gc.ok_or(null.clone())?, f, l)?)?;
+                            }
+                            is_planar = true;
+                        }
+                    }
+                }
+                if !is_planar {
+                    // A ruled surface.
+                    let (edge_curve, f, l) = bt::curve_transformed(&an_edge)?;
+                    (fpar, lpar) = (f, l);
+                    let (offset_curve, fpar_oe, lpar_oe) = bt::curve_transformed(&oe)?;
+                    let trimmed = |c: Option<HCurve>, f: f64, l: f64| -> Result<HCurve> {
+                        let c = c.ok_or(Error::NullObject("BRepOffset_MakeOffset::MakeMissingWalls"))?;
+                        Ok(Arc::new(Curve::Trimmed(TrimmedCurve::with_defaults(c, f, l)?)))
+                    };
+                    let mut thrusec = GeomFillGenerator::new();
+                    thrusec.add_curve(&trimmed(edge_curve, fpar, lpar)?)?;
+                    thrusec.add_curve(&trimmed(offset_curve, fpar_oe, lpar_oe)?)?;
+                    thrusec.perform(precision::p_confusion())?;
+                    let surf: HSurface = Arc::new(Surface::BSpline(thrusec.into_surface().ok_or(null.clone())?));
+                    let (uf, ul, vf, vl) = surf.bounds();
+                    let el = line2d(0.0, vf, Dir2d::DX);
+                    bb.update_edge_pcurve(&an_edge, Some(el.clone()), Some(&surf), &loc, conf)?;
+                    edge_line2d = Some(el);
+                    let ol = line2d(0.0, vl, Dir2d::DX);
+                    bb.update_edge_pcurve(&oe, Some(ol.clone()), Some(&surf), &loc, conf)?;
+                    oe_line2d = Some(ol);
+                    let (u_on_v1, u_on_v2) = if to_reverse { (ul, uf) } else { (uf, ul) };
+                    let a_line2d = line2d(u_on_v2, 0.0, Dir2d::DY);
+                    let a_line2d2 = line2d(u_on_v1, 0.0, Dir2d::DY);
+                    if e3.is_same(&e4) {
+                        bb.update_edge_pcurves(&e3, Some(a_line2d), Some(a_line2d2), Some(&surf), &loc, conf)?;
+                        bb.update_edge_curve(&e3, Some(Arc::new(surf.u_iso(uf)?)), &loc, conf)?;
+                        bb.range(&e3, vf, vl, false)?;
+                    } else {
+                        for e in [&e3, &e4] {
+                            bb.same_parameter(e, false)?;
+                            bb.same_range(e, false)?;
+                        }
+                        bb.update_edge_pcurve(&e3, Some(a_line2d), Some(&surf), &loc, conf)?;
+                        bb.range_on_surface(&e3, Some(&surf), &loc, vf, vl)?;
+                        bb.update_edge_pcurve(&e4, Some(a_line2d2), Some(&surf), &loc, conf)?;
+                        bb.range_on_surface(&e4, Some(&surf), &loc, vf, vl)?;
+                        bb.update_edge_curve(&e3, Some(Arc::new(surf.u_iso(u_on_v2)?)), &loc, conf)?;
+                        bb.range(&e3, vf, vl, true)?;
+                        bb.update_edge_curve(&e4, Some(Arc::new(surf.u_iso(u_on_v1)?)), &loc, conf)?;
+                        bb.range(&e4, vf, vl, true)?;
+                    }
+                    new_face = MakeFace::surface_wire(&surf, &the_wire, true)?.face_result()?.clone();
+                    the_surf = Some(surf);
+                }
+            }
+            if !is_planar {
+                let surf = the_surf.as_ref().ok_or(null.clone())?;
+                let el = edge_line2d.as_ref().ok_or(null.clone())?;
+                let ol = oe_line2d.as_ref().ok_or(null.clone())?;
+                let fpar_oe = ba_curve_oe.first_parameter();
+                let lpar_oe = ba_curve_oe.last_parameter();
+                if (fpar - fpar_oe).abs() > conf {
+                    slanted_side(if to_reverse { &e3 } else { &e4 }, surf, el.value(fpar)?, ol.value(fpar_oe)?)?;
+                }
+                if (lpar - lpar_oe).abs() > conf {
+                    slanted_side(if to_reverse { &e4 } else { &e3 }, surf, el.value(lpar)?, ol.value(lpar_oe)?)?;
+                }
+                // A plane face has no pcurves to work on.
+                brep_lib::same_parameter_shape(&new_face, 1.0e-5, false)?;
+                tools::update(&new_face);
+            }
+            let or = orientation_of_edge_in_face(&an_edge, &face_of_edge);
+            if orientation_of_edge_in_face(&an_edge, &new_face) != or.reverse() {
+                new_face.reverse();
+            }
+            self.walls.push(new_face.into_shape());
+            if arc_on_v2 {
+                let image = self.init_offset_edge.image(&v2);
+                let mut an_arc = topods::edge(image.first().ok_or(null.clone())?)?;
+                let (arc_v1, arc_v2) = top_exp::vertices(&an_arc, false);
+                let arc_reverse = !arc_v1.is_same(&v3);
+                let arc_v2 = if arc_reverse { arc_v1 } else { arc_v2 };
+                let mut ea1 = e3.reversed();
+                if to_reverse {
+                    ea1.reverse();
+                }
+                let mut ea2 = if v2.is_same(start_vertex) {
+                    start_edge.clone()
+                } else {
+                    MakeEdge::from_vertices(&v2, &arc_v2)?.edge()?.clone()
+                };
+                an_arc.set_orientation(if arc_reverse { Orientation::Reversed } else { Orientation::Forward });
+                if ea1.orientation() == Orientation::Reversed {
+                    an_arc.reverse();
+                }
+                ea2.set_orientation(ea1.orientation().reverse());
+                let arc_wire = bb.make_wire();
+                bb.add(&arc_wire, &ea1)?;
+                bb.add(&arc_wire, &an_arc)?;
+                bb.add(&arc_wire, &ea2)?;
+                brep_lib::build_curves3d(&arc_wire, self.tol, Continuity::C1, 14, 0)?;
+                arc_wire.set_closed(true);
+                let arc_face = make_face_wire(&arc_wire, true)?.1.ok_or(null.clone())?;
+                tools::update(&arc_face);
+                self.walls.push(arc_face.into_shape());
+                prev_edge = ea2.oriented(Orientation::Forward);
+                prev_vertex = v2;
+            } else if is_build_from_scratch {
+                prev_edge = e4;
+                prev_vertex = v1;
+                is_build_from_scratch = false;
+            } else {
+                prev_edge = e3;
+                prev_vertex = v2;
+            }
+            first_step = false;
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::MakeShells`: joins the pieces of the offset faces to shells.
+    fn make_shells(&mut self) -> Result<()> {
+        let mut lsf: Vec<Shape> = Vec::new();
+        for r in self.image_offset.roots() {
+            let mut f = r.clone();
+            if self.thickening {
+                // The offset faces change their orientation.
+                f.reverse();
+            }
+            self.image_offset.last_image(&f, &mut lsf);
+        }
+        if self.thickening {
+            lsf.extend(Explorer::find(&self.shape, ShapeEnum::Face));
+            lsf.extend_from_slice(&self.walls);
+        }
+        if lsf.is_empty() {
+            return Ok(());
+        }
+        let mut done = false;
+        if self.join == JoinType::Intersection
+            && self.inter
+            && !self.thickening
+            && self.faces.is_empty()
+            && is_solid(&self.shape)
+            && self.is_planar
+        {
+            if let Some(shells) = build_shells_complete_inter(&lsf, &mut self.image_offset)? {
+                self.offset_shape = shells;
+                done = true;
+            }
+        }
+        if !done {
+            let mut glue = Quilt::new();
+            for f in &lsf {
+                glue.add(f)?;
+            }
+            self.offset_shape = glue.shells()?;
+        }
+        for s in Explorer::find(&self.offset_shape, ShapeEnum::Shell) {
+            if !s.closed() && bt::is_closed(&s) {
+                s.set_closed(true);
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::MakeSolid`: makes a solid of the closed shells.
+    fn make_solid(&mut self) -> Result<()> {
+        if self.offset_shape.is_null() {
+            return Ok(());
+        }
+        update_init_offset(&mut self.init_offset_face, &self.image_offset, &self.offset_shape, ShapeEnum::Face)?;
+        update_init_offset(&mut self.init_offset_edge, &self.image_offset, &self.offset_shape, ShapeEnum::Edge)?;
+        let make_solid = self.shape.shape_type() == ShapeEnum::Solid || self.thickening;
+        self.offset_shape = self.solid_of_shells(self.thickening && self.offset > 0.0, make_solid)?;
+        Ok(())
+    }
+
+    /// What `MakeSolid` and `CorrectConicalFaces` do with the shells of the offset shape: one solid of the closed ones,
+    /// if `make_solid`, and a compound when others are left over or the solid falls apart. `reversed`: the shells are
+    /// turned round.
+    fn solid_of_shells(&self, reversed: bool, make_solid: bool) -> Result<Shape> {
+        let b = Builder;
+        let mut nb_shell = 0;
+        let mut s1 = Shape::default();
+        let nc = b.make_compound();
+        let mut sol = b.make_solid();
+        sol.set_closed(true);
+        for s in Explorer::find(&self.offset_shape, ShapeEnum::Shell) {
+            let mut sh = topods::shell(&s)?;
+            if reversed {
+                sh.reverse();
+            }
+            nb_shell += 1;
+            if sh.closed() && make_solid {
+                b.add(&sol, &sh)?;
+            } else {
+                b.add(&nc, &sh)?;
+                if nb_shell == 1 {
+                    s1 = sh.into_shape();
+                }
+            }
+        }
+        let nbs = sol.nb_children();
+        let mut sol_is_null = nbs == 0;
+        if nbs > 1 && !occt_check::Analyzer::new(&sol, false)?.is_valid_shape()? {
+            let mut sol_list = Vec::new();
+            correct_solid(&mut sol, &mut sol_list)?;
+            if !sol_list.is_empty() {
+                b.add(&nc, &sol)?;
+                for s in &sol_list {
+                    b.add(&nc, s)?;
+                }
+                sol_is_null = true;
+            }
+        }
+        let nc_is_null = nc.nb_children() == 0;
+        Ok(match (sol_is_null, nc_is_null) {
+            (false, false) => {
+                b.add(&nc, &sol)?;
+                nc.into_shape()
+            }
+            (true, false) if nb_shell == 1 => s1,
+            (false, true) => sol.into_shape(),
+            _ => nc.into_shape(),
+        })
+    }
+
+    /// `BRepOffset_MakeOffset::SelectShells`: keeps the shells that have no free border of their own.
+    fn select_shells(&mut self) -> Result<()> {
+        // The edges at which the parallel shell may have a free border.
+        let mut free_edges = MapOfShape::new();
+        for s in Explorer::find(&self.face_comp, ShapeEnum::Edge) {
+            let e = topods::edge(&s)?;
+            if self.analyse.ancestors(&e)?.len() < 2
+                && self.analyse.edge_type(&e)?.first().is_some_and(|i| i.kind() == TypeOfConcavity::FreeBound)
+            {
+                free_edges.add(&e);
+            }
+        }
+        // A shell with free borders and without closing faces stays as it is.
+        if !free_edges.is_empty() && self.faces.is_empty() {
+            return Ok(());
+        }
+        self.offset_shape = tool::deboucle_3d(&self.offset_shape, &free_edges)?;
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::EncodeRegularity`: marks the edges at which the faces of the result are tangent because
+    /// of what they were made from.
+    pub fn encode_regularity(&mut self) -> Result<()> {
+        if self.offset_shape.is_null() {
+            return Ok(());
+        }
+        let b = Builder;
+        let mut ms = MapOfShape::new();
+        for x in Explorer::find(&self.offset_shape, ShapeEnum::Edge) {
+            let oe = topods::edge(&x)?;
+            brep_lib::build_curve3d(&oe, self.tol, Continuity::C1, 14, 0)?;
+            if !ms.add(&oe) {
+                continue;
+            }
+            let roe = if self.image_offset.is_image(&oe) {
+                topods::edge(self.image_offset.root(&oe)?)?
+            } else {
+                oe.clone()
+            };
+            let lof_of = self.as_des.ascendant(&roe);
+            let [f1, f2] = lof_of.as_slice() else {
+                continue;
+            };
+            let f1 = topods::face(f1)?;
+            let f2 = topods::face(f2)?;
+            if f1.is_null() || f2.is_null() {
+                continue;
+            }
+            let root1 = self.init_offset_face.root(&f1)?;
+            let root2 = self.init_offset_face.root(&f2)?;
+            let types = (root1.shape_type(), root2.shape_type());
+            if f1.is_same(&f2) {
+                if bt::is_closed_on_face(&oe, &f1) {
+                    if self.join == JoinType::Intersection {
+                        // The edges are not in `init_offset_edge` then.
+                        let st = BRepAdaptorSurface::new(&f1, false)?.get_type();
+                        if matches!(
+                            st,
+                            SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus
+                        ) {
+                            b.continuity_faces(&oe, &f1, &f1, Continuity::CN)?;
+                        }
+                    } else if self.init_offset_edge.is_image(&roe) && types == (ShapeEnum::Face, ShapeEnum::Face) {
+                        let f_root = topods::face(root1)?;
+                        let ei = topods::edge(self.init_offset_edge.image_from(&roe)?)?;
+                        let conti = bt::continuity_faces(&ei, &f_root, &f_root);
+                        if conti == Continuity::CN {
+                            b.continuity_faces(&oe, &f1, &f1, Continuity::CN)?;
+                        } else if conti > Continuity::C0 {
+                            b.continuity_faces(&oe, &f1, &f1, Continuity::G1)?;
+                        }
+                    }
+                }
+                continue;
+            }
+            // Tangent are: the sphere and the pipe of a vertex and its edge, the pipe and the face of an edge and its
+            // face, the faces of tangent faces, the pipes of tangent edges.
+            let has_end = |e: &Shape, v: &Shape| -> Result<bool> {
+                let (v1, v2) = top_exp::vertices(&topods::edge(e)?, false);
+                Ok(v1.is_same(v) || v2.is_same(v))
+            };
+            let has_edge = |f: &Shape, e: &Shape| Explorer::find(f, ShapeEnum::Edge).any(|x| x.is_same(e));
+            let is_g1 = match types {
+                (ShapeEnum::Edge, ShapeEnum::Vertex) => has_end(root1, root2)?,
+                (ShapeEnum::Vertex, ShapeEnum::Edge) => has_end(root2, root1)?,
+                (ShapeEnum::Face, ShapeEnum::Edge) => has_edge(root1, root2),
+                (ShapeEnum::Edge, ShapeEnum::Face) => has_edge(root2, root1),
+                (ShapeEnum::Face, ShapeEnum::Face) => {
+                    let mut le = Vec::new();
+                    tool::find_common_shapes_of_type(root1, root2, ShapeEnum::Edge, &mut le);
+                    match le.as_slice() {
+                        [ed] if self.analyse.has_ancestor(ed) => {
+                            let li = self.analyse.edge_type(&topods::edge(ed)?)?;
+                            li.len() == 1 && li[0].kind() == TypeOfConcavity::Tangential
+                        }
+                        _ => false,
+                    }
+                }
+                (ShapeEnum::Edge, ShapeEnum::Edge) => {
+                    let mut lv = Vec::new();
+                    tool::find_common_shapes_of_type(root1, root2, ShapeEnum::Vertex, &mut lv);
+                    if let [v] = lv.as_slice() {
+                        let mut le_tg = Vec::new();
+                        self.analyse.tangent_edges(&topods::edge(root1)?, &topods::vertex(v)?, &mut le_tg)?;
+                        le_tg.iter().any(|e| e.is_same(root2))
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if is_g1 {
+                b.continuity_faces(&oe, &f1, &f2, Continuity::G1)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::CheckInputData`: false when the shape cannot be offset; `error` says why.
+    pub fn check_input_data(&mut self) -> Result<bool> {
+        self.error = OffsetError::NoError;
+        self.bad_shape = Shape::default();
+        // Is there an offset at all?
+        if self.offset.abs() <= self.tol && !self.face_offset.iter().any(|(_, o)| o.abs() > self.tol) {
+            self.error = OffsetError::NullOffset;
+            return Ok(false);
+        }
+        if !is_connected_shell(&self.face_comp)? {
+            self.error = OffsetError::NotConnectedShell;
+            return Ok(false);
+        }
+        // Normals and continuity, on 21 x 21 points and at the vertices.
+        let pnt_per_dim = 20;
+        let mut presence_map = HashSet::new();
+        for x in Explorer::find(&self.face_comp, ShapeEnum::Face) {
+            let f = topods::face(&x)?;
+            // The same face at another place has the same geometry.
+            if !presence_map.insert(f.tshape_addr()) {
+                continue;
+            }
+            let surf = bt::surface(&f).0.ok_or(Error::NullObject("BRepOffset_MakeOffset::CheckInputData"))?;
+            let (umin, umax, vmin, vmax) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+            if surf.continuity() == occt_geom::Shape::C0 {
+                self.error = OffsetError::C0Geometry;
+                return Ok(false);
+            }
+            // At these points the normal may be missing.
+            let mut bad3d_pnts = Vec::new();
+            for e in Explorer::find(&f, ShapeEnum::Edge) {
+                let e = topods::edge(&e)?;
+                if bt::degenerated(&e) {
+                    let v = there(top_exp::first_vertex(&e, false), "BRepOffset_MakeOffset::CheckInputData")?;
+                    bad3d_pnts.push(bt::pnt(&v));
+                }
+            }
+            for i in 0..=pnt_per_dim {
+                let u = umin + (umax - umin) * f64::from(i) / f64::from(pnt_per_dim);
+                for j in 0..=pnt_per_dim {
+                    let v = vmin + (vmax - vmin) * f64::from(j) / f64::from(pnt_per_dim);
+                    self.error = check_single_point(u, v, &surf, &bad3d_pnts)?;
+                    if self.error != OffsetError::NoError {
+                        return Ok(false);
+                    }
+                }
+            }
+            for v in Explorer::find(&f, ShapeEnum::Vertex) {
+                let p = bt::parameters(&topods::vertex(&v)?, &f)?;
+                self.error = check_single_point(p.x(), p.y(), &surf, &bad3d_pnts)?;
+                if self.error != OffsetError::NoError {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// `BRepOffset_MakeOffset::RemoveInternalEdges`: removes the edges inside a face that no other face has.
+    pub fn remove_internal_edges(&mut self) -> Result<()> {
+        let mut dmelf = IndexedDataMapOfShapeListOfShape::new();
+        top_exp::map_shapes_and_ancestors(&self.offset_shape, ShapeEnum::Edge, ShapeEnum::Face, &mut dmelf);
+        for f in Explorer::find(&self.offset_shape, ShapeEnum::Face) {
+            let mut liw = Vec::new();
+            for w in Explorer::find(&f, ShapeEnum::Wire) {
+                let mut remove_wire = true;
+                let mut lie = Vec::new();
+                for e in Explorer::find(&w, ShapeEnum::Edge) {
+                    if e.orientation() == Orientation::Internal && dmelf.seek(&e).is_some_and(|l| l.len() == 1) {
+                        lie.push(e);
+                    } else {
+                        remove_wire = false;
+                    }
+                }
+                if remove_wire {
+                    liw.push(w);
+                } else if !lie.is_empty() {
+                    remove_shapes(&w, &lie)?;
+                }
+            }
+            if !liw.is_empty() {
+                remove_shapes(&f, &liw)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::IntersectEdges`: makes the edges of the parallel faces longer and intersects those of
+    /// each face with each other.
+    pub fn intersect_edges(
+        &mut self,
+        the_faces: &[Shape],
+        the_map_sf: &mut DataMapOfShapeOffset,
+        the_mes: &mut DataMapOfShapeShape,
+        the_build: &mut DataMapOfShapeShape,
+        the_as_des: &HAsDes,
+        the_as_des2d: &HAsDes,
+    ) -> Result<()> {
+        let mut dmvv = IndexedDataMapOfShapeListOfShape::new();
+        // Edges made from edges.
+        let mut mfv = IndexedMapOfShape::new();
+        for x in the_faces {
+            let f = topods::face(x)?;
+            if !inter2d::connex_int_by_int(
+                &f,
+                the_map_sf.change_find(&f)?,
+                the_mes,
+                the_build,
+                the_as_des,
+                the_as_des2d,
+                self.offset,
+                bt::tolerance_face(&f),
+                &self.analyse,
+                &mut mfv,
+                &mut self.image_vv,
+                &mut self.edge_int_edges,
+                &mut dmvv,
+            )? {
+                self.error = OffsetError::CannotExtentEdge;
+                return Ok(());
+            }
+        }
+        // Edges made from vertices.
+        for x in mfv.iter() {
+            let f = topods::face(x)?;
+            inter2d::connex_int_by_int_in_vert(
+                &f,
+                the_map_sf.change_find(&f)?,
+                the_mes,
+                the_build,
+                the_as_des,
+                the_as_des2d,
+                bt::tolerance_face(&f),
+                &self.analyse,
+                &mut dmvv,
+            )?;
+        }
+        if !inter2d::fuse_vertices(&dmvv, the_as_des2d, &mut self.image_vv)? {
+            self.error = OffsetError::CannotFuseVertices;
+        }
+        Ok(())
+    }
+
+    /// `BRepOffset_MakeOffset::IsPlanar`: whether all faces are plane. Fills `face_planface_map` with plane faces for
+    /// those that are flat.
+    fn is_planar(&mut self) -> Result<bool> {
+        let bb = Builder;
+        let mut is_non_planar_found = false;
+        for x in Explorer::find(&self.shape, ShapeEnum::Face) {
+            let f = topods::face(&x)?;
+            let bas = BRepAdaptorSurface::new(&f, false)?;
+            if bas.get_type() == SurfaceType::Plane {
+                continue;
+            }
+            if !self.is_linearization_allowed {
+                is_non_planar_found = true;
+                continue;
+            }
+            let surf = bt::surface_transformed(&f)?.ok_or(Error::NullObject("BRepOffset_MakeOffset::IsPlanar"))?;
+            let Some(mut pln) = occt_geomfill::geomlib::planar_surface(&surf, precision::confusion())? else {
+                is_non_planar_found = true;
+                continue;
+            };
+            let (u1, u2, v1, v2) = surf.bounds();
+            let middle = |a: f64, b: f64| match (precision::is_infinite(a), precision::is_infinite(b)) {
+                (false, false) => (a + b) / 2.0,
+                (true, false) => b - 1.0,
+                (false, true) => a + 1.0,
+                (true, true) => 0.0,
+            };
+            let d = bas.d1(middle(u1, u2), middle(v1, v2))?;
+            let norm = d.d1u.crossed(&d.d1v);
+            let mut pln_norm = *pln.position().direction();
+            if norm.dot(&Vec3::from_dir(&pln_norm)) < 0.0 {
+                pln_norm.reverse();
+                let ax = Ax1::new(*pln.position().location(), pln_norm);
+                pln.set_axis(&ax)?;
+            }
+            let plane: HSurface = Arc::new(Surface::Plane(Plane::from_pln(&pln)));
+            let planar_face = bb.make_face(Some(plane), bt::tolerance_face(&f));
+            let face_forward = f.oriented(Orientation::Forward);
+            for w in topods::Iterator::of(&face_forward) {
+                bb.add(&planar_face, &w)?;
+            }
+            remove_seam_and_degenerated_edges(&planar_face, &face_forward)?;
+            self.face_planface_map.bind(&f, planar_face.as_shape().clone());
+            if self.faces.contains(&f) {
+                self.faces.remove_key(&f);
+                self.faces.add(&planar_face);
+            }
+        }
+        Ok(!is_non_planar_found)
+    }
+
+    /// `BRepOffset_MakeOffset::Generated`: what was made from the subshape `the_s` of the initial shape.
+    pub fn generated(&mut self, the_s: &Shape) -> Result<&[Shape]> {
+        self.generated.clear();
+        if the_s.is_null() {
+            return Ok(&self.generated);
+        }
+        let ty = the_s.shape_type();
+        if ty == ShapeEnum::Vertex && self.analyse.has_ancestor(the_s) {
+            let mut fence = MapOfShape::new();
+            'edges: for e in self.analyse.ancestors(the_s)? {
+                if !self.init_offset_edge.has_image(e) {
+                    continue;
+                }
+                let mut leim = Vec::new();
+                self.init_offset_edge.last_image(e, &mut leim);
+                for im in &leim {
+                    for v in topods::Iterator::of(im) {
+                        if !fence.add(&v) {
+                            self.generated.push(v);
+                            break 'edges;
+                        }
                     }
                 }
             }
         }
+        if matches!(ty, ShapeEnum::Vertex | ShapeEnum::Edge) && self.init_offset_edge.has_image(the_s) {
+            self.init_offset_edge.last_image(the_s, &mut self.generated);
+        }
+        if matches!(ty, ShapeEnum::Vertex | ShapeEnum::Edge | ShapeEnum::Face) {
+            let s = self.face_planface_map.seek(the_s).unwrap_or(the_s);
+            if !self.faces.contains(s) && self.init_offset_face.has_image(s) {
+                self.init_offset_face.last_image(s, &mut self.generated);
+                if !self.faces.is_empty() {
+                    self.generated.iter_mut().for_each(Shape::reverse);
+                }
+            }
+        }
+        if ty == ShapeEnum::Solid && the_s.is_same(&self.shape) {
+            self.generated.push(self.offset_shape.clone());
+        }
+        if self.res_map.is_empty() {
+            top_exp::map_shapes_set(&self.offset_shape, &mut self.res_map, true, true);
+        }
+        self.generated.retain(|s| self.res_map.contains(s));
+        Ok(&self.generated)
     }
 
+    /// `BRepOffset_MakeOffset::Modified`: what became of the closing face `the_shape`.
+    pub fn modified(&mut self, the_shape: &Shape) -> &[Shape] {
+        self.generated.clear();
+        if !the_shape.is_null() && the_shape.shape_type() == ShapeEnum::Face {
+            let s = self.face_planface_map.seek(the_shape).unwrap_or(the_shape);
+            if self.faces.contains(s) && self.init_offset_face.has_image(s) {
+                self.init_offset_face.last_image(s, &mut self.generated);
+                if !self.faces.is_empty() {
+                    self.generated.iter_mut().for_each(Shape::reverse);
+                }
+            }
+        }
+        &self.generated
+    }
+
+    /// `BRepOffset_MakeOffset::IsDeleted`: whether nothing of the subshape `the_s` is in the result.
+    pub fn is_deleted(&mut self, the_s: &Shape) -> Result<bool> {
+        if self.res_map.is_empty() {
+            top_exp::map_shapes_set(&self.offset_shape, &mut self.res_map, true, true);
+        }
+        if self.res_map.contains(the_s) {
+            return Ok(false);
+        }
+        Ok(self.generated(the_s)?.is_empty() && self.modified(the_s).is_empty())
+    }
+}
+
+/// std::min of C++: the first argument when neither is smaller, or when one is not a number.
+fn cmin(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// std::max of C++.
+fn cmax(a: f64, b: f64) -> f64 {
+    if a < b {
+        b
+    } else {
+        a
+    }
+}
+
+/// The shape, or an error when it is null, where C++ would read through the null handle.
+fn there<T: std::ops::Deref<Target = Shape>>(s: T, what: &'static str) -> Result<T> {
+    if s.is_null() {
+        Err(Error::NullObject(what))
+    } else {
+        Ok(s)
+    }
+}
+
+/// The shape turned the way `or`, or against it when it is turned round itself.
+fn turned_as(s: &Shape, or: Orientation) -> Shape {
+    s.oriented(if s.orientation() == Orientation::Reversed { or.reverse() } else { or })
+}
+
+fn line2d(x: f64, y: f64, d: Dir2d) -> HCurve2d {
+    Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(x, y), d)))
+}
+
+/// In `MakeMissingWalls`: gives the side of a wall whose ends have different parameters on both borders the straight
+/// line from `p` to `p_oe` as pcurve, and the curve in space that belongs to it.
+fn slanted_side(e: &Edge, surf: &HSurface, p: Pnt2d, p_oe: Pnt2d) -> Result<()> {
+    let conf = precision::confusion();
+    let a_line2d = gce::make_line2d(p, p_oe)?;
+    let (first_par, last_par) = (0.0, p.distance(&p_oe));
+    let ac2d = Geom2dAdaptorCurve::with_bounds(&a_line2d, first_par, last_par)?;
+    let con_s = CurveOnSurface::new(ac2d.into(), GeomAdaptorSurface::new(surf)?.into())?;
+    let r = build_curve3d(conf, &con_s, first_par, last_par, occt_geom::Shape::C1, 14, 30)?;
+    let loc = Location::default();
+    let bb = Builder;
+    bb.update_edge_curve(e, r.curve, &loc, r.max_deviation)?;
+    bb.update_edge_pcurve(e, Some(a_line2d), Some(surf), &loc, r.max_deviation)?;
+    bb.range(e, first_par, last_par, false)?;
     Ok(())
 }
 
-fn make_torus_or_revol_band(
-    center: Pnt,
-    n_dir: Dir,
-    x_dir: Dir,
-    major: f64,
-    minor: f64,
-    v0: f64,
-    v1: f64,
-    reverse: bool,
-    tol: f64,
-) -> std::result::Result<Face, OffsetError> {
-    let ax3 = Ax3::new(center, n_dir, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let surf: Arc<Surface> = if major > minor + tol * 10.0 {
-        let tor = ToroidalSurface::new(ax3, major, minor).map_err(|_| OffsetError::UnknownError)?;
-        Arc::new(Surface::Torus(tor))
-    } else {
-        // Use SurfaceOfRevolution for horn/spindle tori (major <= minor) so STEP export
-        // emits valid SURFACE_OF_REVOLUTION instead of invalid TOROIDAL_SURFACE.
-        let y_dir = *ax3.y_direction();
-        let arc_center = center.translated(&Vec3::from_dir(&x_dir).multiplied(major));
-        let circ_ax2 =
-            Ax2::new(arc_center, y_dir.reversed(), x_dir).map_err(|_| OffsetError::UnknownError)?;
-        let circ = Circle::new(circ_ax2, minor).map_err(|_| OffsetError::UnknownError)?;
-        let ch = Arc::new(Curve::Circle(circ));
-        let rev = SurfaceOfRevolution::new(ch, &Ax1::new(center, n_dir));
-        Arc::new(Surface::Revolution(rev))
+/// `OrientationOfEdgeInFace`: External when the edge is not in the face.
+pub fn orientation_of_edge_in_face(the_edge: &Edge, the_face: &Face) -> Orientation {
+    Explorer::find(the_face, ShapeEnum::Edge)
+        .find(|e| e.is_same(the_edge))
+        .map_or(Orientation::External, |e| e.orientation())
+}
+
+/// `GetEdgePoints`: the first, the middle and the last point of the edge.
+pub fn get_edge_points(an_edge: &Edge, a_face: &Face) -> Result<(Pnt, Pnt, Pnt)> {
+    let (Some(curve), f, l, _) = bt::curve_on_surface(an_edge, a_face) else {
+        return Err(Error::NullObject("GetEdgePoints"));
     };
-    let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, v0, v1, tol)
-        .map_err(|_| OffsetError::UnknownError)?;
-    let mut f = mf
-        .face_result()
-        .map_err(|_| OffsetError::UnknownError)?
-        .clone();
-    if reverse {
-        f = Face::try_from(crate::shape_maps::reversed_clone(f.as_shape()))
-            .map_err(|_| OffsetError::UnknownError)?;
-    }
-    Ok(f)
+    let f2d = curve.value(f)?;
+    let l2d = curve.value(l)?;
+    let m2d = curve.value(0.5 * (f + l))?;
+    let surf = bt::surface_transformed(a_face)?.ok_or(Error::NullObject("GetEdgePoints"))?;
+    Ok((surf.value(f2d.x(), f2d.y())?, surf.value(m2d.x(), m2d.y())?, surf.value(l2d.x(), l2d.y())?))
 }
 
-fn make_disk_face(
-    center: Pnt,
-    normal: Dir,
-    x_dir: Dir,
-    radius: f64,
-    tol: f64,
-) -> std::result::Result<Face, OffsetError> {
-    let ax3 = Ax3::new(center, normal, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-    let ax2 = Ax2::new(center, normal, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let circ = Circle::new(ax2, radius).map_err(|_| OffsetError::UnknownError)?;
-    let ch = Arc::new(Curve::Circle(circ));
-    let me = MakeEdge::curve_params(&ch, 0.0, TAU).map_err(|_| OffsetError::UnknownError)?;
-    let e = me.edge().map_err(|_| OffsetError::UnknownError)?;
-    let bb = Builder;
-    let w = bb.make_wire();
-    let _ = bb.add(w.as_shape(), e.as_shape());
-    w.as_shape().set_closed(true);
-    let _ = tol;
-    let mf = MakeFace::surface_wire(&surf, &w, true).map_err(|_| OffsetError::UnknownError)?;
-    mf.face_result()
-        .map_err(|_| OffsetError::UnknownError)
-        .cloned()
-}
-
-fn offset_bored_box(
-    info: &BoredBoxInfo,
-    offset: f64,
-    join: JoinType,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    if !matches!(join, JoinType::Arc) {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let bore_axis = info.bore_slot / 2;
-    let bore_pos = (info.bore_slot % 2) == 1;
-    let n_bore = match info.bore_slot {
-        0 => Dir::DX.reversed(),
-        1 => Dir::DX,
-        2 => Dir::DY.reversed(),
-        3 => Dir::DY,
-        4 => Dir::DZ.reversed(),
-        5 => Dir::DZ,
-        _ => return Err(OffsetError::UnknownError),
-    };
-    let x_bore = match bore_axis {
-        0 => Dir::DY,
-        1 => Dir::DZ,
-        _ => Dir::DX,
-    };
-    let n_vec = Vec3::from_dir(&n_bore);
-    let r = info.bore_radius;
-    let depth = info.bore_depth;
-    let sew_tol = tol.max(1e-6);
-    let mut sewing = Sewing::new(sew_tol, true, true, false, false);
-
-    if offset > 0.0 {
-        let g = offset;
-        let r_out = info.fillet + g;
-        let cmin = [
-            info.min[0] + info.fillet,
-            info.min[1] + info.fillet,
-            info.min[2] + info.fillet,
-        ];
-        let cmax = [
-            info.max[0] - info.fillet,
-            info.max[1] - info.fillet,
-            info.max[2] - info.fillet,
-        ];
-        let hole_center = info.bore_center.translated(&n_vec.multiplied(g));
-
-        add_rounded_box_faces_with_hole(
-            &mut sewing,
-            cmin,
-            cmax,
-            r_out,
-            info.bore_slot,
-            hole_center,
-            r,
-            tol,
-        )?;
-
-        let gd = (g - depth).max(0.0);
-        let u = r.min((g * g - gd * gd).max(0.0).sqrt());
-        let rho_bot = (r - u).max(0.0);
-        let phi = (u / g).clamp(0.0, 1.0).asin();
-
-        // 1. Rim torus / spindle collar around (bore_center, r) with minor radius g.
-        if phi > 1e-9 {
-            let tor_f = make_torus_or_revol_band(
-                info.bore_center,
-                n_bore,
-                x_bore,
-                r,
-                g,
-                FRAC_PI_2,
-                FRAC_PI_2 + phi,
-                false,
-                tol,
-            )?;
-            let _ = sewing.add(tor_f.as_shape());
-        }
-
-        // 2. Narrowed cylindrical bore wall (only when bore stays open: g < r and g < depth).
-        if r - g > tol * 10.0 && depth - g > tol * 10.0 {
-            let floor_g_center = info.bore_center.translated(&n_vec.multiplied(g - depth));
-            let ax3 = Ax3::new(floor_g_center, n_bore, x_bore)
-                .map_err(|_| OffsetError::UnknownError)?;
-            let cyl = CylindricalSurface::new(ax3, r - g).map_err(|_| OffsetError::UnknownError)?;
-            let surf = Arc::new(Surface::Cylinder(cyl));
-            let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, depth - g, tol)
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-            let f_rev = crate::shape_maps::reversed_clone(f.as_shape());
-            let _ = sewing.add(&f_rev);
-        }
-
-        // 3. Raised bore floor disk (only when rho_bot > 0, i.e., not a cusp point on axis).
-        if rho_bot > tol * 10.0 {
-            let floor_g_center = info.bore_center.translated(&n_vec.multiplied(g - depth));
-            let disk = make_disk_face(floor_g_center, n_bore, x_bore, rho_bot, tol)?;
-            let _ = sewing.add(disk.as_shape());
-        }
-    } else {
-        let t = -offset;
-        let r_out = (info.fillet - t).max(0.0);
-        let margin = info.fillet.max(t);
-        let cmin = [
-            info.min[0] + margin,
-            info.min[1] + margin,
-            info.min[2] + margin,
-        ];
-        let cmax = [
-            info.max[0] - margin,
-            info.max[1] - margin,
-            info.max[2] - margin,
-        ];
-        for axis in 0..3 {
-            if cmax[axis] - cmin[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-        }
-        // Check lowered bore floor stays strictly above the opposite outer face.
-        let box_h = info.max[bore_axis] - info.min[bore_axis];
-        if depth + 2.0 * t >= box_h - tol * 10.0 {
-            return Err(OffsetError::UnknownError);
-        }
-
-        let m = depth.min(t);
-        let e = t - m;
-        let phi = (e / t).clamp(-1.0, 1.0).acos();
-        let rho_mouth = r + t * phi.sin();
-        let hole_center = info.bore_center.translated(&n_vec.multiplied(-t));
-
-        add_rounded_box_faces_with_hole(
-            &mut sewing,
-            cmin,
-            cmax,
-            r_out,
-            info.bore_slot,
-            hole_center,
-            rho_mouth,
-            tol,
-        )?;
-
-        let floor_center = info.bore_center.translated(&n_vec.multiplied(-depth));
-
-        // 1. Widened straight cylindrical bore wall (only when depth > t).
-        if depth - t > tol * 10.0 {
-            let ax3 =
-                Ax3::new(floor_center, n_bore, x_bore).map_err(|_| OffsetError::UnknownError)?;
-            let cyl = CylindricalSurface::new(ax3, r + t).map_err(|_| OffsetError::UnknownError)?;
-            let surf = Arc::new(Surface::Cylinder(cyl));
-            let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, depth - t, tol)
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-            let f_rev = crate::shape_maps::reversed_clone(f.as_shape());
-            let _ = sewing.add(&f_rev);
-        }
-
-        // 2. Floor-rim torus fillet (centered at floor_center, major = r, minor = t).
-        if phi > 1e-9 {
-            let tor_f = make_torus_or_revol_band(
-                floor_center,
-                n_bore,
-                x_bore,
-                r,
-                t,
-                -FRAC_PI_2,
-                -FRAC_PI_2 + phi,
-                true,
-                tol,
-            )?;
-            let _ = sewing.add(tor_f.as_shape());
-        }
-
-        // 3. Lowered flat bore floor disk (radius r at floor_center - t * n_bore).
-        let lowered_floor = floor_center.translated(&n_vec.multiplied(-t));
-        let disk = make_disk_face(lowered_floor, n_bore, x_bore, r, tol)?;
-        let _ = sewing.add(disk.as_shape());
-    }
-
-    let _ = bore_pos;
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    wrap_shell_as_solid(sewing.sewed_shape())
-}
-
-// ===========================================================================
-// Analytic Torus & Partial Torus (ring / horn / spindle + open-ended shell)
-// ===========================================================================
-
-struct TorusInfo {
-    axis: Ax3,
-    major: f64,
-    minor: f64,
-}
-
-fn detect_torus(shape: &Shape) -> Option<TorusInfo> {
-    let mut tor_opt = None;
-    let mut count = 0usize;
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        count += 1;
-        let f = Face::try_from(exp.current().clone()).ok()?;
-        let surf = bt::surface_transformed(&f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Torus(t) => {
-                tor_opt = Some(TorusInfo {
-                    axis: *t.position(),
-                    major: t.major_radius(),
-                    minor: t.minor_radius(),
-                });
-            }
-            _ => return None,
-        }
-        exp.next();
-    }
-    if count == 1 {
-        tor_opt
-    } else {
-        None
-    }
-}
-
-fn offset_torus(info: &TorusInfo, offset: f64, tol: f64) -> std::result::Result<Shape, OffsetError> {
-    let nr = info.minor + offset;
-    if nr <= tol {
-        return Err(OffsetError::UnknownError);
-    }
-    let ax2 = Ax2::new(
-        *info.axis.location(),
-        *info.axis.direction(),
-        *info.axis.x_direction(),
-    )
-    .map_err(|_| OffsetError::UnknownError)?;
-
-    if nr < info.major - tol {
-        let s = MakeOneAxis::torus_axes(ax2, info.major, nr)
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        return Ok(s.as_shape().clone());
-    }
-
-    // Horn torus (nr == major) or spindle torus outer envelope (nr > major):
-    // revolve meridian arc v in [-v_max, +v_max] where r(v) = major + nr*cos(v) >= 0.
-    let v_max = (-info.major / nr).clamp(-1.0, 1.0).acos();
-    let f = make_torus_or_revol_band(
-        *info.axis.location(),
-        *info.axis.direction(),
-        *info.axis.x_direction(),
-        info.major,
-        nr,
-        -v_max,
-        v_max,
-        false,
-        tol,
-    )?;
-    let bb = Builder;
-    let sh: Shell = bb.make_shell();
-    let _ = bb.add(sh.as_shape(), f.as_shape());
-    sh.as_shape().set_closed(true);
-    let solid = wrap_shell_as_solid(sh.as_shape())?;
-    Ok(solid)
-}
-
-struct PartialTorusInfo {
-    axis: Ax3,
-    major: f64,
-    minor: f64,
-    u0: f64,
-    u1: f64,
-    tor_face: Face,
-    end_faces: [Face; 2],
-}
-
-fn detect_partial_torus(shape: &Shape, tol: f64) -> Option<PartialTorusInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 3 {
-        return None;
-    }
-    let mut tor_face: Option<(Face, ToroidalSurface)> = None;
-    let mut planes: Vec<Face> = Vec::new();
-    for f in faces {
-        let surf = bt::surface_transformed(&f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Torus(t) => {
-                if tor_face.is_some() {
-                    return None;
+/// `FillContours`: `contours`: for each vertex where a free border starts, its edges; `map_ef`: the face of each free
+/// edge.
+pub fn fill_contours(
+    a_shape: &Shape,
+    analyser: &Analyse,
+    contours: &mut IndexedDataMapOfShapeListOfShape,
+    map_ef: &mut DataMapOfShapeShape,
+) -> Result<()> {
+    let mut edges: Vec<Edge> = Vec::new();
+    for x in Explorer::find(a_shape, ShapeEnum::Face) {
+        let face = topods::face(&x)?;
+        for w in topods::Iterator::of(&face) {
+            let mut wexp = WireExplorer::with_face(&topods::wire(&w)?, &face)?;
+            while wexp.more() {
+                let edge = wexp.current().clone();
+                wexp.next()?;
+                if bt::degenerated(&edge) {
+                    continue;
                 }
-                tor_face = Some((f, *t));
-            }
-            Surface::Plane(_) => planes.push(f),
-            _ => return None,
-        }
-    }
-    let (tf, tor) = tor_face?;
-    if planes.len() != 2 {
-        return None;
-    }
-
-    // Extract u range [u0, u1] of the torus face from its 2D pcurves.
-    let mut umin = f64::INFINITY;
-    let mut umax = f64::NEG_INFINITY;
-    let mut exp_e = Explorer::find(tf.as_shape(), ShapeEnum::Edge);
-    while exp_e.more() {
-        if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-            let (Some(c2d), t0, t1, _) = bt::curve_on_surface(&e, &tf) else {
-                exp_e.next();
-                continue;
-            };
-            for k in 0..=4 {
-                let t = t0 + (t1 - t0) * (k as f64) / 4.0;
-                if let Ok(uv) = c2d.value(t) {
-                    umin = umin.min(uv.x());
-                    umax = umax.max(uv.x());
+                if analyser.edge_type(&edge)?.first().is_some_and(|i| i.kind() == TypeOfConcavity::FreeBound) {
+                    map_ef.bind(&edge, x.clone());
+                    edges.push(edge);
                 }
             }
         }
-        exp_e.next();
     }
-    if !umin.is_finite() || umax - umin <= tol || umax - umin >= TAU - 1e-3 {
-        return None;
-    }
-    Some(PartialTorusInfo {
-        axis: *tor.position(),
-        major: tor.major_radius(),
-        minor: tor.minor_radius(),
-        u0: umin,
-        u1: umax,
-        tor_face: tf,
-        end_faces: [planes[0].clone(), planes[1].clone()],
-    })
-}
-
-fn make_annular_disk_face(
-    center: Pnt,
-    normal: Dir,
-    x_dir: Dir,
-    r_outer: f64,
-    r_inner: f64,
-) -> std::result::Result<Face, OffsetError> {
-    let ax3 = Ax3::new(center, normal, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-    let ax2 = Ax2::new(center, normal, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let bb = Builder;
-
-    let c_out = Circle::new(ax2, r_outer).map_err(|_| OffsetError::UnknownError)?;
-    let e_out = MakeEdge::curve_params(&Arc::new(Curve::Circle(c_out)), 0.0, TAU)
-        .map_err(|_| OffsetError::UnknownError)?
-        .edge()
-        .map_err(|_| OffsetError::UnknownError)?
-        .clone();
-    let w_out = bb.make_wire();
-    let _ = bb.add(w_out.as_shape(), e_out.as_shape());
-    w_out.as_shape().set_closed(true);
-
-    let c_in = Circle::new(ax2, r_inner).map_err(|_| OffsetError::UnknownError)?;
-    let e_in = MakeEdge::curve_params(&Arc::new(Curve::Circle(c_in)), 0.0, TAU)
-        .map_err(|_| OffsetError::UnknownError)?
-        .edge()
-        .map_err(|_| OffsetError::UnknownError)?
-        .clone();
-    let e_in_rev = crate::shape_maps::reversed_clone(e_in.as_shape());
-    let w_in = bb.make_wire();
-    let _ = bb.add(w_in.as_shape(), &e_in_rev);
-    w_in.as_shape().set_closed(true);
-
-    let mut mf =
-        MakeFace::surface_wire(&surf, &w_out, true).map_err(|_| OffsetError::UnknownError)?;
-    let _ = mf.add(&w_in);
-    mf.face_result()
-        .map_err(|_| OffsetError::UnknownError)
-        .cloned()
-}
-
-fn thick_solid_partial_torus(
-    info: &PartialTorusInfo,
-    closing: &HashSet<ShapeKey>,
-    offset: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let close_tor = closing.contains(&ShapeKey(info.tor_face.as_shape().clone()));
-    let close_e0 = closing.contains(&ShapeKey(info.end_faces[0].as_shape().clone()));
-    let close_e1 = closing.contains(&ShapeKey(info.end_faces[1].as_shape().clone()));
-    if close_tor || !close_e0 || !close_e1 {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let (r_out, r_in) = if offset < 0.0 {
-        (info.minor, info.minor + offset)
-    } else {
-        (info.minor + offset, info.minor)
-    };
-    if r_in <= tol || r_out >= info.major - tol {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-    let tor_out = ToroidalSurface::new(info.axis, info.major, r_out)
-        .map_err(|_| OffsetError::UnknownError)?;
-    let f_out = MakeFace::surface_bounds(
-        &Arc::new(Surface::Torus(tor_out)),
-        info.u0,
-        info.u1,
-        0.0,
-        TAU,
-        tol,
-    )
-    .map_err(|_| OffsetError::UnknownError)?
-    .face_result()
-    .map_err(|_| OffsetError::UnknownError)?
-    .clone();
-    let _ = sewing.add(f_out.as_shape());
-
-    let tor_in = ToroidalSurface::new(info.axis, info.major, r_in)
-        .map_err(|_| OffsetError::UnknownError)?;
-    let f_in = MakeFace::surface_bounds(
-        &Arc::new(Surface::Torus(tor_in)),
-        info.u0,
-        info.u1,
-        0.0,
-        TAU,
-        tol,
-    )
-    .map_err(|_| OffsetError::UnknownError)?
-    .face_result()
-    .map_err(|_| OffsetError::UnknownError)?
-    .clone();
-    let f_in_rev = crate::shape_maps::reversed_clone(f_in.as_shape());
-    let _ = sewing.add(&f_in_rev);
-
-    // Annular end caps at u0 (outward normal = -theta(u0)) and u1 (outward normal = +theta(u1)).
-    // Use `r_dir` as circle X-axis so the closed circle seam vertex matches the torus v=0 seam!
-    let loc = *info.axis.location();
-    let x_vec = Vec3::from_dir(info.axis.x_direction());
-    let y_vec = Vec3::from_dir(info.axis.y_direction());
-    for (u, sign) in [(info.u0, -1.0), (info.u1, 1.0)] {
-        let r_hat = x_vec.multiplied(u.cos()).added(&y_vec.multiplied(u.sin()));
-        let t_hat = x_vec
-            .multiplied(-u.sin() * sign)
-            .added(&y_vec.multiplied(u.cos() * sign));
-        let cap_center = loc.translated(&r_hat.multiplied(info.major));
-        let cap_normal = Dir::from_vec(t_hat).map_err(|_| OffsetError::UnknownError)?;
-        let cap_x = Dir::from_vec(r_hat).map_err(|_| OffsetError::UnknownError)?;
-        let cap_f = make_annular_disk_face(cap_center, cap_normal, cap_x, r_out, r_in)?;
-        let _ = sewing.add(cap_f.as_shape());
-    }
-
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    let solid = wrap_shell_as_solid(sewing.sewed_shape())?;
-    let pos_vol = occt_gprop::brep_gprop::volume_properties(&solid, false, false)
-        .map(|gp| gp.mass() > tol * tol * tol)
-        .unwrap_or(false);
-    if pos_vol && shell_builders::is_shell_closed_manifold(&solid) {
-        Ok(solid)
-    } else {
-        Err(OffsetError::UnknownError)
-    }
-}
-
-// ===========================================================================
-// Analytic Uniformly Rounded Box detection & offsetting
-// ===========================================================================
-
-struct RoundedBoxInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    fillet: f64,
-}
-
-fn detect_rounded_box(shape: &Shape, tol: f64) -> Option<RoundedBoxInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 26 {
-        return None;
-    }
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut seen_dir = [false; 6];
-    let mut cyl_radii: Vec<f64> = Vec::new();
-    let mut other_cnt = 0usize;
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        seen_dir[slot] = true;
-                        if c[axis] > 0.0 {
-                            max[axis] = coord[axis];
-                        } else {
-                            min[axis] = coord[axis];
-                        }
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
-                }
-            }
-            Surface::Cylinder(cyl) => {
-                if f.orientation() == Orientation::Reversed {
-                    return None;
-                }
-                cyl_radii.push(cyl.radius());
-            }
-            _ => {
-                other_cnt += 1;
-            }
+    while !edges.is_empty() {
+        let start_edge = edges.remove(0);
+        let (start_vertex, mut cur_vertex) = top_exp::vertices(&start_edge, true);
+        let mut contour = vec![start_edge.into_shape()];
+        while !cur_vertex.is_same(&start_vertex) {
+            let next = edges.iter().position(|e| {
+                let (v1, v2) = top_exp::vertices(e, false);
+                v1.is_same(&cur_vertex) || v2.is_same(&cur_vertex)
+            });
+            // C++ searches for ever when the border does not close.
+            let next = next.ok_or(Error::NotDone("FillContours: the free border does not close"))?;
+            let edge = edges.remove(next);
+            let (v1, v2) = top_exp::vertices(&edge, false);
+            cur_vertex = if v1.is_same(&cur_vertex) { v2 } else { v1 };
+            contour.push(edge.into_shape());
         }
+        contours.add(&start_vertex, contour);
     }
-
-    if !seen_dir.iter().all(|&b| b) || cyl_radii.len() != 12 || other_cnt != 8 {
-        return None;
-    }
-    let fillet = cyl_radii[0];
-    if fillet <= tol * 10.0 || !cyl_radii.iter().all(|&r| (r - fillet).abs() < 1e-4) {
-        return None;
-    }
-    for axis in 0..3 {
-        if max[axis] - min[axis] <= 2.0 * fillet + tol * 10.0 {
-            return None;
-        }
-    }
-    Some(RoundedBoxInfo { min, max, fillet })
+    Ok(())
 }
 
-fn offset_rounded_box(
-    info: &RoundedBoxInfo,
-    offset: f64,
-    join: JoinType,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let new_min = [
-        info.min[0] - offset,
-        info.min[1] - offset,
-        info.min[2] - offset,
-    ];
-    let new_max = [
-        info.max[0] + offset,
-        info.max[1] + offset,
-        info.max[2] + offset,
-    ];
-    for axis in 0..3 {
-        if new_max[axis] - new_min[axis] <= tol * 10.0 {
-            return Err(OffsetError::UnknownError);
-        }
-    }
-
-    let new_r = info.fillet + offset;
-    if new_r <= tol {
-        // Shrunk to or past the round radius: exact sharp box!
-        let s = MakeBox::from_corners(
-            &Pnt::new(new_min[0], new_min[1], new_min[2]),
-            &Pnt::new(new_max[0], new_max[1], new_max[2]),
-        )
-        .solid()
-        .map_err(|_| OffsetError::UnknownError)?;
-        return Ok(s.as_shape().clone());
-    }
-
-    if offset > 0.0 && !matches!(join, JoinType::Arc) {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let core = BoxInfo {
-        min: [
-            info.min[0] + info.fillet,
-            info.min[1] + info.fillet,
-            info.min[2] + info.fillet,
-        ],
-        max: [
-            info.max[0] - info.fillet,
-            info.max[1] - info.fillet,
-            info.max[2] - info.fillet,
-        ],
-    };
-    offset_box(&core, new_r, JoinType::Arc, tol)
-}
-
-// ===========================================================================
-// Analytic Cut Sphere / Hemisphere Thick Solid
-// ===========================================================================
-
-struct CutSphereInfo {
-    center: Pnt,
-    radius: f64,
-    plane_normal: Vec3, // outward normal of the flat cut face
-    plane_h: f64,       // signed distance (P_plane - center) · plane_normal
-    sph_face: Face,
-    flat_face: Face,
-}
-
-fn detect_cut_sphere(shape: &Shape, tol: f64) -> Option<CutSphereInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 2 {
-        return None;
-    }
-    let mut sph_opt: Option<(Face, SphericalSurface)> = None;
-    let mut pl_opt: Option<(Face, Vec3, Pnt)> = None;
-    for f in faces {
-        let surf = bt::surface_transformed(&f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Sphere(s) => sph_opt = Some((f, *s)),
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(&f)?;
-                pl_opt = Some((f, n, p));
-            }
-            _ => return None,
-        }
-    }
-    let (sph_face, sph) = sph_opt?;
-    let (flat_face, plane_normal, plane_pt) = pl_opt?;
-    let center = *sph.position().location();
-    let radius = sph.radius();
-    let plane_h = Vec3::from_points(&center, &plane_pt).dot(&plane_normal);
-    let eps = (radius * 1e-9).min(tol).max(1e-15);
-    if plane_h.abs() >= radius - eps {
-        return None;
-    }
-    Some(CutSphereInfo {
-        center,
-        radius,
-        plane_normal,
-        plane_h,
-        sph_face,
-        flat_face,
-    })
-}
-
-fn extract_sphere_face(solid: &Shape) -> Option<Face> {
-    let mut exp = Explorer::find(solid, ShapeEnum::Face);
-    while exp.more() {
-        if let Ok(f) = Face::try_from(exp.current().clone()) {
-            if let Ok(Some(surf)) = bt::surface_transformed(&f) {
-                let inner = match surf.as_ref() {
-                    Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-                    other => other,
-                };
-                if matches!(inner, Surface::Sphere(_)) {
-                    return Some(f);
-                }
-            }
-        }
-        exp.next();
-    }
-    None
-}
-
-fn thick_solid_cut_sphere(
-    input: &Shape,
-    info: &CutSphereInfo,
-    closing: &HashSet<ShapeKey>,
-    offset: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    let close_flat = closing.contains(&ShapeKey(info.flat_face.as_shape().clone()));
-    let close_sph = closing.contains(&ShapeKey(info.sph_face.as_shape().clone()));
-    if close_flat == close_sph {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let n_dir = Dir::from_vec(info.plane_normal).map_err(|_| OffsetError::UnknownError)?;
-    let ax3 = Ax3::from_pnt_dir(info.center, n_dir);
-    let x_dir = *ax3.x_direction();
-    let ax2 = Ax2::new(info.center, n_dir, x_dir).map_err(|_| OffsetError::UnknownError)?;
-    let r = info.radius;
-    let h = info.plane_h;
-
-    if close_flat {
-        if offset < 0.0 {
-            let t = -offset;
-            let r_in = r - t;
-            let eps = (r.min(t) * 1e-5).min(tol).max(1e-12);
-            if r_in <= eps {
-                return Err(OffsetError::UnknownError);
-            }
-            if h >= r_in - eps {
-                // Sealed opening: inner sphere B(center, r_in) lies inside the cut sphere
-                // (or touches the cut plane tangentially at a single point when h == r_in).
-                let inner_sph = MakeOneAxis::sphere_axes(ax2, r_in)
-                    .solid()
-                    .map_err(|_| OffsetError::UnknownError)?;
-                let bb = Builder;
-                let new_solid: Solid = bb.make_solid();
-                let mut exp_sh = Explorer::find(input, ShapeEnum::Shell);
-                let mut added_outer = false;
-                while exp_sh.more() {
-                    let sh = if input.orientation() == Orientation::Reversed {
-                        crate::shape_maps::reversed_clone(exp_sh.current())
-                    } else {
-                        exp_sh.current().clone()
-                    };
-                    let _ = bb.add(new_solid.as_shape(), &sh);
-                    added_outer = true;
-                    exp_sh.next();
-                }
-                if !added_outer {
-                    return Err(OffsetError::UnknownError);
-                }
-                let exp_ish = Explorer::find(inner_sph.as_shape(), ShapeEnum::Shell);
-                if !exp_ish.more() {
-                    return Err(OffsetError::UnknownError);
-                }
-                let mut void_sh = exp_ish.current().clone();
-                let tmp_v: Solid = bb.make_solid();
-                let _ = bb.add(tmp_v.as_shape(), &void_sh);
-                if let Ok(gp) =
-                    occt_gprop::brep_gprop::volume_properties(tmp_v.as_shape(), false, false)
-                {
-                    if gp.mass() > 0.0 {
-                        void_sh = crate::shape_maps::reversed_clone(&void_sh);
-                    }
-                }
-                let _ = bb.add(new_solid.as_shape(), &void_sh);
-                return Ok(new_solid.as_shape().clone());
-            }
-            if h <= -r_in + eps {
-                return Err(OffsetError::UnknownError);
-            }
-            // Open bowl: outer spherical face + reversed inner spherical face + flat annular rim at h.
-            let v_out = (h / r).clamp(-1.0, 1.0).asin();
-            let v_in = (h / r_in).clamp(-1.0, 1.0).asin();
-            let outer_tmp = MakeOneAxis::sphere_axes_lat(ax2, r, -FRAC_PI_2, v_out, None)
-                .map_err(|_| OffsetError::UnknownError)?
-                .solid()
-                .map_err(|_| OffsetError::UnknownError)?;
-            let inner_tmp = MakeOneAxis::sphere_axes_lat(ax2, r_in, -FRAC_PI_2, v_in, None)
-                .map_err(|_| OffsetError::UnknownError)?
-                .solid()
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f_out = extract_sphere_face(outer_tmp.as_shape()).ok_or(OffsetError::UnknownError)?;
-            let f_in = extract_sphere_face(inner_tmp.as_shape()).ok_or(OffsetError::UnknownError)?;
-            let f_in_rev = crate::shape_maps::reversed_clone(f_in.as_shape());
-            let r_rim_out = (r * r - h * h).max(0.0).sqrt();
-            let r_rim_in = (r_in * r_in - h * h).max(0.0).sqrt();
-            if r_rim_out <= r_rim_in + eps || r_rim_in <= eps {
-                return Err(OffsetError::UnknownError);
-            }
-            let rim_center = info.center.translated(&info.plane_normal.multiplied(h));
-            let rim = make_annular_disk_face(rim_center, n_dir, x_dir, r_rim_out, r_rim_in)?;
-
-            let sew_tol = ((r_rim_out - r_rim_in).min(r_rim_in).min(r) * 1e-2)
-                .min(tol.max(1e-6))
-                .max(1e-12);
-            let mut sewing = Sewing::new(sew_tol, true, true, false, false);
-            let _ = sewing.add(f_out.as_shape());
-            let _ = sewing.add(&f_in_rev);
-            let _ = sewing.add(rim.as_shape());
-            sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-            wrap_shell_as_solid(sewing.sewed_shape())
+/// `RemoveCorks`: takes the closing faces out of the shape and turns them the way they were in it.
+pub fn remove_corks(s: &mut Shape, faces: &mut IndexedMapOfShape) -> Result<()> {
+    let b = Builder;
+    let ss = b.make_compound();
+    for cork in Explorer::find(s, ShapeEnum::Face) {
+        if !faces.contains(&cork) {
+            b.add(&ss, &cork)?;
         } else {
-            // Outward shell open at flat face: outer sphere R+t, inner sphere R, annular rim at h.
-            let r_out = r + offset;
-            let v_out = (h / r_out).clamp(-1.0, 1.0).asin();
-            let v_in = (h / r).clamp(-1.0, 1.0).asin();
-            let outer_tmp = MakeOneAxis::sphere_axes_lat(ax2, r_out, -FRAC_PI_2, v_out, None)
-                .map_err(|_| OffsetError::UnknownError)?
-                .solid()
-                .map_err(|_| OffsetError::UnknownError)?;
-            let inner_tmp = MakeOneAxis::sphere_axes_lat(ax2, r, -FRAC_PI_2, v_in, None)
-                .map_err(|_| OffsetError::UnknownError)?
-                .solid()
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f_out = extract_sphere_face(outer_tmp.as_shape()).ok_or(OffsetError::UnknownError)?;
-            let f_in = extract_sphere_face(inner_tmp.as_shape()).ok_or(OffsetError::UnknownError)?;
-            let f_in_rev = crate::shape_maps::reversed_clone(f_in.as_shape());
-            let r_rim_out = (r_out * r_out - h * h).max(0.0).sqrt();
-            let r_rim_in = (r * r - h * h).max(0.0).sqrt();
-            let rim_center = info.center.translated(&info.plane_normal.multiplied(h));
-            let rim = make_annular_disk_face(rim_center, n_dir, x_dir, r_rim_out, r_rim_in)?;
+            faces.remove_key(&cork);
+            faces.add(&cork);
+        }
+    }
+    *s = ss.into_shape();
+    Ok(())
+}
 
-            let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-            let _ = sewing.add(f_out.as_shape());
-            let _ = sewing.add(&f_in_rev);
-            let _ = sewing.add(rim.as_shape());
-            sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-            wrap_shell_as_solid(sewing.sewed_shape())
+/// `IsConnectedShell`: whether the faces make one shell.
+pub fn is_connected_shell(s: &Shape) -> Result<bool> {
+    let mut glue = Quilt::new();
+    glue.add(s)?;
+    Ok(Explorer::find(&glue.shells()?, ShapeEnum::Shell).count() < 2)
+}
+
+/// `MakeList`: appends the offset faces of all faces that are not closing faces.
+pub fn make_list(offset_faces: &mut Vec<Shape>, init_offset_face: &Image, faces: &IndexedMapOfShape) {
+    for root in init_offset_face.roots() {
+        if !faces.contains(root) && init_offset_face.has_image(root) {
+            offset_faces.extend(init_offset_face.image(root));
         }
-    } else {
-        // Opening is the spherical dome; the flat face moves by `offset` along `plane_normal`,
-        // forming the exact spherical zone between `h` and `h + offset`!
-        let (h0, h1) = if offset > 0.0 {
-            (h, h + offset)
-        } else {
-            (h + offset, h)
-        };
-        if h0 <= -r + tol || h1 >= r - tol || h1 - h0 <= tol {
-            return Err(OffsetError::UnknownError);
-        }
-        let v0 = (h0 / r).clamp(-1.0, 1.0).asin();
-        let v1 = (h1 / r).clamp(-1.0, 1.0).asin();
-        let zone = MakeOneAxis::sphere_axes_lat(ax2, r, v0, v1, None)
-            .map_err(|_| OffsetError::UnknownError)?
-            .solid()
-            .map_err(|_| OffsetError::UnknownError)?;
-        Ok(zone.as_shape().clone())
     }
 }
 
-// ===========================================================================
-// Analytic Drilled Plate (1..N circular through-holes + 0..K posts) Arc Offset
-// ===========================================================================
-
-struct DrilledPlateInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    hole_axis: usize,
-    holes: Vec<(Pnt, f64)>,            // center projected onto min[hole_axis] plane, radius
-    posts: Vec<(Pnt, f64, f64, f64)>,  // center on z=0 of axis, radius, z0, z1
+/// `EvalMax`: raises `tol` to the largest tolerance of a vertex.
+pub fn eval_max(s: &Shape, tol: &mut f64) -> Result<()> {
+    for v in Explorer::find(s, ShapeEnum::Vertex) {
+        let tol_v = bt::tolerance_vertex(&topods::vertex(&v)?);
+        if tol_v > *tol {
+            *tol = tol_v;
+        }
+    }
+    Ok(())
 }
 
-fn detect_drilled_plate_with_posts(shape: &Shape, tol: f64) -> Option<DrilledPlateInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
+/// `UpdateInitOffset`: links the shapes in `init_offset` to what `image_offset` made of their images, as far as it is
+/// in `offset_shape`.
+pub fn update_init_offset(
+    init_offset: &mut Image,
+    image_offset: &Image,
+    offset_shape: &Shape,
+    the_shape_type: ShapeEnum,
+) -> Result<()> {
+    let mut niof = Image::new();
+    for si in init_offset.roots() {
+        niof.set_root(si);
     }
-    if faces.len() < 7 {
-        return None;
+    for si in init_offset.roots() {
+        let mut li = Vec::new();
+        let mut l1 = Vec::new();
+        init_offset.last_image(si, &mut l1);
+        for o1 in &l1 {
+            image_offset.last_image(o1, &mut li);
+        }
+        niof.bind_list(si, &li)?;
     }
-
-    let mut slot_planes: [Vec<(Face, f64)>; 6] = Default::default();
-    let mut cyls: Vec<(Face, CylindricalSurface, bool)> = Vec::new(); // (face, cyl, is_inward)
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        slot_planes[slot].push((f.clone(), coord[axis]));
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
-                }
-            }
-            Surface::Cylinder(cyl) => {
-                let is_inward = f.orientation() == Orientation::Reversed;
-                cyls.push((f.clone(), *cyl, is_inward));
-            }
-            _ => return None,
-        }
-    }
-
-    if cyls.is_empty() {
-        return None;
-    }
-
-    // All cylinders must be parallel to a single coordinate axis `hole_axis`.
-    let first_dir = Vec3::from_dir(cyls[0].1.position().direction());
-    let hole_axis = if first_dir.x().abs() > 1.0 - 1e-6 {
-        0
-    } else if first_dir.y().abs() > 1.0 - 1e-6 {
-        1
-    } else if first_dir.z().abs() > 1.0 - 1e-6 {
-        2
-    } else {
-        return None;
-    };
-    let mut axis_vec_arr = [0.0; 3];
-    axis_vec_arr[hole_axis] = 1.0;
-    let axis_vec = Vec3::new(axis_vec_arr[0], axis_vec_arr[1], axis_vec_arr[2]);
-
-    for (_, cyl, _) in &cyls {
-        let d = Vec3::from_dir(cyl.position().direction());
-        if d.dot(&axis_vec).abs() < 1.0 - 1e-6 {
-            return None;
-        }
-    }
-
-    // Extract plate box bounds: non-hole axes have exactly 1 plane per side;
-    // hole_axis has 1 plate face per side plus optional circular post caps further out.
-    let mut min = [0.0; 3];
-    let mut max = [0.0; 3];
-    for axis in 0..3 {
-        let neg = &slot_planes[axis * 2];
-        let pos = &slot_planes[axis * 2 + 1];
-        if neg.is_empty() || pos.is_empty() {
-            return None;
-        }
-        if axis != hole_axis {
-            if neg.len() != 1 || pos.len() != 1 {
-                return None;
-            }
-            min[axis] = neg[0].1;
-            max[axis] = pos[0].1;
-        } else {
-            // Plate's -hole_axis face has the largest coordinate among neg planes (posts protrude further -);
-            // Plate's +hole_axis face has the smallest coordinate among pos planes (posts protrude further +).
-            min[axis] = neg
-                .iter()
-                .map(|(_, c)| *c)
-                .fold(f64::NEG_INFINITY, f64::max);
-            max[axis] = pos
-                .iter()
-                .map(|(_, c)| *c)
-                .fold(f64::INFINITY, f64::min);
-        }
-        if max[axis] - min[axis] <= tol * 10.0 {
-            return None;
-        }
-    }
-
-    // Partition cylinders into through-holes (inward, spanning [min, max]) and posts (outward).
-    let mut holes: Vec<(Pnt, f64)> = Vec::new();
-    let mut posts: Vec<(Pnt, f64, f64, f64)> = Vec::new();
-
-    for (cf, cyl, is_inward) in &cyls {
-        let mut z0 = f64::INFINITY;
-        let mut z1 = f64::NEG_INFINITY;
-        let mut exp_v = Explorer::find(cf.as_shape(), ShapeEnum::Vertex);
-        while exp_v.more() {
-            if let Ok(v) = Vertex::try_from(exp_v.current().clone()) {
-                let p = bt::pnt(&v);
-                let z = Vec3::from_points(&Pnt::default(), &p).dot(&axis_vec);
-                z0 = z0.min(z);
-                z1 = z1.max(z);
-            }
-            exp_v.next();
-        }
-        if !z0.is_finite() || z1 - z0 <= tol * 10.0 {
-            return None;
-        }
-        let loc = *cyl.location();
-        let mut c_arr = [loc.x(), loc.y(), loc.z()];
-        c_arr[hole_axis] = min[hole_axis];
-        let c_base = Pnt::new(c_arr[0], c_arr[1], c_arr[2]);
-        let rad = cyl.radius();
-
-        // Check cylinder footprint sits strictly inside the plate face.
-        for axis in 0..3 {
-            if axis == hole_axis {
-                continue;
-            }
-            if c_arr[axis] - rad <= min[axis] + tol * 10.0
-                || c_arr[axis] + rad >= max[axis] - tol * 10.0
-            {
-                return None;
-            }
-        }
-
-        if *is_inward {
-            // Must span the full plate thickness [min[hole_axis], max[hole_axis]].
-            if (z0 - min[hole_axis]).abs() > 1e-3 || (z1 - max[hole_axis]).abs() > 1e-3 {
-                return None;
-            }
-            holes.push((c_base, rad));
-        } else {
-            // Outward post protruding from either max[hole_axis] or min[hole_axis].
-            let protrudes_top =
-                (z0 - max[hole_axis]).abs() <= 1e-3 && z1 > max[hole_axis] + tol * 10.0;
-            let protrudes_bot =
-                (z1 - min[hole_axis]).abs() <= 1e-3 && z0 < min[hole_axis] - tol * 10.0;
-            if protrudes_top || protrudes_bot {
-                posts.push((c_base, rad, z0, z1));
-            } else {
-                return None;
-            }
-        }
-    }
-
-    if holes.is_empty() && posts.is_empty() {
-        return None;
-    }
-
-    // Verify all holes are pairwise disjoint so their circular openings on the flat plate
-    // faces do not overlap.
-    for i in 0..holes.len() {
-        for j in (i + 1)..holes.len() {
-            if holes[i].0.distance(&holes[j].0) <= holes[i].1 + holes[j].1 + tol * 10.0 {
-                return None;
-            }
-        }
-    }
-
-    // Verify expected plane count: 6 plate planes + 1 cap plane per post.
-    let total_planes: usize = slot_planes.iter().map(|v| v.len()).sum();
-    if total_planes != 6 + posts.len() {
-        return None;
-    }
-
-    Some(DrilledPlateInfo {
-        min,
-        max,
-        hole_axis,
-        holes,
-        posts,
-    })
+    niof.filter(offset_shape, the_shape_type)?;
+    *init_offset = niof;
+    Ok(())
 }
 
-fn make_box_face_with_circular_holes(
-    origin: Pnt,
-    normal: Dir,
-    xdir: Dir,
-    u0: f64,
-    u1: f64,
-    v0: f64,
-    v1: f64,
-    holes: &[(Pnt, f64)],
-) -> std::result::Result<Face, OffsetError> {
-    let ax3 = Ax3::new(origin, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-    let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-    let ux = Vec3::from_dir(&xdir);
-    let vy = Vec3::from_dir(ax3.y_direction());
-    let pt_uv = |u: f64, v: f64| -> Pnt {
-        origin.translated(&ux.multiplied(u).added(&vy.multiplied(v)))
-    };
-    let p00 = pt_uv(u0, v0);
-    let p10 = pt_uv(u1, v0);
-    let p11 = pt_uv(u1, v1);
-    let p01 = pt_uv(u0, v1);
-
-    let bb = Builder;
-    let outer_w = bb.make_wire();
-    for (a, b) in [(p00, p10), (p10, p11), (p11, p01), (p01, p00)] {
-        let me = MakeEdge::from_points(&a, &b).map_err(|_| OffsetError::UnknownError)?;
-        let e = me.edge().map_err(|_| OffsetError::UnknownError)?;
-        let _ = bb.add(outer_w.as_shape(), e.as_shape());
+/// `ComputeMaxDist`: how far the curve is from the plane, with a margin.
+pub fn compute_max_dist(the_plane: &Pln, the_crv: &HCurve, the_first: f64, the_last: f64) -> Result<f64> {
+    let mut max_dist = 0.0;
+    let ncontrol = 23;
+    for i in 0..ncontrol {
+        let prm = ((ncontrol - 1 - i) as f64 * the_first + i as f64 * the_last) / (ncontrol - 1) as f64;
+        let p = the_crv.value(prm)?;
+        if precision::is_infinite(p.x()) || precision::is_infinite(p.y()) || precision::is_infinite(p.z()) {
+            return Ok(precision::infinite());
+        }
+        let dist2 = the_plane.square_distance(&p);
+        if dist2 > max_dist {
+            max_dist = dist2;
+        }
     }
-    outer_w.as_shape().set_closed(true);
-
-    let mut mf =
-        MakeFace::surface_wire(&surf, &outer_w, true).map_err(|_| OffsetError::UnknownError)?;
-    for &(hc, hr) in holes {
-        let circ_ax2 = Ax2::new(hc, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-        let circ = Circle::new(circ_ax2, hr).map_err(|_| OffsetError::UnknownError)?;
-        let ch = Arc::new(Curve::Circle(circ));
-        let me_c = MakeEdge::curve_params(&ch, 0.0, TAU).map_err(|_| OffsetError::UnknownError)?;
-        let e_c = me_c.edge().map_err(|_| OffsetError::UnknownError)?;
-        let e_c_rev = crate::shape_maps::reversed_clone(e_c.as_shape());
-        let inner_w = bb.make_wire();
-        let _ = bb.add(inner_w.as_shape(), &e_c_rev);
-        inner_w.as_shape().set_closed(true);
-        let _ = mf.add(&inner_w);
-    }
-    mf.face_result()
-        .map_err(|_| OffsetError::UnknownError)
-        .cloned()
+    Ok(max_dist.sqrt() * 1.05)
 }
 
-fn offset_drilled_plate_with_posts(
-    info: &DrilledPlateInfo,
-    offset: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    if offset <= tol {
-        return Err(OffsetError::UnknownError);
-    }
-    let g = offset;
-    let [x0, y0, z0] = info.min;
-    let [x1, y1, z1] = info.max;
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let dz = z1 - z0;
-    let nx = Dir::DX.reversed();
-    let ny = Dir::DY.reversed();
-    let nz = Dir::DZ.reversed();
-
-    let (n_pos, n_neg, x_hole) = match info.hole_axis {
-        0 => (Dir::DX, nx, Dir::DY),
-        1 => (Dir::DY, ny, Dir::DZ),
-        _ => (Dir::DZ, nz, Dir::DX),
-    };
-    let neg_slot = info.hole_axis * 2;
-    let pos_slot = info.hole_axis * 2 + 1;
-
-    let mut base_solid = if info.holes.is_empty() {
-        offset_box(
-            &BoxInfo {
-                min: info.min,
-                max: info.max,
-            },
-            g,
-            JoinType::Arc,
-            tol,
-        )?
-    } else {
-        let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-        let top_holes: Vec<(Pnt, f64)> = info
-            .holes
-            .iter()
-            .map(|&(c, r)| {
-                let mut a = [c.x(), c.y(), c.z()];
-                a[info.hole_axis] = info.max[info.hole_axis] + g;
-                (Pnt::new(a[0], a[1], a[2]), r)
-            })
-            .collect();
-        let bot_holes: Vec<(Pnt, f64)> = info
-            .holes
-            .iter()
-            .map(|&(c, r)| {
-                let mut a = [c.x(), c.y(), c.z()];
-                a[info.hole_axis] = info.min[info.hole_axis] - g;
-                (Pnt::new(a[0], a[1], a[2]), r)
-            })
-            .collect();
-
-        let face_specs: [(usize, Pnt, Dir, Dir, f64, f64, f64, f64); 6] = [
-            (0, Pnt::new(x0 - g, y0, z0), nx, Dir::DY, 0.0, dy, -dz, 0.0),
-            (1, Pnt::new(x1 + g, y0, z0), Dir::DX, Dir::DY, 0.0, dy, 0.0, dz),
-            (2, Pnt::new(x0, y0 - g, z0), ny, Dir::DZ, 0.0, dz, -dx, 0.0),
-            (3, Pnt::new(x0, y1 + g, z0), Dir::DY, Dir::DZ, 0.0, dz, 0.0, dx),
-            (4, Pnt::new(x0, y0, z0 - g), nz, Dir::DX, 0.0, dx, -dy, 0.0),
-            (5, Pnt::new(x0, y0, z1 + g), Dir::DZ, Dir::DX, 0.0, dx, 0.0, dy),
-        ];
-
-        for (slot, origin, normal, xdir, u0, u1, v0, v1) in face_specs {
-            if slot == pos_slot {
-                let f = make_box_face_with_circular_holes(
-                    origin, normal, xdir, u0, u1, v0, v1, &top_holes,
-                )?;
-                let _ = sewing.add(f.as_shape());
-            } else if slot == neg_slot {
-                let f = make_box_face_with_circular_holes(
-                    origin, normal, xdir, u0, u1, v0, v1, &bot_holes,
-                )?;
-                let _ = sewing.add(f.as_shape());
-            } else {
-                let ax3 = Ax3::new(origin, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-                let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-                let mf = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol)
-                    .map_err(|_| OffsetError::UnknownError)?;
-                let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-                let _ = sewing.add(f.as_shape());
-            }
+/// `UpdateTolerance`: raises the tolerances of the edges and vertices of the new faces to what they need, and forgets the
+/// points on curves of the vertices. Closing faces and the faces of `the_init_shape` stay as they are.
+pub fn update_tolerance(s: &Shape, faces: &IndexedMapOfShape, the_init_shape: &Shape) -> Result<()> {
+    let b = Builder;
+    let mut view = MapOfShape::new();
+    for f in faces.iter() {
+        for e in Explorer::find(f, ShapeEnum::Edge) {
+            view.add(&e);
         }
-
-        // 12 quarter-cylinder outer box edge fillets.
-        let add_edge_cyl = |sw: &mut Sewing, origin: Pnt, axis_z: Dir, x_start: Dir, len: f64| {
-            if let Ok(ax3) = Ax3::new(origin, axis_z, x_start) {
-                if let Ok(cyl) = CylindricalSurface::new(ax3, g) {
-                    let surf = Arc::new(Surface::Cylinder(cyl));
-                    if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, FRAC_PI_2, 0.0, len, tol) {
-                        if let Ok(f) = mf.face_result() {
-                            let _ = sw.add(f.as_shape());
-                        }
-                    }
-                }
-            }
-        };
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y1, z0), Dir::DZ, Dir::DX, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DZ, Dir::DY, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DZ, nx, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DZ, ny, dz);
-
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z1), Dir::DX, Dir::DY, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DX, Dir::DZ, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DX, ny, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DX, nz, dx);
-
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z1), Dir::DY, Dir::DZ, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DY, nx, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DY, nz, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DY, Dir::DX, dy);
-
-        // 8 eighth-sphere outer box corner patches.
-        let corners = [
-            (Pnt::new(x1, y1, z1), 0.0, FRAC_PI_2, 0.0, FRAC_PI_2),
-            (Pnt::new(x0, y1, z1), FRAC_PI_2, PI, 0.0, FRAC_PI_2),
-            (Pnt::new(x0, y0, z1), PI, 3.0 * FRAC_PI_2, 0.0, FRAC_PI_2),
-            (Pnt::new(x1, y0, z1), 3.0 * FRAC_PI_2, TAU, 0.0, FRAC_PI_2),
-            (Pnt::new(x1, y1, z0), 0.0, FRAC_PI_2, -FRAC_PI_2, 0.0),
-            (Pnt::new(x0, y1, z0), FRAC_PI_2, PI, -FRAC_PI_2, 0.0),
-            (Pnt::new(x0, y0, z0), PI, 3.0 * FRAC_PI_2, -FRAC_PI_2, 0.0),
-            (Pnt::new(x1, y0, z0), 3.0 * FRAC_PI_2, TAU, -FRAC_PI_2, 0.0),
-        ];
-        let bb = Builder;
-        for (cp, u0, u1, v0, v1) in corners {
-            if let Ok(ax3) = Ax3::new(cp, Dir::DZ, Dir::DX) {
-                if let Ok(sph) = SphericalSurface::new(ax3, g) {
-                    let surf = Arc::new(Surface::Sphere(sph));
-                    if let Ok(mf) = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol) {
-                        if let Ok(f) = mf.face_result() {
-                            let clean_f = bb.make_face(Some(Arc::clone(&surf)), tol);
-                            let mut exp_w = Explorer::find(f.as_shape(), ShapeEnum::Wire);
-                            while exp_w.more() {
-                                let new_w = bb.make_wire();
-                                let mut exp_e = Explorer::find(exp_w.current(), ShapeEnum::Edge);
-                                while exp_e.more() {
-                                    if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-                                        if !bt::degenerated(&e) {
-                                            let _ = bb.add(new_w.as_shape(), e.as_shape());
-                                        }
-                                    }
-                                    exp_e.next();
-                                }
-                                let ws = new_w.as_shape().clone();
-                                ws.set_closed(true);
-                                let _ = bb.add(clean_f.as_shape(), new_w.as_shape());
-                                exp_w.next();
-                            }
-                            let _ = sewing.add(clean_f.as_shape());
-                        }
-                    }
+    }
+    let mut map_init_f = MapOfShape::new();
+    if !the_init_shape.is_null() {
+        for f in Explorer::find(the_init_shape, ShapeEnum::Face) {
+            map_init_f.add(&f);
+            for e in Explorer::find(&f, ShapeEnum::Edge) {
+                view.add(&e);
+                for v in topods::Iterator::of(&e) {
+                    view.add(&v);
                 }
             }
         }
-
-        // Per-hole rim torus fillets (or horn/spindle dimples when g >= r) + optional inner cylinder.
-        let plate_h = info.max[info.hole_axis] - info.min[info.hole_axis];
-        for &(c_base, r) in &info.holes {
-            let mut c_top_arr = [c_base.x(), c_base.y(), c_base.z()];
-            c_top_arr[info.hole_axis] = info.max[info.hole_axis];
-            let c_top = Pnt::new(c_top_arr[0], c_top_arr[1], c_top_arr[2]);
-            let mut c_bot_arr = [c_base.x(), c_base.y(), c_base.z()];
-            c_bot_arr[info.hole_axis] = info.min[info.hole_axis];
-            let c_bot = Pnt::new(c_bot_arr[0], c_bot_arr[1], c_bot_arr[2]);
-
-            let eps = tol.max(1e-6) * 2.0;
-            let open_hole = g < r - eps;
-            let phi = if open_hole {
-                FRAC_PI_2
-            } else {
-                (r / g).clamp(0.0, 1.0).asin()
-            };
-
-            let top_tor = make_torus_or_revol_band(
-                c_top,
-                n_pos,
-                x_hole,
-                r,
-                g,
-                FRAC_PI_2,
-                FRAC_PI_2 + phi,
-                false,
-                tol,
-            )?;
-            let _ = sewing.add(top_tor.as_shape());
-
-            let bot_tor = make_torus_or_revol_band(
-                c_bot,
-                n_neg,
-                x_hole,
-                r,
-                g,
-                FRAC_PI_2,
-                FRAC_PI_2 + phi,
-                false,
-                tol,
-            )?;
-            let _ = sewing.add(bot_tor.as_shape());
-
-            if open_hole {
-                let ax3 = Ax3::new(c_bot, n_pos, x_hole).map_err(|_| OffsetError::UnknownError)?;
-                let cyl =
-                    CylindricalSurface::new(ax3, r - g).map_err(|_| OffsetError::UnknownError)?;
-                let surf = Arc::new(Surface::Cylinder(cyl));
-                let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, plate_h, tol)
-                    .map_err(|_| OffsetError::UnknownError)?;
-                let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-                let f_rev = crate::shape_maps::reversed_clone(f.as_shape());
-                let _ = sewing.add(&f_rev);
-            }
-        }
-
-        sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-        wrap_shell_as_solid(sewing.sewed_shape())?
-    };
-
-    // Fuse Minkowski sum (Post_k ⊕ B_g) for each cylindrical post.
-    for &(c_base, rp, pz0, pz1) in &info.posts {
-        let mut p_arr = [c_base.x(), c_base.y(), c_base.z()];
-        p_arr[info.hole_axis] = 0.0;
-        let orig = Pnt::new(p_arr[0], p_arr[1], p_arr[2]);
-        let cyl_ax3 = Ax3::new(orig, n_pos, x_hole).map_err(|_| OffsetError::UnknownError)?;
-        let cinfo = CylinderInfo {
-            axis: cyl_ax3,
-            radius: rp,
-            z_min: pz0,
-            z_max: pz1,
-            cyl_face: Face::default(),
-            bottom_face: None,
-            top_face: None,
-        };
-        let post_grown = offset_cylinder(&cinfo, g, JoinType::Arc, tol)?;
-        let mut fuse = Fuse::new(base_solid.clone(), post_grown);
-        fuse.build();
-        if fuse.is_done() && !fuse.has_errors() && !fuse.shape().is_null() {
-            base_solid = fuse.shape().clone();
-        } else {
-            return Err(OffsetError::UnknownError);
-        }
     }
-
-    Ok(base_solid)
-}
-
-// ===========================================================================
-// Analytic Rounded-Floor Tray Thick Solid (box with 8 lower/vertical edges filleted)
-// ===========================================================================
-
-struct RoundedFloorTrayInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    fillet: f64,
-    /// Slot (0:-x, 1:+x, 2:-y, 3:+y, 4:-z, 5:+z) of the unfilleted flat open face.
-    open_slot: usize,
-    open_face: Face,
-}
-
-fn detect_rounded_floor_tray(shape: &Shape, tol: f64) -> Option<RoundedFloorTrayInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 18 {
-        return None;
-    }
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut slot_faces: [Option<Face>; 6] = Default::default();
-    let mut cyls: Vec<(CylindricalSurface, Pnt)> = Vec::new();
-    let mut other_cnt = 0usize;
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        if slot_faces[slot].is_some() {
-                            return None;
-                        }
-                        slot_faces[slot] = Some(f.clone());
-                        if c[axis] > 0.0 {
-                            max[axis] = coord[axis];
-                        } else {
-                            min[axis] = coord[axis];
-                        }
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
-                }
-            }
-            Surface::Cylinder(cyl) => {
-                if f.orientation() == Orientation::Reversed {
-                    return None;
-                }
-                // Compute cylinder midpoint from vertices to identify which face has no fillets.
-                let mut sx = 0.0;
-                let mut sy = 0.0;
-                let mut sz = 0.0;
-                let mut vc = 0usize;
-                let mut exp_v = Explorer::find(f.as_shape(), ShapeEnum::Vertex);
-                while exp_v.more() {
-                    if let Ok(v) = Vertex::try_from(exp_v.current().clone()) {
-                        let p = bt::pnt(&v);
-                        sx += p.x();
-                        sy += p.y();
-                        sz += p.z();
-                        vc += 1;
-                    }
-                    exp_v.next();
-                }
-                if vc == 0 {
-                    return None;
-                }
-                let inv = 1.0 / (vc as f64);
-                cyls.push((*cyl, Pnt::new(sx * inv, sy * inv, sz * inv)));
-            }
-            _ => {
-                other_cnt += 1;
-            }
-        }
-    }
-
-    if !slot_faces.iter().all(|s| s.is_some()) || cyls.len() != 8 || other_cnt != 4 {
-        return None;
-    }
-    let fillet = cyls[0].0.radius();
-    if fillet <= tol * 10.0 || !cyls.iter().all(|(c, _)| (c.radius() - fillet).abs() < 1e-4) {
-        return None;
-    }
-    for axis in 0..3 {
-        if max[axis] - min[axis] <= fillet + tol {
-            return None;
-        }
-    }
-
-    // Identify the unique open slot: the flat face whose boundary has 4 circular arcs
-    // (radius = fillet) and 4 straight segments (8 edges total) rather than 4 edges!
-    // Even simpler: count how many cylinders are parallel to each axis; the open_axis has
-    // 4 cylinders parallel to it, and the 4 perpendicular cylinders all lie near the opposite
-    // end (floor) of open_axis!
-    let mut par_counts = [0usize; 3];
-    for (c, _) in &cyls {
-        let d = Vec3::from_dir(c.position().direction());
-        if d.x().abs() > 1.0 - 1e-6 {
-            par_counts[0] += 1;
-        } else if d.y().abs() > 1.0 - 1e-6 {
-            par_counts[1] += 1;
-        } else if d.z().abs() > 1.0 - 1e-6 {
-            par_counts[2] += 1;
-        } else {
-            return None;
-        }
-    }
-    let open_axis = (0..3).find(|&a| par_counts[a] == 4)?;
-    if par_counts[(open_axis + 1) % 3] != 2 || par_counts[(open_axis + 2) % 3] != 2 {
-        return None;
-    }
-
-    // Check whether the 4 perpendicular (floor) cylinders lie closer to min[open_axis] or max[open_axis].
-    let mid_ax = 0.5 * (min[open_axis] + max[open_axis]);
-    let mut near_min = 0usize;
-    let mut near_max = 0usize;
-    for (c, mid_p) in &cyls {
-        let d = Vec3::from_dir(c.position().direction());
-        let da = [d.x().abs(), d.y().abs(), d.z().abs()][open_axis];
-        if da < 0.5 {
-            let coord = [mid_p.x(), mid_p.y(), mid_p.z()][open_axis];
-            if coord < mid_ax {
-                near_min += 1;
-            } else {
-                near_max += 1;
-            }
-        }
-    }
-    let open_slot = if near_min == 4 && near_max == 0 {
-        open_axis * 2 + 1 // floor is at min, open face is at max (+axis)
-    } else if near_max == 4 && near_min == 0 {
-        open_axis * 2 // floor is at max, open face is at min (-axis)
-    } else {
-        return None;
-    };
-
-    let open_face = slot_faces[open_slot].clone()?;
-    Some(RoundedFloorTrayInfo {
-        min,
-        max,
-        fillet,
-        open_slot,
-        open_face,
-    })
-}
-
-fn thick_solid_rounded_floor_tray(
-    input: &Shape,
-    info: &RoundedFloorTrayInfo,
-    closing: &HashSet<ShapeKey>,
-    offset: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    if offset >= 0.0
-        || closing.len() != 1
-        || !closing.contains(&ShapeKey(info.open_face.as_shape().clone()))
-    {
-        return Err(OffsetError::UnknownError);
-    }
-
-    let t = -offset;
-    let r = info.fillet;
-    let open_axis = info.open_slot / 2;
-    let open_pos = (info.open_slot % 2) == 1;
-    let ext = t.max(1.0);
-
-    // Check that the inner cavity has positive extent on all 3 axes.
-    let mut cmin = info.min;
-    let mut cmax = info.max;
-    for axis in 0..3 {
-        if axis != open_axis {
-            cmin[axis] += t;
-            cmax[axis] -= t;
-            if cmax[axis] - cmin[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-        } else if open_pos {
-            cmin[axis] += t;
-            if info.max[axis] - cmin[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-            cmax[axis] += ext;
-        } else {
-            cmax[axis] -= t;
-            if cmax[axis] - info.min[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-            cmin[axis] -= ext;
-        }
-    }
-
-    let s = r - t;
-    let cavity = if s <= tol {
-        // Wall thickness >= round: sharp box cavity!
-        MakeBox::from_corners(
-            &Pnt::new(cmin[0], cmin[1], cmin[2]),
-            &Pnt::new(cmax[0], cmax[1], cmax[2]),
-        )
-        .solid()
-        .map_err(|_| OffsetError::UnknownError)?
-        .as_shape()
-        .clone()
-    } else {
-        // Wall thickness < round: cavity has fillet radius s = r - t on the 4 floor + 4 vertical
-        // edges. Build via offset_box of core box extended past the open face so the opposite
-        // end's rounding sits completely outside `input`.
-        let mut core_min = [cmin[0] + s, cmin[1] + s, cmin[2] + s];
-        let mut core_max = [cmax[0] - s, cmax[1] - s, cmax[2] - s];
-        if open_pos {
-            core_max[open_axis] = info.max[open_axis] + ext + s;
-        } else {
-            core_min[open_axis] = info.min[open_axis] - ext - s;
-        }
-        for axis in 0..3 {
-            if core_max[axis] - core_min[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-        }
-        offset_box(
-            &BoxInfo {
-                min: core_min,
-                max: core_max,
-            },
-            s,
-            JoinType::Arc,
-            tol,
-        )?
-    };
-
-    let run_cut = |base: Shape| -> Option<Shape> {
-        let mut cut = Cut::new(base, cavity.clone());
-        cut.build();
-        if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-            let res = cut.shape().clone();
-            let pos_vol = occt_gprop::brep_gprop::volume_properties(&res, false, false)
-                .map(|gp| gp.mass() > tol * tol * tol)
-                .unwrap_or(false);
-            if pos_vol && shell_builders::is_shell_closed_manifold(&res) {
-                return Some(res);
-            }
-        }
-        None
-    };
-
-    if let Some(res) = run_cut(input.clone()) {
-        return Ok(res);
-    }
-
-    // Retry with an exact analytic outer tray reconstructed via offset_box + Common clip
-    // (avoids any fillet_edges BSpline corner quirks in BOP Cut).
-    let mut o_core_min = [info.min[0] + r, info.min[1] + r, info.min[2] + r];
-    let mut o_core_max = [info.max[0] - r, info.max[1] - r, info.max[2] - r];
-    if open_pos {
-        o_core_max[open_axis] = info.max[open_axis] + r + 1.0;
-    } else {
-        o_core_min[open_axis] = info.min[open_axis] - r - 1.0;
-    }
-    let rounded_outer = offset_box(
-        &BoxInfo {
-            min: o_core_min,
-            max: o_core_max,
-        },
-        r,
-        JoinType::Arc,
-        tol,
-    )?;
-    let clip_box = MakeBox::from_corners(
-        &Pnt::new(info.min[0] - 1.0, info.min[1] - 1.0, info.min[2] - 1.0)
-            .translated(&Vec3::new(
-                if info.open_slot == 0 { 1.0 } else { 0.0 },
-                if info.open_slot == 2 { 1.0 } else { 0.0 },
-                if info.open_slot == 4 { 1.0 } else { 0.0 },
-            )),
-        &Pnt::new(info.max[0] + 1.0, info.max[1] + 1.0, info.max[2] + 1.0)
-            .translated(&Vec3::new(
-                if info.open_slot == 1 { -1.0 } else { 0.0 },
-                if info.open_slot == 3 { -1.0 } else { 0.0 },
-                if info.open_slot == 5 { -1.0 } else { 0.0 },
-            )),
-    )
-    .solid()
-    .map_err(|_| OffsetError::UnknownError)?;
-    let mut cmn = Common::new(rounded_outer, clip_box.as_shape().clone());
-    cmn.build();
-    if cmn.is_done() && !cmn.has_errors() && !cmn.shape().is_null() {
-        if let Some(res) = run_cut(cmn.shape().clone()) {
-            return Ok(res);
-        }
-    }
-    Err(OffsetError::UnknownError)
-}
-
-// ===========================================================================
-// Analytic Countersunk / Axisymmetric-Through-Holed Plate Offset
-// ===========================================================================
-
-struct CountersunkPlateInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    hole_axis: usize,
-    hole_center_base: Pnt, // projected onto min[hole_axis]
-    /// Ordered wall segments from z = min[hole_axis] up to z = max[hole_axis]: (r0, z0, r1, z1).
-    segs: Vec<(f64, f64, f64, f64)>,
-}
-
-fn detect_countersunk_plate(shape: &Shape, tol: f64) -> Option<CountersunkPlateInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() < 8 {
-        return None;
-    }
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut seen_dir = [false; 6];
-    let mut hole_faces: Vec<Face> = Vec::new();
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        if seen_dir[slot] {
-                            return None;
-                        }
-                        seen_dir[slot] = true;
-                        if c[axis] > 0.0 {
-                            max[axis] = coord[axis];
-                        } else {
-                            min[axis] = coord[axis];
-                        }
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
-                }
-            }
-            Surface::Cylinder(_) | Surface::Cone(_) => {
-                if f.orientation() != Orientation::Reversed {
-                    return None;
-                }
-                hole_faces.push(f.clone());
-            }
-            _ => return None,
-        }
-    }
-
-    if !seen_dir.iter().all(|&b| b) || hole_faces.len() < 2 {
-        return None;
-    }
-
-    // Determine common revolution axis (must align with one coordinate axis).
-    let (ax_loc, ax_dir_v) = {
-        let surf = bt::surface_transformed(&hole_faces[0]).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        match inner {
-            Surface::Cylinder(c) => (*c.location(), Vec3::from_dir(c.position().direction())),
-            Surface::Cone(c) => (*c.location(), Vec3::from_dir(c.position().direction())),
-            _ => return None,
-        }
-    };
-    let hole_axis = if ax_dir_v.x().abs() > 1.0 - 1e-6 {
-        0
-    } else if ax_dir_v.y().abs() > 1.0 - 1e-6 {
-        1
-    } else if ax_dir_v.z().abs() > 1.0 - 1e-6 {
-        2
-    } else {
-        return None;
-    };
-    let mut axis_vec_arr = [0.0; 3];
-    axis_vec_arr[hole_axis] = 1.0;
-    let axis_vec = Vec3::new(axis_vec_arr[0], axis_vec_arr[1], axis_vec_arr[2]);
-
-    let mut c_arr = [ax_loc.x(), ax_loc.y(), ax_loc.z()];
-    c_arr[hole_axis] = min[hole_axis];
-    let hole_center_base = Pnt::new(c_arr[0], c_arr[1], c_arr[2]);
-
-    let pt_to_rz = |p: Pnt| -> (f64, f64) {
-        let v = Vec3::from_points(&hole_center_base, &p);
-        let z = v.dot(&axis_vec);
-        let rad = v.subtracted(&axis_vec.multiplied(z)).magnitude();
-        (rad, min[hole_axis] + z)
-    };
-
-    let mut segs: Vec<(f64, f64, f64, f64)> = Vec::new();
-    for f in &hole_faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
-        };
-        let mut z0 = f64::INFINITY;
-        let mut z1 = f64::NEG_INFINITY;
-        let mut exp_v = Explorer::find(f.as_shape(), ShapeEnum::Vertex);
-        while exp_v.more() {
-            if let Ok(v) = Vertex::try_from(exp_v.current().clone()) {
-                let (_, z) = pt_to_rz(bt::pnt(&v));
-                z0 = z0.min(z);
-                z1 = z1.max(z);
-            }
-            exp_v.next();
-        }
-        if !z0.is_finite() || z1 - z0 <= tol * 10.0 {
-            return None;
-        }
-        match inner {
-            Surface::Cylinder(cyl) => {
-                let d = Vec3::from_dir(cyl.position().direction());
-                if d.dot(&axis_vec).abs() < 1.0 - 1e-6 || pt_to_rz(*cyl.location()).0 > 1e-4 {
-                    return None;
-                }
-                let r = cyl.radius();
-                segs.push((r, z0, r, z1));
-            }
-            Surface::Cone(cone) => {
-                let d = Vec3::from_dir(cone.position().direction());
-                if d.dot(&axis_vec).abs() < 1.0 - 1e-6 || pt_to_rz(*cone.location()).0 > 1e-4 {
-                    return None;
-                }
-                let sign = if d.dot(&axis_vec) >= 0.0 { 1.0 } else { -1.0 };
-                let z_ref = pt_to_rz(*cone.location()).1;
-                let r_at = |z: f64| -> f64 {
-                    let v = (z - z_ref) * sign / cone.semi_angle().cos();
-                    (cone.ref_radius() + v * cone.semi_angle().sin()).abs()
-                };
-                segs.push((r_at(z0), z0, r_at(z1), z1));
-            }
-            _ => return None,
-        }
-    }
-
-    segs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    if (segs.first()?.1 - min[hole_axis]).abs() > 1e-3
-        || (segs.last()?.3 - max[hole_axis]).abs() > 1e-3
-    {
-        return None;
-    }
-    for w in segs.windows(2) {
-        if (w[0].3 - w[1].1).abs() > 1e-3 || (w[0].2 - w[1].0).abs() > 1e-3 {
-            return None;
-        }
-    }
-
-    // Verify entire hole fits strictly inside the flat plate footprint.
-    let r_max = segs.iter().fold(0.0f64, |acc, s| acc.max(s.0).max(s.2));
-    for axis in 0..3 {
-        if axis == hole_axis {
+    let null = Error::NullObject("BRepOffset_MakeOffset::UpdateTolerance");
+    for f in Explorer::find(s, ShapeEnum::Face) {
+        if faces.contains(&f) || map_init_f.contains(&f) {
             continue;
         }
-        if c_arr[axis] - r_max <= min[axis] + tol * 10.0
-            || c_arr[axis] + r_max >= max[axis] - tol * 10.0
-        {
-            return None;
+        let bas = BRepAdaptorSurface::new(&topods::face(&f)?, false)?;
+        for x in Explorer::find(&f, ShapeEnum::Edge) {
+            let e = topods::edge(&x)?;
+            let mut is_updated = false;
+            let curr_tol = bt::tolerance_edge(&e);
+            if bas.get_type() == SurfaceType::Plane {
+                // The check of the edge does not see a plane without a pcurve.
+                let (crv, first, last) = bt::curve_transformed(&e)?;
+                let max_dist = compute_max_dist(&bas.plane()?, &crv.ok_or(null.clone())?, first, last)?;
+                if max_dist > curr_tol {
+                    b.update_edge_tol(&e, max_dist)?;
+                    is_updated = true;
+                }
+            }
+            if view.add(&e) {
+                e.set_locked(false);
+                let tol = EdgeCheck::new(&e)?.tolerance()?;
+                if tol > curr_tol {
+                    b.update_edge_tol(&e, tol)?;
+                    is_updated = true;
+                }
+            }
+            if is_updated {
+                let tol = bt::tolerance_edge(&e);
+                let (v1, v2) = top_exp::vertices(&e, false);
+                for v in [v1, v2] {
+                    if v.is_null() {
+                        return Err(null);
+                    }
+                    v.set_locked(false);
+                    if view.add(&v) {
+                        let tv = v.tshape().ok_or(null.clone())?;
+                        tv.vertex_data_mut().ok_or(null.clone())?.tolerance = 0.0;
+                        b.update_vertex_tol(&v, VertexCheck::new(&v).tolerance()?)?;
+                        tv.vertex_data_mut().ok_or(null.clone())?.points.clear();
+                    }
+                    b.update_vertex_tol(&v, tol)?;
+                }
+            }
         }
     }
-
-    Some(CountersunkPlateInfo {
-        min,
-        max,
-        hole_axis,
-        hole_center_base,
-        segs,
-    })
+    Ok(())
 }
 
-fn offset_countersunk_plate(
-    info: &CountersunkPlateInfo,
-    offset: f64,
-    join: JoinType,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    use crate::offset2d::{offset_ccw_loop, OffsetInput, PlaneFrame, Prim, Pt};
-
-    let ha = info.hole_axis;
-    let z_min = info.min[ha];
-    let z_max = info.max[ha];
-    let nx = Dir::DX.reversed();
-    let ny = Dir::DY.reversed();
-    let nz = Dir::DZ.reversed();
-    let (n_pos, n_neg, x_hole) = match ha {
-        0 => (Dir::DX, nx, Dir::DY),
-        1 => (Dir::DY, ny, Dir::DZ),
-        _ => (Dir::DZ, nz, Dir::DX),
-    };
-    let c_arr = [
-        info.hole_center_base.x(),
-        info.hole_center_base.y(),
-        info.hole_center_base.z(),
-    ];
-    let r_max = info.segs.iter().fold(0.0f64, |acc, s| acc.max(s.0).max(s.2));
-    let mut min_clearance = f64::INFINITY;
-    for axis in 0..3 {
-        if axis == ha {
+/// `CorrectSolid`: `the_sol` keeps the outer shell and those inside it; the others become solids in `the_sol_list`.
+pub fn correct_solid(the_sol: &mut Solid, the_sol_list: &mut Vec<Shape>) -> Result<()> {
+    let bb = Builder;
+    let mut outer_shell = Shape::default();
+    let mut vols = Vec::new();
+    let mut vol_max = 0.0;
+    let mut outer_vol: f64 = 0.0;
+    for sh in topods::Iterator::of(the_sol) {
+        let mass = occt_gprop::brep_gprop::volume_properties(&sh, true, false)?.mass();
+        if mass.abs() > vol_max {
+            outer_vol = mass;
+            vol_max = outer_vol.abs();
+            outer_shell = sh;
+        }
+        vols.push(mass);
+    }
+    if outer_vol.abs() < precision::confusion() {
+        return Ok(());
+    }
+    if outer_vol < 0.0 {
+        outer_shell.reverse();
+    }
+    let new_sol = bb.make_solid();
+    new_sol.set_closed(true);
+    bb.add(&new_sol, &outer_shell)?;
+    let mut sol_class = SolidClassifier::new(&new_sol)?;
+    for (x, vol) in topods::Iterator::of(the_sol).zip(vols) {
+        let mut sh = topods::shell(&x)?;
+        if sh.is_same(&outer_shell) {
             continue;
         }
-        min_clearance = min_clearance
-            .min(c_arr[axis] - info.min[axis])
-            .min(info.max[axis] - c_arr[axis]);
-    }
-    let r_far = (min_clearance - offset.abs() * 0.5).max(r_max + offset.abs() * 3.0 + 5.0);
-
-    // Build CCW 2D solid wall cross-section in (r, z):
-    // Bottom (r_bot, z_min) -> (r_far, z_min), Right (r_far, z_min) -> (r_far, z_max),
-    // Top (r_far, z_max) -> (r_top, z_max), Wall going DOWN (r_top, z_max) -> ... -> (r_bot, z_min).
-    let r_bot = info.segs.first().ok_or(OffsetError::UnknownError)?.0;
-    let r_top = info.segs.last().ok_or(OffsetError::UnknownError)?.2;
-    let mk_seg = |a: Pt, b: Pt| -> Option<Prim> {
-        let d = b.sub(a);
-        if d.len() <= tol {
-            None
+        let v = Iterator::next(&mut Explorer::find(&sh, ShapeEnum::Vertex));
+        let v = topods::vertex(&v.ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::CorrectSolid"))?)?;
+        sol_class.perform(&bt::pnt(&v), bt::tolerance_vertex(&v))?;
+        if sol_class.state() == State::In {
+            if vol > 0.0 {
+                sh.reverse();
+            }
+            bb.add(&new_sol, &sh)?;
         } else {
-            Some(Prim::Seg {
-                p0: a,
-                p1: b,
-                dir: d.norm(),
-            })
+            if vol < 0.0 {
+                sh.reverse();
+            }
+            let sol = bb.make_solid();
+            sol.set_closed(true);
+            bb.add(&sol, &sh)?;
+            the_sol_list.push(sol.into_shape());
         }
-    };
+    }
+    *the_sol = new_sol;
+    Ok(())
+}
 
-    let mut inputs: Vec<OffsetInput> = Vec::new();
-    inputs.push(OffsetInput {
-        prim: mk_seg(Pt::new(r_bot, z_min), Pt::new(r_far, z_min))
-            .ok_or(OffsetError::UnknownError)?,
-        offset,
-        is_closing: false,
-    });
-    inputs.push(OffsetInput {
-        prim: mk_seg(Pt::new(r_far, z_min), Pt::new(r_far, z_max))
-            .ok_or(OffsetError::UnknownError)?,
-        offset: 0.0,
-        is_closing: true,
-    });
-    inputs.push(OffsetInput {
-        prim: mk_seg(Pt::new(r_far, z_max), Pt::new(r_top, z_max))
-            .ok_or(OffsetError::UnknownError)?,
-        offset,
-        is_closing: false,
-    });
-    for &(r0, za, r1, zb) in info.segs.iter().rev() {
-        inputs.push(OffsetInput {
-            prim: mk_seg(Pt::new(r1, zb), Pt::new(r0, za)).ok_or(OffsetError::UnknownError)?,
-            offset,
-            is_closing: false,
+/// `checkSinglePoint`: whether the surface has a normal at the point. It may be missing at one of the points
+/// `the_bad_points`.
+pub fn check_single_point(
+    the_u_param: f64,
+    the_v_param: f64,
+    the_surf: &HSurface,
+    the_bad_points: &[Pnt],
+) -> Result<OffsetError> {
+    let d = the_surf.d1(the_u_param, the_v_param)?;
+    let sq_conf = precision::square_confusion();
+    if d.d1u.square_magnitude() < sq_conf || d.d1v.square_magnitude() < sq_conf {
+        return Ok(if the_bad_points.iter().any(|p| d.p.square_distance(p) < sq_conf) {
+            OffsetError::NoError
+        } else {
+            OffsetError::BadNormalsOnGeometry
         });
     }
-
-    let loops = offset_ccw_loop(&inputs, join, tol);
-    if loops.len() != 1 {
-        return Err(OffsetError::UnknownError);
+    if d.d1u.is_parallel(&d.d1v, precision::confusion())? {
+        return Ok(OffsetError::BadNormalsOnGeometry);
     }
-    let off_loop = &loops[0];
+    Ok(OffsetError::NoError)
+}
 
-    // Extract the wall sub-chain from top horizontal plane z = z_max + offset
-    // down to bottom horizontal plane z = z_min - offset.
-    let z_top_new = z_max + offset;
-    let z_bot_new = z_min - offset;
-    let mut wall_prims: Vec<Prim> = Vec::new();
-    for &p in off_loop {
-        let s = p.start();
-        let e = p.end();
-        // Skip the far-right closing line (x near r_far) and the top/bottom horizontal caps.
-        if s.x > r_far - 1.0 && e.x > r_far - 1.0 {
-            continue;
-        }
-        if (s.y - z_top_new).abs() <= 1e-4 && (e.y - z_top_new).abs() <= 1e-4 {
-            continue;
-        }
-        if (s.y - z_bot_new).abs() <= 1e-4 && (e.y - z_bot_new).abs() <= 1e-4 {
-            continue;
-        }
-        if s.x < tol || e.x < tol {
-            // Hole pinched to axis; handle only open through-hole here.
-            return Err(OffsetError::UnknownError);
-        }
-        wall_prims.push(p);
+/// `RemoveShapes`: removes the shapes `the_ls` from the shape `the_s`.
+pub fn remove_shapes(the_s: &Shape, the_ls: &[Shape]) -> Result<()> {
+    let free = the_s.free();
+    the_s.set_free(true);
+    for s in the_ls {
+        Builder.remove(the_s, s)?;
     }
-    if wall_prims.is_empty() {
-        return Err(OffsetError::UnknownError);
-    }
+    the_s.set_free(free);
+    Ok(())
+}
 
-    // Compute exact new top & bottom opening radii.
-    let mut r_top_open = None;
-    let mut r_bot_open = None;
-    for &p in &wall_prims {
-        for pt in [p.start(), p.end()] {
-            if (pt.y - z_top_new).abs() <= 1e-4 {
-                r_top_open = Some(pt.x);
-            }
-            if (pt.y - z_bot_new).abs() <= 1e-4 {
-                r_bot_open = Some(pt.x);
+/// `UpdateHistory`: links the faces to what the boolean made of them.
+pub fn update_history(the_lf: &[Shape], the_gf: &BopBuilder, the_image: &mut Image) -> Result<()> {
+    for f in the_lf {
+        let im = the_gf.modified(f);
+        if !im.is_empty() {
+            if the_image.has_image(f) {
+                the_image.add_list(f, im)?;
+            } else {
+                the_image.bind_list(f, im)?;
             }
         }
     }
-    let (r_top_new, r_bot_new) = (
-        r_top_open.ok_or(OffsetError::UnknownError)?,
-        r_bot_open.ok_or(OffsetError::UnknownError)?,
-    );
+    Ok(())
+}
 
-    // Verify new openings still sit strictly inside the flat box face.
-    let bmin = [
-        info.min[0] - offset,
-        info.min[1] - offset,
-        info.min[2] - offset,
-    ];
-    let bmax = [
-        info.max[0] + offset,
-        info.max[1] + offset,
-        info.max[2] + offset,
-    ];
-    let r_open_max = r_top_new.max(r_bot_new);
-    let flat_min = if offset > 0.0 && matches!(join, JoinType::Arc) {
-        info.min
-    } else {
-        bmin
-    };
-    let flat_max = if offset > 0.0 && matches!(join, JoinType::Arc) {
-        info.max
-    } else {
-        bmax
-    };
-    for axis in 0..3 {
-        if axis == ha {
-            if bmax[axis] - bmin[axis] <= tol * 10.0 {
-                return Err(OffsetError::UnknownError);
-            }
-            continue;
-        }
-        if c_arr[axis] - r_open_max <= flat_min[axis] + tol * 10.0
-            || c_arr[axis] + r_open_max >= flat_max[axis] - tol * 10.0
-        {
-            return Err(OffsetError::UnknownError);
-        }
+/// `TrimEdges`: links the edges of the initial shape to the new edges, and shortens each new edge to its outermost
+/// crossings with others. False when an edge cannot be shortened. C++ asks `if (theNewEdges.Add(NE))` before
+/// `TrimEdge`; that is the index of the edge and never 0, so an edge is shortened again for each of its faces.
+pub fn trim_edges(
+    the_shape: &Shape,
+    the_offset: f64,
+    analyse: &Analyse,
+    the_map_sf: &DataMapOfShapeOffset,
+    the_mes: &DataMapOfShapeShape,
+    the_build: &DataMapOfShapeShape,
+    the_as_des: &HAsDes,
+    the_as_des2d: &HAsDes,
+    the_new_edges: &mut IndexedMapOfShape,
+    the_e_trim_e_inf: &mut DataMapOfShapeShape,
+    the_edges_origins: &mut DataMapOfShapeListOfShape,
+) -> Result<bool> {
+    let mut l_faces: Vec<Shape> = Explorer::find(the_shape, ShapeEnum::Face).collect();
+    let mut mf_generated = MapOfShape::new();
+    let mut dmef = IndexedDataMapOfShapeListOfShape::new();
+    for fg in analyse.new_faces() {
+        l_faces.push(fg.clone());
+        mf_generated.add(fg);
+        top_exp::map_shapes_and_unique_ancestors(fg, ShapeEnum::Edge, ShapeEnum::Face, &mut dmef, false);
     }
-
-    let mut sewing = Sewing::new(tol.max(1e-6), true, true, false, false);
-    let pt_on_axis = |z: f64| -> Pnt {
-        let mut a = c_arr;
-        a[ha] = z;
-        Pnt::new(a[0], a[1], a[2])
-    };
-    let top_hole = [(pt_on_axis(z_top_new), r_top_new)];
-    let bot_hole = [(pt_on_axis(z_bot_new), r_bot_new)];
-    let neg_slot = ha * 2;
-    let pos_slot = ha * 2 + 1;
-
-    let (x0, y0, z0, x1, y1, z1, r_round) = if offset > 0.0 && matches!(join, JoinType::Arc) {
-        (
-            info.min[0],
-            info.min[1],
-            info.min[2],
-            info.max[0],
-            info.max[1],
-            info.max[2],
-            offset,
-        )
-    } else {
-        (bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2], 0.0)
-    };
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let dz = z1 - z0;
-
-    let face_specs: [(usize, Pnt, Dir, Dir, f64, f64, f64, f64); 6] = [
-        (0, Pnt::new(x0 - r_round, y0, z0), nx, Dir::DY, 0.0, dy, -dz, 0.0),
-        (1, Pnt::new(x1 + r_round, y0, z0), Dir::DX, Dir::DY, 0.0, dy, 0.0, dz),
-        (2, Pnt::new(x0, y0 - r_round, z0), ny, Dir::DZ, 0.0, dz, -dx, 0.0),
-        (3, Pnt::new(x0, y1 + r_round, z0), Dir::DY, Dir::DZ, 0.0, dz, 0.0, dx),
-        (4, Pnt::new(x0, y0, z0 - r_round), nz, Dir::DX, 0.0, dx, -dy, 0.0),
-        (5, Pnt::new(x0, y0, z1 + r_round), Dir::DZ, Dir::DX, 0.0, dx, 0.0, dy),
-    ];
-
-    for (slot, origin, normal, xdir, u0, u1, v0, v1) in face_specs {
-        if slot == pos_slot {
-            let f = make_box_face_with_circular_holes(
-                origin, normal, xdir, u0, u1, v0, v1, &top_hole,
-            )?;
-            let _ = sewing.add(f.as_shape());
-        } else if slot == neg_slot {
-            let f = make_box_face_with_circular_holes(
-                origin, normal, xdir, u0, u1, v0, v1, &bot_hole,
-            )?;
-            let _ = sewing.add(f.as_shape());
-        } else {
-            let ax3 = Ax3::new(origin, normal, xdir).map_err(|_| OffsetError::UnknownError)?;
-            let surf = Arc::new(Surface::Plane(Plane::new(ax3)));
-            let mf = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol)
-                .map_err(|_| OffsetError::UnknownError)?;
-            let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-            let _ = sewing.add(f.as_shape());
-        }
-    }
-
-    if r_round > tol {
-        let add_edge_cyl = |sw: &mut Sewing, origin: Pnt, axis_z: Dir, x_start: Dir, len: f64| {
-            if let Ok(ax3) = Ax3::new(origin, axis_z, x_start) {
-                if let Ok(cyl) = CylindricalSurface::new(ax3, r_round) {
-                    let surf = Arc::new(Surface::Cylinder(cyl));
-                    if let Ok(mf) = MakeFace::surface_bounds(&surf, 0.0, FRAC_PI_2, 0.0, len, tol) {
-                        if let Ok(f) = mf.face_result() {
-                            let _ = sw.add(f.as_shape());
-                        }
-                    }
+    for fi in &l_faces {
+        let nf = the_map_sf.find(fi)?.face().as_shape();
+        let nf = the_mes.seek(nf).unwrap_or(nf);
+        let mut ve_map = IndexedMapOfShape::new();
+        let fi_forward = fi.oriented(Orientation::Forward);
+        top_exp::map_shapes(&fi_forward, ShapeEnum::Edge, &mut ve_map);
+        top_exp::map_shapes(&fi_forward, ShapeEnum::Vertex, &mut ve_map);
+        for s in ve_map.iter() {
+            if let Some(ne) = the_build.seek(s) {
+                for nec in Explorer::find(ne, ShapeEnum::Edge) {
+                    append_to_list(the_edges_origins.bound_or_default(&nec), s);
                 }
-            }
-        };
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y1, z0), Dir::DZ, Dir::DX, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DZ, Dir::DY, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DZ, nx, dz);
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DZ, ny, dz);
-
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z1), Dir::DX, Dir::DY, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DX, Dir::DZ, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DX, ny, dx);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y1, z0), Dir::DX, nz, dx);
-
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z1), Dir::DY, Dir::DZ, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z1), Dir::DY, nx, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x0, y0, z0), Dir::DY, nz, dy);
-        add_edge_cyl(&mut sewing, Pnt::new(x1, y0, z0), Dir::DY, Dir::DX, dy);
-
-        let corners = [
-            (Pnt::new(x1, y1, z1), 0.0, FRAC_PI_2, 0.0, FRAC_PI_2),
-            (Pnt::new(x0, y1, z1), FRAC_PI_2, PI, 0.0, FRAC_PI_2),
-            (Pnt::new(x0, y0, z1), PI, 3.0 * FRAC_PI_2, 0.0, FRAC_PI_2),
-            (Pnt::new(x1, y0, z1), 3.0 * FRAC_PI_2, TAU, 0.0, FRAC_PI_2),
-            (Pnt::new(x1, y1, z0), 0.0, FRAC_PI_2, -FRAC_PI_2, 0.0),
-            (Pnt::new(x0, y1, z0), FRAC_PI_2, PI, -FRAC_PI_2, 0.0),
-            (Pnt::new(x0, y0, z0), PI, 3.0 * FRAC_PI_2, -FRAC_PI_2, 0.0),
-            (Pnt::new(x1, y0, z0), 3.0 * FRAC_PI_2, TAU, -FRAC_PI_2, 0.0),
-        ];
-        let bb = Builder;
-        for (cp, u0, u1, v0, v1) in corners {
-            if let Ok(ax3) = Ax3::new(cp, Dir::DZ, Dir::DX) {
-                if let Ok(sph) = SphericalSurface::new(ax3, r_round) {
-                    let surf = Arc::new(Surface::Sphere(sph));
-                    if let Ok(mf) = MakeFace::surface_bounds(&surf, u0, u1, v0, v1, tol) {
-                        if let Ok(f) = mf.face_result() {
-                            let clean_f = bb.make_face(Some(Arc::clone(&surf)), tol);
-                            let mut exp_w = Explorer::find(f.as_shape(), ShapeEnum::Wire);
-                            while exp_w.more() {
-                                let new_w = bb.make_wire();
-                                let mut exp_e = Explorer::find(exp_w.current(), ShapeEnum::Edge);
-                                while exp_e.more() {
-                                    if let Ok(e) = Edge::try_from(exp_e.current().clone()) {
-                                        if !bt::degenerated(&e) {
-                                            let _ = bb.add(new_w.as_shape(), e.as_shape());
-                                        }
-                                    }
-                                    exp_e.next();
-                                }
-                                let ws = new_w.as_shape().clone();
-                                ws.set_closed(true);
-                                let _ = bb.add(clean_f.as_shape(), new_w.as_shape());
-                                exp_w.next();
+                if ne.shape_type() == ShapeEnum::Edge {
+                    the_new_edges.add(ne);
+                    if !trim_edge(&topods::edge(ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
+                        return Ok(false);
+                    }
+                } else {
+                    // Several edges. Those that no neighbour crosses leave the AsDes.
+                    for nec in Explorer::find(ne, ShapeEnum::Edge) {
+                        the_new_edges.add(&nec);
+                        if !the_as_des2d.descendant(&nec).is_empty() {
+                            if !trim_edge(&topods::edge(&nec)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
+                                return Ok(false);
                             }
-                            let _ = sewing.add(clean_f.as_shape());
+                        } else if the_as_des.has_ascendant(&nec) {
+                            the_as_des.remove(&nec)?;
                         }
                     }
                 }
-            }
-        }
-    }
-
-    // Revolve every wall primitive (Cylinder / Cone / Torus) with outward normal pointing INTO hole.
-    let _ = PlaneFrame::from_origin_dir(pt_on_axis(0.0), n_pos);
-    for &wp in &wall_prims {
-        match wp {
-            Prim::Seg { p0, p1, .. } => {
-                // `wall_prims` goes from top to bottom (decreasing z); orient ascending z for surface construction.
-                let (lo, hi) = if p0.y <= p1.y { (p0, p1) } else { (p1, p0) };
-                let dz_s = hi.y - lo.y;
-                let dr_s = hi.x - lo.x;
-                if dz_s <= tol {
-                    // Horizontal annular step inside hole.
-                    let (r_in, r_out, norm) = if p0.x < p1.x {
-                        (p0.x, p1.x, n_neg)
-                    } else {
-                        (p1.x, p0.x, n_pos)
-                    };
-                    let f = make_annular_disk_face(pt_on_axis(lo.y), norm, x_hole, r_out, r_in)?;
-                    let _ = sewing.add(f.as_shape());
-                } else if dr_s.abs() <= tol * 10.0 {
-                    let ax3 = Ax3::new(pt_on_axis(lo.y), n_pos, x_hole)
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let cyl = CylindricalSurface::new(ax3, 0.5 * (lo.x + hi.x))
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let surf = Arc::new(Surface::Cylinder(cyl));
-                    let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, dz_s, tol)
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-                    let f_rev = crate::shape_maps::reversed_clone(f.as_shape());
-                    let _ = sewing.add(&f_rev);
-                } else {
-                    let semi = dr_s.atan2(dz_s);
-                    let len = dr_s.hypot(dz_s);
-                    let ax3 = Ax3::new(pt_on_axis(lo.y), n_pos, x_hole)
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let cone = ConicalSurface::new(ax3, semi, lo.x)
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let surf = Arc::new(Surface::Cone(cone));
-                    let mf = MakeFace::surface_bounds(&surf, 0.0, TAU, 0.0, len, tol)
-                        .map_err(|_| OffsetError::UnknownError)?;
-                    let f = mf.face_result().map_err(|_| OffsetError::UnknownError)?;
-                    let f_rev = crate::shape_maps::reversed_clone(f.as_shape());
-                    let _ = sewing.add(&f_rev);
+            } else {
+                if s.shape_type() != ShapeEnum::Edge {
+                    continue;
                 }
-            }
-            Prim::Arc {
-                center,
-                radius,
-                a0,
-                sweep,
-            } => {
-                // `wall_prims` is part of the CCW solid boundary:
-                // - sweep > 0 (convex rim arc): outward normal points AWAY from `center` (reverse = false).
-                // - sweep < 0 (concave fillet arc): outward normal points TOWARD `center` (reverse = true).
-                let (v0, v1, reverse) = if sweep >= 0.0 {
-                    (a0, a0 + sweep, false)
+                if mf_generated.contains(fi) {
+                    let l = dmef.seek(s).ok_or(Error::NoSuchObject("TrimEdges"))?;
+                    if l.len() == 1 {
+                        continue;
+                    }
+                }
+                let mut ne = the_map_sf.find(fi)?.generated(s)?.oriented(s.orientation());
+                append_to_list(the_edges_origins.bound_or_default(&ne), s);
+                if let Some(e) = the_mes.seek(&ne) {
+                    ne = e.oriented(s.orientation());
+                    the_new_edges.add(&ne);
+                    if !trim_edge(&topods::edge(&ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {
+                        return Ok(false);
+                    }
                 } else {
-                    (a0 + sweep, a0, true)
-                };
-                let tor_f = make_torus_or_revol_band(
-                    pt_on_axis(center.y),
-                    n_pos,
-                    x_hole,
-                    center.x,
-                    radius,
-                    v0,
-                    v1,
-                    reverse,
-                    tol,
-                )?;
-                let _ = sewing.add(tor_f.as_shape());
+                    let an_edge = there(topods::edge(&ne)?, "TrimEdges")?;
+                    if BRepAdaptorCurve::new(&an_edge)?.get_type() == CurveType::Line {
+                        let (_, new_edge) = inter2d::extent_edge(&an_edge, the_offset)?;
+                        the_e_trim_e_inf.bind(&an_edge, new_edge.into_shape());
+                    }
+                }
+                the_as_des.add(nf, &ne);
             }
         }
     }
-
-    sewing.perform().map_err(|_| OffsetError::UnknownError)?;
-    let solid = wrap_shell_as_solid(sewing.sewed_shape())?;
-    let pos_vol = occt_gprop::brep_gprop::volume_properties(&solid, false, false)
-        .map(|gp| gp.mass() > tol * tol * tol)
-        .unwrap_or(false);
-    if pos_vol && shell_builders::is_shell_closed_manifold(&solid) {
-        Ok(solid)
-    } else {
-        Err(OffsetError::UnknownError)
-    }
+    Ok(true)
 }
 
-// ===========================================================================
-// Analytic Box with Slanted Cylindrical Through-Hole (shrink offset)
-// ===========================================================================
+/// `TrimEdge`: shortens the edge to its first and last descendant in `as_des2d` and puts these two vertices into
+/// `as_des`. False when a vertex cannot be placed on the edge. C++ takes the edge by reference, but leaves its
+/// orientation as it was.
+pub fn trim_edge(
+    ne: &Edge,
+    as_des2d: &HAsDes,
+    as_des: &HAsDes,
+    the_e_trim_e_inf: &mut DataMapOfShapeShape,
+) -> Result<bool> {
+    let some = |v: &Vertex| if v.is_null() { None } else { Some(v.clone()) };
+    let (v1, v2) = top_exp::vertices(ne, false);
+    let (mut v1, mut v2) = (some(&v1), some(&v2));
+    let (t1, t2) = bt::range(ne);
+    let source_edge = AlgoTools::make_split_edge(ne, v1.as_ref(), t1, v2.as_ref(), t2)?;
 
-struct SlantedDrilledBoxInfo {
-    min: [f64; 3],
-    max: [f64; 3],
-    cyl_axis: Ax3,
-    cyl_radius: f64,
-}
-
-fn detect_slanted_drilled_box(shape: &Shape, tol: f64) -> Option<SlantedDrilledBoxInfo> {
-    let mut faces = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        faces.push(Face::try_from(exp.current().clone()).ok()?);
-        exp.next();
-    }
-    if faces.len() != 7 {
-        return None;
-    }
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut seen_dir = [false; 6];
-    let mut cyl_opt: Option<CylindricalSurface> = None;
-
-    for f in &faces {
-        let surf = bt::surface_transformed(f).ok().flatten()?;
-        let inner = match surf.as_ref() {
-            Surface::RectangularTrimmed(rt) => rt.basis_surface().as_ref(),
-            other => other,
+    let mut u_min = precision::infinite();
+    let mut u_max = -u_min;
+    let le = as_des2d.descendant(ne);
+    let mut trimmed = false;
+    if le.len() > 1 {
+        for x in &le {
+            let mut v = topods::vertex(x)?;
+            if ne.orientation() == Orientation::Reversed {
+                v.reverse();
+            }
+            let u = match bt::parameter_opt(&v, ne) {
+                Some(u) => u,
+                None => {
+                    let c = bt::curve_transformed(ne)?.0.ok_or(Error::NullObject("TrimEdge"))?;
+                    let projector = ProjectPointOnCurve::new(&bt::pnt(&v), &c)?;
+                    if projector.nb_points() == 0 {
+                        return Ok(false);
+                    }
+                    projector.lower_distance_parameter()?
+                }
+            };
+            if u < u_min {
+                u_min = u;
+                v1 = Some(v.clone());
+            }
+            if u > u_max {
+                u_max = u;
+                v2 = Some(v);
+            }
+        }
+        let (Some(v1), Some(v2)) = (v1, v2) else {
+            return Ok(false);
         };
-        match inner {
-            Surface::Plane(_) => {
-                let (n, p) = face_outward_normal(f)?;
-                let c = [n.x(), n.y(), n.z()];
-                let coord = [p.x(), p.y(), p.z()];
-                let mut matched = false;
-                for axis in 0..3 {
-                    if (c[axis].abs() - 1.0).abs() < 1e-6 {
-                        let slot = axis * 2 + if c[axis] > 0.0 { 1 } else { 0 };
-                        if seen_dir[slot] {
-                            return None;
-                        }
-                        seen_dir[slot] = true;
-                        if c[axis] > 0.0 {
-                            max[axis] = coord[axis];
-                        } else {
-                            min[axis] = coord[axis];
-                        }
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched {
-                    return None;
+        if !v1.is_same(&v2) {
+            let b = Builder;
+            ne.set_free(true);
+            let forward = ne.oriented(Orientation::Forward);
+            let (vf, vl) = top_exp::vertices(&forward, false);
+            for v in [vf, vl] {
+                if !v.is_null() {
+                    b.remove(&forward, &v)?;
                 }
             }
-            Surface::Cylinder(cyl) => {
-                if f.orientation() != Orientation::Reversed || cyl_opt.is_some() {
-                    return None;
-                }
-                cyl_opt = Some(*cyl);
-            }
-            _ => return None,
+            b.add(&forward, &v1.oriented(Orientation::Forward))?;
+            b.add(&forward, &v2.oriented(Orientation::Reversed))?;
+            b.range(&forward, u_min, u_max, false)?;
+            as_des.add(ne, &v1.oriented(Orientation::Forward));
+            as_des.add(ne, &v2.oriented(Orientation::Reversed));
+            brep_lib::same_parameter_shape(ne, precision::confusion(), true)?;
+            trimmed = true;
         }
     }
-
-    let cyl = cyl_opt?;
-    if !seen_dir.iter().all(|&b| b) {
-        return None;
-    }
-    for axis in 0..3 {
-        if max[axis] - min[axis] <= tol * 10.0 {
-            return None;
+    if !trimmed {
+        if BRepAdaptorCurve::new(ne)?.get_type() == CurveType::Line && as_des.has_ascendant(ne) {
+            as_des.remove(ne)?;
         }
+    } else if !the_e_trim_e_inf.is_bound(ne) {
+        the_e_trim_e_inf.bind(ne, source_edge.into_shape());
     }
-    Some(SlantedDrilledBoxInfo {
-        min,
-        max,
-        cyl_axis: *cyl.position(),
-        cyl_radius: cyl.radius(),
-    })
+    Ok(true)
 }
 
-fn offset_slanted_drilled_box(
-    info: &SlantedDrilledBoxInfo,
-    offset: f64,
-    tol: f64,
-) -> std::result::Result<Shape, OffsetError> {
-    if offset >= 0.0 {
-        return Err(OffsetError::UnknownError);
+/// `GetEnlargedFaces`: collects the enlarged faces and links them to the faces they come from.
+pub fn get_enlarged_faces(
+    the_faces: &[Shape],
+    the_map_sf: &DataMapOfShapeOffset,
+    the_mes: &DataMapOfShapeShape,
+    the_faces_origins: &mut DataMapOfShapeShape,
+    the_image: &mut Image,
+    the_lsf: &mut Vec<Shape>,
+) -> Result<()> {
+    for fi in the_faces {
+        let ofi = the_map_sf.find(fi)?.face();
+        if let Some(local_face) = the_mes.seek(ofi) {
+            the_lsf.push(local_face.clone());
+            the_image.set_root(local_face);
+            the_faces_origins.bind(local_face, fi.clone());
+        }
     }
-    let t = -offset;
-    let bmin = [info.min[0] + t, info.min[1] + t, info.min[2] + t];
-    let bmax = [info.max[0] - t, info.max[1] - t, info.max[2] - t];
-    for axis in 0..3 {
-        if bmax[axis] - bmin[axis] <= tol * 10.0 {
-            return Err(OffsetError::UnknownError);
+    Ok(())
+}
+
+/// `BuildShellsCompleteInter`: the shells round the volume that the faces enclose, or nothing when there is none.
+pub fn build_shells_complete_inter(the_lf: &[Shape], the_image: &mut Image) -> Result<Option<Shape>> {
+    let make_volume = |lf: Vec<Shape>, intersect: bool| -> MakerVolume {
+        let mut mv = MakerVolume::new();
+        mv.builder.set_arguments(lf);
+        mv.set_intersect(intersect);
+        mv.set_avoid_internal_shapes(true);
+        mv.perform();
+        mv
+    };
+    // The faces are intersected because some of them may be tangent.
+    let mv1 = make_volume(the_lf.to_vec(), true);
+    if mv1.builder.has_errors() {
+        return Ok(None);
+    }
+    update_history(the_lf, &mv1.builder, the_image)?;
+    let result1 = mv1.builder.shape();
+    if result1.shape_type() == ShapeEnum::Solid {
+        return get_sub_shapes(result1, ShapeEnum::Shell);
+    }
+
+    // An image has one origin only, so all origins of the pieces are collected here.
+    let mut origins = DataMapOfShapeListOfShape::new();
+    for fr in the_image.roots() {
+        let mut lf_im = Vec::new();
+        the_image.last_image(fr, &mut lf_im);
+        for f_im in &lf_im {
+            origins.bound_or_default(f_im).push(fr.clone());
         }
     }
 
-    let shrunk_box = MakeBox::from_corners(
-        &Pnt::new(bmin[0], bmin[1], bmin[2]),
-        &Pnt::new(bmax[0], bmax[1], bmax[2]),
-    )
-    .solid()
-    .map_err(|_| OffsetError::UnknownError)?;
+    // Faces between two solids are left out.
+    let mut dmfs = IndexedDataMapOfShapeListOfShape::new();
+    top_exp::map_shapes_and_ancestors(result1, ShapeEnum::Face, ShapeEnum::Solid, &mut dmfs);
+    if dmfs.is_empty() {
+        return Ok(None);
+    }
+    let lf: Vec<Shape> = dmfs.iter().filter(|(_, ls)| ls.len() == 1).map(|(f, _)| f.clone()).collect();
+    let mv2 = make_volume(lf, false);
+    if mv2.builder.has_errors() {
+        return Ok(None);
+    }
+    let result2 = mv2.builder.shape();
+    if result2.shape_type() == ShapeEnum::Solid {
+        return get_sub_shapes(result2, ShapeEnum::Shell);
+    }
+    if !Explorer::find(result2, ShapeEnum::Face).more() {
+        return Ok(None);
+    }
 
-    // Project all 8 box corners onto the cylinder axis to choose a generous cylinder span.
-    let loc = *info.cyl_axis.location();
-    let ax_v = Vec3::from_dir(info.cyl_axis.direction());
-    let mut v_min = f64::INFINITY;
-    let mut v_max = f64::NEG_INFINITY;
-    for &x in &[info.min[0], info.max[0]] {
-        for &y in &[info.min[1], info.max[1]] {
-            for &z in &[info.min[2], info.max[2]] {
-                let v = Vec3::from_points(&loc, &Pnt::new(x, y, z)).dot(&ax_v);
-                v_min = v_min.min(v);
-                v_max = v_max.max(v);
+    // Several solids: only the faces that still look where their origins look bound the result.
+    let mut lf = Vec::new();
+    for x in Explorer::find(result2, ShapeEnum::Face) {
+        let f = topods::face(&x)?;
+        for f_or in origins.seek(&f).into_iter().flatten() {
+            if tool::check_planes_normals(&f, &topods::face(f_or)?, 1.0e-8)? {
+                lf.push(x);
+                break;
             }
         }
     }
-    let pad = (info.cyl_radius + t) * 2.0 + 5.0;
-    let start = loc.translated(&ax_v.multiplied(v_min - pad));
-    let len = (v_max - v_min) + 2.0 * pad;
-    let ax2 = Ax2::new(
-        start,
-        *info.cyl_axis.direction(),
-        *info.cyl_axis.x_direction(),
-    )
-    .map_err(|_| OffsetError::UnknownError)?;
-    let widened_cyl = MakeOneAxis::cylinder_axes(ax2, info.cyl_radius + t, len)
-        .solid()
-        .map_err(|_| OffsetError::UnknownError)?;
+    let mv3 = make_volume(lf, false);
+    if mv3.builder.has_errors() {
+        return Ok(None);
+    }
+    get_sub_shapes(mv3.builder.shape(), ShapeEnum::Shell)
+}
 
-    let mut cut = Cut::new(shrunk_box.as_shape().clone(), widened_cyl.as_shape().clone());
-    cut.build();
-    if cut.is_done() && !cut.has_errors() && !cut.shape().is_null() {
-        let res = cut.shape().clone();
-        if shell_builders::is_shell_closed_manifold(&res)
-            && shell_builders::is_valid_positive_solid(&res, tol)
-        {
-            return Ok(res);
+/// `GetSubShapes`: a compound of the subshapes of the type, or nothing when there are none.
+pub fn get_sub_shapes(the_shape: &Shape, the_ss_type: ShapeEnum) -> Result<Option<Shape>> {
+    let mut ex = Explorer::find(the_shape, the_ss_type);
+    if !ex.more() {
+        return Ok(None);
+    }
+    let result = Builder.make_compound();
+    while ex.more() {
+        Builder.add(&result, ex.current())?;
+        ex.next();
+    }
+    Ok(Some(result.into_shape()))
+}
+
+/// `RemoveSeamAndDegeneratedEdges`: takes out of a face that has become plane the edges a plane does not need, and builds
+/// its wires anew.
+pub fn remove_seam_and_degenerated_edges(the_face: &Face, the_old_face: &Face) -> Result<()> {
+    let face = the_face.oriented(Orientation::Forward);
+    let mut found = false;
+    let mut eseq = Vec::new();
+    for x in Explorer::find(&face, ShapeEnum::Edge) {
+        let e = topods::edge(&x)?;
+        if bt::degenerated(&e) || tools::is_really_closed(&e, the_old_face) {
+            found = true;
+        } else {
+            eseq.push(e);
         }
     }
-    Err(OffsetError::UnknownError)
+    if !found {
+        return Ok(());
+    }
+    let bb = Builder;
+    let wires: Vec<Shape> = topods::Iterator::of(&face).collect();
+    face.set_free(true);
+    for w in &wires {
+        bb.remove(&face, w)?;
+    }
+    while !eseq.is_empty() {
+        let new_wire = bb.make_wire();
+        let cur_edge = eseq.remove(0);
+        bb.add(&new_wire, &cur_edge)?;
+        let (first_vertex, mut cur_vertex) = top_exp::vertices(&cur_edge, true);
+        while !cur_vertex.is_same(&first_vertex) {
+            let next = eseq.iter().position(|e| top_exp::vertices(e, true).0.is_same(&cur_vertex));
+            // Without a next edge the wire stays open.
+            let Some(next) = next else {
+                break;
+            };
+            let e = eseq.remove(next);
+            bb.add(&new_wire, &e)?;
+            cur_vertex = top_exp::vertices(&e, true).1;
+        }
+        bb.add(&face, &new_wire)?;
+    }
+    Ok(())
+}
+
+/// `IsSolid`: whether there is a solid in the shape.
+pub fn is_solid(the_s: &Shape) -> bool {
+    Explorer::find(the_s, ShapeEnum::Solid).more()
+}
+
+/// `AppendToList`: appends the shape unless it is in the list.
+pub fn append_to_list(the_list: &mut Vec<Shape>, the_shape: &Shape) {
+    if !the_list.iter().any(|s| s.is_same(the_shape)) {
+        the_list.push(the_shape.clone());
+    }
 }

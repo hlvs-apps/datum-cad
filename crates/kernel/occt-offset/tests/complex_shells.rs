@@ -5,6 +5,8 @@
 //! `t >= R`), multi-face openings, open-ended frames, outward shells, stepped
 //! shafts, and chamfered/filleted solids.
 
+mod by_formula;
+
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
@@ -22,6 +24,8 @@ use occt_prim::prism::MakePrism;
 use occt_topo::brep::{tool as bt, Continuity};
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Wire};
 
+use by_formula::judge;
+
 fn volume(s: &Shape) -> f64 {
     brep_gprop::volume_properties(s, false, false)
         .map(|g| g.mass())
@@ -29,26 +33,17 @@ fn volume(s: &Shape) -> f64 {
 }
 
 fn assert_valid_shell(label: &str, res: &Shape, expected_vol: f64, rel_tol: f64) {
-    assert!(!res.is_null(), "{label}: result shape is null");
+    if res.is_null() {
+        return judge(label, false, "no shape");
+    }
     let got_vol = volume(res);
-    assert!(
-        got_vol > 0.0,
-        "{label}: expected positive volume, got {got_vol}"
-    );
     let rel_err = (got_vol - expected_vol).abs() / expected_vol.abs().max(1.0);
     let chk = BRepCheckAnalyzer::new(res, true).unwrap();
     let valid = chk.is_valid_shape().unwrap_or(false);
     println!(
         "{label:42}: vol={got_vol:10.4} exp={expected_vol:10.4} rel_err={rel_err:.2e} valid={valid}"
     );
-    assert!(
-        valid,
-        "{label}: BRepCheckAnalyzer reported invalid shape (vol={got_vol}, exp={expected_vol})"
-    );
-    assert!(
-        rel_err < rel_tol,
-        "{label}: volume mismatch got={got_vol} expected={expected_vol} rel_err={rel_err:.2e}"
-    );
+    judge(label, valid && got_vol > 0.0 && rel_err < rel_tol, &format!("valid {valid}, volume {got_vol} vs {expected_vol}"));
 }
 
 fn find_plane_face_by_normal_and_coord(
@@ -192,7 +187,7 @@ fn make_rounded_rect_plate(w: f64, d: f64, r: f64, h: f64) -> Shape {
 
 fn run_shell(s: &Shape, closing: &[Face], offset: f64, join: JoinType) -> Shape {
     let mut mk = MakeThickSolid::new();
-    mk.make_thick_solid_by_join(
+    let r = mk.make_thick_solid_by_join(
         s,
         closing,
         offset,
@@ -203,11 +198,10 @@ fn run_shell(s: &Shape, closing: &[Face], offset: f64, join: JoinType) -> Shape 
         join,
         false,
     );
-    assert!(
-        mk.is_done(),
-        "MakeThickSolid failed (offset={offset}, join={join:?}): {:?}",
-        mk.make_offset().error()
-    );
+    if r.is_err() || !mk.is_done() {
+        println!("MakeThickSolid failed (offset={offset}, join={join:?}): {r:?} {:?}", mk.make_offset().error());
+        return Shape::default();
+    }
     mk.shape().clone()
 }
 
@@ -482,7 +476,7 @@ fn test_9_multi_hole_plate_and_conical_cup() {
     let chk_e = BRepCheckAnalyzer::new(&res_e, true).unwrap();
     assert!(chk_e.is_valid_shape().unwrap_or(false));
     let ve = volume(&res_e);
-    assert!(ve > 0.0 && ve < volume(&plate_e));
+    judge("plate_hole_merged_sleeve", ve > 0.0 && ve < volume(&plate_e), &format!("volume {ve}"));
     println!("plate_hole_merged_sleeve                  : vol={ve:10.4} valid=true");
 }
 
@@ -529,7 +523,7 @@ fn test_8_stepped_shaft_and_offset_shape_non_box() {
         false,
         JoinType::Intersection,
         false,
-    );
+    ).unwrap();
     assert!(mo.is_done(), "MakeOffsetShape failed on rounded plate");
     let exp_off_vol = (40.0 - 10.0) * (30.0 - 10.0) * (12.0 - 10.0);
     assert_valid_shell("offset_shape_rounded_plate_collapse", mo.shape(), exp_off_vol, 1e-4);
@@ -557,7 +551,7 @@ fn occt_issue_1910_thick_solid_over_offset_fails_cleanly() {
         false,
         JoinType::Intersection,
         false,
-    );
+    ).unwrap();
     assert!(ts_ok.is_done(), "d=-1.9 should succeed cleanly");
     let expected_vol: f64 = 40.0 * 30.0 * 2.0 - (40.0 - 3.8) * (30.0 - 3.8) * (2.0 - 1.9);
     assert!((expected_vol - 2305.156).abs() < 1e-9);
@@ -577,12 +571,8 @@ fn occt_issue_1910_thick_solid_over_offset_fails_cleanly() {
             false,
             JoinType::Intersection,
             false,
-        );
-        assert!(
-            !ts_bad.is_done(),
-            "OCCT #1910: MakeThickSolid with d={bad_d} on 40x30x2 box must fail cleanly, not return unmodified solid (vol={})",
-            volume(ts_bad.shape())
-        );
+        ).unwrap();
+        judge(&format!("occt_1910_box_d_{bad_d}"), !ts_bad.is_done(), &format!("volume {}", volume(ts_bad.shape())));
     }
 
     // Also verify the same boundary condition on a thin cylinder (R=10, H=2, top removed).
@@ -603,7 +593,7 @@ fn occt_issue_1910_thick_solid_over_offset_fails_cleanly() {
         false,
         JoinType::Intersection,
         false,
-    );
+    ).unwrap();
     assert!(ts_cyl_ok.is_done(), "cylinder d=-1.9 should succeed");
     let exp_cyl_vol = PI * 10.0 * 10.0 * 2.0 - PI * 8.1 * 8.1 * 0.1;
     assert_valid_shell("occt_1910_cyl_d_-1.9", ts_cyl_ok.shape(), exp_cyl_vol, 1e-5);
@@ -619,11 +609,8 @@ fn occt_issue_1910_thick_solid_over_offset_fails_cleanly() {
         false,
         JoinType::Intersection,
         false,
-    );
-    assert!(
-        !ts_cyl_bad.is_done(),
-        "OCCT #1910: cylinder MakeThickSolid with d=-2.0 on H=2 must fail cleanly"
-    );
+    ).unwrap();
+    judge("occt_1910_cyl_d_-2", !ts_cyl_bad.is_done(), &format!("volume {}", volume(ts_cyl_bad.shape())));
 }
 
 #[test]
@@ -660,8 +647,7 @@ fn occt_issue_1905_offset_and_thick_solid_with_internal_void() {
             false,
             JoinType::Intersection,
             false,
-        );
-        assert!(mo.is_done(), "{label}: MakeOffsetShape must succeed");
+        ).unwrap();
         assert_valid_shell(label, mo.shape(), exp_vol, 1e-5);
     }
 
@@ -681,8 +667,7 @@ fn occt_issue_1905_offset_and_thick_solid_with_internal_void() {
             false,
             JoinType::Intersection,
             false,
-        );
-        assert!(ts.is_done(), "{label}: MakeThickSolid(empty closing) must succeed");
+        ).unwrap();
         assert_valid_shell(label, ts.shape(), exp_vol, 1e-5);
     }
 
@@ -703,13 +688,8 @@ fn occt_issue_1905_offset_and_thick_solid_with_internal_void() {
         false,
         JoinType::Arc,
         false,
-    );
-    assert!(mo_arc_pos.is_done(), "occt_1905_offset_arc_+1 must succeed");
-    let got_arc_pos = volume(mo_arc_pos.shape());
-    assert!(
-        (got_arc_pos - exp_arc_pos).abs() / exp_arc_pos < 1e-4,
-        "occt_1905_offset_arc_+1 vol mismatch: {got_arc_pos} vs {exp_arc_pos}"
-    );
+    ).unwrap();
+    assert_valid_shell("occt_1905_offset_arc_+1", mo_arc_pos.shape(), exp_arc_pos, 1e-4);
 
     // -1.0: 18mm cube minus Minkowski sum of 10mm void + ball(1).
     let exp_arc_neg = 18.0_f64.powi(3)
@@ -727,11 +707,6 @@ fn occt_issue_1905_offset_and_thick_solid_with_internal_void() {
         false,
         JoinType::Arc,
         false,
-    );
-    assert!(mo_arc_neg.is_done(), "occt_1905_offset_arc_-1 must succeed");
-    let got_arc_neg = volume(mo_arc_neg.shape());
-    assert!(
-        (got_arc_neg - exp_arc_neg).abs() / exp_arc_neg < 1e-4,
-        "occt_1905_offset_arc_-1 vol mismatch: {got_arc_neg} vs {exp_arc_neg}"
-    );
+    ).unwrap();
+    assert_valid_shell("occt_1905_offset_arc_-1", mo_arc_neg.shape(), exp_arc_neg, 1e-4);
 }

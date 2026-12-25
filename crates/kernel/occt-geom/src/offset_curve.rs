@@ -20,6 +20,10 @@ pub struct OffsetCurve {
 }
 
 impl OffsetCurve {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetCurve { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_OffsetCurve(C, Offset, V, isNotCheckC0 = false). Nested trimmed/offset bases are unwrapped (offsets
     /// combine into one vector); a C0 basis raises Standard_ConstructionError unless it is a G1 B-spline or
     /// `is_not_check_c0` is set.
@@ -185,7 +189,7 @@ const TOL: f64 = gp::resolution();
 
 /// Geom_OffsetCurveUtils::CalculateD0.
 #[inline]
-fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) -> bool {
+pub(crate) fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) -> bool {
     let mut ndir = d1.xyz().crossed(dir);
     let r = ndir.modulus();
     if r <= TOL {
@@ -198,7 +202,7 @@ fn calculate_d0(value: &mut Pnt, d1: &Vec3, dir: XYZ, offset: f64) -> bool {
 
 /// Geom_OffsetCurveUtils::CalculateD1.
 #[inline]
-fn calculate_d1(value: &mut Pnt, d1: &mut Vec3, d2: &Vec3, dir: XYZ, offset: f64) -> bool {
+pub(crate) fn calculate_d1(value: &mut Pnt, d1: &mut Vec3, d2: &Vec3, dir: XYZ, offset: f64) -> bool {
     let mut ndir = d1.xyz().crossed(dir);
     let mut dndir = d2.xyz().crossed(dir);
     let r2 = ndir.square_modulus();

@@ -407,7 +407,7 @@ impl ProjectedCurve {
                 if self.max_dist > 0. {
                     max_dist = self.max_dist;
                 }
-                let hproj = crate::hcomp::CompProjectedCurve::new(s, &my_curve, tol_u, tol_v, max_dist)?;
+                let hproj = crate::hcomp::CompProjectedCurve::of_curve_on_surface(s, &my_curve, tol_u, tol_v, max_dist, self.tolerance)?;
                 let nb_curves = hproj.nb_curves();
                 if nb_curves <= 0 {
                     self.curve = Some(my_curve);
@@ -426,10 +426,10 @@ impl ProjectedCurve {
                 if self.max_segments > 0 {
                     max_seg = self.max_segments;
                 }
-                let appr = crate::hcomp::approx_on_surface(&hproj, 1, s, udeb, ufin, self.tolerance, max_seg, max_degree, continuity)?;
-                if let Some(mut res) = appr.curve2d {
-                    tol_u = appr.max_error_2d_u;
-                    tol_v = appr.max_error_2d_v;
+                let appr = crate::hcomp::approx_curve_on_surface(&hproj, s, (udeb, ufin), self.tolerance, max_seg, max_degree, continuity, false, true)?;
+                if let Some(mut res) = appr.curve2d().cloned() {
+                    tol_u = appr.max_error_2d_u();
+                    tol_v = appr.max_error_2d_v();
                     let new_tol2d = (tol_u * tol_u + tol_v * tol_v).sqrt();
                     self.tolerance *= new_tol2d / tol2d;
                     if is_trimmed[0] || is_trimmed[1] {

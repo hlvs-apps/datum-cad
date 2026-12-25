@@ -8,7 +8,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
 use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_extrema::ExtPC;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomCurve, HCurve};
 use occt_gp::{elclib, precision, gp, Dir, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
@@ -16,8 +16,8 @@ use occt_topo::{Edge, ShapeEnum};
 
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::common_prt::CommonPrt;
-use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use crate::error::{Error, Result};
+use occt_gp::{cmax, cmin};
 use crate::range::Range;
 use crate::tools::Tools;
 
@@ -238,13 +238,13 @@ impl EdgeEdge {
             self.my_res_coeff1 = resolution_coeff(&c1, &ca1_now, &self.my_range1)?;
             self.my_res_coeff2 = resolution_coeff(&c2, &ca2_now, &self.my_range2)?;
             self.my_res1 = resolution_for_curve(
-                c1.geom_curve().curve().unwrap(),
+                c1.geom_curve().curve(),
                 ca1_now.get_type(),
                 self.my_res_coeff1,
                 self.my_tol1,
             )?;
             self.my_res2 = resolution_for_curve(
-                c2.geom_curve().curve().unwrap(),
+                c2.geom_curve().curve(),
                 ca2_now.get_type(),
                 self.my_res_coeff2,
                 self.my_tol2,
@@ -284,55 +284,6 @@ impl EdgeEdge {
         if ct1 == CurveType::Line && ct2 == CurveType::Line {
             self.compute_line_line()?;
             return Ok(());
-        }
-
-        // Fast exact analytic separation checks for Line/Circle and Circle/Circle.
-        if (ct1 == CurveType::Circle && ct2 == CurveType::Line)
-            || (ct1 == CurveType::Line && ct2 == CurveType::Circle)
-        {
-            let ca1 = CurveAdaptor::BRep(Box::new(self.my_curve1.as_ref().unwrap().clone()));
-            let ca2 = CurveAdaptor::BRep(Box::new(self.my_curve2.as_ref().unwrap().clone()));
-            let (circ, lin, (tl1, tl2)) = if ct1 == CurveType::Circle {
-                (ca1.circle()?, ca2.line()?, self.my_range2.range())
-            } else {
-                (ca2.circle()?, ca1.line()?, self.my_range1.range())
-            };
-            if lin.distance(circ.location()) > circ.radius() + self.my_tol {
-                return Ok(());
-            }
-            let n = Vec3::from_dir(circ.axis().direction());
-            let p1 = elclib::value_lin(tl1, &lin);
-            let p2 = elclib::value_lin(tl2, &lin);
-            let s1 = Vec3::from_points(circ.location(), &p1).dot(&n);
-            let s2 = Vec3::from_points(circ.location(), &p2).dot(&n);
-            if (s1 > self.my_tol && s2 > self.my_tol)
-                || (s1 < -self.my_tol && s2 < -self.my_tol)
-            {
-                return Ok(());
-            }
-        } else if ct1 == CurveType::Circle && ct2 == CurveType::Circle {
-            let ca1 = CurveAdaptor::BRep(Box::new(self.my_curve1.as_ref().unwrap().clone()));
-            let ca2 = CurveAdaptor::BRep(Box::new(self.my_curve2.as_ref().unwrap().clone()));
-            let c1 = ca1.circle()?;
-            let c2 = ca2.circle()?;
-            let r1 = c1.radius();
-            let r2 = c2.radius();
-            let dc = c1.location().distance(c2.location());
-            if dc > r1 + r2 + self.my_tol
-                || dc + r1 < r2 - self.my_tol
-                || dc + r2 < r1 - self.my_tol
-            {
-                return Ok(());
-            }
-            let n1 = Vec3::from_dir(c1.axis().direction());
-            let n2 = Vec3::from_dir(c2.axis().direction());
-            let sin_a = n1.crossed(&n2).magnitude();
-            let v12 = Vec3::from_points(c1.location(), c2.location());
-            if v12.dot(&n1).abs() > r2 * sin_a + self.my_tol
-                || v12.dot(&n2).abs() > r1 * sin_a + self.my_tol
-            {
-                return Ok(());
-            }
         }
 
         if self.my_quick_coincidence_check && self.is_coincident()? {
@@ -383,8 +334,8 @@ impl EdgeEdge {
         let thresh = 0.5;
         let (t11, t12) = self.my_range1.range();
         let (t21, t22) = self.my_range2.range();
-        let g1 = self.my_geom1.as_ref().unwrap();
-        let g2 = self.my_geom2.as_ref().unwrap();
+        let g1 = held(self.my_geom1.as_ref())?;
+        let g2 = held(self.my_geom2.as_ref())?;
         let gac2_opt = if matches!(g2.as_ref(), Curve::Line(_) | Curve::Circle(_)) {
             None
         } else {
@@ -416,7 +367,7 @@ impl EdgeEdge {
         let (t21, t22) = self.my_range2.range();
         let ca1 = CurveAdaptor::BRep(Box::new(self.my_curve1.as_ref().unwrap().clone()));
         let ca2 = CurveAdaptor::BRep(Box::new(self.my_curve2.as_ref().unwrap().clone()));
-        let g2 = self.my_geom2.as_ref().unwrap();
+        let g2 = held(self.my_geom2.as_ref())?;
 
         let mut is_closed2 = is_closed(g2, t21, t22, self.my_tol2, self.my_res2)?;
         let mut b1 = BndBox::new();
@@ -441,7 +392,7 @@ impl EdgeEdge {
             return Ok(false);
         }
 
-        let g1 = self.my_geom1.as_ref().unwrap();
+        let g1 = held(self.my_geom1.as_ref())?;
         let mut segs1 = Vec::new();
         let mut segs2 = Vec::new();
         let nb1 = if is_closed(g1, t11, t12, self.my_tol1, self.my_res1)? { 2 } else { 1 };
@@ -584,8 +535,8 @@ impl EdgeEdge {
 
         if b_thin {
             if i_com != 0 {
-                let g1 = self.my_geom1.as_ref().unwrap();
-                let g2 = self.my_geom2.as_ref().unwrap();
+                let g1 = held(self.my_geom1.as_ref())?;
+                let g2 = held(self.my_geom2.as_ref())?;
                 let t1 = (t11 + t12) * 0.5;
                 let p1 = g1.d0(t1)?;
                 let proj = ProjectPointOnCurve::with_range(&p1, g2, t21, t22)?;
@@ -635,8 +586,8 @@ impl EdgeEdge {
         let c2 = self.my_curve2.as_ref().unwrap();
         let ct1 = CurveAdaptor::BRep(Box::new(c1.clone())).get_type();
         let ct2 = CurveAdaptor::BRep(Box::new(c2.clone())).get_type();
-        let res1 = resolution_for_curve(c1.geom_curve().curve().unwrap(), ct1, self.my_res_coeff1, self.my_tol)?;
-        let res2 = resolution_for_curve(c2.geom_curve().curve().unwrap(), ct2, self.my_res_coeff2, self.my_tol)?;
+        let res1 = resolution_for_curve(c1.geom_curve().curve(), ct1, self.my_res_coeff1, self.my_tol)?;
+        let res2 = resolution_for_curve(c2.geom_curve().curve(), ct2, self.my_res_coeff2, self.my_tol)?;
 
         let (t11, t12) = self.my_range1.range();
         let (t21, t22) = self.my_range2.range();
@@ -752,9 +703,9 @@ impl EdgeEdge {
     fn find_best_solution(&self, t11: f64, t12: f64, t21: f64, t22: f64) -> Result<(f64, f64)> {
         let c1 = self.my_curve1.as_ref().unwrap();
         let ct1 = CurveAdaptor::BRep(Box::new(c1.clone())).get_type();
-        let res1 = resolution_for_curve(c1.geom_curve().curve().unwrap(), ct1, self.my_res_coeff1, self.my_tol)?;
-        let g1 = self.my_geom1.as_ref().unwrap();
-        let g2 = self.my_geom2.as_ref().unwrap();
+        let res1 = resolution_for_curve(c1.geom_curve().curve(), ct1, self.my_res_coeff1, self.my_tol)?;
+        let g1 = held(self.my_geom1.as_ref())?;
+        let g2 = held(self.my_geom2.as_ref())?;
 
         let mut d_min = precision::infinite();
         let sol_criteria = 5.0e-16;
@@ -960,8 +911,8 @@ impl EdgeEdge {
         let mut a_criteria = a_coef * self.my_tol;
         a_criteria *= a_criteria;
 
-        let g1 = self.my_geom1.as_ref().unwrap();
-        let g2 = self.my_geom2.as_ref().unwrap();
+        let g1 = held(self.my_geom1.as_ref())?;
+        let g2 = held(self.my_geom2.as_ref())?;
         let d11 = g1.d1(t11)?;
         let d12 = g1.d1(t12)?;
         let d21 = g2.d1(t21)?;
@@ -1028,8 +979,8 @@ impl EdgeEdge {
         criteria: f64,
         curve_res1: f64,
     ) -> Result<i32> {
-        let g1 = self.my_geom1.as_ref().unwrap();
-        let g2 = self.my_geom2.as_ref().unwrap();
+        let g1 = held(self.my_geom1.as_ref())?;
+        let g2 = held(self.my_geom2.as_ref())?;
         let mut d_max = -1.0;
         let nb = 10;
         let mut ranges = Vec::new();
@@ -1167,7 +1118,7 @@ fn find_parameters(
                 if dist_p > 0.0 {
                     let mut to_grow = false;
                     if (dist_p - dist).abs() / dist_p < 0.1 {
-                        dt = resolution_for_curve(geom_curve.unwrap(), curve_type, res_coeff, k * dist)?;
+                        dt = resolution_for_curve(geom_curve, curve_type, res_coeff, k * dist)?;
                         if dt < max_dt {
                             to_grow = true;
                             k *= 2.0;
@@ -1175,7 +1126,7 @@ fn find_parameters(
                     }
                     if !to_grow {
                         k = 1.0;
-                        dt = resolution_for_curve(geom_curve.unwrap(), curve_type, res_coeff, dist)?;
+                        dt = resolution_for_curve(geom_curve, curve_type, res_coeff, dist)?;
                     }
                 }
                 tb += c * dt;
@@ -1446,22 +1397,27 @@ fn type_to_integer(ct: CurveType) -> i32 {
     }
 }
 
+/// The curve in space, for a step that cannot do without one. An edge may have curves on its faces only: OCCT follows a
+/// null pointer then.
+fn held(curve: Option<&HCurve>) -> Result<&HCurve> {
+    curve.ok_or(Error::NoSuchObject("IntTools_EdgeEdge: an edge without a curve in space"))
+}
+
 fn resolution_coeff(bac: &BRepAdaptorCurve, ca: &CurveAdaptor, range: &Range) -> Result<f64> {
-    let curve = bac.geom_curve().curve().unwrap();
-    let ct = ca.get_type();
-    match ct {
+    let curve = bac.geom_curve().curve();
+    match ca.get_type() {
         CurveType::Circle => {
-            if let Curve::Circle(ci) = curve.as_ref() {
+            if let Curve::Circle(ci) = held(curve)?.as_ref() {
                 return Ok(1.0 / (2.0 * ci.radius()));
             }
         }
         CurveType::Ellipse => {
-            if let Curve::Ellipse(el) = curve.as_ref() {
+            if let Curve::Ellipse(el) = held(curve)?.as_ref() {
                 return Ok(1.0 / el.major_radius());
             }
         }
         CurveType::OffsetCurve => {
-            if let Curve::Offset(off) = curve.as_ref() {
+            if let Curve::Offset(off) = held(curve)?.as_ref() {
                 let gbasis = GeomAdaptorCurve::new(off.basis_curve())?;
                 match gbasis.get_type() {
                     CurveType::Line => return Ok(0.0),
@@ -1498,52 +1454,26 @@ fn resolution_coeff(bac: &BRepAdaptorCurve, ca: &CurveAdaptor, range: &Range) ->
     Ok(k_min)
 }
 
-fn resolution_for_curve(
-    curve: &HCurve,
-    ct: CurveType,
-    res_coeff: f64,
-    r3d: f64,
-) -> Result<f64> {
-    match ct {
-        CurveType::Line => Ok(r3d),
-        CurveType::Circle => {
-            let dt = res_coeff * r3d;
-            Ok(if dt <= 1.0 { 2.0 * dt.asin() } else { 2.0 * std::f64::consts::PI })
-        }
-        CurveType::BezierCurve => {
-            if let Curve::Bezier(bz) = curve.as_ref() {
-                Ok(bz.resolution(r3d))
-            } else {
-                Ok(res_coeff * r3d)
-            }
-        }
-        CurveType::BSplineCurve => {
-            if let Curve::BSpline(bs) = curve.as_ref() {
-                Ok(bs.resolution(r3d))
-            } else {
-                Ok(res_coeff * r3d)
-            }
-        }
-        CurveType::OffsetCurve => {
-            if let Curve::Offset(off) = curve.as_ref() {
-                let gbasis = GeomAdaptorCurve::new(off.basis_curve())?;
-                match gbasis.get_type() {
-                    CurveType::Line => return Ok(r3d),
-                    CurveType::Circle => {
-                        let dt = res_coeff * r3d;
-                        return Ok(if dt <= 1.0 {
-                            2.0 * dt.asin()
-                        } else {
-                            2.0 * std::f64::consts::PI
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            Ok(res_coeff * r3d)
-        }
-        _ => Ok(res_coeff * r3d),
-    }
+fn resolution_for_curve(curve: Option<&HCurve>, ct: CurveType, res_coeff: f64, r3d: f64) -> Result<f64> {
+    let of_circle = || {
+        let dt = res_coeff * r3d;
+        if dt <= 1.0 { 2.0 * dt.asin() } else { 2.0 * std::f64::consts::PI }
+    };
+    Ok(match ct {
+        CurveType::Line => r3d,
+        CurveType::Circle => of_circle(),
+        CurveType::BezierCurve | CurveType::BSplineCurve | CurveType::OffsetCurve => match held(curve)?.as_ref() {
+            Curve::Bezier(bz) => bz.resolution(r3d),
+            Curve::BSpline(bs) => bs.resolution(r3d),
+            Curve::Offset(off) => match GeomAdaptorCurve::new(off.basis_curve())?.get_type() {
+                CurveType::Line => r3d,
+                CurveType::Circle => of_circle(),
+                _ => res_coeff * r3d,
+            },
+            _ => res_coeff * r3d,
+        },
+        _ => res_coeff * r3d,
+    })
 }
 
 fn curve_deflection(ca: &CurveAdaptor, range: &Range) -> Result<f64> {
