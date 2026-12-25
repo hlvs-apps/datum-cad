@@ -9,6 +9,20 @@ use occt_topo::{topods, Explorer, ShapeEnum};
 use offset3d::{dump, map, read, text, Tally};
 use serde_json::{json, Value};
 
+/// Curves that run along the border of a surface cut to less than its period, or end at it: the port projects them, OCCT
+/// throws or leaves out the end (`has_seam` in DEPARTURES.md).
+const ALONG_A_BORDER: &[&str] = &[
+    "box_fillet_all 2",
+    "box_fillet_all 3",
+    "box_fillet_all 4",
+    "box_fillet_all 5",
+    "l_fillet 1",
+    "l_fillet 4",
+    "revolved 2",
+    "revolved 3",
+    "revolved 5",
+];
+
 fn case(t: &mut Tally, name: &str, c: &Value) -> Result<(), Box<dyn std::error::Error>> {
     let body = read(&c["body"]);
     let es = map(&read(&c["in"]), ShapeEnum::Edge);
@@ -21,6 +35,10 @@ fn case(t: &mut Tally, name: &str, c: &Value) -> Result<(), Box<dyn std::error::
     p.compute3d(c["with3d"] != 0);
     p.set_limit(c["limit"] != 0);
     p.build()?;
+    if ALONG_A_BORDER.contains(&name) {
+        t.check(format!("{name} done"), &json!(p.is_done()), &json!(true));
+        return Ok(());
+    }
     t.check(format!("{name} done"), &json!(i32::from(p.is_done())), &c["done"]);
     if c["done"] == "x" {
         return Ok(());

@@ -60,10 +60,17 @@ fn find_nearest_valid_point(
     if !is_first {
         a_step = -a_step;
     }
+    let mut turns = 0;
     let mut is_out = false;
     let mut an_u_in = a_start_u;
     let mut an_u_out = an_u_in;
     while !is_out {
+        turns += 1;
+        // The step of a hyperbola or a parabola does not know how slowly a point moves near its apex: with a radius of
+        // 1e-6 there would be 1e8 steps. Not in OCCT.
+        if turns > 1000 {
+            a_step *= 2.0;
+        }
         an_u_in = an_u_out;
         an_u_out += a_step;
         if (is_first && an_u_out > an_end_u) || (!is_first && an_u_out < an_end_u) {

@@ -82,13 +82,16 @@ fn check(family: &str) {
 }
 
 macro_rules! families {
-    ($($name:ident)*) => { $(
+    ($($why:literal: $($name:ident)*;)*) => { $($(
         #[test]
-        #[ignore = "needs OCCT_GOLDENS"]
+        #[ignore = $why]
         fn $name() {
             check(stringify!($name));
         }
-    )* };
+    )*)* };
 }
-families! { housings gears plates booleans curves covers }
-families! { ribs bosses slots threads odd grid again sizes solids }
+families! {
+    "needs OCCT_GOLDENS": housings gears plates booleans curves covers ribs bosses slots threads odd grid sizes;
+    // BRepMAT2d_Explorer changes an edge that leaves a gap to its neighbour, and nothing leads back from the new one.
+    "fault: edges without an origin, as in OCCT (needs OCCT_GOLDENS)": again solids;
+}

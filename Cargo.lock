@@ -3548,6 +3548,7 @@ dependencies = [
  "occt-parallel",
  "occt-prim",
  "occt-projapprox",
+ "occt-shapeupgrade",
  "occt-topo",
 ]
 

@@ -277,7 +277,7 @@ impl ArgumentAnalyzer {
     fn test_small_edge(&mut self) -> Result<()> {
         for (i, s) in self.given() {
             for e in each(&s, ShapeEnum::Edge).filter_map(|e| e.as_edge()) {
-                if brep_tool::degenerated(&e) || !AlgoTools::is_micro_edge(&e, true) {
+                if brep_tool::degenerated(&e) || !AlgoTools::is_micro_edge(&e, true)? {
                     continue;
                 }
                 let other = &self.shapes[1 - i];
@@ -301,7 +301,7 @@ impl ArgumentAnalyzer {
         }
         for (i, s) in self.given() {
             for face in each(&s, ShapeEnum::Face).filter_map(|f| f.as_face()) {
-                if is_rebuilt(&face) {
+                if is_rebuilt(&face)? {
                     continue;
                 }
                 let faulty = vec![face.as_shape().clone()];
@@ -432,7 +432,7 @@ fn has_vertex_on(edge: &Shape, shape: &Shape) -> Result<bool> {
     Ok(false)
 }
 
-fn is_rebuilt(face: &Face) -> bool {
+fn is_rebuilt(face: &Face) -> Result<bool> {
     let forward = face.as_shape().oriented(Orientation::Forward);
     let mut edges = Vec::new();
     let mut nb_start = 0;
@@ -448,11 +448,11 @@ fn is_rebuilt(face: &Face) -> bool {
     let mut builder = BuilderFace::new();
     builder.set_face(face);
     builder.set_shapes(edges);
-    builder.perform();
-    match builder.areas() {
+    builder.perform()?;
+    Ok(match builder.areas() {
         [area] => each(area, ShapeEnum::Edge).count() == nb_start,
         _ => false,
-    }
+    })
 }
 
 /// Two vertices within their tolerances, or two edges with a common part along them.

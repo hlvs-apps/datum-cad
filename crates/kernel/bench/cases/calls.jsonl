@@ -33,16 +33,16 @@
 {"group": "STEP out and in", "name": "step-spline-turning", "run": ["step", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "{scratch}"], "volume": 10725.5765, "within": 0.216, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "step-rounded-box", "run": ["step", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "step-cavity", "run": ["step", "(cut (box 10 10 10) (move 5 5 5 (sphere 3)))", "{scratch}"], "volume": 886.902664471, "within": 0.0187}
-{"group": "STEP out and in", "name": "step-two-solids", "run": ["step", "(union (box 1 2 3) (move 9 0 0 (sphere 2)))", "{scratch}"], "volume": 39.5103216383, "within": 0.00179}
+{"group": "STEP out and in", "name": "step-two-solids", "run": ["step", "(union (box 1 2 3) (move 9 0 0 (sphere 2)))", "{scratch}"], "volume": 39.5103216383, "within": 0.00179, "solids": 2}
 {"group": "STEP out and in", "name": "step-smooth-loft", "run": ["step", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))", "{scratch}"], "volume": 962.382998, "within": 0.0202, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "step-swept-hexagon", "run": ["step", "(arcsweep 50 90 (ngonface 6 3))", "{scratch}"], "volume": 2448.62914, "within": 0.05, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "read-periodic_bspline_cylinder", "run": ["read", "{fixtures}/periodic_bspline_cylinder.step"], "volume": 628.319766, "within": 0.0136, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "read-offset_dome", "run": ["read", "{fixtures}/offset_dome.step"], "volume": 684.294485, "within": 0.0147, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "read-offset_dome", "run": ["read", "{fixtures}/offset_dome.step"], "volume": 684.28208, "within": 0.0007, "by": "OCCT 8.0.2 with a tolerance of 1e-11"}
 {"group": "STEP out and in", "name": "read-half_offset_turning", "run": ["read", "{fixtures}/half_offset_turning.step"], "volume": 3452.20088, "within": 0.07, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-joined_offset_turning", "run": ["read", "{fixtures}/joined_offset_turning.step"], "volume": 16634.0568, "within": 0.334, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "read-offset_spline_wall", "run": ["read", "{fixtures}/offset_spline_wall.step"], "volume": -7107.88854, "within": 0.143, "sheets": 1, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "read-offset_spline_wall", "run": ["read", "{fixtures}/offset_spline_wall.step"], "volume": -6652.290312, "within": 0.0065, "solids": 0, "sheets": 1, "by": "Simpson's rule along its curve"}
 {"group": "STEP out and in", "name": "read-solid_and_sheet", "run": ["read", "{fixtures}/solid_and_sheet.step"], "volume": 10998.1033, "within": 0.221, "sheets": 1, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "read-b16_post_in_swept_track", "run": ["read", "{fixtures}/b16_post_in_swept_track.step"], "volume": 15907152.7, "within": 318.0, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "read-b16_post_in_swept_track", "run": ["read", "{fixtures}/b16_post_in_swept_track.step"], "volume": 15907152.7, "within": 318.0, "solids": 2, "by": "OCCT 7.9.2"}
 {"group": "STL and BREP files", "name": "stl-box-with-bore", "run": ["stl", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))", "{scratch}"], "value": {"value": [874.336293856, 0.8]}}
 {"group": "STL and BREP files", "name": "stl-ball", "run": ["stl", "(sphere 5)", "{scratch}"], "value": {"value": [523.598775598, 3.0]}}
 {"group": "STL and BREP files", "name": "brep-text", "run": ["breptext", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2", "formula": false}
@@ -76,7 +76,7 @@
 {"group": "offset, shell, thicken", "name": "shell-ellipse", "run": ["body", "(shell 1 (ellext 12 8 10))"], "volume": 844.474386, "within": 0.0188, "formula": false}
 {"group": "offset, shell, thicken", "name": "grow-box", "run": ["body", "(skin 1 (box 10 10 10))"], "volume": 1698.43656981, "within": 0.035, "shell": true, "formula": false}
 {"group": "offset, shell, thicken", "name": "grow-cylinder", "run": ["body", "(skin 1 (cyl 5 10))"], "volume": 1341.5898, "within": 0.0278, "shell": true, "by": "OCCT 7.9.2", "formula": false}
-{"group": "offset, shell, thicken", "name": "grow-L", "run": ["body", "(skin 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 4030.83627, "within": 0.0816, "shell": true, "by": "OCCT 7.9.2", "formula": false}
+{"group": "offset, shell, thicken", "name": "grow-L", "run": ["body", "(skin 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 4030.83627, "within": 0.0816, "solids": 0, "shell": true, "by": "OCCT 7.9.2", "formula": false}
 {"group": "offset, shell, thicken", "name": "grow-spline", "run": ["body", "(skin 1 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 10702.268175, "within": 0.215, "shell": true, "formula": false}
 {"group": "offset, shell, thicken", "name": "thicken-flat", "run": ["body", "(thicken 2 (ellface 5 3))"], "volume": 94.2477796077, "within": 0.00288, "formula": false}
 {"group": "sweeps, lofts, threads", "name": "bend-round", "run": ["body", "(arcsweep 50 90 (ellface 3 3))"], "volume": 2220.66099025, "within": 0.0454, "formula": false}

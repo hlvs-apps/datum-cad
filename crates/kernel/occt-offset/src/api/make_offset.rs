@@ -35,6 +35,51 @@ fn needs_conversion(wire: &Shape) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether the first vertex of a wire lies in a face.
+fn lies_in(wire: &Shape, face: &Face, class: &FClass2d) -> Result<bool> {
+    let s = BRepAdaptorSurface::new(face, false)?.to_surface();
+    let tol = bt::tolerance_face(face);
+    let vertices = Explorer::find(wire, ShapeEnum::Vertex);
+    if !vertices.more() {
+        return Err(Error::NotDone("BRepOffsetAPI_MakeOffset: a wire without a vertex"));
+    }
+    let p = bt::pnt(&topods::vertex(vertices.current())?);
+    let ext = ExtPS::new(&p, &s, tol, tol, ExtFlag::Min, ExtAlgo::Grad)?;
+    let mut nearest = None;
+    let mut dist2_min = precision::infinite();
+    for i in 1..=ext.nb_ext()? {
+        let d = ext.square_distance(i)?;
+        if d < dist2_min {
+            dist2_min = d;
+            nearest = Some(ext.point(i)?.parameter());
+        }
+    }
+    Ok(match nearest {
+        Some((u, v)) => class.perform(&Pnt2d::new(u, v), true)? == State::In,
+        None => false,
+    })
+}
+
+/// The first of the wires, or if it is a hole the outermost one that it lies in. It tells which side is outside. OCCT
+/// takes the first always, and with a hole in front all the parallels are on the wrong side.
+fn leading_wire(wires: &[Shape]) -> Result<Shape> {
+    let mut lead = wires.first().cloned().ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset: no wire"))?;
+    if !lead.closed() {
+        return Ok(lead);
+    }
+    for w in &wires[1..] {
+        if !w.closed() {
+            continue;
+        }
+        if let (_, Some(f)) = make_face_wire(&topods::wire(w)?, true)? {
+            if lies_in(&lead, &f, &FClass2d::new(&f, precision::confusion())?)? {
+                lead = w.clone();
+            }
+        }
+    }
+    Ok(lead)
+}
+
 /// BRepLib::BuildCurves3d(S)
 fn build_curves(s: &Shape) -> Result<()> {
     build_curves3d(s, 1.0e-5, Continuity::C1, 14, 0)?;
@@ -138,14 +183,12 @@ impl MakeWireOffset {
     /// BuildDomains: one algorithm for each face that the closed wires bound, with the open wires that lie in it.
     fn build_domains(&mut self, is_positive: bool) -> Result<Side> {
         let mut side = Side::default();
-        let first = self.wires.first().cloned().ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset: no wire"))?;
-        let face = match &self.face {
-            Some(f) => f.clone(),
+        let (first, face) = match &self.face {
+            Some(f) => (self.wires.first().cloned().ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset: no wire"))?, f.clone()),
             None => {
+                let first = leading_wire(&self.wires)?;
                 let (_, f) = make_face_wire(&topods::wire(&first)?, true)?;
-                let f = f.ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset : the wire is not planar"))?;
-                self.face = Some(f.clone());
-                f
+                (first, f.ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset : the wire is not planar"))?)
             }
         };
         // OCCT keeps the turned wires, and the other side is then built from them.
@@ -190,31 +233,10 @@ impl MakeWireOffset {
 
         for f in &faces {
             let f = topods::face(f)?;
-            let s = BRepAdaptorSurface::new(&f, false)?.to_surface();
-            let tol = bt::tolerance_face(&f);
             let class = FClass2d::new(&f, precision::confusion())?;
             let mut left = Vec::new();
             for w in open {
-                let vertices = Explorer::find(&w, ShapeEnum::Vertex);
-                if !vertices.more() {
-                    return Err(Error::NotDone("BRepOffsetAPI_MakeOffset: a wire without a vertex"));
-                }
-                let p = bt::pnt(&topods::vertex(vertices.current())?);
-                let ext = ExtPS::new(&p, &s, tol, tol, ExtFlag::Min, ExtAlgo::Grad)?;
-                let mut nearest = None;
-                let mut dist2_min = precision::infinite();
-                for i in 1..=ext.nb_ext()? {
-                    let d = ext.square_distance(i)?;
-                    if d < dist2_min {
-                        dist2_min = d;
-                        nearest = Some(ext.point(i)?.parameter());
-                    }
-                }
-                let inside = match nearest {
-                    Some((u, v)) => class.perform(&Pnt2d::new(u, v), true)? == State::In,
-                    None => false,
-                };
-                if inside {
+                if lies_in(&w, &f, &class)? {
                     Builder.add(f.as_shape(), &w)?;
                 } else {
                     left.push(w);

@@ -126,6 +126,17 @@ macro_rules! dispatch {
     };
 }
 
+impl Curve {
+    /// Geom_Geometry::Copy: a curve that shares nothing with this one. (`clone` shares the basis curve.)
+    pub fn copy(&self) -> Curve {
+        match self {
+            Curve::Trimmed(c) => c.copy().into(),
+            Curve::Offset(c) => c.copy().into(),
+            _ => self.clone(),
+        }
+    }
+}
+
 impl GeomCurve for Curve {
     #[inline]
     fn d0(&self, u: f64) -> Result<Pnt> {

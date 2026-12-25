@@ -710,9 +710,9 @@ pub fn get_face_off(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Contex
 }
 
 /// `BOPTools_AlgoTools::AreFacesSameDomain`.
-pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> bool {
-    let Ok(Some((p1, _))) = AlgoTools3D::point_in_face(f1, ctx) else {
-        return false;
+pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> Result<bool> {
+    let Some((p1, _)) = AlgoTools3D::point_in_face(f1, ctx)? else {
+        return Ok(false);
     };
     let mut tol_f1 = brep_tool::tolerance_face(f1);
     let mut tol_f2 = brep_tool::tolerance_face(f2);
@@ -738,7 +738,7 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
     }
 
     let tol = tol_f1 + tol_f2 + fuzz.max(precision::confusion());
-    ctx.is_valid_point_for_face(&p1, f2, tol).unwrap_or(false)
+    Ok(ctx.is_valid_point_for_face(&p1, f2, tol)?)
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.
@@ -898,18 +898,19 @@ pub fn classify_faces(
     ctx: &mut Context,
     shape_box_map: &HashMap<ShapeKey, BndBox>,
     solids_if: &HashMap<ShapeKey, Vec<Shape>>,
-) -> IndexedDataMap<ShapeKey, Vec<Shape>> {
+) -> Result<IndexedDataMap<ShapeKey, Vec<Shape>>> {
     let mut boxed: Vec<(Shape, BndBox)> = faces.iter().map(|f| (f.clone(), BndBox::new())).collect();
-    occt_parallel::map_mut(run_parallel, false, &mut boxed, &mut (), || (), |_, _, (f, b)| {
+    let made = occt_parallel::map_mut(run_parallel, false, &mut boxed, &mut (), || (), |_, _, (f, b)| {
         if let Some(known) = shape_box_map.get(&ShapeKey(f.clone())) {
             *b = *known;
-        } else {
-            let _ = brep_bnd_lib::add(f, b, false);
+            return Ok(());
         }
+        brep_bnd_lib::add(f, b, false)
     });
+    made.into_iter().collect::<std::result::Result<(), _>>()?;
     let mut tree = BoxTree::with_capacity(faces.len());
     for (i, (_, bx)) in boxed.iter().enumerate() {
-        tree.add_bnd(i as i32, bx);
+        tree.add_bnd(i as i32, bx)?;
     }
     tree.build();
 
@@ -918,22 +919,25 @@ pub fn classify_faces(
     let long = !faces.iter().all(|f| f.as_face().is_some_and(|f| is_simple_face(&f)));
     let inside = occt_parallel::map_mut(run_parallel, long, &mut tasks, ctx, Context::new, |ctx, _, solid| {
         let key = ShapeKey(solid.as_shape().clone());
-        let bx = shape_box_map.get(&key).copied().unwrap_or_else(|| {
-            let mut b = BndBox::new();
-            let _ = brep_bnd_lib::add(solid.as_shape(), &mut b, false);
-            if !b.is_whole() && BopdsAlgoTools::is_inverted_solid(solid) {
-                b.set_whole();
+        let bx = match shape_box_map.get(&key) {
+            Some(b) => *b,
+            None => {
+                let mut b = BndBox::new();
+                brep_bnd_lib::add(solid.as_shape(), &mut b, false)?;
+                if !b.is_whole() && BopdsAlgoTools::is_inverted_solid(solid)? {
+                    b.set_whole();
+                }
+                b
             }
-            b
-        });
+        };
         let own = solids_if.get(&key).map_or(&[][..], |v| &v[..]);
         faces_in_solid(solid, &bx, own, &boxed, &tree, ctx)
     });
     let mut in_parts: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
     for (solid, in_faces) in tasks.into_iter().zip(inside) {
-        in_parts.add(ShapeKey(solid.into_shape()), in_faces);
+        in_parts.add(ShapeKey(solid.into_shape()), in_faces?);
     }
-    in_parts
+    Ok(in_parts)
 }
 
 /// The edges of a face, by the wires.
@@ -951,10 +955,10 @@ fn faces_in_solid(
     boxed: &[(Shape, BndBox)],
     tree: &BoxTree,
     ctx: &mut Context,
-) -> Vec<Shape> {
-    let mut indices = tree.select(box_s);
+) -> Result<Vec<Shape>> {
+    let mut indices = tree.select(box_s)?;
     if indices.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut own_edges: IndexedSet<ShapeKey> = IndexedSet::new();
     map_shapes_type(solid.as_shape(), ShapeEnum::Edge, &mut own_edges);
@@ -968,7 +972,7 @@ fn faces_in_solid(
     indices.sort_unstable();
     let candidates: Vec<&Shape> = indices.iter().map(|&i| &boxed[i as usize].0).collect();
     if is_empty {
-        return candidates.into_iter().cloned().collect();
+        return Ok(candidates.into_iter().cloned().collect());
     }
 
     let mut faces_by_edge: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
@@ -1017,7 +1021,7 @@ fn faces_in_solid(
             in_faces.append(&mut block);
         }
     }
-    in_faces
+    Ok(in_faces)
 }
 
 fn has_vertex_outside(f: &Shape, bx: &BndBox) -> bool {

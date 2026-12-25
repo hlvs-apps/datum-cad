@@ -1,17 +1,16 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_CellsBuilder.{hxx,cxx}`.
-//!
-//! Note: edge/face internal-boundary removal in OCCT calls
-//! `ShapeUpgrade_UnifySameDomain`, which is not yet ported.
-//! When requested on edges/faces, `RemovalOfIBForEdgesFailed` /
-//! `RemovalOfIBForFacesFailed` warnings are emitted and the un-unified parts
-//! are preserved. Solid internal-boundary removal is fully ported via `BuilderSolid`.
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_bopds::{GlueEnum, PaveFiller};
-use occt_topo::{Builder as BRepBuilder, Explorer, Orientation, Shape, ShapeEnum};
+use occt_shapeupgrade::UnifySameDomain;
+use occt_topo::nc_map::{IntMap, IntSet};
+use occt_topo::top_exp::{map_shapes, map_shapes_and_ancestors};
+use occt_topo::{
+    Builder as BRepBuilder, Explorer, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape, Orientation, Shape,
+    ShapeEnum,
+};
 
 use crate::bopalgo::bop::type_to_explore;
 use crate::bopalgo::builder::Builder;
@@ -26,7 +25,7 @@ pub struct CellsBuilder {
     pub(crate) builder: Builder,
     all_parts: Shape,
     index: IndexedDataMap<ShapeKey, Vec<Shape>>,
-    materials: HashMap<i32, Vec<Shape>>,
+    materials: IntMap<Vec<Shape>>,
     shape_material: HashMap<ShapeKey, i32>,
     map_modified: HashMap<ShapeKey, Shape>,
 }
@@ -43,7 +42,7 @@ impl CellsBuilder {
             builder: Builder::new(),
             all_parts: Shape::default(),
             index: IndexedDataMap::new(),
-            materials: HashMap::new(),
+            materials: IntMap::new(),
             shape_material: HashMap::new(),
             map_modified: HashMap::new(),
         }
@@ -156,7 +155,7 @@ impl CellsBuilder {
         let bb = BRepBuilder;
         let all_parts = bb.make_compound().into_shape();
         let mut fence: HashSet<ShapeKey> = HashSet::new();
-        let mut dims: BTreeSet<i32> = BTreeSet::new();
+        let mut dims = IntSet::new();
 
         for s in &self.builder.arguments {
             let mut sub_s = Vec::new();
@@ -206,9 +205,13 @@ impl CellsBuilder {
                 }
                 let mut exp = Explorer::find(&sp, type_to_explore(k));
                 while exp.more() {
-                    let ss = exp.current().clone();
+                    let ss = ShapeKey(exp.current().clone());
                     exp.next();
-                    let entry = self.index.entry_or_default(ShapeKey(ss));
+                    if !self.index.contains_key(&ss) {
+                        self.index.add(ss, ls_or.clone());
+                        continue;
+                    }
+                    let entry = self.index.entry_or_default(ss);
                     for s_or in &ls_or {
                         if !entry.iter().any(|x| x.is_same(s_or)) {
                             entry.push(s_or.clone());
@@ -259,7 +262,7 @@ impl CellsBuilder {
                 }
             }
             if !lsp.is_empty() {
-                self.materials.entry(material).or_default().extend(lsp);
+                self.materials.or_default(material).extend(lsp);
             }
         }
         if !update {
@@ -365,55 +368,26 @@ impl CellsBuilder {
         let result = bb.make_compound().into_shape();
         let mut changed = false;
 
-        let mut mats: Vec<i32> = self.materials.keys().copied().collect();
-        mats.sort_unstable();
-
-        for mat in mats {
-            let ls = self.materials.get(&mat).cloned().unwrap_or_default();
-            if ls.is_empty() {
-                continue;
-            }
-            let first_t = ls[0].shape_type();
-            if ls.len() == 1
-                && !matches!(
-                    first_t,
-                    ShapeEnum::Wire | ShapeEnum::Shell | ShapeEnum::CompSolid
-                )
-            {
-                let _ = bb.add(&result, &ls[0]);
+        // Edges and faces are joined after the loop, those of all materials at once.
+        let mut to_unify: [Vec<Shape>; 2] = Default::default();
+        let mut to_keep: [MapOfShape; 2] = Default::default();
+        let materials: Vec<i32> = self.materials.keys().copied().collect();
+        for mat in materials {
+            let mut ls = self.materials.get(&mat).cloned().unwrap_or_default();
+            let Some(first) = ls.first() else { continue };
+            let first_t = first.shape_type();
+            if ls.len() == 1 && !matches!(first_t, ShapeEnum::Wire | ShapeEnum::Shell | ShapeEnum::CompSolid) {
+                let _ = bb.add(&result, first);
                 continue;
             }
             if let Some(other) = ls.iter().find(|s| s.shape_type() != first_t) {
-                let mdim = bb.make_compound().into_shape();
-                let _ = bb.add(&mdim, &ls[0]);
-                let _ = bb.add(&mdim, other);
-                self.builder
-                    .report
-                    .add_warning_with_shape(BopAlertKind::RemovalOfIBForMDimShapes, mdim);
-                for s in &ls {
-                    let _ = bb.add(&result, s);
-                }
+                self.builder.report.add_warning_with_shapes(BopAlertKind::RemovalOfIBForMDimShapes, &[first, other]);
+            } else if first_t == ShapeEnum::Edge || first_t == ShapeEnum::Face {
+                let k = (first_t == ShapeEnum::Face) as usize;
+                collect_material_boundaries(&ls, &mut to_keep[k]);
+                to_unify[k].append(&mut ls);
                 continue;
-            }
-
-            if first_t == ShapeEnum::Edge || first_t == ShapeEnum::Face {
-                // ShapeUpgrade_UnifySameDomain not yet ported; emit warning and keep shapes.
-                let container = tools::make_container(if first_t == ShapeEnum::Face {
-                    ShapeEnum::Shell
-                } else {
-                    ShapeEnum::Wire
-                });
-                for s in &ls {
-                    let _ = bb.add(&container, s);
-                    let _ = bb.add(&result, s);
-                }
-                let kind = if first_t == ShapeEnum::Face {
-                    BopAlertKind::RemovalOfIBForFacesFailed
-                } else {
-                    BopAlertKind::RemovalOfIBForEdgesFailed
-                };
-                self.builder.report.add_warning_with_shape(kind, container);
-            } else if first_t == ShapeEnum::Solid {
+            } else {
                 let (removed, ls_new) = self.remove_internals_solids(&ls);
                 if removed {
                     changed = true;
@@ -422,13 +396,17 @@ impl CellsBuilder {
                     }
                     self.materials.insert(mat, ls_new.clone());
                 }
-                for s in &ls_new {
-                    let _ = bb.add(&result, s);
-                }
-            } else {
-                for s in &ls {
-                    let _ = bb.add(&result, s);
-                }
+                ls = ls_new;
+            }
+            for s in &ls {
+                let _ = bb.add(&result, s);
+            }
+        }
+        for (ls, keep) in to_unify.iter().zip(&to_keep) {
+            let (removed, ls_new) = self.remove_internals_edges_or_faces(ls, keep);
+            changed |= removed;
+            for s in &ls_new {
+                let _ = bb.add(&result, s);
             }
         }
 
@@ -467,7 +445,50 @@ impl CellsBuilder {
         }
     }
 
+    /// `RemoveInternals` for edges or for faces: those that lie on the same curve or surface become one.
+    fn remove_internals_edges_or_faces(&mut self, ls: &[Shape], keep: &MapOfShape) -> (bool, Vec<Shape>) {
+        if ls.len() < 2 {
+            return (false, ls.to_vec());
+        }
+        let of_type = ls[0].shape_type();
+        let faces = of_type == ShapeEnum::Face;
+        let container = tools::make_container(if faces { ShapeEnum::Shell } else { ShapeEnum::Wire });
+        for s in ls {
+            let _ = BRepBuilder.add(&container, s);
+        }
+        let mut unifier = UnifySameDomain::from_shape(container.clone(), !faces, faces, false);
+        keep.iter().for_each(|s| unifier.keep_shape(s));
+        let ls_new: Vec<Shape> =
+            if unifier.build().is_ok() { Explorer::find(unifier.shape(), of_type).collect() } else { Vec::new() };
+        if ls_new.is_empty() {
+            let kind = if faces { BopAlertKind::RemovalOfIBForFacesFailed } else { BopAlertKind::RemovalOfIBForEdgesFailed };
+            self.builder.report.add_warning_with_shape(kind, container);
+            return (false, ls.to_vec());
+        }
+        let mut parts = IndexedMapOfShape::new();
+        for t in [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face] {
+            map_shapes(&container, t, &mut parts);
+        }
+        let mut removed = false;
+        for ss in parts.iter() {
+            let key = ShapeKey(ss.clone());
+            let material = self.shape_material.get(&key).copied();
+            for su in unifier.history().modified(ss) {
+                self.map_modified.insert(key.clone(), su.clone());
+                removed = true;
+                if let Some(m) = material {
+                    self.shape_material.entry(ShapeKey(su.clone())).or_insert(m);
+                }
+            }
+        }
+        (removed, ls_new)
+    }
+
+    /// `RemoveInternals` for solids: solids that share a face become one without it.
     fn remove_internals_solids(&mut self, ls: &[Shape]) -> (bool, Vec<Shape>) {
+        if ls.len() < 2 {
+            return (false, ls.to_vec());
+        }
         let bb = BRepBuilder;
         let solids_c = bb.make_compound().into_shape();
         for s in ls {
@@ -530,9 +551,11 @@ impl CellsBuilder {
 
             self.builder.report.merge(bs.report());
             let s_new = bs.areas()[0].clone();
+            s_new.set_free(true);
             for si in &ls_int {
                 let _ = bb.add(&s_new, si);
             }
+            s_new.set_free(false);
             ls_new.push(s_new.clone());
             removed = true;
             for sol in &cb_solids {
@@ -630,10 +653,26 @@ fn make_typed_containers(sc: &Shape, result: &Shape) {
     let bb = BRepBuilder;
     let blocks = tools::make_connexity_blocks_compounds(sc, conn_type, part_type);
     for cb in blocks {
-        let cont = tools::make_container(container_type);
-        for s in cb.children(true, true) {
+        let mut cont = tools::make_container(container_type);
+        for s in Explorer::find(&cb, part_type) {
             let _ = bb.add(&cont, &s);
         }
+        if container_type == ShapeEnum::Shell {
+            tools::orient_faces_on_shell(&mut cont);
+        }
         let _ = bb.add(result, &cont);
+    }
+}
+
+/// The edges of faces, or the vertices of edges, that only one of the shapes has.
+fn collect_material_boundaries(ls: &[Shape], keep: &mut MapOfShape) {
+    let of_type = ls[0].shape_type();
+    let sub_type = if of_type == ShapeEnum::Face { ShapeEnum::Edge } else { ShapeEnum::Vertex };
+    let mut m = IndexedDataMapOfShapeListOfShape::new();
+    for s in ls {
+        map_shapes_and_ancestors(s, sub_type, of_type, &mut m);
+    }
+    for (s, _) in m.iter().filter(|(_, of)| of.len() == 1) {
+        keep.add(s);
     }
 }

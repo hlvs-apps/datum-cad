@@ -161,6 +161,36 @@ impl Body {
         out
     }
 
+    /// How many separate pieces the body has, by a grid of n x n x n points. A thin edge falls into specks between the
+    /// points: what has less than a thousandth of all points is left out.
+    pub fn pieces(&self, n: usize) -> usize {
+        let (c, r) = self.around();
+        let at = |i: usize| r * (2.0 * (i as f64 + 0.5) / n as f64 - 1.0);
+        let mut left: Vec<bool> =
+            (0..n * n * n).map(|i| self.holds([c[0] + at(i / (n * n)), c[1] + at(i / n % n), c[2] + at(i % n)])).collect();
+        let all = left.iter().filter(|&&inside| inside).count();
+        let (mut pieces, mut reached) = (0, vec![]);
+        for start in 0..left.len() {
+            if !std::mem::take(&mut left[start]) {
+                continue;
+            }
+            let mut size = 0;
+            reached.push(start);
+            while let Some(i) = reached.pop() {
+                size += 1;
+                for (step, place) in [(n * n, i / (n * n)), (n, i / n % n), (1, i % n)] {
+                    for next in [(place > 0).then(|| i - step), (place + 1 < n).then(|| i + step)].into_iter().flatten() {
+                        if std::mem::take(&mut left[next]) {
+                            reached.push(next);
+                        }
+                    }
+                }
+            }
+            pieces += usize::from(size * 1000 >= all);
+        }
+        pieces
+    }
+
     /// Up to `count` points near the body, none within 0.02 mm of its surface, each with whether it is inside.
     pub fn test_points(&self, count: usize) -> Vec<(V3, bool)> {
         let (c, r) = self.around();
@@ -248,6 +278,14 @@ mod tests {
             let v = body(shape).volume(300);
             assert!((v.value - right).abs() < 2e-4 * right && v.error < 1e-3 * right, "{shape}: {v:?} for {right}");
         }
+    }
+
+    #[test]
+    fn the_pieces_of_a_bar_that_is_cut_through() {
+        let bar = "(cut (box 9 1 1) (move 4 -1 -1 (box 1 3 3)))";
+        assert_eq!(body("(sphere 3)").pieces(50), 1);
+        assert_eq!(body(bar).pieces(100), 2);
+        assert_eq!(body(&format!("(cut {bar} (move 7 -1 -1 (box 1 3 3)))")).pieces(100), 3);
     }
 
     #[test]

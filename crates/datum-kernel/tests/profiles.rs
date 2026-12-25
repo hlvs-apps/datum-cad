@@ -158,3 +158,119 @@ fn a_spline_that_meets_itself_is_an_error() {
     // All on one line: nothing inside.
     said(&[[0.0, 0.0], [1.0, 0.0], [3.0, 0.0]]);
 }
+
+/// A corner of an outline from which a line runs.
+fn corner(x: f64, y: f64) -> [f64; 7] {
+    [x, y, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
+
+#[test]
+fn an_offset_outline_has_round_corners_outside_and_sharp_ones_inside() {
+    let mut c = ctx();
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let square = c.pin_mut().profile(square.as_flattened()).unwrap();
+    // An L of two bars 6 mm wide: five corners stand out, one points in.
+    let l = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 6.0],
+        [6.0, 6.0],
+        [6.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let l = c.pin_mut().profile(l.as_flattened()).unwrap();
+    let ball = c.pin_mut().profile_ellipse(5.0, 5.0).unwrap();
+    for (face, distance, area) in [
+        (square, 2.0, 100.0 + 80.0 + 4.0 * PI),
+        (square, -2.0, 36.0),
+        (l, 1.0, 204.0 + 80.0 + 5.0 * PI / 4.0 - 1.0),
+        // Inwards the corner that points in becomes an arc about it.
+        (l, -1.0, 204.0 - 80.0 + 5.0 - PI / 4.0),
+        (ball, 1.0, 36.0 * PI),
+        (ball, -2.0, 9.0 * PI),
+    ] {
+        let moved = c.pin_mut().offset_profile(face, distance).unwrap();
+        near(c.pin_mut().surface_area(moved).unwrap(), area);
+        near(drawn(&mut c, moved), area);
+    }
+    let mut said = |face, distance| {
+        let made = c.pin_mut().offset_profile(face, distance);
+        made.unwrap_err().what().to_string()
+    };
+    assert!(said(square, 0.0).contains("non-zero"));
+    said(square, -5.0);
+    said(square, -7.0);
+    said(ball, -6.0);
+    // The bars of a dumbbell part from their link: two loops.
+    let dumbbell = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [20.0, 4.0],
+        [20.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [20.0, 10.0],
+        [20.0, 6.0],
+        [10.0, 6.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let dumbbell = c.pin_mut().profile(dumbbell.as_flattened()).unwrap();
+    let two = c.pin_mut().offset_profile(dumbbell, -2.0).unwrap_err();
+    assert!(
+        two.what().contains("splits into 2 separate loops"),
+        "{}",
+        two.what()
+    );
+}
+
+#[test]
+fn rounded_corners_lose_what_the_formula_says_also_beside_holes() {
+    let mut c = ctx();
+    // What a corner of 90 degrees loses.
+    let lost = |r: f64| r * r * (1.0 - PI / 4.0);
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let square = c.pin_mut().profile(square.as_flattened()).unwrap();
+    let all = c.pin_mut().fillet_profile(square, 2.0, &[]).unwrap();
+    near(
+        c.pin_mut().surface_area(all).unwrap(),
+        100.0 - 4.0 * lost(2.0),
+    );
+    // Smooth all round now.
+    let again = c.pin_mut().fillet_profile(all, 1.0, &[]).unwrap_err();
+    assert!(again.what().contains("no sharp corner"));
+    let two = [0.0, 0.0, 3.0, 10.0, 10.0, 1.0];
+    let two = c.pin_mut().fillet_profile(square, 0.0, &two).unwrap();
+    near(
+        c.pin_mut().surface_area(two).unwrap(),
+        100.0 - lost(3.0) - lost(1.0),
+    );
+    let far = c.pin_mut().fillet_profile(square, 0.0, &[5.0, 0.0, 1.0]);
+    assert!(far
+        .unwrap_err()
+        .what()
+        .contains("(5.0000, 0.0000) is not a single vertex"));
+    let large = c.pin_mut().fillet_profile(square, 6.0, &[]).unwrap_err();
+    assert!(large.what().contains("does not fit"), "{}", large.what());
+
+    // A plate with a square hole, which runs clockwise: its corners gain what those outside lose.
+    let plate = [
+        corner(0.0, 0.0),
+        corner(20.0, 0.0),
+        corner(20.0, 20.0),
+        corner(0.0, 20.0),
+        corner(6.0, 6.0),
+        corner(6.0, 12.0),
+        corner(12.0, 12.0),
+        corner(12.0, 6.0),
+    ];
+    let plate = c
+        .pin_mut()
+        .profile_area(plate.as_flattened(), &[4, 4])
+        .unwrap();
+    let round = c.pin_mut().fillet_profile(plate, 1.0, &[]).unwrap();
+    near(c.pin_mut().surface_area(round).unwrap(), 400.0 - 36.0);
+    near(drawn(&mut c, round), 364.0);
+    assert_eq!(c.face_total(round).unwrap(), 1);
+}

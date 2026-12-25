@@ -53,6 +53,17 @@ alerts! {
     RemovalOfIBForFacesFailed "BOPAlgo_AlertRemovalOfIBForFacesFailed"
     RemovalOfIBForEdgesFailed "BOPAlgo_AlertRemovalOfIBForEdgesFailed"
     RemovalOfIBForSolidsFailed "BOPAlgo_AlertRemovalOfIBForSolidsFailed"
+    NoFacesToRemove "BOPAlgo_AlertNoFacesToRemove"
+    RemoveFeaturesFailed "BOPAlgo_AlertRemoveFeaturesFailed"
+    UnableToRemoveTheFeature "BOPAlgo_AlertUnableToRemoveTheFeature"
+    MultiDimensionalArguments "BOPAlgo_AlertMultiDimensionalArguments"
+    UnableToTrim "BOPAlgo_AlertUnableToTrim"
+    UnableToMakeIdentical "BOPAlgo_AlertUnableToMakeIdentical"
+    UnableToRepeat "BOPAlgo_AlertUnableToRepeat"
+    NoPeriodicityRequired "BOPAlgo_AlertNoPeriodicityRequired"
+    UnableToGlue "BOPAlgo_AlertUnableToGlue"
+    UnableToMakePeriodic "BOPAlgo_AlertUnableToMakePeriodic"
+    ShapeIsNotPeriodic "BOPAlgo_AlertShapeIsNotPeriodic"
 }
 
 /// An alert entry with optional associated shape (mirroring `TopoDS_AlertWithShape`).

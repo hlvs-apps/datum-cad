@@ -127,7 +127,7 @@ fn bopds_core_matches_occt() {
             .into_shape();
         let mut ds = DS::new();
         ds.set_arguments(vec![b1.clone(), b2]);
-        ds.init(precision::confusion());
+        ds.init(precision::confusion()).unwrap();
 
         assert_eq!(ds.nb_source_shapes() as i64, c["nb_source"].as_i64().unwrap());
         assert_eq!(ds.nb_ranges() as i64, c["nb_ranges"].as_i64().unwrap());
@@ -155,7 +155,7 @@ fn bopds_core_matches_occt() {
 
         let mut it = BOPDSIterator::new();
         let mut ctx = Context::new();
-        it.prepare(&ds, Some(&mut ctx), false, 0.0);
+        it.prepare(&ds, Some(&mut ctx), false, 0.0).unwrap();
 
         let vv = it.collect_pairs(&ds, ShapeEnum::Vertex, ShapeEnum::Vertex);
         let ve = it.collect_pairs(&ds, ShapeEnum::Vertex, ShapeEnum::Edge);
@@ -182,9 +182,9 @@ fn bopds_core_matches_occt() {
 
         let mut ds_si = DS::new();
         ds_si.set_arguments(vec![b1]);
-        ds_si.init(precision::confusion());
+        ds_si.init(precision::confusion()).unwrap();
         let mut itsi = BOPDSIteratorSI::new();
-        itsi.prepare(&ds_si, Some(&mut ctx), false, 0.0);
+        itsi.prepare(&ds_si, Some(&mut ctx), false, 0.0).unwrap();
         let si_ff = itsi.collect_pairs(&ds_si, ShapeEnum::Face, ShapeEnum::Face);
         let si_ee = itsi.collect_pairs(&ds_si, ShapeEnum::Edge, ShapeEnum::Edge);
         assert_eq!(si_ff.len() as i64, c["si_n_ff"].as_i64().unwrap(), "si_n_ff");
@@ -224,8 +224,8 @@ fn bopds_core_matches_occt() {
 
         let me_micro = MakeEdge::from_points(&Pnt::new(0.0, 0.0, 0.0), &Pnt::new(1e-9, 0.0, 0.0)).unwrap();
         let e_micro = me_micro.edge().unwrap();
-        assert_eq!(AlgoTools::is_micro_edge(e, false), c["is_micro_normal"].as_bool().unwrap());
-        assert_eq!(AlgoTools::is_micro_edge(e_micro, false), c["is_micro_tiny"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_micro_edge(e, false).unwrap(), c["is_micro_normal"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_micro_edge(e_micro, false).unwrap(), c["is_micro_tiny"].as_bool().unwrap());
 
         let bx = MakeBox::from_corners(&Pnt::new(0.0, 0.0, 0.0), &Pnt::new(1.0, 1.0, 1.0))
             .solid()
@@ -236,8 +236,8 @@ fn bopds_core_matches_occt() {
         let sol = Solid::from_shape_unchecked(bx.clone());
         let sol_rev = Solid::from_shape_unchecked(bx.reversed());
         assert_eq!(AlgoTools::is_open_shell(&sh), c["is_open_box_shell"].as_bool().unwrap());
-        assert_eq!(AlgoTools::is_inverted_solid(&sol), c["is_inv_box"].as_bool().unwrap());
-        assert_eq!(AlgoTools::is_inverted_solid(&sol_rev), c["is_inv_box_rev"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_inverted_solid(&sol).unwrap(), c["is_inv_box"].as_bool().unwrap());
+        assert_eq!(AlgoTools::is_inverted_solid(&sol_rev).unwrap(), c["is_inv_box_rev"].as_bool().unwrap());
     }
 
     // 7. AlgoTools2D & AlgoTools3D
@@ -314,7 +314,7 @@ fn bopds_core_matches_occt() {
             (bb.make_vertex(&Pnt::new(0.015, 0.0, 0.0), precision::confusion()), 0.01),
             (bb.make_vertex(&Pnt::new(10.0, 0.0, 0.0), precision::confusion()), 0.01),
         ];
-        let chains = AlgoToolsBOP::intersect_vertices(&mv, 0.0);
+        let chains = AlgoToolsBOP::intersect_vertices(&mv, 0.0).unwrap();
         assert_eq!(chains.len() as i64, c["n_chains"].as_i64().unwrap());
         let mut sizes: Vec<i64> = chains.iter().map(|l| l.len() as i64).collect();
         sizes.sort();

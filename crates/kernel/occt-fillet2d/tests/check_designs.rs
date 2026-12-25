@@ -3,14 +3,18 @@
 //! faces of drilled bodies, frames inside frames, slits, open and loose outlines. The same status after every call, the
 //! same places of the new and the changed edges, and a face that is written as the same text.
 
+mod common;
+
+use common::in_one_wire;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_fillet2d::{
     find_connected_edges, Builder, ConstructionError, Error, MakeFillet2d, Result,
 };
 use occt_gp::Vec3;
-use occt_shapediff::{brep_write::write, read_text};
+use occt_shapediff::read_text;
 use occt_testkit::fs;
 use occt_topo::brep::tool;
+use occt_topo::brep_tools::write;
 use occt_topo::top_exp;
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::topods::{self, Edge, Face, Vertex};
@@ -237,7 +241,7 @@ fn check(case: &Value) -> std::result::Result<bool, String> {
         Made::Api(m) => m.shape().ok().cloned(),
         Made::Builder(m) => Some(m.result()),
     };
-    let got = shape.as_ref().map(|s| write(s)).unwrap_or_default();
+    let got = (shape.as_ref()).map_or_else(String::new, |s| write(&in_one_wire(s, &face)));
     let expected: Vec<String> = text.lines().map(without_garbage).collect();
     if let Some((a, b)) = got.lines().zip(&expected).find(|(a, b)| a != b) {
         return Err(format!("text {a}, OCCT {b}"));
