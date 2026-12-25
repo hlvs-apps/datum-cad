@@ -2,8 +2,9 @@
 """ordered_offset.py <OCCT source folder> <folder>: writes BRepOffset with maps that keep their order into the folder.
 
 The 3D offset of OCCT goes through maps in the order of the addresses of the shapes, so its result changes from run to
-run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx. BRepAlgo_Image
-gives a shape without an image a list with that shape alone, and not what it was asked for before (DEPARTURES.md)."""
+run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx, and two of the
+port's departures are made (DEPARTURES.md): BRepAlgo_Image gives a shape without an image a list with that shape alone,
+and a pcurve on a face without edges stays in its period."""
 import pathlib, re, sys
 
 toolkits, out = pathlib.Path(sys.argv[1]) / "src/ModelingAlgorithms", pathlib.Path(sys.argv[2])
@@ -38,9 +39,17 @@ for f in sorted(source.glob("BRepOffset*.[ch]xx")):
     s = OF_BOP.sub(LISTS.replace(">>&", ">>::Base&") + r"\1", s)
     s = s.replace("#include", '#include "ordered_maps.hxx"\n#include', 1)
     (out / f.name).write_text(s)
-image = (toolkits / "TKBool/BRepAlgo/BRepAlgo_Image.cxx").read_text()
-kept = "    static NCollection_List<TopoDS_Shape> L;\n    L.Append(S);\n    return L;"
-assert kept in image
-image = image.replace(kept, "    static std::list<NCollection_List<TopoDS_Shape>> l;\n    l.emplace_back();\n"
-                      "    l.back().Append(S);\n    return l.back();")
-(out / "BRepAlgo_Image.cxx").write_text("#include <list>\n" + image)
+
+
+def repair(source, name, old, new):
+    s = source.read_text()
+    assert old in s, name
+    (out / name).write_text("#include <list>\n" + s.replace(old, new, 1))
+
+
+repair(toolkits / "TKBool/BRepAlgo/BRepAlgo_Image.cxx", "BRepAlgo_Image.cxx",
+       "    static NCollection_List<TopoDS_Shape> L;\n    L.Append(S);\n    return L;",
+       "    static std::list<NCollection_List<TopoDS_Shape>> l;\n    l.emplace_back();\n    l.back().Append(S);\n"
+       "    return l.back();")
+repair(out / "BRepOffset_Tool.cxx", "BRepOffset_Tool.cxx", "  FindPeriod(F, umin, umax, vmin, vmax);\n\n  if (S->IsU",
+       "  if (!TopExp_Explorer(F, TopAbs_EDGE).More()) return;\n  FindPeriod(F, umin, umax, vmin, vmax);\n\n  if (S->IsU")
