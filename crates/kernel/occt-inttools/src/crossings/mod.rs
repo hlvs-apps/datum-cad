@@ -150,7 +150,6 @@ impl<'a> Search<'a> {
             }
             self.lost.pairs += 1;
             let small = twins.size(&r) < self.least();
-            if std::env::var_os("SAYT").is_some() { eprintln!("T {:?} {:?} {:?} {:.1e}", r.middle, r.half, twins.judge(&r, self.tol), twins.size(&r)); }
             let across = match twins.judge(&r, self.tol) {
                 Verdict::Apart | Verdict::Contact => continue,
                 Verdict::Single(_) => {
