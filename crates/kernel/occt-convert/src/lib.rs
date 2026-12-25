@@ -11,11 +11,13 @@
 
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::explicit_counter_loop, clippy::manual_memcpy)]
 
+pub mod concat;
 pub mod conic;
 pub mod elementary;
 pub mod comp_bezier;
 pub mod comp_polynomial;
 pub mod grid_polynomial;
+pub mod hermit;
 pub mod geom_convert;
 pub mod geom2d_convert;
 pub mod comp_bezier_surfaces;
