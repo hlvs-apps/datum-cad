@@ -20,6 +20,18 @@ use std::time::Duration;
 /// The range of the projection, then 41 places on it.
 type Places = Vec<f64>;
 
+/// The largest distance from the known 2D curve to the surface as it is cut.
+fn beyond(e: &EdgeIn, [u0, u1, v0, v1]: [f64; 4]) -> f64 {
+    (0..=100).fold(0.0, |m: f64, i| {
+        let q = e.c2d.d0(e.a + (e.b - e.a) * f64::from(i) / 100.).unwrap();
+        let inside = e.s.d0(q.x().clamp(u0, u1), q.y().clamp(v0, v1)).unwrap();
+        m.max(e.s.d0(q.x(), q.y()).unwrap().distance(&inside))
+    })
+}
+
+/// Two projections for which Extrema_GenExtPS, as in OCCT, does not find the nearest place at the start of the curve.
+const NO_START: [i64; 2] = [516, 1183];
+
 /// How far the projection is from the curve, or infinite when it does not cover it.
 fn off(e: &EdgeIn, places: &[f64]) -> f64 {
     let [a, b] = [places[0], places[1]];
@@ -65,6 +77,13 @@ fn some_projections() {
     compare("check_projection_small");
 }
 
+/// Curves that start on a seam, run along one or leave it slowly, and curves on or a little beyond the border of a surface
+/// that is whole in one direction and cut in the other.
+#[test]
+fn projections_at_seams() {
+    compare("check_projection_seams");
+}
+
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn projections() {
@@ -107,12 +126,18 @@ fn compare(name: &str) {
         } else if occt <= 3. * tol {
             fails.push(format!("{who}: port {port:e} off, OCCT {occt:e}, tolerance {tol:e}; {:?}", got.places.as_ref().err()));
         } else {
+            // Over a seam only the first part is projected, and a curve with corners is approximated badly. All others that lie
+            // on the surface have to be right.
+            let crosses_or_bends = matches!(c["way"].as_i64(), Some(5 | 6));
+            if !crosses_or_bends && beyond(&e, fa::<4>(&c["b"])) <= tol && !NO_START.contains(&k) {
+                fails.push(format!("{who}: port {port:e} off, OCCT {occt:e}, tolerance {tol:e}; {:?}", got.places.as_ref().err()));
+            }
             both_wrong.push(format!("{who}: port {port:e} OCCT {occt:e} tolerance {tol:e} the same {exact}"));
         }
     }
     eprintln!("{} cases, {same} equal to the last bit, {better} right where OCCT is not; parts the same in {same_parts:?}", cases.len());
     eprintln!("{} wrong on both sides:\n{}", both_wrong.len(), both_wrong.join("\n"));
-    assert!(fails.is_empty(), "{} worse than OCCT:\n{}", fails.len(), fails.join("\n"));
+    assert!(fails.is_empty(), "{} wrong:\n{}", fails.len(), fails.join("\n"));
 }
 
 /// Projections with numbers at their ends: curves whose parameters lie far from 0, small and null tolerances, surfaces cut

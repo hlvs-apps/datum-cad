@@ -241,6 +241,20 @@ fn dich_exact_bound(
     Ok(())
 }
 
+/// The box of a surface that is cut out of a periodic one, a hundredth wider over its cut borders. None without such borders
+/// or without a largest distance.
+fn widened(s: &SurfaceAdaptor, max_dist: f64) -> Result<Option<(Pnt2d, Pnt2d)>> {
+    let cut = [s.is_u_periodic()? && !has_seam(s, false)?, s.is_v_periodic()? && !has_seam(s, true)?];
+    if max_dist <= 0. || cut == [false; 2] {
+        return Ok(None);
+    }
+    let low = Pnt2d::new(s.first_u_parameter(), s.first_v_parameter());
+    let upp = Pnt2d::new(s.last_u_parameter(), s.last_v_parameter());
+    let du = if cut[0] { 0.01 * (upp.x() - low.x()) } else { 0. };
+    let dv = if cut[1] { 0.01 * (upp.y() - low.y()) } else { 0. };
+    Ok(Some((Pnt2d::new(low.x() - du, low.y() - dv), Pnt2d::new(upp.x() + du, upp.y() + dv))))
+}
+
 /// ProjLib_PrjResolve::Perform from (u0, v0) over the whole surface. A curve that runs along the border of a surface cut out
 /// of a periodic one can lie a little beyond it: when that is less than a hundredth of the largest distance, which is the
 /// tolerance the callers project with, the place on the border is taken. OCCT does so only within TolU and TolV, which do not
@@ -252,13 +266,7 @@ fn project(prj: &mut PrjResolve<'_>, s: &SurfaceAdaptor, t: f64, start: Pnt2d, a
     if prj.is_done() {
         return Ok(Some(prj.solution()?));
     }
-    let cut = [s.is_u_periodic()? && !has_seam(s, false)?, s.is_v_periodic()? && !has_seam(s, true)?];
-    if max_dist <= 0. || cut == [false; 2] {
-        return Ok(None);
-    }
-    let du = if cut[0] { 0.01 * (upp.x() - low.x()) } else { 0. };
-    let dv = if cut[1] { 0.01 * (upp.y() - low.y()) } else { 0. };
-    let (wide_low, wide_upp) = (Pnt2d::new(low.x() - du, low.y() - dv), Pnt2d::new(upp.x() + du, upp.y() + dv));
+    let Some((wide_low, wide_upp)) = widened(s, max_dist)? else { return Ok(None) };
     prj.perform(t, start.x(), start.y(), a_tol, wide_low, wide_upp, FUNC_TOL, strict_inside)?;
     if !prj.is_done() {
         return Ok(None);
@@ -299,11 +307,26 @@ fn initial_point(
             }
         }
     }
-    if argmin == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(ext.point(argmin)?.parameter()))
+    if argmin != 0 {
+        return Ok(Some(ext.point(argmin)?.parameter()));
     }
+    // The nearest place can lie a little beyond a cut border, where the extrema above end.
+    let Some((low, upp)) = widened(s, max_dist)? else { return Ok(None) };
+    let ext = ExtPS::with_bounds(point, s, low.x(), upp.x(), low.y(), upp.y(), tol_u, tol_v, ExtFlag::Min, ExtAlgo::Grad)?;
+    let mut nearest: Option<(f64, Pnt2d)> = None;
+    if ext.is_done() {
+        for i in 1..=ext.nb_ext()? {
+            let d2 = ext.square_distance(i)?;
+            if d2 > max_d2 || nearest.is_some_and(|n| n.0 <= d2) {
+                continue;
+            }
+            let (pu, pv) = ext.point(i)?.parameter();
+            if let Some(place) = project(&mut prj, s, t, Pnt2d::new(pu, pv), Pnt2d::new(tol_u, tol_v), max_dist, true)? {
+                nearest = Some((d2, place));
+            }
+        }
+    }
+    Ok(nearest.map(|(_, place)| place.coord()))
 }
 
 /// SplitDS: what the search for the crossings with a seam needs.
@@ -311,6 +334,8 @@ struct SplitSearch<'a> {
     curve: &'a CurveAdaptor,
     ad: AdCurve,
     ext_ps: ExtPS,
+    /// How far from the seam a curve still lies on it, or 0 when that is not asked for.
+    tolerance: f64,
     splits: Vec<f64>,
 }
 
@@ -331,12 +356,14 @@ fn has_seam(s: &SurfaceAdaptor, in_v: bool) -> Result<bool> {
 /// time.
 const MAX_SPLITS: usize = 100;
 
-/// BuildCurveSplits: the parameters at which the curve crosses the seam of the surface in u, or in v.
-fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_v: f64, in_v: bool) -> Result<Vec<f64>> {
+/// BuildCurveSplits: the parameters at which the curve crosses the seam of the surface in u, or in v. A curve that begins or
+/// ends on the seam crosses it there only by its inaccuracy. OCCT then splits it beside its end.
+fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_v: f64, max_dist: f64, in_v: bool) -> Result<Vec<f64>> {
     let mut ext_ps = ExtPS::empty(s);
     ext_ps.initialize(s, s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), tol_u, tol_v)?;
     ext_ps.set_flag(ExtFlag::Min);
-    let mut search = SplitSearch { curve, ad: AdCurve::new(curve.clone())?, ext_ps, splits: vec![] };
+    let tolerance = if max_dist <= 0. { 0. } else if in_v { tol_v } else { tol_u };
+    let mut search = SplitSearch { curve, ad: AdCurve::new(curve.clone())?, ext_ps, tolerance, splits: vec![] };
     search.split_on_direction(s, in_v)?;
     if search.splits.len() > MAX_SPLITS {
         search.splits.clear();
@@ -345,6 +372,41 @@ fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_
 }
 
 impl SplitSearch<'_> {
+    /// The parameter, in u or in v, of the nearest place that the last projection has found.
+    fn nearest(&self, in_v: bool) -> Result<f64> {
+        let (mut min_idx, mut min_sq_dist) = (-1, f64::MAX);
+        for i in 1..=self.ext_ps.nb_ext()? {
+            let d = self.ext_ps.square_distance(i)?;
+            if d < min_sq_dist {
+                min_sq_dist = d;
+                min_idx = i;
+            }
+        }
+        let (u, v) = self.ext_ps.point(min_idx)?.parameter();
+        Ok(if in_v { v } else { u })
+    }
+
+    /// Whether a crossing beside an end of the curve is none: the curve lies on the seam from its end up to there, and
+    /// crosses it only by its inaccuracy.
+    fn stays_on_seam(&mut self, end: f64, crossing: f64, in_v: bool, bounds: (f64, f64)) -> Result<bool> {
+        const SAMPLES: i32 = 4;
+        if self.tolerance <= 0. || (crossing - end).abs() > 0.01 * (self.curve.last_parameter() - self.curve.first_parameter()) {
+            return Ok(false);
+        }
+        for i in 0..SAMPLES {
+            let p = self.curve.value(end + (crossing - end) * f64::from(i) / f64::from(SAMPLES))?;
+            self.ext_ps.perform(&p)?;
+            if !self.ext_ps.is_done() || self.ext_ps.nb_ext()? == 0 {
+                return Ok(false);
+            }
+            let x = self.nearest(in_v)?;
+            if (x - bounds.0).abs().min((x - bounds.1).abs()) > self.tolerance {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// SplitOnDirection: with the seam as a curve in space. `in_v`: the surface is periodic in v.
     fn split_on_direction(&mut self, s: &SurfaceAdaptor, in_v: bool) -> Result<()> {
         let (u0, u1) = (s.first_u_parameter(), s.last_u_parameter());
@@ -378,21 +440,16 @@ impl SplitSearch<'_> {
                 return Ok(());
             }
             // The nearest point on the surface has to lie on the seam.
-            let (mut min_idx, mut min_sq_dist) = (-1, f64::MAX);
-            for i in 1..=self.ext_ps.nb_ext()? {
-                let d = self.ext_ps.square_distance(i)?;
-                if d < min_sq_dist {
-                    min_sq_dist = d;
-                    min_idx = i;
-                }
-            }
-            let (u, v) = self.ext_ps.point(min_idx)?.parameter();
-            let proj_param = if in_v { v } else { u };
+            let proj_param = self.nearest(in_v)?;
             let near = |b: f64| (proj_param - b).abs() < precision::p_confusion();
             if near(bounds.0) || near(bounds.1) {
                 let param = on_curve.parameter();
                 let (first, last) = (self.curve.first_parameter(), self.curve.last_parameter());
-                if param > first + precision::p_confusion() && param < last - precision::p_confusion() {
+                if param > first + precision::p_confusion()
+                    && param < last - precision::p_confusion()
+                    && !self.stays_on_seam(first, param, in_v, bounds)?
+                    && !self.stays_on_seam(last, param, in_v, bounds)?
+                {
                     self.splits.push(param);
                 }
                 let delta = (max_param - min_param + last - first) * 0.01;
@@ -648,20 +705,47 @@ impl CompProjectedCurve {
             precision::p_confusion(),
             self.max_dist,
         )? {
-            if self.surface.is_u_periodic()?
-                && ((u - pt.y()).abs() - self.surface.u_period()?).abs() < precision::p_confusion()
-            {
+            // The same place on the other side of a seam is no other place. OCCT asks for PConfusion only, and a curve along a
+            // seam hops between its two sides.
+            let same = |tol: f64| cmax(precision::p_confusion(), tol);
+            if self.surface.is_u_periodic()? && ((u - pt.y()).abs() - self.surface.u_period()?).abs() < same(self.tol_u) {
                 u = pt.y();
             }
-            if self.surface.is_v_periodic()?
-                && ((v - pt.z()).abs() - self.surface.v_period()?).abs() < precision::p_confusion()
-            {
+            if self.surface.is_v_periodic()? && ((v - pt.z()).abs() - self.surface.v_period()?).abs() < same(self.tol_v) {
                 v = pt.z();
             }
             pt.set_y(u);
             pt.set_z(v);
         }
         Ok(())
+    }
+
+    /// The way on which the curve leaves the seam at (u, v): above 0 when the parameter grows, below 0 when it falls. OCCT
+    /// takes the derivative, whose sign says nothing about a curve that starts along the seam. Then the first of a few places
+    /// further on that lies off the seam tells it.
+    fn way_from_seam(&self, t: f64, u: f64, v: f64, in_v: bool) -> Result<f64> {
+        let (surface, last) = (&self.surface, self.curve.last_parameter());
+        let along = |u: f64, v: f64| if in_v { v } else { u };
+        let d1 = eval_d1(t, u, v, &self.curve, surface)?;
+        let way = along(d1.x(), d1.y());
+        let tol = along(self.tol_u, self.tol_v);
+        let mut step = 0.01 * (last - self.curve.first_parameter());
+        if self.max_dist <= 0. || way.abs() * step > tol {
+            return Ok(way);
+        }
+        let low = along(surface.first_u_parameter(), surface.first_v_parameter());
+        let upp = along(surface.last_u_parameter(), surface.last_v_parameter());
+        while step > 0. && t + step <= last {
+            let p = self.curve.value(t + step)?;
+            if let Some((u, v)) = initial_point(&p, t + step, &self.curve, surface, self.tol_u, self.tol_v, self.max_dist)? {
+                let x = along(u, v);
+                if x - low > tol && upp - x > tol {
+                    return Ok((upp - x) - (x - low));
+                }
+            }
+            step *= 2.;
+        }
+        Ok(way)
     }
 
     pub fn init(&mut self) -> Result<()> {
@@ -686,7 +770,13 @@ impl CompProjectedCurve {
                 }
             }
             if min_val2 > self.max_dist * self.max_dist {
-                return Ok(());
+                // OCCT gives up here. Of a curve that lies on the surface the extrema can be only those far away.
+                let t = self.curve.first_parameter();
+                let start = self.curve.d0(t)?;
+                if initial_point(&start, t, &self.curve, &self.surface, self.tol_u, self.tol_v, self.max_dist)?.is_none() {
+                    return Ok(());
+                }
+                n_end = 0;
             }
         }
 
@@ -770,31 +860,31 @@ impl CompProjectedCurve {
                     }
                 }
                 if found_init {
-                    let is_up = self.surface.is_u_periodic()?;
-                    let is_vp = self.surface.is_v_periodic()?;
-                    if (is_up && (upp.x() - low.x() - self.surface.u_period()?).abs() < precision::confusion())
-                        || (is_vp && (upp.y() - low.y() - self.surface.v_period()?).abs() < precision::confusion())
+                    // A start on a seam goes to the side to which the curve leaves. OCCT asks whether the surface is whole in u or
+                    // in v, and then moves a start on the border in the other direction too.
+                    let is_up = self.surface.is_u_periodic()?
+                        && (upp.x() - low.x() - self.surface.u_period()?).abs() < precision::confusion();
+                    let is_vp = self.surface.is_v_periodic()?
+                        && (upp.y() - low.y() - self.surface.v_period()?).abs() < precision::confusion();
+                    if is_up && (u - low.x()).abs() < self.surface.u_resolution(precision::p_confusion())? {
+                        if self.way_from_seam(t, u, v, false)? < 0.0 {
+                            u = upp.x();
+                        }
+                    } else if is_up
+                        && (u - upp.x()).abs() < self.surface.u_resolution(precision::p_confusion())?
+                        && self.way_from_seam(t, u, v, false)? > 0.0
                     {
-                        if is_up && (u - low.x()).abs() < self.surface.u_resolution(precision::p_confusion())? {
-                            if eval_d1(t, u, v, &self.curve, &self.surface)?.x() < 0.0 {
-                                u = upp.x();
-                            }
-                        } else if is_up
-                            && (u - upp.x()).abs() < self.surface.u_resolution(precision::p_confusion())?
-                            && eval_d1(t, u, v, &self.curve, &self.surface)?.x() > 0.0
-                        {
-                            u = low.x();
+                        u = low.x();
+                    }
+                    if is_vp && (v - low.y()).abs() < self.surface.v_resolution(precision::p_confusion())? {
+                        if self.way_from_seam(t, u, v, true)? < 0.0 {
+                            v = upp.y();
                         }
-                        if is_vp && (v - low.y()).abs() < self.surface.v_resolution(precision::p_confusion())? {
-                            if eval_d1(t, u, v, &self.curve, &self.surface)?.y() < 0.0 {
-                                v = upp.y();
-                            }
-                        } else if is_vp
-                            && (v - upp.y()).abs() <= self.surface.v_resolution(precision::p_confusion())?
-                            && eval_d1(t, u, v, &self.curve, &self.surface)?.y() > 0.0
-                        {
-                            v = low.y();
-                        }
+                    } else if is_vp
+                        && (v - upp.y()).abs() <= self.surface.v_resolution(precision::p_confusion())?
+                        && self.way_from_seam(t, u, v, true)? > 0.0
+                    {
+                        v = low.y();
                     }
 
                     if self.max_dist > 0.0 {
@@ -928,7 +1018,7 @@ impl CompProjectedCurve {
                             if !has_seam(&self.surface, in_v)? {
                                 continue;
                             }
-                            let mut found = build_curve_splits(&self.curve, &self.surface, self.tol_u, self.tol_v, in_v)?;
+                            let mut found = build_curve_splits(&self.curve, &self.surface, self.tol_u, self.tol_v, self.max_dist, in_v)?;
                             if searched_before {
                                 found.retain(|param| *param > triple.x() - precision::p_confusion());
                             }
@@ -1121,7 +1211,11 @@ impl CompProjectedCurve {
                     imin = k;
                 }
             }
-            (u0, v0) = ext.point(imin)?.parameter();
+            let (u, v) = ext.point(imin)?.parameter();
+            // OCCT takes the place as it is, which can lie a period away, on the other side of a seam.
+            let beside = |x: f64, near: f64, period: f64| x + period * ((near - x) / period).round();
+            u0 = if self.surface.is_u_periodic()? { beside(u, u0, self.surface.u_period()?) } else { u };
+            v0 = if self.surface.is_v_periodic()? { beside(v, v0, self.surface.v_period()?) } else { v };
         }
         Ok(Pnt2d::new(u0, v0))
     }
