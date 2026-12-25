@@ -7,7 +7,6 @@
 //! Copyright (c) 1995-1999 Matra Datavision
 //! Copyright (c) 1999-2014 OPEN CASCADE SAS
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_approx::bspl_compute_line::ParametrizationType;
@@ -15,155 +14,112 @@ use occt_brepadaptor::brep::BRepAdaptorSurface;
 use occt_brepadaptor::wire_explorer::WireExplorer;
 use occt_brepbuilder::make_face::MakeFace;
 use occt_brepbuilder2::brep_lib::regularity::encode_regularity;
-use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge_ext;
-use occt_brepbuilder2::find_surface::find_plane;
-use occt_brepbuilder2::find_surface::make_face_wire;
+use occt_brepbuilder2::brep_lib::same_parameter::{same_parameter_edge, same_parameter_edge_ext};
+use occt_brepbuilder2::find_surface::{find_plane, make_face_wire};
 use occt_brepbuilder2::reshape::ReShape;
 use occt_convert::conic::ParameterisationType;
 use occt_convert::geom_convert::CompCurveToBSplineCurve;
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
-use occt_geom::{
-    BSplineCurve, BSplineSurface, Curve, CurveType, GeomSurface, HCurve, HSurface,
-    Shape as GeomShape, Surface,
-};
+use occt_geom::{BSplineCurve, BSplineSurface, Curve, GeomSurface, HCurve, HSurface, Shape as GeomShape, Surface, SurfaceType};
 use occt_geomfill::app_blend::{AppBlendApprox, AppSurf};
 use occt_geomfill::profiler::{GeomFillLine, GeomFillSectionGenerator};
 use occt_gp::precision::{confusion, is_infinite, p_confusion};
-use occt_gp::{Dir2d, Pnt, Pnt2d};
+use occt_gp::{Dir2d, Pnt2d};
 use occt_topo::brep::tool;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::{self, Explorer};
-use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
-use occt_topo::topods::{self, Builder, Edge, Face, Iterator as TIterator, Shape, Shell, Vertex, Wire};
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
+use occt_topo::topods::{self, Builder, Edge, Face, Shape, Shell, Vertex, Wire};
 
 use crate::compatible_wires::CompatibleWires;
 use crate::enums::ThruSectionErrorStatus;
 use crate::generator::Generator;
-use crate::helpers::{edge_to_bspline, orient_closed_solid_shell, tshape_key};
+use crate::helpers::{bind, children, edge_to_bspline, orient_closed_solid_shell, wire_edges};
 use crate::{Error, Result};
 
-/// `PreciseUpar` in `BRepOffsetAPI_ThruSections.cxx`.
-fn precise_u_par(an_u_par: f64, surf: &BSplineSurface) -> f64 {
-    let tol = p_confusion();
-    if let Ok((i1, i2)) = surf.locate_u(an_u_par, tol, false) {
-        if let (Ok(u1), Ok(u2)) = (surf.u_knot(i1), surf.u_knot(i2)) {
-            return if an_u_par - u1 < u2 - an_u_par {
-                u1
-            } else {
-                u2
-            };
-        }
-    }
-    an_u_par
+/// `PreciseUpar`: the knot next to a parameter.
+fn precise_u_par(u: f64, surf: &BSplineSurface) -> Result<f64> {
+    let (i1, i2) = surf.locate_u(u, p_confusion(), false)?;
+    let (u1, u2) = (surf.u_knot(i1)?, surf.u_knot(i2)?);
+    Ok(if u - u1 < u2 - u { u1 } else { u2 })
 }
 
-/// `PerformPlan` in `BRepOffsetAPI_ThruSections.cxx`.
-fn perform_plan(w: &Wire, pres_pln: f64) -> Result<(bool, Face)> {
-    let mut is_degen = true;
-    let mut iter = TIterator::of(w.as_shape());
-    while iter.more() {
-        if let Ok(e) = topods::edge(iter.value()) {
-            if !tool::degenerated(&e) {
-                is_degen = false;
-            }
+fn sub_shapes(s: &Shape, kind: ShapeEnum) -> Vec<Shape> {
+    let mut it = Explorer::new(s, kind, ShapeEnum::Shape);
+    let mut v = Vec::new();
+    while it.more() {
+        v.push(it.current().clone());
+        it.next();
+    }
+    v
+}
+
+fn all_degenerated(edges: &[Shape]) -> Result<bool> {
+    for e in edges {
+        if !tool::degenerated(&topods::edge(e)?) {
+            return Ok(false);
         }
-        iter.next();
     }
-    if is_degen {
-        return Ok((true, Face::default()));
+    Ok(true)
+}
+
+fn ancestors(s: &Shape, sub: ShapeEnum, of: ShapeEnum) -> IndexedDataMapOfShapeListOfShape {
+    let mut m = IndexedDataMapOfShapeListOfShape::new();
+    top_exp::map_shapes_and_ancestors(s, sub, of, &mut m);
+    m
+}
+
+fn find<'a>(m: &'a IndexedDataMapOfShapeListOfShape, k: &Shape) -> Result<&'a [Shape]> {
+    m.seek(k).map(Vec::as_slice).ok_or(Error::NoSuchObject("NCollection_IndexedDataMap::FindFromKey"))
+}
+
+/// `PerformPlan`: the face that closes one end; a null face when the end is a point, none when it cannot be closed.
+fn perform_plan(w: &Wire, pres_pln: f64) -> Result<Option<Face>> {
+    if all_degenerated(&children(w.as_shape()))? {
+        return Ok(Some(Face::default()));
     }
-    if !w.as_shape().is_null() {
-        if let Some(pl) = find_plane(w.as_shape(), pres_pln)? {
-            let h_pl: HSurface = Arc::new(Surface::Plane(pl));
-            if let Ok(mf) = MakeFace::surface_wire(&h_pl, w, true) {
-                if mf.is_done() {
-                    if let Ok(f) = mf.face_result() {
-                        return Ok((true, f.clone()));
+    if let Some(pl) = find_plane(w.as_shape(), pres_pln)? {
+        let plane: HSurface = Arc::new(Surface::Plane(pl));
+        return Ok(Some(MakeFace::surface_wire(&plane, w, true)?.face_result()?.clone()));
+    }
+    Ok(make_face_wire(w, false)?.1)
+}
+
+/// `IsSameOriented`: whether the face lies on the same side as the shell.
+fn is_same_oriented(face: &Face, shell: &Shell) -> Result<bool> {
+    let edge = Explorer::new(face.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape).current().clone();
+    let map = ancestors(shell.as_shape(), ShapeEnum::Edge, ShapeEnum::Face);
+    let adjacent = find(&map, &edge)?.first().ok_or(Error::NoSuchObject("NCollection_List::First"))?;
+    let edges = sub_shapes(adjacent, ShapeEnum::Edge);
+    let other = edges.iter().find(|e| e.is_same(&edge)).or(edges.last());
+    Ok(other.map(Shape::orientation) != Some(edge.orientation()))
+}
+
+/// `MakeSolid`: closes the ends and makes a solid that is finite.
+fn make_solid(shell: &Shell, wire1: &Wire, wire2: &Wire, pres_pln: f64) -> Result<(Shape, Face, Face)> {
+    let bb = Builder;
+    let (mut face1, mut face2) = (Face::default(), Face::default());
+    if !shell.closed() {
+        if let Some(f) = perform_plan(wire1, pres_pln)? {
+            face1 = f;
+            if let Some(f) = perform_plan(wire2, pres_pln)? {
+                face2 = f;
+                for f in [&mut face1, &mut face2] {
+                    if !f.is_null() && !is_same_oriented(f, shell)? {
+                        *f = f.reversed();
                     }
                 }
-            }
-        }
-        let (_, f_opt) = make_face_wire(w, false)?;
-        if let Some(f) = f_opt {
-            return Ok((true, f));
-        }
-    }
-    Ok((false, Face::default()))
-}
-
-/// `IsSameOriented` in `BRepOffsetAPI_ThruSections.cxx`.
-fn is_same_oriented(a_face: &Face, a_shell: &Shell) -> bool {
-    let explo = Explorer::new(a_face.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
-    if !explo.more() {
-        return true;
-    }
-    let an_edge = explo.current().clone();
-    let or1 = an_edge.orientation();
-    let mut ef_map = IndexedDataMapOfShapeListOfShape::new();
-    top_exp::map_shapes_and_ancestors(
-        a_shell.as_shape(),
-        ShapeEnum::Edge,
-        ShapeEnum::Face,
-        &mut ef_map,
-    );
-    let idx = ef_map.find_index(&an_edge);
-    if idx == 0 {
-        return true;
-    }
-    let adj_faces = ef_map.find_from_index(idx);
-    if let Some(adj_face) = adj_faces.first() {
-        let mut adj_exp = Explorer::new(adj_face, ShapeEnum::Edge, ShapeEnum::Shape);
-        while adj_exp.more() {
-            let the_edge = adj_exp.current();
-            if the_edge.is_same(&an_edge) {
-                return or1 != the_edge.orientation();
-            }
-            adj_exp.next();
-        }
-    }
-    true
-}
-
-/// `MakeSolid` in `BRepOffsetAPI_ThruSections.cxx`.
-fn make_solid_from_shell(
-    shell: &Shell,
-    wire1: &Wire,
-    wire2: &Wire,
-    pres_pln: f64,
-) -> Result<(Shape, Face, Face)> {
-    if shell.as_shape().is_null() {
-        return Err(Error::NotDone("Thrusections is not build"));
-    }
-    let bb = Builder;
-    let mut face1 = Face::default();
-    let mut face2 = Face::default();
-    let mut b = shell.as_shape().closed();
-    if !b {
-        let (ok1, f1) = perform_plan(wire1, pres_pln)?;
-        face1 = f1;
-        b = ok1;
-        if b {
-            let (ok2, f2) = perform_plan(wire2, pres_pln)?;
-            face2 = f2;
-            b = ok2;
-            if b {
-                if !face1.as_shape().is_null() && !is_same_oriented(&face1, shell) {
-                    face1 = face1.reversed();
+                for f in [&face1, &face2] {
+                    if !f.is_null() {
+                        bb.add(shell.as_shape(), f.as_shape())?;
+                    }
                 }
-                if !face2.as_shape().is_null() && !is_same_oriented(&face2, shell) {
-                    face2 = face2.reversed();
-                }
-                if !face1.as_shape().is_null() {
-                    bb.add(shell.as_shape(), face1.as_shape())?;
-                }
-                if !face2.as_shape().is_null() {
-                    bb.add(shell.as_shape(), face2.as_shape())?;
-                }
-                shell.as_shape().set_closed(true);
+                shell.set_closed(true);
             }
         }
     }
     let solid = orient_closed_solid_shell(shell.as_shape())?;
+    solid.set_closed(true);
     Ok((solid, face1, face2))
 }
 
@@ -180,7 +136,7 @@ pub struct ThruSections {
     my_last: Shape,
     my_shape: Shape,
     my_done: bool,
-    my_edge_face: HashMap<usize, Shape>,
+    my_edge_face: IndexedDataMapOfShape<Shape>,
     my_param_type: ParametrizationType,
     my_deg_max: i32,
     my_continuity: GeomShape,
@@ -188,10 +144,10 @@ pub struct ThruSections {
     my_use_smoothing: bool,
     my_status: ThruSectionErrorStatus,
     my_nb_edges_in_section: usize,
-    my_d_egen1: bool,
-    my_d_egen2: bool,
-    my_edge_new_indices: HashMap<usize, Vec<usize>>,
-    my_vertex_index: HashMap<usize, i32>,
+    my_degen1: bool,
+    my_degen2: bool,
+    my_edge_new_indices: IndexedDataMapOfShape<Vec<usize>>,
+    my_vertex_index: IndexedDataMapOfShape<i32>,
     my_generator: Option<Generator>,
 }
 
@@ -209,7 +165,7 @@ impl ThruSections {
             my_last: Shape::default(),
             my_shape: Shape::default(),
             my_done: false,
-            my_edge_face: HashMap::new(),
+            my_edge_face: IndexedDataMapOfShape::new(),
             my_param_type: ParametrizationType::ChordLength,
             my_deg_max: 8,
             my_continuity: GeomShape::C2,
@@ -217,10 +173,10 @@ impl ThruSections {
             my_use_smoothing: false,
             my_status: ThruSectionErrorStatus::NotDone,
             my_nb_edges_in_section: 0,
-            my_d_egen1: false,
-            my_d_egen2: false,
-            my_edge_new_indices: HashMap::new(),
-            my_vertex_index: HashMap::new(),
+            my_degen1: false,
+            my_degen2: false,
+            my_edge_new_indices: IndexedDataMapOfShape::new(),
+            my_vertex_index: IndexedDataMapOfShape::new(),
             my_generator: None,
         }
     }
@@ -232,7 +188,8 @@ impl ThruSections {
         self.my_w_check = true;
         self.my_mutable_input = true;
         self.my_param_type = ParametrizationType::ChordLength;
-        self.my_deg_max = 6; // faithful OCCT quirk: 8 in ctor, 6 in Init
+        // (8 in the constructor.)
+        self.my_deg_max = 6;
         self.my_continuity = GeomShape::C2;
         self.my_crit_weights = [0.4, 0.2, 0.4];
         self.my_use_smoothing = false;
@@ -341,315 +298,180 @@ impl ThruSections {
         &self.my_last
     }
 
+    /// `GeneratedFace`: the face that starts at an edge of a section; null when there is none.
     pub fn generated_face(&self, edge: &Shape) -> Shape {
-        self.my_edge_face
-            .get(&tshape_key(edge))
-            .cloned()
-            .unwrap_or_default()
+        self.my_edge_face.seek(edge).cloned().unwrap_or_default()
     }
 
     pub fn build(&mut self) -> Result<()> {
-        self.my_status = ThruSectionErrorStatus::Done;
         self.my_done = false;
+        self.my_status = ThruSectionErrorStatus::Done;
         self.my_generator = None;
-        self.my_edge_face.clear();
-        self.my_edge_new_indices.clear();
-        self.my_vertex_index.clear();
-        self.my_first = Shape::default();
-        self.my_last = Shape::default();
-
-        // Finite-range + endpoints check
         for sec in &self.my_wires {
-            let mut explo = Explorer::new(sec.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
-            while explo.more() {
-                if let Ok(e) = topods::edge(explo.current()) {
-                    if !tool::degenerated(&e) {
-                        let (a_first, a_last) = tool::range(&e);
-                        let (vf, vl) = top_exp::vertices(&e, false);
-                        if vf.as_shape().is_null()
-                            || vl.as_shape().is_null()
-                            || !a_first.is_finite()
-                            || !a_last.is_finite()
-                            || is_infinite(a_first)
-                            || is_infinite(a_last)
-                        {
-                            self.my_status = ThruSectionErrorStatus::ProfilesInconsistent;
-                            self.my_done = false;
-                            return Ok(());
-                        }
-                    }
+            for e in sub_shapes(sec.as_shape(), ShapeEnum::Edge) {
+                let e = topods::edge(&e)?;
+                if tool::degenerated(&e) {
+                    continue;
                 }
-                explo.next();
-            }
-        }
-
-        // Check punctual sections configuration
-        let n_wires = self.my_wires.len();
-        if n_wires >= 3 {
-            for w in &self.my_wires[1..n_wires - 1] {
-                let mut wdeg = true;
-                let mut explo = Explorer::new(w.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
-                while explo.more() {
-                    if let Ok(e) = topods::edge(explo.current()) {
-                        wdeg = wdeg && tool::degenerated(&e);
-                    }
-                    explo.next();
-                }
-                if wdeg {
-                    self.my_status = ThruSectionErrorStatus::WrongUsage;
+                let (f, l) = tool::range(&e);
+                let (vf, vl) = top_exp::vertices(&e, false);
+                if vf.is_null() || vl.is_null() || !f.is_finite() || !l.is_finite() || is_infinite(f) || is_infinite(l) {
+                    self.my_status = ThruSectionErrorStatus::ProfilesInconsistent;
                     return Ok(());
                 }
             }
         }
-        if n_wires <= 2 {
-            let mut wdeg = true;
-            for w in &self.my_wires {
-                let mut explo = Explorer::new(w.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
-                while explo.more() {
-                    if let Ok(e) = topods::edge(explo.current()) {
-                        wdeg = wdeg && tool::degenerated(&e);
-                    }
-                    explo.next();
-                }
-            }
-            if wdeg {
-                self.my_status = ThruSectionErrorStatus::WrongUsage;
-                return Ok(());
-            }
+
+        // Only the first and the last section may be a point, and not both of two.
+        let n = self.my_wires.len();
+        let mut points = Vec::with_capacity(n);
+        for w in &self.my_wires {
+            points.push(all_degenerated(&sub_shapes(w.as_shape(), ShapeEnum::Edge))?);
+        }
+        if (n > 2 && points[1..n - 1].contains(&true)) || (n <= 2 && !points.contains(&false)) {
+            self.my_status = ThruSectionErrorStatus::WrongUsage;
+            return Ok(());
+        }
+        if n < 2 {
+            // (OCCT crashes with one section.)
+            return Err(Error::OutOfRange("BRepOffsetAPI_ThruSections::Build: one section"));
         }
 
         self.my_nb_edges_in_section = 0;
-        self.my_d_egen1 = false;
-        self.my_d_egen2 = false;
-
         if self.my_w_check {
             let mut georges = CompatibleWires::from_sections(&self.my_wires);
             georges.perform(true)?;
             if !georges.is_done() {
                 self.my_status = georges.get_status();
-                self.my_done = false;
                 return Ok(());
             }
-            let working_sections: Vec<Wire> = georges.shapes().to_vec();
-            self.my_d_egen1 = georges.is_degenerated_first_section();
-            self.my_d_egen2 = georges.is_degenerated_last_section();
-            let ind_first_sec = if self.my_d_egen1 { 1 } else { 0 };
-            if let Some(ws) = working_sections.get(ind_first_sec) {
-                self.my_nb_edges_in_section += ws.as_shape().nb_children();
-            }
-            for (ii, orig_w) in self.my_wires.iter().enumerate() {
-                let mut itw = TIterator::of(orig_w.as_shape());
-                while itw.more() {
-                    if let Ok(an_edge) = topods::edge(itw.value()) {
-                        let (vf, vl) = top_exp::vertices(&an_edge, false);
-                        let new_edges = georges.generated_shapes(&an_edge);
-                        let mut i_list = Vec::new();
-                        let nb_new = new_edges.len();
-                        let ws = &working_sections[ii];
-                        for (kk, ne_s) in new_edges.iter().enumerate() {
-                            if let Ok(a_new_edge) = topods::edge(ne_s) {
-                                let mut inde = 1usize;
-                                let mut a_sign = 1_i32;
-                                if let Ok(mut wexp) = WireExplorer::new(ws) {
-                                    while wexp.more() {
-                                        let we = wexp.current();
-                                        if we.as_shape().is_same(a_new_edge.as_shape()) {
-                                            a_sign = if we.as_shape().orientation()
-                                                == Orientation::Forward
-                                            {
-                                                1
-                                            } else {
-                                                -1
-                                            };
-                                            break;
-                                        }
-                                        inde += 1;
-                                        let _ = wexp.next();
-                                    }
-                                }
-                                i_list.push(inde);
-                                if kk == 0 || kk + 1 == nb_new {
-                                    let (nvf, nvl) = top_exp::vertices(&a_new_edge, false);
-                                    if nvf.as_shape().is_same(vf.as_shape()) {
-                                        self.my_vertex_index
-                                            .entry(tshape_key(vf.as_shape()))
-                                            .or_insert(a_sign * inde as i32);
-                                    }
-                                    if nvl.as_shape().is_same(vl.as_shape()) {
-                                        self.my_vertex_index
-                                            .entry(tshape_key(vl.as_shape()))
-                                            .or_insert(a_sign * -(inde as i32));
-                                    }
-                                }
+            self.my_degen1 = georges.is_degenerated_first_section();
+            self.my_degen2 = georges.is_degenerated_last_section();
+            let working = georges.shapes().to_vec();
+            self.my_nb_edges_in_section += working[usize::from(self.my_degen1)].nb_children();
+            for (old, new) in self.my_wires.iter().zip(&working) {
+                let new_edges = wire_edges(new)?;
+                for e in children(old.as_shape()) {
+                    let edge = topods::edge(&e)?;
+                    let (vf, vl) = top_exp::vertices(&edge, false);
+                    let pieces = georges.generated_shapes(&edge);
+                    let mut sign = 1;
+                    let mut indices = Vec::with_capacity(pieces.len());
+                    for (kk, piece) in pieces.iter().enumerate() {
+                        let mut at = new_edges.len() + 1;
+                        if let Some(i) = new_edges.iter().position(|w| w.is_same(piece)) {
+                            at = i + 1;
+                            sign = if new_edges[i].orientation() == Orientation::Forward { 1 } else { -1 };
+                        }
+                        indices.push(at);
+                        if kk == 0 || kk + 1 == pieces.len() {
+                            let (nf, nl) = top_exp::vertices(&topods::edge(piece)?, false);
+                            if nf.is_same(&vf) {
+                                bind_new(&mut self.my_vertex_index, &vf, sign * at as i32);
+                            }
+                            if nl.is_same(&vl) {
+                                bind_new(&mut self.my_vertex_index, &vl, -sign * at as i32);
                             }
                         }
-                        self.my_edge_new_indices
-                            .insert(tshape_key(an_edge.as_shape()), i_list);
                     }
-                    itw.next();
+                    bind(&mut self.my_edge_new_indices, &e, indices);
                 }
             }
-            self.my_wires = working_sections;
+            self.my_wires = working;
         } else {
             for (ii, w) in self.my_wires.iter().enumerate() {
-                let mut explo = Explorer::new(w.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
-                let mut inde = 0usize;
-                let mut last_edge = Edge::default();
-                while explo.more() {
-                    inde += 1;
-                    if let Ok(an_edge) = topods::edge(explo.current()) {
-                        self.my_edge_new_indices
-                            .insert(tshape_key(an_edge.as_shape()), vec![inde]);
-                        let (v1, v2) = top_exp::vertices(&an_edge, false);
-                        self.my_vertex_index
-                            .entry(tshape_key(v1.as_shape()))
-                            .or_insert(inde as i32);
-                        self.my_vertex_index
-                            .entry(tshape_key(v2.as_shape()))
-                            .or_insert(-(inde as i32));
-                        last_edge = an_edge;
-                    }
-                    explo.next();
+                let edges = sub_shapes(w.as_shape(), ShapeEnum::Edge);
+                for (k, e) in edges.iter().enumerate() {
+                    let inde = k + 1;
+                    bind(&mut self.my_edge_new_indices, e, vec![inde]);
+                    let (v1, v2) = top_exp::vertices(&topods::edge(e)?, false);
+                    bind_new(&mut self.my_vertex_index, &v1, inde as i32);
+                    bind_new(&mut self.my_vertex_index, &v2, -(inde as i32));
                 }
-                if inde > self.my_nb_edges_in_section {
-                    self.my_nb_edges_in_section = inde;
-                }
-                if inde == 1 && !last_edge.as_shape().is_null() && tool::degenerated(&last_edge) {
+                self.my_nb_edges_in_section = self.my_nb_edges_in_section.max(edges.len());
+                if edges.len() == 1 && tool::degenerated(&topods::edge(&edges[0])?) {
                     if ii == 0 {
-                        self.my_d_egen1 = true;
+                        self.my_degen1 = true;
                     } else {
-                        self.my_d_egen2 = true;
+                        self.my_degen2 = true;
                     }
                 }
             }
         }
 
-        let res = if self.my_wires.len() == 2 || self.my_is_ruled {
-            self.create_ruled()
-        } else {
-            self.create_smoothed()
-        };
-        if res.is_err() {
+        let made = if self.my_wires.len() == 2 || self.my_is_ruled { self.create_ruled() } else { self.create_smoothed() };
+        if made.is_err() || self.my_status != ThruSectionErrorStatus::Done {
             self.my_done = false;
-            return res;
+            return made;
         }
-        if self.my_status != ThruSectionErrorStatus::Done {
-            self.my_done = false;
-            return Ok(());
-        }
-        let _ = encode_regularity(&self.my_shape, 1.0e-2);
+        encode_regularity(&self.my_shape, 1.0e-10)?;
         Ok(())
     }
 
     fn create_ruled(&mut self) -> Result<()> {
-        let nb_sects = self.my_wires.len();
         let mut generator = Generator::new();
         generator.set_mutable_input(self.my_mutable_input);
         for w in &self.my_wires {
             generator.add_wire(w);
         }
         generator.perform()?;
-        let a_status = generator.get_status();
-        if a_status != ThruSectionErrorStatus::Done {
-            self.my_status = a_status;
+        if generator.get_status() != ThruSectionErrorStatus::Done {
+            self.my_status = generator.get_status();
             return Ok(());
         }
         let shell = generator.shell().clone();
-        if self.my_is_solid {
-            let v_closed = self.my_wires[0]
-                .as_shape()
-                .is_same(self.my_wires[nb_sects - 1].as_shape());
-            if v_closed {
-                self.my_shape = orient_closed_solid_shell(shell.as_shape())?;
-            } else {
-                let w1_s = generator.result_shape(self.my_wires[0].as_shape());
-                let w2_s = generator.result_shape(self.my_wires[nb_sects - 1].as_shape());
-                let wire1 = topods::wire(&w1_s)?;
-                let wire2 = topods::wire(&w2_s)?;
-                let (solid, f1, f2) = make_solid_from_shell(&shell, &wire1, &wire2, self.my_pres3d)?;
-                self.my_shape = solid;
-                self.my_first = f1.into_shape();
-                self.my_last = f2.into_shape();
-            }
-        } else {
+        let (first, last) = (&self.my_wires[0], &self.my_wires[self.my_wires.len() - 1]);
+        if !self.my_is_solid {
             self.my_shape = shell.as_shape().clone();
+        } else if first.is_same(last) {
+            self.my_shape = orient_closed_solid_shell(shell.as_shape())?;
+        } else {
+            let wire1 = topods::wire(&generator.result_shape(first))?;
+            let wire2 = topods::wire(&generator.result_shape(last))?;
+            let (solid, f1, f2) = make_solid(&shell, &wire1, &wire2, self.my_pres3d)?;
+            self.my_shape = solid;
+            self.my_first = f1.into_shape();
+            self.my_last = f2.into_shape();
         }
         self.my_done = true;
 
-        // History
-        let mut ef_map = IndexedDataMapOfShapeListOfShape::new();
-        top_exp::map_shapes_and_ancestors(
-            shell.as_shape(),
-            ShapeEnum::Edge,
-            ShapeEnum::Face,
-            &mut ef_map,
-        );
-        let mut vf_map = IndexedDataMapOfShapeListOfShape::new();
-        top_exp::map_shapes_and_ancestors(
-            shell.as_shape(),
-            ShapeEnum::Vertex,
-            ShapeEnum::Face,
-            &mut vf_map,
-        );
-        for i in 0..nb_sects - 1 {
-            let mut exp1 = WireExplorer::new(&self.my_wires[i])?;
-            let mut exp2 = WireExplorer::new(&self.my_wires[i + 1])?;
-            while exp1.more() && exp2.more() {
-                let e1 = exp1.current().clone();
-                let e2 = exp2.current().clone();
-                let degen1 = tool::degenerated(&e1);
-                let degen2 = tool::degenerated(&e2);
-                let mut faces2 = Vec::new();
-                if degen2 {
-                    let (vf2, _) = top_exp::vertices(&e2, false);
-                    let vd = generator.result_shape(vf2.as_shape());
-                    let idx = vf_map.find_index(&vd);
-                    if idx > 0 {
-                        for f in vf_map.find_from_index(idx) {
-                            faces2.push(tshape_key(f));
-                        }
-                    }
-                } else {
-                    let r2 = generator.result_shape(e2.as_shape());
-                    let idx = ef_map.find_index(&r2);
-                    if idx > 0 {
-                        for f in ef_map.find_from_index(idx) {
-                            faces2.push(tshape_key(f));
-                        }
-                    }
+        // Which face stands on which edge: the one that touches the edge and the edge opposite.
+        let by_edge = ancestors(shell.as_shape(), ShapeEnum::Edge, ShapeEnum::Face);
+        let by_vertex = ancestors(shell.as_shape(), ShapeEnum::Vertex, ShapeEnum::Face);
+        let faces_at = |e: &Edge, degenerated: bool| -> Result<&[Shape]> {
+            if degenerated {
+                find(&by_vertex, &generator.result_shape(&top_exp::first_vertex(e, false)))
+            } else {
+                find(&by_edge, &generator.result_shape(e))
+            }
+        };
+        for pair in self.my_wires.windows(2) {
+            let (w1, w2) = (wire_edges(&pair[0])?, wire_edges(&pair[1])?);
+            let (mut i1, mut i2) = (0, 0);
+            let mut more = !w1.is_empty() && !w2.is_empty();
+            while more {
+                let (e1, e2) = (&w1[i1], &w2[i2]);
+                let (degen1, degen2) = (tool::degenerated(e1), tool::degenerated(e2));
+                let mut faces = MapOfShape::new();
+                for f in faces_at(e2, degen2)? {
+                    faces.add(f);
                 }
-                if degen1 {
-                    let (vf1, _) = top_exp::vertices(&e1, false);
-                    let vd = generator.result_shape(vf1.as_shape());
-                    let idx = vf_map.find_index(&vd);
-                    if idx > 0 {
-                        for f in vf_map.find_from_index(idx) {
-                            if faces2.contains(&tshape_key(f)) {
-                                self.my_edge_face
-                                    .insert(tshape_key(e1.as_shape()), f.clone());
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    let r1 = generator.result_shape(e1.as_shape());
-                    let idx = ef_map.find_index(&r1);
-                    if idx > 0 {
-                        for f in ef_map.find_from_index(idx) {
-                            if faces2.contains(&tshape_key(f)) {
-                                self.my_edge_face
-                                    .insert(tshape_key(e1.as_shape()), f.clone());
-                                break;
-                            }
-                        }
-                    }
+                if let Some(f) = faces_at(e1, degen1)?.iter().find(|f| faces.contains(f)) {
+                    bind(&mut self.my_edge_face, e1, f.clone());
                 }
                 if !degen1 {
-                    let _ = exp1.next();
+                    i1 += 1;
                 }
                 if !degen2 {
-                    let _ = exp2.next();
+                    i2 += 1;
                 }
+                more = match (degen1, degen2) {
+                    (false, false) => i1 < w1.len() && i2 < w2.len(),
+                    (true, false) => i2 < w2.len(),
+                    (false, true) => i1 < w1.len(),
+                    // (Two points in a row: OCCT would go on for ever.)
+                    (true, true) => false,
+                };
             }
         }
         self.my_generator = Some(generator);
@@ -658,274 +480,190 @@ impl ThruSections {
 
     fn create_smoothed(&mut self) -> Result<()> {
         let nb_sects = self.my_wires.len();
-        let mut w1_point = true;
-        {
-            let mut exp = WireExplorer::new(&self.my_wires[0])?;
-            while exp.more() {
-                w1_point = w1_point && tool::degenerated(exp.current());
-                let _ = exp.next();
-            }
+        let mut sections = Vec::with_capacity(nb_sects);
+        for w in &self.my_wires {
+            sections.push(wire_edges(w)?);
         }
-        let mut w2_point = true;
-        {
-            let mut exp = WireExplorer::new(&self.my_wires[nb_sects - 1])?;
-            while exp.more() {
-                w2_point = w2_point && tool::degenerated(exp.current());
-                let _ = exp.next();
-            }
-        }
-        let v_closed = self.my_wires[0]
-            .as_shape()
-            .is_same(self.my_wires[nb_sects - 1].as_shape());
+        let w1_point = sections[0].iter().all(tool::degenerated);
+        let w2_point = sections[nb_sects - 1].iter().all(tool::degenerated);
+        let v_closed = self.my_wires[0].is_same(&self.my_wires[nb_sects - 1]);
+        let nb_edges = sections[usize::from(w1_point)].len();
 
-        let ref_wire = if !w1_point {
-            &self.my_wires[0]
-        } else {
-            &self.my_wires[1]
-        };
-        let mut nb_edges = 0usize;
-        {
-            let mut exp = WireExplorer::new(ref_wire)?;
-            while exp.more() {
-                nb_edges += 1;
-                let _ = exp.next();
-            }
-        }
-
+        // One row of edges for every section; a point stands for as many edges as the others have.
         let mut u_closed = true;
         let mut shapes: Vec<Edge> = Vec::with_capacity(nb_sects * nb_edges);
-        for (i, wire) in self.my_wires.iter().enumerate() {
-            if !wire.as_shape().closed() {
+        for (i, (wire, edges)) in self.my_wires.iter().zip(&sections).enumerate() {
+            if !wire.closed() {
                 let (v1, v2) = top_exp::wire_vertices(wire);
-                if v1.as_shape().is_null() || !v1.as_shape().is_same(v2.as_shape()) {
+                if !v1.is_same(&v2) {
                     u_closed = false;
                 }
             }
-            let mut exp = WireExplorer::new(wire)?;
             if (i == 0 && w1_point) || (i + 1 == nb_sects && w2_point) {
-                let de = exp.current().clone();
-                for _ in 0..nb_edges {
-                    shapes.push(de.clone());
-                }
+                let point = edges.first().ok_or(Error::NoSuchObject("BRepTools_WireExplorer::Current"))?;
+                shapes.extend(std::iter::repeat_n(point.clone(), nb_edges));
             } else {
-                while exp.more() {
-                    shapes.push(exp.current().clone());
-                    let _ = exp.next();
-                }
+                shapes.extend(edges.iter().cloned());
             }
         }
+        if shapes.len() != nb_sects * nb_edges {
+            // (OCCT fails later, on an index out of range or on an edge that is null.)
+            return Err(Error::OutOfRange("BRepOffsetAPI_ThruSections::CreateSmoothed: sections with other numbers of edges"));
+        }
 
-        let ts_opt = self.total_surf(&shapes, nb_sects, nb_edges, w1_point, w2_point, v_closed)?;
-        let ts = match ts_opt {
-            Some(s) => s,
-            None => {
-                self.my_status = ThruSectionErrorStatus::Failed;
-                return Ok(());
-            }
+        let Some(total) = self.total_surf(&shapes, nb_sects, nb_edges, w1_point, w2_point, v_closed)? else {
+            self.my_status = ThruSectionErrorStatus::Failed;
+            return Ok(());
         };
 
         let bb = Builder;
         let shell = bb.make_shell();
-        let new_w1 = bb.make_wire();
-        let new_w2 = bb.make_wire();
-        let mut v_couture = vec![Edge::default(); nb_edges];
+        let (new_w1, new_w2) = (bb.make_wire(), bb.make_wire());
+        let tol = confusion();
+        let line = |x: f64, y: f64, d: Dir2d| -> Option<HCurve2d> { Some(Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(x, y), d)))) };
+        let ends = |e: &Edge| {
+            let (f, l) = top_exp::vertices(e, false);
+            if e.orientation() == Orientation::Reversed { (l, f) } else { (f, l) }
+        };
+        let add_ends = |e: &Edge, f: &Vertex, l: &Vertex, range: (f64, f64)| -> Result<()> {
+            bb.add(e.as_shape(), f.oriented(Orientation::Forward).as_shape())?;
+            bb.add(e.as_shape(), l.oriented(Orientation::Reversed).as_shape())?;
+            bb.range(e, range.0, range.1, false)?;
+            Ok(())
+        };
         let mut couture = Edge::default();
-        let mut edge4_prev = Edge::default();
-
+        let mut before = Edge::default();
         for i in 0..nb_edges {
-            let mut surface = ts.clone();
-            let ui1 = precise_u_par(i as f64, &surface);
-            let ui2 = precise_u_par((i + 1) as f64, &surface);
-            let v0 = surface.v_knot(surface.first_v_knot_index())?;
-            let v1 = surface.v_knot(surface.last_v_knot_index())?;
-            surface.segment(ui1, ui2, v0, v1, p_confusion(), p_confusion())?;
-            let h_surf: HSurface = Arc::new(Surface::BSpline(surface.clone()));
-
-            let e_first = &shapes[i];
-            let (mut v1f, mut v1l) = top_exp::vertices(e_first, false);
-            if e_first.as_shape().orientation() == Orientation::Reversed {
-                std::mem::swap(&mut v1f, &mut v1l);
-            }
-            let first_edge = e_first.as_shape().clone();
-
-            let e_last = &shapes[(nb_sects - 1) * nb_edges + i];
-            let (mut v2f, mut v2l) = top_exp::vertices(e_last, false);
-            if e_last.as_shape().orientation() == Orientation::Reversed {
-                std::mem::swap(&mut v2f, &mut v2l);
-            }
-
-            let face = bb.make_face(Some(h_surf.clone()), confusion());
-            let w = bb.make_wire();
+            // The part of the whole surface over this edge.
+            let mut surface = total.clone();
+            let u1 = precise_u_par(i as f64, &surface)?;
+            let u2 = precise_u_par((i + 1) as f64, &surface)?;
+            let v1 = surface.v_knot(surface.first_v_knot_index())?;
+            let v2 = surface.v_knot(surface.last_v_knot_index())?;
+            surface.segment(u1, u2, v1, v2, p_confusion(), p_confusion())?;
             let (f1, l1, f2, l2) = surface.bounds();
-
-            // edge 1
-            let edge1 = if w1_point {
-                shapes[0].empty_copied().oriented(Orientation::Forward)
-            } else {
-                let c: HCurve = Arc::new(surface.v_iso_check(f2, true)?);
-                bb.make_edge(Some(c), confusion())
+            let iso_edge = |c: Curve| -> Edge {
+                let c: HCurve = Arc::new(c);
+                bb.make_edge(Some(c), tol)
             };
-            bb.add(edge1.as_shape(), v1f.oriented(Orientation::Forward).as_shape())?;
-            bb.add(edge1.as_shape(), v1l.oriented(Orientation::Reversed).as_shape())?;
-            bb.range(&edge1, f1, l1, false)?;
-            if v_closed {
-                v_couture[i] = edge1.clone();
+            let (v1f, v1l) = ends(&shapes[i]);
+            let (v2f, v2l) = ends(&shapes[(nb_sects - 1) * nb_edges + i]);
+            let face = bb.make_face(Some(Arc::new(Surface::BSpline(surface.clone()))), tol);
+            let w = bb.make_wire();
+
+            // The four borders: along the first section, along the last, and the two between.
+            let edge1 = if w1_point { shapes[0].empty_copied().oriented(Orientation::Forward) } else { iso_edge(surface.v_iso(f2)?) };
+            add_ends(&edge1, &v1f, &v1l, (f1, l1))?;
+            let edge2 = if v_closed {
+                edge1.clone()
+            } else {
+                let last = &shapes[nb_sects * nb_edges - 1];
+                let e = if w2_point { last.empty_copied().oriented(Orientation::Forward) } else { iso_edge(surface.v_iso(l2)?) };
+                add_ends(&e, &v2f, &v2l, (f1, l1))?;
+                e
             }
-
-            // edge 2
-            let mut edge2 = if v_closed {
-                v_couture[i].clone()
-            } else {
-                let e2 = if w2_point {
-                    shapes[nb_sects * nb_edges - 1]
-                        .empty_copied()
-                        .oriented(Orientation::Forward)
-                } else {
-                    let c: HCurve = Arc::new(surface.v_iso_check(l2, true)?);
-                    bb.make_edge(Some(c), confusion())
-                };
-                bb.add(e2.as_shape(), v2f.oriented(Orientation::Forward).as_shape())?;
-                bb.add(e2.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
-                bb.range(&e2, f1, l1, false)?;
-                e2
-            };
-            edge2 = edge2.reversed();
-
-            // edge 3
-            let mut edge3 = if i == 0 {
-                let c: HCurve = Arc::new(surface.u_iso_check(f1, true)?);
-                let e3 = bb.make_edge(Some(c), confusion());
-                bb.add(e3.as_shape(), v1f.oriented(Orientation::Forward).as_shape())?;
-                bb.add(e3.as_shape(), v2f.oriented(Orientation::Reversed).as_shape())?;
-                bb.range(&e3, f2, l2, false)?;
+            .reversed();
+            let edge3 = if i == 0 {
+                let e = iso_edge(surface.u_iso(f1)?);
+                add_ends(&e, &v1f, &v2f, (f2, l2))?;
                 if u_closed {
-                    couture = e3.clone();
+                    couture = e.clone();
                 }
-                e3
+                e
             } else {
-                edge4_prev.clone()
-            };
-            edge3 = edge3.reversed();
-
-            // edge 4
+                before
+            }
+            .reversed();
             let edge4 = if u_closed && i + 1 == nb_edges {
                 couture.clone()
             } else {
-                let c: HCurve = Arc::new(surface.u_iso_check(l1, true)?);
-                let e4 = bb.make_edge(Some(c), confusion());
-                bb.add(e4.as_shape(), v1l.oriented(Orientation::Forward).as_shape())?;
-                bb.add(e4.as_shape(), v2l.oriented(Orientation::Reversed).as_shape())?;
-                bb.range(&e4, f2, l2, false)?;
-                e4
+                let e = iso_edge(surface.u_iso(l1)?);
+                add_ends(&e, &v1l, &v2l, (f2, l2))?;
+                e
             };
-            edge4_prev = edge4.clone();
+            for e in [&edge1, &edge4, &edge2, &edge3] {
+                bb.add(w.as_shape(), e.as_shape())?;
+            }
 
-            bb.add(w.as_shape(), edge1.as_shape())?;
-            bb.add(w.as_shape(), edge4.as_shape())?;
-            bb.add(w.as_shape(), edge2.as_shape())?;
-            bb.add(w.as_shape(), edge3.as_shape())?;
-
-            // PCurves
-            let dx = Dir2d::new(1.0, 0.0)?;
-            let dy = Dir2d::new(0.0, 1.0)?;
+            let (dx, dy) = (Dir2d::DX, Dir2d::DY);
             if v_closed {
-                let pc1: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, f2), dx)));
-                let pc2: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, l2), dx)));
-                bb.update_edge_pcurves_face(&edge1, Some(pc1), Some(pc2), &face, confusion())?;
+                bb.update_edge_pcurves_face(&edge1, line(0.0, f2, dx), line(0.0, l2, dx), &face, tol)?;
                 bb.range_face(&edge1, &face, f1, l1)?;
             } else {
-                let pc1: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, f2), dx)));
-                let pc2: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, l2), dx)));
-                bb.update_edge_pcurve_face(&edge1, Some(pc1), &face, confusion())?;
+                bb.update_edge_pcurve_face(&edge1, line(0.0, f2, dx), &face, tol)?;
                 bb.range_face(&edge1, &face, f1, l1)?;
-                bb.update_edge_pcurve_face(&edge2, Some(pc2), &face, confusion())?;
+                bb.update_edge_pcurve_face(&edge2, line(0.0, l2, dx), &face, tol)?;
                 bb.range_face(&edge2, &face, f1, l1)?;
             }
             if u_closed && nb_edges == 1 {
-                let pc3: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(l1, 0.0), dy)));
-                let pc4: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(f1, 0.0), dy)));
-                bb.update_edge_pcurves_face(&edge3, Some(pc3), Some(pc4), &face, confusion())?;
+                bb.update_edge_pcurves_face(&edge3, line(l1, 0.0, dy), line(f1, 0.0, dy), &face, tol)?;
                 bb.range_face(&edge3, &face, f2, l2)?;
             } else {
-                let pc3: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(f1, 0.0), dy)));
-                let pc4: HCurve2d = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(l1, 0.0), dy)));
-                bb.update_edge_pcurve_face(&edge3, Some(pc3), &face, confusion())?;
+                bb.update_edge_pcurve_face(&edge3, line(f1, 0.0, dy), &face, tol)?;
                 bb.range_face(&edge3, &face, f2, l2)?;
-                bb.update_edge_pcurve_face(&edge4, Some(pc4), &face, confusion())?;
+                bb.update_edge_pcurve_face(&edge4, line(l1, 0.0, dy), &face, tol)?;
                 bb.range_face(&edge4, &face, f2, l2)?;
             }
             bb.add(face.as_shape(), w.as_shape())?;
             bb.add(shell.as_shape(), face.as_shape())?;
-
             bb.add(new_w1.as_shape(), edge1.reversed().as_shape())?;
             bb.add(new_w2.as_shape(), edge2.reversed().as_shape())?;
-            self.my_edge_face
-                .insert(tshape_key(&first_edge), face.into_shape());
+            bind(&mut self.my_edge_face, &shapes[i], face.into_shape());
+            before = edge4;
         }
-
         if u_closed && w1_point && w2_point {
-            shell.as_shape().set_closed(true);
+            shell.set_closed(true);
         }
 
-        if self.my_is_solid {
-            if v_closed {
-                self.my_shape = orient_closed_solid_shell(shell.as_shape())?;
-            } else {
-                let (solid, f1, f2) =
-                    make_solid_from_shell(&shell, &new_w1, &new_w2, self.my_pres3d)?;
-                self.my_shape = solid;
-                self.my_first = f1.into_shape();
-                self.my_last = f2.into_shape();
-            }
-        } else {
+        if !self.my_is_solid {
             self.my_shape = shell.into_shape();
+        } else if v_closed {
+            self.my_shape = orient_closed_solid_shell(shell.as_shape())?;
+        } else {
+            let (solid, f1, f2) = make_solid(&shell, &new_w1, &new_w2, self.my_pres3d)?;
+            self.my_shape = solid;
+            self.my_first = f1.into_shape();
+            self.my_last = f2.into_shape();
         }
         self.my_done = true;
 
-        // SameParameter pass
-        let mut vertex_tol_map: HashMap<usize, (Vertex, f64)> = HashMap::new();
-        let mut explo = Explorer::new(&self.my_shape, ShapeEnum::Edge, ShapeEnum::Shape);
-        while explo.more() {
-            if let Ok(cur_edge) = topods::edge(explo.current()) {
-                let _ = bb.same_range(&cur_edge, false);
-                let _ = bb.same_parameter(&cur_edge, false);
-                let tol = tool::tolerance_edge(&cur_edge);
-                if self.my_mutable_input {
-                    let _ = same_parameter_edge_ext(&cur_edge, tol, false);
-                } else if let Ok((_, new_tol)) = same_parameter_edge_ext(&cur_edge, tol, true) {
-                    if new_tol > 0.0 {
-                        let (v1, v2) = top_exp::vertices(&cur_edge, false);
-                        for v in [v1, v2] {
-                            if !v.as_shape().is_null() {
-                                let k = tshape_key(v.as_shape());
-                                let entry = vertex_tol_map.entry(k).or_insert((v.clone(), new_tol));
-                                if entry.1 < new_tol {
-                                    entry.1 = new_tol;
-                                }
-                            }
-                        }
+        let mut vertex_tol: IndexedDataMapOfShape<f64> = IndexedDataMapOfShape::new();
+        for e in sub_shapes(&self.my_shape, ShapeEnum::Edge) {
+            let e = topods::edge(&e)?;
+            bb.same_range(&e, false)?;
+            bb.same_parameter(&e, false)?;
+            let tol = tool::tolerance_edge(&e);
+            if self.my_mutable_input {
+                same_parameter_edge(&e, tol)?;
+                continue;
+            }
+            // The vertices belong to the sections: what they would become is noted, and copies take it.
+            let (_, new_tol) = same_parameter_edge_ext(&e, tol, true)?;
+            if new_tol > 0.0 {
+                let (v1, v2) = top_exp::vertices(&e, false);
+                for v in [v1, v2] {
+                    if !v.is_null() && vertex_tol.seek(&v).is_none_or(|t| *t < new_tol) {
+                        bind(&mut vertex_tol, &v, new_tol);
                     }
                 }
             }
-            explo.next();
         }
-
-        if !self.my_mutable_input && !vertex_tol_map.is_empty() {
+        if !self.my_mutable_input {
             let mut reshaper = ReShape::new();
-            for (_, (v, new_tol)) in vertex_tol_map {
-                if tool::tolerance_vertex(&v) < new_tol {
-                    let nv = v.empty_copied();
-                    let _ = bb.update_vertex_tol(&nv, new_tol);
-                    reshaper.replace(v.as_shape(), nv.as_shape());
+            for (v, new_tol) in vertex_tol.iter() {
+                let v = topods::vertex(v)?;
+                if tool::tolerance_vertex(&v) < *new_tol {
+                    let copy = v.empty_copied();
+                    bb.update_vertex_tol(&copy, *new_tol)?;
+                    reshaper.replace(v.as_shape(), copy.as_shape());
                 }
             }
-            if let Ok(s) = reshaper.apply(&self.my_shape, ShapeEnum::Shape) {
-                self.my_shape = s;
-            }
+            self.my_shape = reshaper.apply(&self.my_shape, ShapeEnum::Shape)?;
         }
         Ok(())
     }
 
+    /// `TotalSurf`: every section as one curve, and one surface through them all.
     fn total_surf(
         &self,
         shapes: &[Edge],
@@ -935,102 +673,216 @@ impl ThruSections {
         w2_point: bool,
         v_closed: bool,
     ) -> Result<Option<BSplineSurface>> {
-        let mut jdeb = 1usize;
-        let mut jfin = nb_sects;
         let mut section = GeomFillSectionGenerator::new();
-        let mut bs1: Option<BSplineCurve> = None;
-
+        let point = |e: &Edge| -> Result<HCurve> {
+            let (vl, vf) = top_exp::vertices(e, false);
+            Ok(Arc::new(Curve::BSpline(BSplineCurve::new(vec![tool::pnt(&vf), tool::pnt(&vl)], vec![0.0, 1.0], vec![2, 2], 1, false)?)))
+        };
+        let first = usize::from(w1_point);
+        let last = nb_sects - usize::from(w2_point);
         if w1_point {
-            jdeb += 1;
-            let (vl, vf) = top_exp::vertices(&shapes[0], false);
-            let pts = vec![tool::pnt(&vf), tool::pnt(&vl)];
-            let bs_pt = BSplineCurve::new(pts, vec![0.0, 1.0], vec![2, 2], 1, false)?;
-            section.add_curve(&Arc::new(Curve::BSpline(bs_pt)))?;
+            section.add_curve(&point(&shapes[0])?)?;
         }
-        if w2_point {
-            jfin -= 1;
-        }
-
-        for j in jdeb..=jfin {
-            if j == jfin && v_closed {
-                if let Some(ref b1) = bs1 {
-                    section.add_curve(&Arc::new(Curve::BSpline(b1.clone())))?;
-                }
-            } else {
-                let first_e = &shapes[(j - 1) * nb_edges];
-                let curv_bs = edge_to_bspline(first_e)?;
-                let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::RationalC1);
-                let _ = comp.add(&Curve::BSpline(curv_bs), confusion(), true, false, 1)?;
-                for i in 1..nb_edges {
-                    let next_e = &shapes[(j - 1) * nb_edges + i];
-                    let (vf, vl) = top_exp::vertices(next_e, false);
-                    let tol_v = confusion()
-                        .max(tool::tolerance_vertex(&vf))
-                        .max(tool::tolerance_vertex(&vl))
-                        .min(1.0e-3);
-                    let c_bs = edge_to_bspline(next_e)?;
-                    let _ = comp.add(&Curve::BSpline(c_bs), tol_v, true, false, 1)?;
-                }
-                let bs = comp
-                    .bspline_curve()
-                    .cloned()
-                    .ok_or(Error::Failure("ThruSections: CompCurveToBSplineCurve failed"))?;
-                section.add_curve(&Arc::new(Curve::BSpline(bs.clone())))?;
-                if j == jdeb && v_closed {
-                    bs1 = Some(bs);
-                }
+        let mut first_curve: Option<HCurve> = None;
+        for j in first..last {
+            if let (true, Some(c)) = (j + 1 == last && v_closed, &first_curve) {
+                section.add_curve(c)?;
+                continue;
+            }
+            let row = &shapes[j * nb_edges..(j + 1) * nb_edges];
+            let Some(c) = edge_curve(&row[0])? else { return Ok(None) };
+            let mut comp = CompCurveToBSplineCurve::with_curve(&c, ParameterisationType::TgtThetaOver2)?;
+            for e in &row[1..] {
+                let (vf, vl) = top_exp::vertices(e, false);
+                let tol = confusion().max(tool::tolerance_vertex(&vf)).max(tool::tolerance_vertex(&vl)).min(1.0e-3);
+                let Some(c) = edge_curve(e)? else { return Ok(None) };
+                comp.add(&c, tol, true, false, 1)?;
+            }
+            let c: HCurve = Arc::new(Curve::BSpline(comp.bspline_curve().cloned().ok_or(Error::Failure("GeomConvert_CompCurveToBSplineCurve"))?));
+            section.add_curve(&c)?;
+            if j == first && v_closed {
+                first_curve = Some(c);
             }
         }
-
         if w2_point {
-            let (vl, vf) = top_exp::vertices(&shapes[nb_sects * nb_edges - 1], false);
-            let pts = vec![tool::pnt(&vf), tool::pnt(&vl)];
-            let bs_pt = BSplineCurve::new(pts, vec![0.0, 1.0], vec![2, 2], 1, false)?;
-            section.add_curve(&Arc::new(Curve::BSpline(bs_pt)))?;
+            section.add_curve(&point(&shapes[nb_sects * nb_edges - 1])?)?;
         }
 
         section.perform(p_confusion())?;
         let line = GeomFillLine::new(nb_sects as i32);
         let nb_it = if self.my_pres3d <= 1.0e-3 { 0 } else { 3 };
         let degmin = 2;
-        let degmax = self.my_deg_max.max(degmin);
-        let mut an_approx =
-            AppSurf::with_params(degmin, degmax, self.my_pres3d, self.my_pres3d, nb_it, false);
-        an_approx.set_continuity(self.my_continuity);
+        let mut approx = AppSurf::with_params(degmin, self.my_deg_max.max(degmin), self.my_pres3d, self.my_pres3d, nb_it, false);
+        approx.set_continuity(self.my_continuity);
         if self.my_use_smoothing {
-            an_approx.set_criterium_weight(
-                self.my_crit_weights[0],
-                self.my_crit_weights[1],
-                self.my_crit_weights[2],
-            )?;
-            an_approx.perform_smoothing(&line, &section)?;
+            let [w1, w2, w3] = self.my_crit_weights;
+            approx.set_criterium_weight(w1, w2, w3)?;
+            approx.perform_smoothing(&line, &section)?;
         } else {
-            an_approx.set_par_type(self.my_param_type);
-            an_approx.perform(&line, &section, true)?;
+            approx.set_par_type(self.my_param_type);
+            approx.perform(&line, &section, true)?;
         }
+        if !approx.is_done() {
+            return Ok(None);
+        }
+        let (udeg, vdeg, _, nb_v, _, _) = approx.surf_shape()?;
+        Ok(Some(BSplineSurface::new_rational(
+            approx.surf_poles(),
+            approx.surf_weights(),
+            nb_v,
+            approx.surf_u_knots(),
+            approx.surf_v_knots(),
+            approx.surf_u_mults(),
+            approx.surf_v_mults(),
+            udeg,
+            vdeg,
+            false,
+            false,
+        )?))
+    }
 
-        if an_approx.is_done() {
-            let (udeg, vdeg, _nup, nvp, _nuk, _nvk) = an_approx.surf_shape()?;
-            let surf = BSplineSurface::new_rational(
-                an_approx.surf_poles(),
-                an_approx.surf_weights(),
-                nvp,
-                an_approx.surf_u_knots(),
-                an_approx.surf_v_knots(),
-                an_approx.surf_u_mults(),
-                an_approx.surf_v_mults(),
-                udeg,
-                vdeg,
-                false,
-                false,
-            )?;
-            Ok(Some(surf))
-        } else {
-            Ok(None)
+    /// `Generated`: the faces that grew from an edge of a section, or the long edges that start at a vertex of the
+    /// first one (or at a point that is a whole section). OCCT raises for some shapes; so does this.
+    pub fn generated(&self, s: &Shape) -> Result<Vec<Shape>> {
+        let faces = sub_shapes(&self.my_shape, ShapeEnum::Face);
+        let nb_wires = self.my_wires.len();
+        match s.shape_type() {
+            ShapeEnum::Edge => {
+                let Some(indices) = self.my_edge_new_indices.seek(s) else { return Ok(Vec::new()) };
+                let rounds = if self.my_is_ruled { nb_wires.saturating_sub(1).max(1) } else { 1 };
+                let all = (0..rounds).flat_map(|k| indices.iter().map(move |i| i + k * self.my_nb_edges_in_section));
+                Ok(all.filter_map(|i| faces.get(i - 1).cloned()).collect())
+            }
+            ShapeEnum::Vertex => {
+                let Some(index) = self.my_vertex_index.seek(s) else { return Ok(Vec::new()) };
+                let is_end = |degenerated: bool, w: &Wire| {
+                    degenerated && Explorer::new(w.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape).current().is_same(s)
+                };
+                if is_end(self.my_degen1, &self.my_wires[0]) {
+                    return self.edges_from_point(s, true);
+                }
+                if is_end(self.my_degen2, &self.my_wires[nb_wires - 1]) {
+                    return self.edges_from_point(s, false);
+                }
+                self.edges_from_vertex(*index, &faces)
+            }
+            _ => Ok(Vec::new()),
         }
     }
 
-    /// Silence unused import lint if `BRepAdaptorSurface`/`CurveType` aren't needed later.
-    #[allow(dead_code)]
-    fn _unused_types(_: Option<BRepAdaptorSurface>, _: Option<CurveType>, _: Option<Pnt>) {}
+    /// What a shape of the sections became in the result. (The generator only copies what it may not change.)
+    fn result_of(&self, s: &Shape) -> Shape {
+        match &self.my_generator {
+            Some(g) if self.my_is_ruled || !self.my_mutable_input => g.result_shape(s),
+            _ => s.clone(),
+        }
+    }
+
+    fn edges_from_point(&self, s: &Shape, at_start: bool) -> Result<Vec<Shape>> {
+        let map = ancestors(&self.my_shape, ShapeEnum::Vertex, ShapeEnum::Edge);
+        let point = self.result_of(s);
+        let mut edges = IndexedMapOfShape::new();
+        for e in find(&map, &point)? {
+            let edge = topods::edge(e)?;
+            if !tool::degenerated(&edge) {
+                // (One vertex may be both ends of the loft: only edges that go the right way count.)
+                let (f, l) = top_exp::vertices(&edge, false);
+                if point.is_same(if at_start { &f } else { &l }) {
+                    edges.add(e);
+                }
+            }
+        }
+        let nb_wires = self.my_wires.len();
+        let mut out = Vec::new();
+        for e in edges.iter() {
+            out.push(e.clone());
+            if !self.my_is_ruled {
+                continue;
+            }
+            let mut edge = e.clone();
+            for i in 2..nb_wires {
+                let section = if at_start { i } else { nb_wires + 1 - i };
+                let ends = topods::edge(&edge)?;
+                let v = if at_start { top_exp::last_vertex(&ends, false) } else { top_exp::first_vertex(&ends, false) };
+                let around = find(&map, &v)?;
+                let mut in_section = IndexedMapOfShape::new();
+                top_exp::map_shapes(&self.result_of(&self.my_wires[section - 1]), ShapeEnum::Edge, &mut in_section);
+                let next = around.iter().find(|n| !n.is_same(&edge) && !in_section.contains(n)).or(around.last());
+                edge = next.cloned().unwrap_or_default();
+                out.push(edge.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn edges_from_vertex(&self, index: i32, faces: &[Shape]) -> Result<Vec<Shape>> {
+        let at_start = index > 0;
+        let mut index = index.unsigned_abs() as usize;
+        let forward = |i: usize| -> Result<Face> {
+            let f = faces.get(i - 1).ok_or(Error::OutOfRange("NCollection_Sequence::Value"))?;
+            Ok(topods::face(&f.oriented(Orientation::Forward))?)
+        };
+        let face = forward(index)?;
+        let mut map = ancestors(face.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge);
+        let edges = sub_shapes(face.as_shape(), ShapeEnum::Edge);
+        let none = || Error::NoSuchObject("TopExp_Explorer::Current");
+        let mut edge = if self.my_degen1 && BRepAdaptorSurface::new(&face, false)?.get_type() == SurfaceType::Plane {
+            // Three edges: the first or the third.
+            edges.get(if at_start { 2 } else { 0 }).ok_or_else(none)?.clone()
+        } else {
+            let mut exp = WireExplorer::new(&self.my_wires[0])?;
+            let (mut first_edge, mut start) = (Edge::default(), Vertex::default());
+            let mut i = 1;
+            while exp.more() {
+                first_edge = exp.current().clone();
+                if i == index {
+                    first_edge = topods::edge(&self.result_of(&first_edge))?;
+                    start = exp.current_vertex().clone();
+                    break;
+                }
+                exp.next()?;
+                i += 1;
+            }
+            let in_face = edges.first().ok_or_else(none)?;
+            let (a, b) = top_exp::vertices(&first_edge, false);
+            let vertex = if a.is_same(&start) == at_start { a } else { b };
+            let wanted = if at_start { Orientation::Reversed } else { Orientation::Forward };
+            let around = find(&map, &vertex)?;
+            let mut found = around.last();
+            for e in around {
+                if !e.is_same(in_face) && !tool::degenerated(&topods::edge(e)?) && e.orientation() == wanted {
+                    found = Some(e);
+                    break;
+                }
+            }
+            found.cloned().ok_or_else(none)?
+        };
+        let mut out = vec![edge.clone()];
+        if self.my_is_ruled {
+            // The chain of long edges to the last section: each step leaves the vertex by the other edge of the face.
+            let other = |list: &[Shape], e: &Shape| -> Result<Shape> {
+                let (f, l) = (list.first().ok_or_else(none)?, list.last().ok_or_else(none)?);
+                Ok(if e.is_same(f) { l.clone() } else { f.clone() })
+            };
+            for _ in 2..self.my_wires.len() {
+                let v = top_exp::last_vertex(&topods::edge(&edge)?, false);
+                let first_edge = other(find(&map, &v)?, &edge)?;
+                index += self.my_nb_edges_in_section;
+                map = ancestors(forward(index)?.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge);
+                edge = other(find(&map, &v)?, &first_edge)?;
+                out.push(edge.clone());
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn bind_new<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape, v: V) {
+    if !m.contains(k) {
+        m.add(k, v);
+    }
+}
+
+fn edge_curve(e: &Edge) -> Result<Option<Curve>> {
+    Ok(edge_to_bspline(e, true)?.map(Curve::BSpline))
 }

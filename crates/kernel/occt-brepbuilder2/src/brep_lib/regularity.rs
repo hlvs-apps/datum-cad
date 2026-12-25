@@ -44,7 +44,7 @@ fn dir(v: XYZ) -> Result<Dir> {
 }
 
 /// CSLib::Normal(D1U, D1V, SinTol): the normal when both derivatives are non-null and not parallel.
-pub(crate) fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>> {
+pub fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>> {
     let d1u_mag = d1u.square_magnitude();
     let d1v_mag = d1v.square_magnitude();
     let x = d1u.crossed(d1v);

@@ -12,7 +12,7 @@ use occt_math::linalg::Gauss;
 use occt_math::{Matrix, NewtonFunctionSetRoot, Vector};
 use std::sync::Arc;
 
-use crate::location::LocationLaw;
+use crate::location::{is_not_identity, LocationLaw};
 use crate::trihedron::{DraftTrihedron, TrihedronLaw};
 use crate::{Error, Result};
 
@@ -67,17 +67,17 @@ impl Tensor {
 /// Port of `GeomFill_FunctionDraft`.
 pub struct FunctionDraft<'a> {
     the_surface: &'a GeomAdaptorSurface,
-    the_curve: &'a GeomAdaptorCurve,
+    the_curve: &'a CurveAdaptor,
 }
 
 impl<'a> FunctionDraft<'a> {
-    pub fn new(s: &'a GeomAdaptorSurface, c: &'a GeomAdaptorCurve) -> Self {
+    pub fn new(s: &'a GeomAdaptorSurface, c: &'a CurveAdaptor) -> Self {
         Self { the_surface: s, the_curve: c }
     }
 
     pub fn deriv_t(
         &self,
-        c: &GeomAdaptorCurve,
+        c: &CurveAdaptor,
         param: f64,
         w: f64,
         dn: &Vec3,
@@ -94,7 +94,7 @@ impl<'a> FunctionDraft<'a> {
 
     pub fn deriv2_t(
         &self,
-        c: &GeomAdaptorCurve,
+        c: &CurveAdaptor,
         param: f64,
         w: f64,
         d2n: &Vec3,
@@ -196,8 +196,8 @@ pub struct LocationDraft {
     trans: Mat,
     my_law: DraftTrihedron,
     my_surf: Option<GeomAdaptorSurface>,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     my_dir: Dir,
     my_angle: f64,
     my_nb_pts: usize,
@@ -310,7 +310,21 @@ impl LocationDraft {
 }
 
 impl LocationLaw for LocationDraft {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn copy_box(&self) -> Result<Box<dyn LocationLaw>> {
+        let mut copy = LocationDraft::new(&self.my_dir, self.my_angle)?;
+        if let Some(c) = &self.my_curve {
+            copy.set_curve(c)?;
+        }
+        if let Some(s) = &self.my_surf {
+            copy.set_stop_surf(s)?;
+        }
+        if self.with_trans {
+            copy.set_trsf(&self.trans);
+        }
+        Ok(Box::new(copy))
+    }
+
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         let ok = self.my_law.set_curve(c)?;
@@ -318,23 +332,13 @@ impl LocationLaw for LocationDraft {
         Ok(ok)
     }
 
-    fn get_curve(&self) -> Option<&GeomAdaptorCurve> {
+    fn get_curve(&self) -> Option<&CurveAdaptor> {
         self.my_curve.as_ref()
     }
 
     fn set_trsf(&mut self, transfo: &Mat) {
         self.trans = *transfo;
-        let mut aux = Mat::new(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-        aux.subtract(transfo);
-        self.with_trans = false;
-        for ii in 1..=3 {
-            for jj in 1..=3 {
-                if aux.value(ii, jj).unwrap_or(0.0).abs() > 1.0e-14 {
-                    self.with_trans = true;
-                    return;
-                }
-            }
-        }
+        self.with_trans = is_not_identity(transfo);
     }
 
     fn d0(&mut self, param: f64) -> Result<Option<(Mat, Vec3)>> {
@@ -366,7 +370,7 @@ impl LocationLaw for LocationDraft {
             let surf = self.my_surf.as_ref().unwrap();
             let d = t0.binormal.multiplied(self.my_angle.cos()).added(&t0.normal.multiplied(self.my_angle.sin()));
             let lin = Line::new(Ax1::new(p, Dir::from_vec(d)?));
-            let g = GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?;
+            let g = CurveAdaptor::Geom(GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?);
             let (w0, u0, v0) = self.seed_for_param(param);
             let mut x = Vector::new(1, 3);
             x[1] = w0;
@@ -410,7 +414,7 @@ impl LocationLaw for LocationDraft {
             let surf = self.my_surf.as_ref().unwrap();
             let d = t1.binormal.multiplied(self.my_angle.cos()).added(&t1.normal.multiplied(self.my_angle.sin()));
             let lin = Line::new(Ax1::new(c1.p, Dir::from_vec(d)?));
-            let g = GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?;
+            let g = CurveAdaptor::Geom(GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?);
             let (w0, u0, v0) = self.seed_for_param(param);
             let mut x = Vector::new(1, 3);
             x[1] = w0;
@@ -474,7 +478,7 @@ impl LocationLaw for LocationDraft {
             let surf = self.my_surf.as_ref().unwrap();
             let d = t2.binormal.multiplied(self.my_angle.cos()).added(&t2.normal.multiplied(self.my_angle.sin()));
             let lin = Line::new(Ax1::new(c2.p, Dir::from_vec(d)?));
-            let g = GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?;
+            let g = CurveAdaptor::Geom(GeomAdaptorCurve::new(&Arc::new(Curve::Line(lin)))?);
             let (w0, u0, v0) = self.seed_for_param(param);
             let mut x = Vector::new(1, 3);
             x[1] = w0;

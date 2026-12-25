@@ -20,20 +20,22 @@ pub mod app_blend;
 pub mod bezier_curves;
 pub mod bspline_curves;
 pub mod circular_blend_func;
+pub mod coons;
 pub mod error;
 pub mod filling;
-/// `GeomLib::AxeOfInertia`, for the crates that need it too.
-pub mod geomlib {
-    pub use crate::trihedron::inertia::axe_of_inertia;
-}
-pub(crate) mod geom_convert_approx;
+pub mod geom_convert_approx;
+pub mod geom_convert_approx_surface;
 pub mod geom_fill_circle;
+pub mod geomlib;
+pub mod geomlib_extend;
+pub mod gordon;
 pub mod law;
 pub mod location;
 pub mod pipe;
 pub(crate) mod plib;
 pub mod profiler;
 pub mod section;
+pub mod section_placement;
 pub mod sweep;
 pub(crate) mod sweep_approx;
 pub mod trihedron;
