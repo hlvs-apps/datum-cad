@@ -834,6 +834,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-gp",
+ "occt-math",
  "occt-prim",
  "occt-projapprox",
  "occt-shapediff",

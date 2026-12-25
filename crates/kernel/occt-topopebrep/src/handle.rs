@@ -47,6 +47,12 @@ impl<T> Handle<T> {
     pub fn is_same(a: &Self, b: &Self) -> bool {
         Rc::ptr_eq(&a.0, &b.0)
     }
+
+    /// A number that this object has and no other living one, to look it up by: `std::hash` of a C++ handle. The order
+    /// of these numbers means nothing.
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
 }
 
 impl<T: Clone> Handle<T> {

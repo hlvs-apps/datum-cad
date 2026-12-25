@@ -44,7 +44,7 @@ pub use project::{
     fun_tool_bounds, fun_tool_getindex, fun_tool_proj_pon_bounded_f, fun_tool_proj_pon_c, fun_tool_proj_pon_c_in_range,
     fun_tool_proj_pon_e, fun_tool_proj_pon_e_with_tol, fun_tool_proj_pon_f, fun_tool_proj_pon_s,
 };
-pub use sc::{fsc_get_psc, fsc_get_psc_of};
+pub use sc::{fsc_get_psc, fsc_get_psc_of, fsc_state_pon_face};
 pub use shape_classifier::ShapeClassifier;
 pub use shape_explorer::ShapeExplorer;
 pub use shape_tool::{
@@ -55,13 +55,15 @@ pub use shape_tool::{
 pub use solid_classifier::SolidClassifier;
 pub use tol::{ftol_face_tolerances, ftol_face_tolerances3d};
 pub use tool_functions::{
-    closed_e, min_duv, nggeom_f, nt, split_e, tggeom_e, tggeom_e_on_curve, trsl_uv_modif_e, uviso,
+    closed_e, closed_s, is_closing_e, min_duv, nggeom_f, nt, oriin_sor, par_e, split_e, tg_inside, tggeom_e,
+    tggeom_e_on_curve, trsl_uv_modif_e, uviso, vertices, CLOSING, EXTERNAL, FORWARD, INTERNAL, REVERSED,
 };
 pub use topology::{
     fun_ds_copy_edge, fun_ds_parameter, fun_tool_closed_s, fun_tool_closed_s_periods, fun_tool_curves_so,
-    fun_tool_curves_so_at, fun_tool_curves_so_near, fun_tool_find_pin_bac, fun_tool_find_pin_e,
-    fun_tool_findpar_in_bac, fun_tool_maxtol, fun_tool_maxtol_of_type, fun_tool_nggeom_f, fun_tool_orient_e_in_f,
-    fun_tool_orient_e_in_f_forward, fun_tool_par_e, fun_tool_par_e_with_tol, fun_tool_par_f, fun_tool_par_f_with_tol,
+    fun_tool_curves_so_at, fun_tool_curves_so_near, fun_tool_e_shared, fun_tool_find_pin_bac, fun_tool_find_pin_e,
+    fun_tool_findpar_in_bac, fun_tool_maxtol, fun_tool_maxtol_of_type, fun_tool_nggeom_f, fun_tool_nggeom_f_at_edge,
+    fun_tool_nggeom_f_at_edge_with_tol, fun_tool_orient_e_in_f, fun_tool_orient_e_in_f_forward, fun_tool_orient_vin_e,
+    fun_tool_par_e, fun_tool_par_e_with_tol, fun_tool_par_f, fun_tool_par_f_with_tol, fun_tool_par_von_e,
     fun_tool_paron_ef, fun_tool_paron_ef_with_tol, fun_tool_pcurveon_f, fun_tool_plane, fun_tool_value_on_edge,
     fun_tool_value_on_face,
 };
