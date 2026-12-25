@@ -1,7 +1,8 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 // Oracle for TopOpeBRepTool, as far as TopOpeBRepBuild_HBuilder reaches it, and for the classes of TopOpeBRepBuild
 // that can be called alone. Each case is a shape (as the text of BRepTools::Write, read back first) with calls on its
-// faces and edges. The argument is the number of calls per shape.
+// faces and edges. The argument is the number of calls per shape; with `rest` before it, the calls are those of the
+// functions that no fillet needs.
 #include "oracle.hxx"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -10,6 +11,7 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -33,7 +35,10 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopOpeBRepBuild_ShapeListOfShape.hxx>
+// For IsUClosed, IsVClosed and LocalD1.
+#define private public
 #include <TopOpeBRepBuild_WireEdgeSet.hxx>
+#undef private
 #include <TopOpeBRepBuild_BlockBuilder.hxx>
 #include <TopOpeBRepBuild_ShellFaceSet.hxx>
 #include <TopOpeBRepBuild_SolidBuilder.hxx>
@@ -42,6 +47,10 @@
 #include <TopOpeBRepBuild_PaveSet.hxx>
 #include <TopOpeBRepBuild_PaveClassifier.hxx>
 #include <TopOpeBRepBuild_EdgeBuilder.hxx>
+#include <TopOpeBRepBuild_GTopo.hxx>
+#include <TopOpeBRepBuild_ShellFaceClassifier.hxx>
+#include <TopOpeBRepBuild_WireEdgeClassifier.hxx>
+#include <TopOpeBRepBuild_WireToFace.hxx>
 #include <TopOpeBRepTool_2d.hxx>
 #include <TopOpeBRepTool_CORRISO.hxx>
 #include <TopOpeBRepTool_CurveTool.hxx>
@@ -50,6 +59,7 @@
 #include <TopOpeBRepTool_PROJECT.hxx>
 #include <TopOpeBRepTool_ShapeClassifier.hxx>
 #include <TopOpeBRepTool_ShapeTool.hxx>
+#include <TopOpeBRepTool_SC.hxx>
 #include <TopOpeBRepTool_SolidClassifier.hxx>
 #include <TopOpeBRepTool_TOOL.hxx>
 #include <TopOpeBRepTool_TOPOLOGY.hxx>
@@ -93,6 +103,7 @@ struct Calls {
   // A call: its name, the indices and numbers it was made with, and what it gave.
   void add(const char* name, const std::string& args, const std::function<std::string()>& f) {
     std::string r;
+    if (std::getenv("WHAT")) std::fprintf(stderr, "%s %s\n", name, args.c_str());
     try { r = "[" + f() + "]"; } catch (const Standard_Failure& x) { r = "\"raises\""; if (std::getenv("WHY")) std::fprintf(stderr, "%s %s: %s\n", name, args.c_str(), x.what()); }
     json += std::string(first ? "" : ",\n") + "[\"" + name + "\",[" + args + "]," + r + "]";
     first = false;
@@ -540,12 +551,302 @@ static void paves_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+
+// A square with wires in it, some in others, some with a vertex or an edge in common.
+static TopoDS_Face many_wires() {
+  auto pnt = [](double x, double y) { return gp_Pnt(x, y, 2); };
+  auto vertex = [&](double x, double y) { return BRepBuilderAPI_MakeVertex(pnt(x, y)).Vertex(); };
+  auto ring = [](const std::vector<TopoDS_Vertex>& v) {
+    BRepBuilderAPI_MakeWire w;
+    for (size_t i = 0; i < v.size(); i++) w.Add(BRepBuilderAPI_MakeEdge(v[i], v[(i + 1) % v.size()]).Edge());
+    return w.Wire();
+  };
+  auto circle = [&](double x, double y, double r) {
+    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(pnt(x, y), gp_Dir(0, 0, 1)), r)).Edge()).Wire();
+  };
+  TopoDS_Vertex shared = vertex(4, 4);
+  TopoDS_Face f = BRepBuilderAPI_MakeFace(gp_Pln(pnt(0, 0), gp_Dir(0, 0, 1)), ring({vertex(-10, -10), vertex(10, -10), vertex(10, 10), vertex(-10, 10)})).Face();
+  BRep_Builder B;
+  B.Add(f, circle(-5, -5, 3));
+  B.Add(f, circle(-5, -5, 1).Reversed());
+  B.Add(f, ring({shared, vertex(8, 4), vertex(6, 8)}));
+  B.Add(f, ring({shared, vertex(0, 4), vertex(1, 1)}).Reversed());
+  // Along an edge of the last but one, on its other side.
+  B.Add(f, ring({shared, vertex(7, 4), vertex(6, 1)}));
+  B.Add(f, ring({vertex(5.5, 5), vertex(6.5, 5), vertex(6, 6)}));
+  return f;
+}
+
+static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::Rng& r, int n) {
+  int nf = s.faces.Extent(), ne = s.edges.Extent(), nv = s.vertices.Extent();
+  auto pick = [&](int k) { return 1 + int(r.next() % uint64_t(k)); };
+  // The number and the orientation of a vertex or an edge.
+  auto ref = [](const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& m, const TopoDS_Shape& x) {
+    return std::to_string(m.FindIndex(x)) + "," + std::to_string(int(x.Orientation()));
+  };
+  for (int i = 0; i < n; i++) {
+    int ie = pick(ne), iff = pick(nf), jf = pick(nf), iv = pick(nv);
+    TopoDS_Edge e = s.e(ie);
+    if (r.next() % 2) e.Reverse();
+    TopoDS_Face f = s.f(iff), f2 = s.f(jf);
+    // Mostly a vertex of the edge.
+    TopExp_Explorer ofe(e, TopAbs_VERTEX);
+    if (r.next() % 4 && ofe.More()) {
+      TopoDS_Shape a = ofe.Current();
+      ofe.Next();
+      iv = s.vertices.FindIndex(r.next() % 2 && ofe.More() ? ofe.Current() : a);
+    }
+    TopoDS_Vertex v = TopoDS::Vertex(s.vertices(iv));
+    bool degenerated = BRep_Tool::Degenerated(e), chk = r.next() % 2;
+    double t = r.uniform(0, 1), a = 0, z = 0;
+    if (!degenerated) FUN_tool_bounds(e, a, z);
+    double par = (1 - t) * a + t * z;
+    BRepAdaptor_Surface bas(f);
+    gp_Pnt2d uv(r.uniform(bas.FirstUParameter(), bas.LastUParameter()), r.uniform(bas.FirstVParameter(), bas.LastVParameter()));
+    gp_Vec off(r.uniform(-1, 1), r.uniform(-1, 1), r.uniform(-1, 1));
+    gp_Pnt p = bas.Value(uv.X(), uv.Y()).Translated(off);
+    std::string E = std::to_string(ie) + "," + std::to_string(int(e.Orientation()));
+    std::string F = std::to_string(iff), F2 = std::to_string(jf), V = std::to_string(iv);
+
+    c.add("value_f", F + "," + p2(uv), [&] {
+      gp_Pnt q;
+      bool ok = FUN_tool_value(uv, f, q);
+      return b(ok) + "," + pt(q);
+    });
+    c.add("orient_v", V + "," + E, [&] { return std::to_string(FUN_tool_orientVinE(v, e)); });
+    c.add("orient_in", V + "," + E + "," + F + "," + b(chk), [&] {
+      auto in = [&](const TopoDS_Shape& x, const TopoDS_Shape& y) { return std::to_string(TopOpeBRepTool_TOOL::OriinSor(x, y, chk)); };
+      return in(v, e) + "," + in(e, f) + "," + in(v, f) + "," + in(f, s.s) + "," + in(e, s.s);
+    });
+    c.add("closes", E + "," + F, [&] { return b(TopOpeBRepTool_TOOL::ClosedS(f)) + "," + b(TopOpeBRepTool_TOOL::IsClosingE(e, f)); });
+    c.add("e_shared", V + "," + F + "," + F2, [&] {
+      TopoDS_Shape x;
+      return FUN_tool_Eshared(v, f, f2, x) ? ref(s.edges, x) : std::string("false");
+    });
+    c.add("p_on_f", F + "," + pt(p) + "," + b(chk), [&] {
+      TopOpeBRepTool_ShapeClassifier k;
+      k.SameDomain(chk);
+      return std::to_string(int(FSC_StatePonFace(p, f, k)));
+    });
+    if (degenerated ? FC2D_HasCurveOnSurface(e, f) : lies_on(e, f)) c.add("set", E + "," + F, [&] {
+      if (!degenerated) check_projection(e, f, true);
+      TopOpeBRepBuild_WireEdgeSet w(f);
+      return b(w.IsClosed(e)) + "," + b(w.IsUClosed(e)) + "," + b(w.IsVClosed(e));
+    });
+    int kind = int(r.next() % 6);
+    c.add("classify", E + "," + F + "," + F2 + "," + V + "," + std::to_string(kind) + "," + vc(off) + "," + b(chk), [&] {
+      gp_Trsf m;
+      m.SetTranslation(off * 2);
+      TopoDS_Shape moved = BRepBuilderAPI_Transform(s.s, m, true).Shape();
+      TopoDS_Shape of = kind == 0 ? TopoDS_Shape(v) : kind == 1 ? TopoDS_Shape(e) : kind == 2 ? TopExp_Explorer(f, TopAbs_WIRE).Current() : kind == 3 ? TopoDS_Shape(f) : kind == 4 ? TopExp_Explorer(s.s, TopAbs_SHELL).Current() : s.s;
+      TopOpeBRepTool_ShapeClassifier k;
+      std::string l;
+      auto told = [&](TopAbs_State st) {
+        l += (l.empty() ? "" : ",") + std::to_string(int(st));
+        try { l += "," + pt(k.P3D()); } catch (const Standard_Failure&) { l += ",null"; }
+        try { l += "," + p2(k.P2D()); } catch (const Standard_Failure&) { l += ",null"; }
+      };
+      told(k.StateShapeShape(of, moved, 0));
+      told(k.StateShapeShape(of, chk ? TopoDS_Shape(e) : TopoDS_Shape(f2), moved));
+      NCollection_List<TopoDS_Shape> avoid;
+      avoid.Append(chk ? TopoDS_Shape(e) : TopoDS_Shape(f2));
+      avoid.Append(chk ? TopExp_Explorer(f, TopAbs_EDGE).Current() : TopoDS_Shape(f));
+      told(k.StateShapeShape(of, avoid, moved));
+      told(k.StateShapeShape(of, moved.Oriented(TopAbs_INTERNAL), 0));
+      if (kind == 1 || kind == 3) {
+        // In a face of the same domain: the edge or the first edge of the face lies on it.
+        const TopoDS_Shape same = f;
+        TopoDS_Edge on = kind == 3 ? TopoDS::Edge(TopExp_Explorer(f, TopAbs_EDGE).Current()) : e;
+        if (!BRep_Tool::Degenerated(on) && lies_on(on, f)) told(k.StateShapeShape(of, same, 1));
+      }
+      return l;
+    });
+    if (degenerated) continue;
+    c.add("ends", E, [&] {
+      NCollection_Array1<TopoDS_Shape> l(1, 2);
+      TopOpeBRepTool_TOOL::Vertices(e, l);
+      return ref(s.vertices, l(1)) + "," + ref(s.vertices, l(2)) + "," + nums(TopOpeBRepTool_TOOL::ParE(1, e), TopOpeBRepTool_TOOL::ParE(2, e));
+    });
+    c.add("tg_inside", V + "," + E, [&] {
+      gp_Vec tg;
+      int ov = 0;
+      bool ok = TopOpeBRepTool_TOOL::TgINSIDE(v, e, tg, ov);
+      return b(ok) + "," + std::to_string(ov) + "," + vc(tg);
+    });
+    double far = i % 3 == 0 ? 0 : i % 3 == 1 ? 3e-8 : 1;
+    c.add("par_v", V + "," + E + "," + vc(off * far), [&] {
+      TopoDS_Vertex x = far == 0 ? v : BRepBuilderAPI_MakeVertex(BRep_Tool::Pnt(v).Translated(off * far)).Vertex();
+      double q = 0;
+      return FUN_tool_parVonE(x, e, q) ? num(q) : std::string("false");
+    });
+    c.add("proj_c", E + "," + pt(p), [&] {
+      double q = 0, d = 0;
+      return FUN_tool_projPonC(p, BRepAdaptor_Curve(e), q, d) ? nums(q, d) : std::string("false");
+    });
+    c.add("local_d1", E + "," + F + "," + V, [&] {
+      gp_Pnt2d q;
+      gp_Vec2d d;
+      TopOpeBRepBuild_WireEdgeSet(f).LocalD1(f, e, v, q, d);
+      return nums(d.X(), d.Y());
+    });
+    if (!lies_on(e, f)) continue;
+    c.add("ng_at", E + "," + num(par) + "," + F, [&] {
+      gp_Vec ng;
+      check_projection(e, f, false);
+      return FUN_tool_nggeomF(par, e, f, ng) ? vc(ng) : std::string("false");
+    });
+    c.add("ng_beside", E + "," + num(par) + "," + F, [&] {
+      gp_Vec ng;
+      return FUN_tool_nggeomF(par, bare(e), f, ng) ? vc(ng) : std::string("false");
+    });
+    c.add("par_f_near", E + "," + num(par) + "," + F, [&] {
+      gp_Pnt2d q;
+      return FUN_tool_parF(e, par, f, q) ? p2(q) : std::string("false");
+    });
+    c.add("move_uv", E + "," + F + "," + nums(off.X(), off.Y()), [&] {
+      TopoDS_Shape again = read_back(text);
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces, edges;
+      TopExp::MapShapes(again, TopAbs_FACE, faces);
+      TopExp::MapShapes(again, TopAbs_EDGE, edges);
+      TopoDS_Edge x = TopoDS::Edge(edges(ie).Oriented(e.Orientation()));
+      TopoDS_Face y = TopoDS::Face(faces(iff));
+      check_projection(x, y, false);
+      bool ok = TopOpeBRepTool_TOOL::TrslUVModifE(gp_Vec2d(off.X(), off.Y()), y, x);
+      double f1, l1;
+      occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(x, y, f1, l1);
+      return b(ok) + "," + nums(f1, l1) + "," + curve(pc, f1, l1);
+    });
+  }
+  for (int i = 1; i <= nf; i++) {
+    const TopoDS_Face& f = s.f(i);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> wires;
+    TopExp::MapShapes(f, TopAbs_WIRE, wires);
+    if (wires.Extent() < 2) continue;
+    c.add("wires", std::to_string(i), [&] {
+      TopOpeBRepBuild_BlockBuilder bb;
+      TopOpeBRepBuild_WireEdgeClassifier k(f, bb);
+      std::string l;
+      for (int j = 1; j <= wires.Extent(); j++)
+        for (int m = 1; m <= wires.Extent(); m++) {
+          l += (l.empty() ? "" : ",") + std::to_string(int(k.CompareShapes(wires(j), wires(m))));
+          TopoDS_Shape e = TopExp_Explorer(wires(j), TopAbs_EDGE).Current();
+          l += "," + std::to_string(int(k.CompareShapes(e, wires(m)))) + "," + std::to_string(int(k.CompareElementToShape(e, wires(m))));
+        }
+      return l;
+    });
+    c.add("wire_to_face", std::to_string(i), [&] {
+      TopOpeBRepBuild_WireToFace w;
+      for (int j = 1; j <= wires.Extent(); j++) w.AddWire(TopoDS::Wire(wires(j)));
+      NCollection_List<TopoDS_Shape> l;
+      w.MakeFaces(f, l);
+      TopoDS_Compound all;
+      BRep_Builder B;
+      B.MakeCompound(all);
+      for (const TopoDS_Shape& x : l) B.Add(all, x);
+      return esc(text_of(all));
+    });
+  }
+  c.add("boxes", "", [&] {
+    TopOpeBRepTool_HBoxTool h;
+    h.AddBoxes(s.s, TopAbs_FACE, TopAbs_SHAPE);
+    int in_shell = h.Extent();
+    h.AddBoxes(s.s, TopAbs_VERTEX, TopAbs_EDGE);
+    std::string l = std::to_string(in_shell) + "," + std::to_string(h.Extent());
+    auto told = [&](const TopoDS_Shape& x) {
+      l += "," + b(h.HasBox(x)) + ",";
+      double q[6];
+      try { h.Box(x).Get(q[0], q[1], q[2], q[3], q[4], q[5]); } catch (const Standard_Failure&) { l += "null"; return; }
+      l += nums(q[0], q[1], q[2], q[3], q[4], q[5]);
+    };
+    for (int i = 1; i <= nf; i++) told(s.f(i));
+    for (int i = 1; i <= nf; i++) told(s.f(i).Reversed());
+    for (int i = 1; i <= ne; i++) {
+      if (i % 2 && !BRep_Tool::Degenerated(s.e(i))) h.AddBox(s.e(i));
+      told(s.e(i));
+    }
+    h.AddBox(s.f(1));
+    h.Clear();
+    return l + "," + b(h.HasBox(s.f(1)));
+  });
+  if (s.s.ShapeType() > TopAbs_SOLID) return;
+  c.add("shells", "", [&] {
+    std::vector<TopoDS_Shape> shells;
+    for (double k : {1.0, 0.25, 3.0}) for (double x : {0.0, 1.5, 60.0}) {
+      gp_Trsf m, q;
+      m.SetScale(gp_Pnt(1, 1, 1.5), k);
+      q.SetTranslation(gp_Vec(x, 0.3 * x, 0));
+      shells.push_back(TopExp_Explorer(BRepBuilderAPI_Transform(s.s, q * m, true).Shape(), TopAbs_SHELL).Current());
+    }
+    TopOpeBRepBuild_BlockBuilder bb;
+    std::string l;
+    for (const TopoDS_Shape& x : shells) for (const TopoDS_Shape& y : shells) {
+      if (x.IsSame(y)) continue;
+      TopOpeBRepBuild_ShellFaceClassifier k(bb);
+      l += (l.empty() ? "" : ",") + std::to_string(int(k.CompareShapes(x, y))) + "," +
+           std::to_string(int(k.CompareElementToShape(TopExp_Explorer(x, TopAbs_FACE).Current(), y)));
+      k.Clear();
+      l += "," + std::to_string(int(k.CompareShapes(y, x)));
+    }
+    return l;
+  });
+}
+
+// The table of a boolean, filled by chance.
+static void tables_on(Calls& c, oracle::Rng& r, int n) {
+  for (int i = 0; i < n; i++) {
+    bool q[9];
+    std::string a;
+    for (bool& x : q) x = r.next() % 2, a += (a.empty() ? "" : ",") + std::to_string(int(x));
+    int t1 = int(r.next() % 8), t2 = int(r.next() % 8), c1 = int(r.next() % 3), c2 = int(r.next() % 3), at = int(r.next() % 9);
+    a += "," + std::to_string(t1) + "," + std::to_string(t2) + "," + std::to_string(c1) + "," + std::to_string(c2) + "," + std::to_string(at);
+    c.add("table", a, [&] {
+      TopOpeBRepBuild_GTopo g(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], TopAbs_ShapeEnum(t1), TopAbs_ShapeEnum(t2), TopOpeBRepDS_Config(c1), TopOpeBRepDS_Config(c2));
+      std::string l;
+      auto bit = [&](const std::function<bool()>& f) {
+        l += l.empty() ? "" : ",";
+        try { l += b(f()); } catch (const Standard_Failure&) { l += "null"; }
+      };
+      auto told = [&] {
+        TopAbs_ShapeEnum u1, u2;
+        g.Type(u1, u2);
+        l += (l.empty() ? "" : ",") + std::to_string(int(u1)) + "," + std::to_string(int(u2)) + "," + std::to_string(int(g.Config1())) + "," + std::to_string(int(g.Config2()));
+        for (int k = 0; k <= 9; k++) bit([&] { return g.Value(k); });
+        for (TopAbs_State x : {TopAbs_IN, TopAbs_OUT, TopAbs_ON, TopAbs_UNKNOWN}) for (TopAbs_State y : {TopAbs_IN, TopAbs_OUT, TopAbs_ON}) bit([&] { return g.Value(x, y); });
+        bit([&] { return g.IsToReverse1(); });
+        bit([&] { return g.IsToReverse2(); });
+        bit([&] { return g.Reverse(); });
+      };
+      told();
+      int i1, i2;
+      g.Index(at, i1, i2);
+      l += "," + std::to_string(i1) + "," + std::to_string(i2) + "," + std::to_string(int(g.GState(i1)));
+      g.ChangeValue(i1, i2, !g.Value(i1, i2));
+      g.ChangeValue(g.GState(i2), g.GState(i1), true);
+      told();
+      g.SetReverse(at % 2);
+      g.ChangeType(TopAbs_ShapeEnum(t2), TopAbs_EDGE);
+      g.ChangeConfig(TopOpeBRepDS_Config(c2), TopOpeBRepDS_SAMEORIENTED);
+      g = g.CopyPermuted();
+      told();
+      g.Reset();
+      g.Set(q[8], q[7], q[6], q[5], q[4], q[3], q[2], q[1], q[0]);
+      told();
+      return l;
+    });
+  }
+}
+
 int main(int argc, char** argv) {
+  bool rest = argc > 1 && std::string(argv[1]) == "rest";
+  if (rest) argc--, argv++;
   int n = argc > 1 ? std::atoi(argv[1]) : 6;
   oracle::Out out;
   out.begin("tob_tool");
   oracle::Rng r(20261225);
-  for (auto& [name, made] : shapes()) {
+  auto l = shapes();
+  if (rest) l.push_back({"many_wires", many_wires()});
+  for (auto& [name, made] : l) {
     std::string t = text_of(made);
     Shape s;
     s.s = read_back(t);
@@ -553,9 +854,14 @@ int main(int argc, char** argv) {
     TopExp::MapShapes(s.s, TopAbs_EDGE, s.edges);
     TopExp::MapShapes(s.s, TopAbs_VERTEX, s.vertices);
     Calls c;
-    calls_on(c, s, r, n);
-    sets_on(c, s);
-    paves_on(c, s, r, 3 * n);
+    if (rest) {
+      rest_on(c, s, t, r, n);
+      tables_on(c, r, n / 4 + 1);
+    } else {
+      calls_on(c, s, r, n);
+      sets_on(c, s);
+      paves_on(c, s, r, 3 * n);
+    }
     out.case_("{\"name\":\"" + name + "\",\"shape\":" + esc(t) + ",\"calls\":" + c.json + "]}");
   }
   out.end();

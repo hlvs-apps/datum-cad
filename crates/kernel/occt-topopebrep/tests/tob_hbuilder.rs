@@ -103,6 +103,10 @@ fn data_structure(case: &Value) -> Rc<HDataStructure> {
         ds.set_ancestor_rank(i, int(&r[6]));
         ds.change_keep_shape(i, r[0].as_bool().unwrap());
     }
+    for r in case.get("new_surfaces").and_then(|v| v.as_array()).into_iter().flatten() {
+        let s = at(&r[1]).and_then(|x| bt::surface(&topods::face(&x).unwrap()).0).unwrap();
+        ds.set_new_surface(&ds.shape(int(&r[0]), false), s);
+    }
     for r in rows("surfaces") {
         assert!(!r.is_null(), "a surface that was removed");
         let s = at(&r[0]).and_then(|x| bt::surface(&topods::face(&x).unwrap()).0);
@@ -293,6 +297,18 @@ fn builds_what_occt_builds_of_many_two_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn builds_what_occt_builds_with_approximated_curves() {
     run_all("tob_hbuilder_approx");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn builds_what_occt_builds_on_extended_surfaces() {
+    run_all("tob_hbuilder_bounded");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn builds_what_occt_builds_of_shells_faces_and_compounds() {
+    run_all("tob_hbuilder_parts");
 }
 
 #[test]

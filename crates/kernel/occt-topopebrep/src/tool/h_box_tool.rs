@@ -13,7 +13,7 @@ use occt_topo::{Explorer, Shape, ShapeEnum};
 use crate::error::{Error, Result};
 use crate::maps::IndexedMapOfOrientedShape;
 
-/// The boxes of shapes, computed when they are asked for. The C++ keeps one object of this class for the whole process
+/// The boxes of shapes. The C++ keeps one object of this class for the whole process
 /// (`FBOX_GetHBoxTool`, `TopOpeBRepTool_box.cxx`); here the caller makes one.
 #[derive(Clone, Debug, Default)]
 pub struct HBoxTool {
@@ -66,12 +66,14 @@ impl HBoxTool {
         Ok(b)
     }
 
-    /// `Box(S)`: computes the box when it is not there.
-    pub fn box_of(&mut self, s: &Shape) -> Result<BndBox> {
-        if !self.has_box(s) {
-            self.add_box(s)?;
-        }
+    /// `Box(S)`: an error when the box was not added.
+    pub fn box_of(&self, s: &Shape) -> Result<&BndBox> {
         let i = usize::try_from(self.keys.find_index(s)).ok().and_then(|i| i.checked_sub(1));
-        i.and_then(|i| self.boxes.get(i)).cloned().ok_or(Error::Program("HBT::Box2"))
+        i.and_then(|i| self.boxes.get(i)).ok_or(Error::Program("HBT::Box1"))
+    }
+
+    /// `Extent()`.
+    pub fn extent(&self) -> usize {
+        self.boxes.len()
     }
 }
