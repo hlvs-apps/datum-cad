@@ -585,11 +585,9 @@ impl ShapeFixWire {
             return false;
         }
         let mut sawo = WireOrder::new();
-        let bi_per = if let (Some(surf), _) = bt::surface(self.face()) {
-            surf.is_u_periodic() && surf.is_v_periodic() && mode_both
-        } else {
-            false
-        };
+        // A wire without a face is put in order by its 3D ends.
+        let surf = if self.face().is_null() { None } else { bt::surface(self.face()).0 };
+        let bi_per = surf.is_some_and(|s| s.is_u_periodic() && s.is_v_periodic()) && mode_both;
         self.analyzer
             .check_order_with(&mut sawo, self.closed_mode, true, bi_per);
         self.fix_reorder_with(&sawo);
