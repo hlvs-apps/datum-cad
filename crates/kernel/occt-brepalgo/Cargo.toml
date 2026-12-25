@@ -17,6 +17,8 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-classify = { path = "../occt-classify" }
 occt-bop = { path = "../occt-bop" }
+occt-geomfill = { path = "../occt-geomfill" }
+occt-extrema = { path = "../occt-extrema" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }

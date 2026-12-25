@@ -64,7 +64,7 @@ pub(crate) fn inertia(points: &[Pnt]) -> Result<(Pnt, Dir, Dir, f64, f64, f64)> 
 }
 
 /// Port of `GeomLib::AxeOfInertia`.
-pub(crate) fn axe_of_inertia(points: &[Pnt], tol: f64) -> Result<(Ax2, bool)> {
+pub fn axe_of_inertia(points: &[Pnt], tol: f64) -> Result<(Ax2, bool)> {
     let (bary, ox, mut oy, _gx, gy, _gz) = inertia(points)?;
     let is_singular = if gy * points.len() as f64 <= tol {
         let axe = Ax2::from_pnt_dir(bary, ox);

@@ -1,24 +1,26 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffset_Analyse.{hxx,cxx}`: how the faces of a shape meet at its edges: convex, concave, tangent, free.
 
-// `treat_tangent_faces` is not ported and does not read its argument. This goes with it.
-#![allow(unused_variables)]
-
 use std::cell::RefCell;
+use std::f64::consts::FRAC_PI_2;
 
+use occt_bop::tools::make_connexity_blocks_raw;
+use occt_bopds::AlgoTools3D;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
-use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomAdaptorSurface, SurfaceType};
-use occt_gp::Vec3;
+use occt_geom::{GeomCurve, Shape as Cont, SurfaceType};
+use occt_gp::{Dir, Pnt, Vec3};
+use occt_inttools::Context;
+use occt_prim::prism::MakePrism;
 use occt_topo::brep::{tool as bt, Continuity};
+use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{
     top_exp, topods, Builder, Compound, DataMapOfShape, Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape,
     MapOfShape, Orientation, Shape, ShapeEnum, Vertex,
 };
 
-use crate::chfi3d;
+use crate::chfi3d::{self, EdgeOnFaces};
 use crate::enums::TypeOfConcavity;
-use crate::error::{Error, Error::NotImplemented, Result};
+use crate::error::{Error, Result};
 use crate::interval::{Interval, ListOfInterval};
 use crate::shape_maps::{
     DataMapOfShapeListOfInterval, DataMapOfShapeListOfShape, DataMapOfShapeReal, DataMapOfShapeShape,
@@ -42,16 +44,16 @@ pub fn edge_analyse(e: &Edge, f1: &Face, f2: &Face, sin_tol: f64, li: &mut ListO
         if bt::continuity_faces(e, f1, f2) > Continuity::C0 {
             TypeOfConcavity::Tangential
         } else {
-            chfi3d::define_connect_type(e, f1, f2, sin_tol)
+            chfi3d::define_connect_type(e, f1, f2, sin_tol, false)?
         }
     } else {
         let is_spline = |t| t == SurfaceType::BSplineSurface || t == SurfaceType::BezierSurface;
-        if is_spline(surf_type1) && is_spline(surf_type2) && check_mixed_continuity(e, f1, f2, 0.1) {
+        if is_spline(surf_type1) && is_spline(surf_type2) && check_mixed_continuity(e, f1, f2, 0.1)? {
             TypeOfConcavity::Mixed
-        } else if chfi3d::is_tangent_faces(e, f1, f2) {
+        } else if chfi3d::is_tangent_faces(e, f1, f2, Cont::G1)? {
             TypeOfConcavity::Tangential
         } else {
-            chfi3d::define_connect_type(e, f1, f2, sin_tol)
+            chfi3d::define_connect_type(e, f1, f2, sin_tol, false)?
         }
     };
     li.push(Interval::new(f, l, connect_type));
@@ -59,74 +61,35 @@ pub fn edge_analyse(e: &Edge, f1: &Face, f2: &Face, sin_tol: f64, li: &mut ListO
 }
 
 /// `CheckMixedContinuity`: whether the faces meet convexly on one part of the edge and concavely on another.
-///
-/// Not faithful yet: it samples the normals itself instead of using `LocalAnalysis_SurfaceContinuity`, and leaves out
-/// the
-/// case of an edge that is closed on both faces.
-pub fn check_mixed_continuity(edge: &Edge, f1: &Face, f2: &Face, ang_tol: f64) -> bool {
-    if !matches!(bt::continuity_faces(edge, f1, f2), Continuity::C0) {
-        return false;
+pub fn check_mixed_continuity(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the_ang_tol: f64) -> Result<bool> {
+    // More than C0 is known to hold along the whole edge. C0 is what stands there when nobody looked.
+    if bt::continuity_faces(the_edge, the_face1, the_face2) > Continuity::C0 {
+        return Ok(false);
     }
-    let (Some(c1), first, last, _) = bt::curve_on_surface(edge, f1) else {
-        return false;
+    let tol_c0 = f64::max(0.001, 1.5 * bt::tolerance_edge(the_edge));
+    let Some(on) = EdgeOnFaces::new(the_edge, the_face1, the_face2)? else {
+        return Ok(false);
     };
-    let e2 = if f1.is_same(f2.as_shape()) {
-        edge.reversed()
-    } else {
-        edge.clone()
-    };
-    let (Some(c2), _, _, _) = bt::curve_on_surface(&e2, f2) else {
-        return false;
-    };
-    let (Some(surf1), _) = bt::surface(f1) else {
-        return false;
-    };
-    let (Some(surf2), _) = bt::surface(f2) else {
-        return false;
-    };
-    let (Ok(s1), Ok(s2)) = (GeomAdaptorSurface::new(&surf1), GeomAdaptorSurface::new(&surf2))
-    else {
-        return false;
-    };
-
-    let nb_samples = 23;
-    let delta = (last - first) / ((nb_samples - 1) as f64);
-    let mut has_convex = false;
-    let mut has_concave = false;
-    let mut nb_valid = 0usize;
-    let gp_res = occt_gp::gp::resolution();
-
-    for i in 0..nb_samples {
-        let u = if i + 1 == nb_samples {
-            last
-        } else {
-            first + (i as f64) * delta
-        };
-        let (Ok(p1), Ok(p2)) = (c1.value(u), c2.value(u)) else {
-            continue;
-        };
-        let (Ok(d1), Ok(d2)) = (s1.d1(p1.x(), p1.y()), s2.d1(p2.x(), p2.y())) else {
-            continue;
-        };
-        let mut n1 = d1.d1u.crossed(&d1.d1v);
-        let mut n2 = d2.d1u.crossed(&d2.d1v);
-        if n1.square_magnitude() <= gp_res || n2.square_magnitude() <= gp_res {
+    const NB_SAMPLES: i32 = 23;
+    let a_delta = (on.last - on.first) / f64::from(NB_SAMPLES - 1);
+    let mut a_has_convex = false;
+    let mut a_has_concave = false;
+    let mut a_nb_valid = 0;
+    for i in 1..=NB_SAMPLES {
+        let a_par = if i == NB_SAMPLES { on.last } else { on.first + f64::from(i - 1) * a_delta };
+        let a_cont = on.continuity(a_par, Cont::G1, tol_c0, the_ang_tol)?;
+        if !a_cont.is_done() {
             continue;
         }
-        let _ = n1.normalize();
-        let _ = n2.normalize();
-        nb_valid += 1;
-        if let Ok(ang) = n1.angle(&n2) {
-            if ang > ang_tol {
-                let half_pi = std::f64::consts::FRAC_PI_2;
-                let dist = d1.p.distance(&d2.p);
-                has_convex = has_convex || dist > half_pi + ang_tol;
-                has_concave = has_concave || dist < half_pi - ang_tol;
-            }
+        a_nb_valid += 1;
+        if !a_cont.is_g1()? && (!a_has_convex || !a_has_concave) {
+            // C++ compares the distance of the surfaces with a right angle.
+            let an_angle = a_cont.c0_value()?;
+            a_has_convex = a_has_convex || an_angle > FRAC_PI_2 + the_ang_tol;
+            a_has_concave = a_has_concave || an_angle < FRAC_PI_2 - the_ang_tol;
         }
     }
-
-    nb_valid >= nb_samples / 2 && has_convex && has_concave
+    Ok(a_nb_valid >= NB_SAMPLES / 2 && a_has_convex && a_has_concave)
 }
 
 /// `BuildAncestors`: the edges round each vertex and the faces round each edge, each once.
@@ -215,12 +178,242 @@ impl Analyse {
         Ok(())
     }
 
-    /// `BRepOffset_Analyse::TreatTangentFaces`: puts a face between tangent faces with different offset values.
+    /// The offset of the face `f`, without its sign.
+    fn offset_of(&self, f: &Shape) -> f64 {
+        self.face_offset_map.seek(f).map_or(self.offset, |v| v.abs())
+    }
+
+    /// `BRepOffset_Analyse::TreatTangentFaces`: puts a face between tangent faces with different offset values, as high
+    /// as the larger one. `the_le`: the tangent edges. From then on the larger one meets the new face at the upper edge
+    /// of that, and the smaller one meets it at the old edge.
     pub fn treat_tangent_faces(&mut self, the_le: &[Shape]) -> Result<()> {
+        const NAME: &str = "BRepOffset_Analyse::TreatTangentFaces";
         if the_le.is_empty() || self.face_offset_map.is_empty() {
             return Ok(());
         }
-        Err(NotImplemented("BRepOffset_Analyse::TreatTangentFaces"))
+        // The edges between faces with different values, with the larger one.
+        let a_ce_tangent = Builder.make_compound();
+        let mut an_edge_offset_map = DataMapOfShapeReal::new();
+        // Vertices with three edges, and the edge there of the face with the smaller value.
+        let mut a_dmv_emin = DataMapOfShapeShape::new();
+        for a_e in the_le {
+            let a_la = self.ancestors(a_e)?;
+            let (Some(a_f1), Some(a_f2)) = (a_la.first(), a_la.last()) else {
+                continue;
+            };
+            let (val1, val2) = (self.offset_of(a_f1), self.offset_of(a_f2));
+            if val1 == val2 {
+                continue;
+            }
+            Builder.add(&a_ce_tangent, a_e)?;
+            an_edge_offset_map.bind(a_e, val1.max(val2));
+            let a_f_min = if val1 < val2 { a_f1 } else { a_f2 };
+            for a_v in TIterator::of(a_e) {
+                if self.ancestors(&a_v)?.len() != 3 {
+                    continue;
+                }
+                for a_e_min in Explorer::find(a_f_min, ShapeEnum::Edge) {
+                    if !a_e_min.is_same(a_e) && TIterator::of(&a_e_min).any(|v| a_v.is_same(&v)) {
+                        a_dmv_emin.bind(&a_v, a_e_min);
+                    }
+                }
+            }
+        }
+        if an_edge_offset_map.is_empty() {
+            return Ok(());
+        }
+
+        // Vertex: the faces there that lie beside an edge that is not tangent.
+        let mut a_dmvf_anc = DataMapOfShapeListOfShape::new();
+        for a_e in the_le {
+            if !an_edge_offset_map.is_bound(a_e) {
+                continue;
+            }
+            let mut a_m_fence = MapOfShape::new();
+            for f in self.ancestors(a_e)? {
+                a_m_fence.add(f);
+            }
+            for a_v in TIterator::of(a_e) {
+                let mut a_lfa = Vec::new();
+                for a_ea in self.ancestors(&a_v)? {
+                    let of_interest = |l: &ListOfInterval| {
+                        l.first().is_some_and(|i| i.kind() != TypeOfConcavity::Tangential)
+                    };
+                    if !self.map_edge_type.seek(a_ea).is_some_and(of_interest) {
+                        continue;
+                    }
+                    for a_fa in self.ancestors(a_ea)? {
+                        if a_m_fence.add(a_fa) {
+                            a_lfa.push(a_fa.clone());
+                        }
+                    }
+                }
+                a_dmvf_anc.bind(&a_v, a_lfa);
+            }
+        }
+
+        let mut a_ctx = Context::new();
+        let a_sin_tol = self.angle.sin().abs();
+        let (a_lcb, _) = make_connexity_blocks_raw(&a_ce_tangent, ShapeEnum::Vertex, ShapeEnum::Edge);
+        for a_cb in &a_lcb {
+            // The edges of a block whose normals have the same direction are swept together.
+            let mut a_m_fence = MapOfShape::new();
+            for (i, a_e1) in a_cb.iter().enumerate() {
+                if !a_m_fence.add(a_e1) {
+                    continue;
+                }
+                let a_block = Builder.make_compound();
+                Builder.add(&a_block, &a_e1.oriented(Orientation::Forward))?;
+                let mut an_offset = *an_edge_offset_map.find(a_e1)?;
+                let mut normal = |e: &Shape| -> Result<Dir> {
+                    let f = self.ancestors(e)?.first().ok_or(Error::NoSuchObject(NAME))?;
+                    Ok(AlgoTools3D::get_normal_to_face_on_edge(&topods::edge(e)?, &topods::face(f)?, &mut a_ctx)?)
+                };
+                let a_dn1 = normal(a_e1)?;
+                for a_e2 in &a_cb[i + 1..] {
+                    if a_m_fence.contains(a_e2) {
+                        continue;
+                    }
+                    let a_dn2 = normal(a_e2)?;
+                    if a_dn1.xyz().crossed(a_dn2.xyz()).modulus() < a_sin_tol {
+                        Builder.add(&a_block, &a_e2.oriented(Orientation::Forward))?;
+                        a_m_fence.add(a_e2);
+                        an_offset = an_offset.max(*an_edge_offset_map.find(a_e2)?);
+                    }
+                }
+                let a_v = Vec3::from_dir(&a_dn1).multiplied(an_offset);
+                let mut a_mp = MakePrism::new(&a_block, &a_v, false, true)?;
+                let a_prism = a_mp.shape.clone();
+                let mut a_prism_ancestors = IndexedDataMapOfShapeListOfShape::new();
+                top_exp::map_shapes_and_ancestors(
+                    &a_prism,
+                    ShapeEnum::Edge,
+                    ShapeEnum::Face,
+                    &mut a_prism_ancestors,
+                );
+                top_exp::map_shapes_and_ancestors(
+                    &a_prism,
+                    ShapeEnum::Vertex,
+                    ShapeEnum::Edge,
+                    &mut a_prism_ancestors,
+                );
+                for a_e in TIterator::of(&a_block) {
+                    self.insert_face(
+                        &topods::edge(&a_e)?,
+                        &mut a_mp,
+                        &a_prism_ancestors,
+                        &a_dmv_emin,
+                        &a_dmvf_anc,
+                        a_sin_tol,
+                        &mut a_ctx,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The part of `treat_tangent_faces` for one edge: puts the face that the prism `a_mp` made from `a_e` into the
+    /// maps.
+    fn insert_face(
+        &mut self,
+        a_e: &Edge,
+        a_mp: &mut MakePrism,
+        a_prism_ancestors: &IndexedDataMapOfShapeListOfShape,
+        a_dmv_emin: &DataMapOfShapeShape,
+        a_dmvf_anc: &DataMapOfShapeListOfShape,
+        a_sin_tol: f64,
+        a_ctx: &mut Context,
+    ) -> Result<()> {
+        const NAME: &str = "BRepOffset_Analyse::TreatTangentFaces";
+        const MISSING: Error = Error::NoSuchObject(NAME);
+        let mut a_f_new = topods::face(a_mp.generated(a_e)?.first().ok_or(MISSING)?)?;
+        let a_la = self.ancestors(a_e)?;
+        let (a_f1, a_f2) = (a_la.first().ok_or(MISSING)?.clone(), a_la.last().ok_or(MISSING)?.clone());
+        let (a_f_to_remove, a_f_opposite) =
+            if self.offset_of(&a_f1) > self.offset_of(&a_f2) { (a_f1, a_f2) } else { (a_f2, a_f1) };
+        let (a_f_to_remove, a_f_opposite) = (topods::face(&a_f_to_remove)?, topods::face(&a_f_opposite)?);
+
+        // The normal of the new face points to the face with the smaller value.
+        let a_dn = AlgoTools3D::get_normal_to_face_on_edge(a_e, &a_f_new, a_ctx)?;
+        let a_e_in_f = Explorer::find(&a_f_opposite, ShapeEnum::Edge).find(|e| a_e.is_same(e)).ok_or(MISSING)?;
+        let a_e_in_f = topods::edge(&a_e_in_f)?;
+        let (a_c3d, f, l) = bt::curve_transformed(&a_e_in_f)?;
+        let a_p_on_e = a_c3d.ok_or(Error::NullObject(NAME))?.value((f + l) / 2.0)?;
+        let near = AlgoTools3D::point_near_edge_step(&a_e_in_f, &a_f_opposite, (f + l) / 2.0, 1.0e-5)?;
+        let a_p_in_f = near.map_or(Pnt::default(), |(_, p)| p);
+        if Vec3::from_points(&a_p_on_e, &a_p_in_f).dot(&Vec3::from_dir(&a_dn)) < 0.0 {
+            a_f_new = a_f_new.reversed();
+        }
+
+        // The new face takes the place of the one with the larger value at the edge.
+        let a_la = self.ancestors.change_seek(a_e).ok_or(MISSING)?;
+        if let Some(i) = a_la.iter().position(|x| x.is_same(&a_f_to_remove)) {
+            a_la.remove(i);
+        }
+        a_la.push(a_f_new.as_shape().clone());
+        let mut li = ListOfInterval::new();
+        edge_analyse(a_e, &a_f_opposite, &a_f_new, a_sin_tol, &mut li)?;
+        self.map_edge_type.bind(a_e, li);
+
+        // The edges made from its vertices.
+        let mut a_f_new_edge_map = MapOfShape::new();
+        a_f_new_edge_map.add(a_e);
+        let orientation_in = |e: &Shape, v: &Shape| {
+            TIterator::of(e).find(|x| x.is_same(v)).map_or(Orientation::Forward, |x| x.orientation())
+        };
+        let as_in = |s: &Shape, e: Shape| Explorer::find(s, ShapeEnum::Edge).find(|x| x.is_same(&e)).unwrap_or(e);
+        for a_v in TIterator::of(a_e) {
+            let a_eg = a_mp.generated(&a_v)?.first().ok_or(MISSING)?.clone();
+            self.generated.bind(&a_v, a_eg.clone());
+            let mut a_eg = as_in(&a_f_new, a_eg);
+            let p_sa = a_dmvf_anc.seek(&a_v);
+            if let (Some(a_e_min), Some([f])) = (a_dmv_emin.seek(&a_v), p_sa.map(Vec::as_slice)) {
+                // The edge has to go on from the edge of its other face.
+                let a_e_min = as_in(f, a_e_min.clone());
+                if orientation_in(&a_eg, &a_v) == orientation_in(&a_e_min, &a_v) {
+                    a_eg.reverse();
+                }
+            }
+            let a_lva = self.ancestors.change_seek(&a_v).ok_or(MISSING)?;
+            // NCollection_List::Contains compares the orientation too.
+            if !a_lva.contains(&a_eg) {
+                a_lva.push(a_eg.clone());
+            }
+            a_f_new_edge_map.add(&a_eg);
+
+            let i = self.ancestors.add(&a_eg, a_prism_ancestors.seek(&a_eg).ok_or(MISSING)?.clone());
+            let a_lega = self.ancestors.change_from_index(i);
+            if let Some(l) = p_sa {
+                a_lega.extend_from_slice(l);
+            }
+            let mut li = ListOfInterval::new();
+            if let [f1, f2] = a_lega.as_slice() {
+                edge_analyse(&topods::edge(&a_eg)?, &topods::face(f1)?, &topods::face(f2)?, a_sin_tol, &mut li)?;
+            }
+            self.map_edge_type.bind(&a_eg, li);
+        }
+
+        // The upper edge takes the place of the old one in the face with the larger value.
+        let mut a_e_opposite =
+            Explorer::find(&a_f_new, ShapeEnum::Edge).find(|e| !a_f_new_edge_map.contains(e)).ok_or(MISSING)?;
+        if let Some(e) = Explorer::find(&a_f_to_remove, ShapeEnum::Edge).find(|e| a_e.is_same(e)) {
+            if occt_bop::tools::is_split_to_reverse(&a_e_opposite, &e, a_ctx).0 {
+                a_e_opposite.reverse();
+            }
+        }
+        let a_lf_opposite = vec![a_f_new.as_shape().clone(), a_f_to_remove.as_shape().clone()];
+        self.ancestors.add(&a_e_opposite, a_lf_opposite);
+        let mut li = ListOfInterval::new();
+        edge_analyse(&topods::edge(&a_e_opposite)?, &a_f_new, &a_f_to_remove, a_sin_tol, &mut li)?;
+        self.map_edge_type.bind(&a_e_opposite, li);
+        self.replacement.bound_or_default(&a_f_to_remove).bind(a_e, a_e_opposite.clone());
+        for a_v in TIterator::of(&a_e_opposite) {
+            self.ancestors.add(&a_v, a_prism_ancestors.seek(&a_v).ok_or(MISSING)?.clone());
+        }
+        self.new_faces.push(a_f_new.as_shape().clone());
+        self.generated.bind(a_e, a_f_new.into_shape());
+        Ok(())
     }
 
     pub fn is_done(&self) -> bool {
