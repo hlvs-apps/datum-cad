@@ -1,0 +1,142 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! `ChFi3d_Builder::Compute` against OCCT (`oracle/chfi3d_compute.cpp`): whole fillets on every body, their history and
+//! their errors, and the shape that comes out.
+
+use occt_shapediff::{brep_write, compare, read_text, Options, Verdict};
+use occt_topo::brep::tool as bt;
+use occt_topo::{topods, Edge, Shape, ShapeEnum};
+use serde_json::{json, Value};
+
+use super::common::{map, read, Index, Tally, L};
+use crate::chfi3d::{FilBuilder, FilletShape};
+use crate::error::{Error, Result};
+
+/// The numbers of a fillet, and the shape it gives.
+fn fillet(s: &Shape, ix: &Index, es: &[Edge], r: f64) -> Result<(Value, Option<Shape>)> {
+    let mut o = L::new();
+    let mut b = FilBuilder::new(s, FilletShape::Rational, 1.0e-2);
+    for e in es {
+        b.add(r, e)?;
+    }
+    o.i(b.nb_elements());
+    if b.nb_elements() == 0 {
+        return Ok((o.list(), None));
+    }
+    b.compute()?;
+    o.b(b.is_done()).b(b.has_result()).i(b.nb_faulty_contours());
+    for i in 1..=b.nb_faulty_contours() {
+        o.i(b.faulty_contour(i));
+    }
+    o.i(b.nb_faulty_vertices());
+    for i in 1..=b.nb_faulty_vertices() {
+        o.i(ix.of(&b.faulty_vertex(i)?));
+    }
+    let mut c = L::new();
+    for i in 1..=b.nb_elements() {
+        let (v, w) = (b.first_vertex(i)?, b.last_vertex(i)?);
+        c.i(b.stripe_status(i)? as i32).i(b.nb_computed_surfaces(i)).n(b.length(i)?).i(ix.of(&v)).i(ix.of(&w));
+        c.n(b.abscissa(i, &w)?).n(b.relative_abscissa(i, &v)?).b(b.closed(i)?).b(b.closed_and_tangent(i)?);
+    }
+    for e in es {
+        let (i, k) = b.contains_in_spine(e);
+        c.i(b.contains(e)).i(i).i(k);
+    }
+    o.raw(c.list());
+    if b.is_done() {
+        let mut g = L::new();
+        for t in [ShapeEnum::Edge, ShapeEnum::Vertex] {
+            for x in map(s, t).iter() {
+                g.i(b.generated(x)?.len() as i32);
+            }
+        }
+        o.raw(g.list());
+        return Ok((o.list(), Some(b.shape()?.clone())));
+    }
+    let bad = if b.has_result() { Some(b.bad_shape()?.clone()) } else { None };
+    Ok((o.list(), bad))
+}
+
+/// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers.
+fn differs(port: &Shape, occt: &str) -> Option<String> {
+    if brep_write::write(port) == occt {
+        return None;
+    }
+    let r = compare(&read_text(occt).unwrap(), port, &Options::default());
+    (r.verdict != Verdict::Identical).then(|| {
+        let text = r.text();
+        format!("{:?} {}", r.verdict, text.lines().take(12).collect::<Vec<_>>().join("\n      "))
+    })
+}
+
+fn run(name: &str, step: usize) {
+    let mut t = Tally::default();
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let mut notes = Vec::new();
+    let (mut same_shapes, mut shapes) = (0, 0);
+    for c in occt_testkit::golden(name) {
+        let body = c["name"].as_str().unwrap();
+        if !only.is_empty() && body != only {
+            continue;
+        }
+        let s = read(&c["brep"]);
+        let ix = Index::new(&s);
+        let es: Vec<Edge> = map(&s, ShapeEnum::Edge).iter().map(|e| topods::edge(e).unwrap()).collect();
+        let es: Vec<Edge> = es.into_iter().filter(|e| !bt::degenerated(e)).collect();
+        let mut cases: Vec<(String, Vec<Edge>, f64)> = Vec::new();
+        for i in (0..es.len()).step_by(step) {
+            cases.push((format!("{i} small"), vec![es[i].clone()], 0.5));
+            cases.push((format!("{i} large"), vec![es[i].clone()], 2.0));
+            if i > 0 {
+                cases.push((format!("{} and {i}", i - 1), vec![es[i - 1].clone(), es[i].clone()], 0.7));
+            }
+        }
+        cases.push(("all".into(), es.clone(), 0.4));
+        let theirs = c["fillets"].as_array().unwrap();
+        assert_eq!(cases.len(), theirs.len(), "{body}");
+        for ((case, es, r), y) in cases.iter().zip(theirs) {
+            let what = format!("{body} {case}");
+            if y == &json!(["crash"]) || y == &json!(["hangs"]) {
+                notes.push(format!("{what}: OCCT {y}"));
+                continue;
+            }
+            let mut y = y.as_array().unwrap().clone();
+            let brep = y.pop_if(|b| b.is_string() && b != "throw");
+            match fillet(&s, &ix, es, *r) {
+                Err(Error::NotImplemented(f)) => notes.push(format!("{what}: not ported: {f}")),
+                Err(e) => t.check(|| format!("{what} ({e})"), &json!(["throw"]), &Value::Array(y)),
+                Ok((o, shape)) => {
+                    t.check(|| what.clone(), &o, &Value::Array(y));
+                    if let (Some(shape), Some(brep)) = (shape, brep) {
+                        shapes += 1;
+                        match differs(&shape, brep.as_str().unwrap()) {
+                            None => same_shapes += 1,
+                            Some(d) => notes.push(format!("{what}: the shape differs: {d}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for n in &notes {
+        println!("{n}");
+    }
+    println!("{name}: {same_shapes} of {shapes} shapes are the same");
+    t.finish(name);
+    assert_eq!(same_shapes, shapes);
+}
+
+#[test]
+fn whole_fillets_of_a_few_bodies() {
+    run("chfi3d_compute_small", 7);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn whole_fillets_of_all_bodies() {
+    run("chfi3d_compute", 1);
+}
