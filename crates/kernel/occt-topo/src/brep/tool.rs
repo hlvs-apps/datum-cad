@@ -263,7 +263,8 @@ pub fn trimmed_on_plane(
         basis = t.basis_curve();
     }
     if let Curve::Offset(o) = &**basis {
-        let normal = pos.direction();
+        // The parallel in the plane lies to the side that X ^ Y gives, which is against the normal in a mirrored frame.
+        let normal = &if pos.direct() { *pos.direction() } else { pos.direction().reversed() };
         if o.direction().is_parallel(normal, precision::angular()) {
             let of_basis = trimmed_on_plane(o.basis_curve().clone(), f, l, plane)?;
             let of_basis = occt_geom::geom2d::TrimmedCurve2d::new(of_basis, f, l, true, false)?;
