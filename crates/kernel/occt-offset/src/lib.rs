@@ -67,6 +67,7 @@ pub mod chfi3d;
 pub mod draft;
 pub mod enums;
 pub mod error;
+pub mod gce;
 pub mod inter2d;
 pub mod inter3d;
 pub mod interval;
