@@ -5,7 +5,8 @@
 // edges and of the faces, unbounded edges). "steps": after each step the name and size of each map and a hash of its
 // content, in which a vertex is its point to 3 digits, an edge its vertices, a face the mean of its vertices, and the
 // order plays no role. "other": the same for other addresses in memory, when something comes out different. With an
-// argument only the bodies that have it in their name; with STEPS set the content is printed too.
+// argument only the bodies that have it in their name, and with a second one only that offset; "small" gives a few cases
+// with many rounds, for goldens/offset3d_splits_small.json. With STEPS set the content of the maps is printed too.
 #include "offset3d_planar.hxx"
 
 /// The .cxx defines the two methods of BRepOffset_MakeOffset; here they get another class, and this program has its own.
@@ -280,8 +281,10 @@ void BRepOffset_MakeOffset::BuildSplitsOfExtendedFaces(const List &faces, const 
 int main(int argc, char **argv) {
   oracle::Out out;
   out.begin("offset3d_splits_steps");
+  const bool small = argc > 1 && std::string(argv[1]) == "small";
+  const std::vector<std::string> few = {"boxes_29 -3 closing", "boxes_8 -3", "boxes_8 -3 closing", "gem_5 -3 closing", "boxes_13 -1", "boxes_19 -3 closing", "corner_out -3 closing"};
   for (auto &m : planar()) {
-    if (argc > 1 && !std::strstr(m.first.c_str(), argv[1])) continue;
+    if (small ? std::none_of(few.begin(), few.end(), [&](auto &f) { return f.rfind(m.first + " ", 0) == 0; }) : argc > 1 && !std::strstr(m.first.c_str(), argv[1])) continue;
     std::string in;
     TopoDS_Shape s;
     try {
@@ -294,6 +297,8 @@ int main(int argc, char **argv) {
     for (double o : {0.25, 1.0, 3.0, -0.25, -1.0, -3.0})
       for (int closing : {0, nf}) {
         if (argc > 2 && std::atof(argv[2]) != o) continue;
+        const std::string name = m.first + " " + num(o) + (closing ? " closing" : "");
+        if (small && std::find(few.begin(), few.end(), name) == few.end()) continue;
         // Offsets that crash are not looked at.
         std::string r = apart([&]() -> std::string {
           alarm(60);
@@ -319,7 +324,7 @@ int main(int argc, char **argv) {
           }
           return "[" + l + "]";
         });
-        if (r != "\"crash\"" && r != "[]") out.case_("{\"name\":\"" + m.first + " " + num(o) + (closing ? " closing" : "") + "\",\"calls\":" + r + "}");
+        if (r != "\"crash\"" && r != "[]") out.case_("{\"name\":\"" + name + "\",\"calls\":" + r + "}");
       }
   }
   out.end();

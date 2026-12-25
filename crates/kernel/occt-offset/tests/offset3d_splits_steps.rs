@@ -188,13 +188,11 @@ fn steps(call: &Value, out: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn steps_as_occt() {
+fn compare(golden_name: &str) {
     let only = std::env::var("STEPS_ONLY").unwrap_or_default();
     let mut t = Tally::default();
     let mut moved = 0;
-    for c in golden("offset3d_splits_steps") {
+    for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
         if !format!("^{name}$").contains(&only) {
             continue;
@@ -234,5 +232,17 @@ fn steps_as_occt() {
         }
     }
     println!("{moved} are what OCCT gives with other addresses");
-    t.finish("steps");
+    t.finish(golden_name);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn steps_as_occt() {
+    compare("offset3d_splits_steps");
+}
+
+/// A few bodies whose faces are rebuilt four or five times.
+#[test]
+fn some_steps_as_occt() {
+    compare("offset3d_splits_small");
 }
