@@ -86,6 +86,7 @@ from_err!(occt_brepadaptor::Error, BRepAdaptor);
 from_err!(occt_brepbuilder2::Error, BRepBuilder);
 from_err!(occt_topo::Error, Topo);
 from_err!(occt_extrema::Error, Extrema);
+from_err!(occt_projapprox::Error, Extrema);
 from_err!(occt_intana::Error, IntAna);
 
 impl From<occt_topopebrep::Error> for Error {

@@ -28,7 +28,7 @@ pub(crate) mod plib;
 pub mod profiler;
 pub mod section;
 pub mod sweep;
-pub(crate) mod sweep_approx;
+pub mod sweep_approx;
 pub mod trihedron;
 
 pub use error::{Error, Result};

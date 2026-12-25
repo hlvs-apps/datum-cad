@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use occt_brepadaptor::curve::{HSpineCurve, SpineCurve};
 use occt_brepadaptor::CurveAdaptor;
 use occt_extrema::CurveTool;
 use occt_geom::{
@@ -21,10 +22,12 @@ use crate::error::{Error, Result};
 
 /// A smooth piece of the guideline, along which a surface is built: a curve with a range of its own.
 ///
-/// In the C++ it is an `Adaptor3d_Curve`, and the blend functions take it as their guide: `adaptor()` is that curve.
-/// They read points and derivatives of it, not its range, so a copy serves.
+/// In the C++ it is an `Adaptor3d_Curve`, and the blend functions take it as their guide: `adaptor()` is that curve. It
+/// follows every change of the spine, also for a function that has it already.
 #[derive(Clone)]
 pub struct ChFiDSElSpine {
+    /// The curve, the range and the period as `adaptor()` gives them.
+    guide: HSpineCurve,
     curve: GeomAdaptorCurve,
     ptfirst: Pnt,
     ptlast: Pnt,
@@ -43,7 +46,9 @@ pub struct ChFiDSElSpine {
 
 impl Default for ChFiDSElSpine {
     fn default() -> Self {
+        let curve = SpineCurve { curve: GeomAdaptorCurve::default(), first: 0.0, last: 0.0, period: None };
         Self {
+            guide: HSpineCurve::new(curve),
             curve: GeomAdaptorCurve::default(),
             ptfirst: Pnt::default(),
             ptlast: Pnt::default(),
@@ -77,10 +82,12 @@ impl ChFiDSElSpine {
 
     pub fn set_first_parameter(&mut self, p: f64) {
         self.pfirst = p;
+        self.move_guide();
     }
 
     pub fn set_last_parameter(&mut self, p: f64) {
         self.plast = p;
+        self.move_guide();
     }
 
     pub fn get_saved_first_parameter(&self) -> f64 {
@@ -106,6 +113,7 @@ impl ChFiDSElSpine {
     pub fn set_periodic(&mut self, i: bool) {
         self.periodic = i;
         self.period = self.plast - self.pfirst;
+        self.move_guide();
     }
 
     pub fn period(&self) -> Result<f64> {
@@ -123,6 +131,7 @@ impl ChFiDSElSpine {
             let mut bs = bs.clone();
             bs.set_origin_param(o, occt_gp::precision::p_confusion())?;
             self.curve = GeomAdaptorCurve::new(&Arc::new(Curve::BSpline(bs)))?;
+            self.move_guide();
         }
         Ok(())
     }
@@ -161,12 +170,19 @@ impl ChFiDSElSpine {
 
     pub fn set_curve(&mut self, c: &HCurve) -> Result<()> {
         self.curve = GeomAdaptorCurve::new(c)?;
+        self.move_guide();
         Ok(())
     }
 
-    /// The object as the `Adaptor3d_Curve` that the blend functions take for a guide.
+    /// The object as the `Adaptor3d_Curve` that the blend functions take for a guide, with the bounds and the period of
+    /// the spine.
     pub fn adaptor(&self) -> CurveAdaptor {
-        CurveAdaptor::Geom(self.curve.clone())
+        self.guide.clone().into()
+    }
+
+    fn move_guide(&self) {
+        let period = self.periodic.then_some(self.period);
+        self.guide.set(SpineCurve { curve: self.curve.clone(), first: self.pfirst, last: self.plast, period });
     }
 
     pub fn line(&self) -> Result<Lin> {

@@ -172,7 +172,7 @@ impl Curve3 for AdCurve {
             CurveAdaptor::OnSurface(c) => Some(&**c),
             CurveAdaptor::Transformed(c) => c.curve_on_surface(),
             CurveAdaptor::BRep(c) => c.curve_on_surface(),
-            CurveAdaptor::Geom(_) | CurveAdaptor::Comp(_) => None,
+            CurveAdaptor::Geom(_) | CurveAdaptor::Comp(_) | CurveAdaptor::Spine(_) => None,
         };
         let surface = on_surface.and_then(CurveOnSurface::get_surface);
         surface.is_none_or(|s| s.get_type().is_ok_and(|t| t == s.eval_type()))

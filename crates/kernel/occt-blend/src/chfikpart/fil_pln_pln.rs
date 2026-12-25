@@ -55,11 +55,7 @@ pub fn make_fillet_pln_pln(
     let v = Vec3::from_xyz(d1.xyz()).added(&Vec3::from_xyz(d2.xyz()));
     let s = Dir::from_vec(v)?;
     let fac = radius / (ang / 2.0).cos();
-    let c = Pnt::new(
-        pv.x() + fac * s.x(),
-        pv.y() + fac * s.y(),
-        pv.z() + fac * s.z(),
-    );
+    let c = Pnt::new(pv.x() + fac * s.x(), pv.y() + fac * s.y(), pv.z() + fac * s.z());
     let xdir = d1.reversed();
     let mut cyl_ax3 = Ax3::new(c, axis_cylinder, xdir)?;
     if cyl_ax3.y_direction().dot(&d2) >= 0.0 {

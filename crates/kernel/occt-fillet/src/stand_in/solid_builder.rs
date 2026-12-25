@@ -566,7 +566,9 @@ where
         }
         // 3. Try OCCT's `proj_pc` (exact analytic projection), verifying both geometric accuracy
         //    AND consistent periodic UV branch with `fallback_uv`!
-        if let Ok(cg) = occt_geom::GeomAdaptorCurve::with_bounds(&c3, t1, t2) {
+        //    A projection on a sphere is an approximation, the samples below pass through their points exactly.
+        let on_sphere = matches!(hs.as_ref(), Surface::Sphere(_));
+        if let (false, Ok(cg)) = (on_sphere, occt_geom::GeomAdaptorCurve::with_bounds(&c3, t1, t2)) {
             if let Ok(pc) = occt_blend::chfikpart::fcts::proj_pc(&cg, hs.as_ref()) {
                 let mut pc_ok = true;
                 for &s in &[0.0, 0.25, 0.5, 0.75, 1.0] {

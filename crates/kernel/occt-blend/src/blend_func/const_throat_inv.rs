@@ -61,7 +61,6 @@ impl BlendFuncConstThroatInv {
     }
 
     pub fn set(&mut self, the_throat: f64, _a1: f64, choix: i32) {
-        // double dis1,dis2;
         self.throat = the_throat;
         self.base.choix = choix;
         match self.base.choix {
@@ -134,19 +133,11 @@ impl BlendFuncConstThroatInv {
     }
 
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
-        // int i, j;
-        //, df1, df2;
-        // gp_Pnt pts, ptgui;
-        //, d1u, d1v, nplan;
         let temp: Vec3;
-        // x1(1,2), x2(1,2);
         let mut xx = Vector::new(1, 4);
-        // math_Matrix d1(1,2,1,2), d2(1,2,1,2);
         let r = self.base.csurf.as_ref().ok_or(NULL)?.d1(x[1])?;
         let p2d = r.p;
         let v2d = r.d1;
-        // corde1.SetParam(X(2));
-        // corde2.SetParam(X(2));
         self.param = x[2];
         let r = self.base.curv.d2(self.param)?;
         self.ptgui = r.p;
@@ -167,8 +158,6 @@ impl BlendFuncConstThroatInv {
         temp2.set_xyz(self.pts2.xyz() - self.ptgui.xyz());
         let mut tempmid = Vec3::default();
         tempmid.set_xyz((self.pts1.xyz() + self.pts2.xyz()).divided(2.0) - self.ptgui.xyz());
-        // x1(1) = p2d.X(); x1(2) = p2d.Y();
-        // x2(1) = X(3); x2(2) = X(4);
         if self.base.first {
             xx[1] = p2d.x();
             xx[2] = p2d.y();
@@ -189,9 +178,7 @@ impl BlendFuncConstThroatInv {
         self.d1u2 = r.d1u;
         self.d1v2 = r.d1v;
         if self.base.first {
-            // p2d = pts est sur surf1
-            // ptgui = corde1.PointOnGuide();
-            // nplan = corde1.NPlan();
+            // The curve lies on the first surface.
             temp = linear2(v2d.x(), self.d1u1, v2d.y(), self.d1v1);
             d[(1, 1)] = self.nplan.dot(&temp);
             d[(2, 1)] = 0.0;
@@ -208,10 +195,7 @@ impl BlendFuncConstThroatInv {
             d[(4, 3)] = -2.0 * Vec3::from_points(&self.ptgui, &self.pts2).dot(&self.d1u2);
             d[(4, 4)] = -2.0 * Vec3::from_points(&self.ptgui, &self.pts2).dot(&self.d1v2);
         } else {
-            // surf1->D1(x1(1),x1(2),pts,d1u,d1v);
-            //  p2d = pts est sur surf2
-            // ptgui = corde2.PointOnGuide();
-            // nplan = corde2.NPlan();
+            // The curve lies on the second surface.
             temp = linear2(v2d.x(), self.d1u2, v2d.y(), self.d1v2);
             d[(1, 1)] = 0.0;
             d[(2, 1)] = self.nplan.dot(&temp);
@@ -228,7 +212,6 @@ impl BlendFuncConstThroatInv {
             d[(4, 3)] = 2.0 * Vec3::from_points(&self.ptgui, &self.pts1).dot(&self.d1u1);
             d[(4, 4)] = 2.0 * Vec3::from_points(&self.ptgui, &self.pts1).dot(&self.d1v1);
         }
-        // surf2->D1(x1(1),x1(2),pts,d1u,d1v);
         d[(1, 2)] = dnplan.dot(&temp1) - self.nplan.dot(&self.d1gui);
         d[(2, 2)] = dnplan.dot(&temp2) - self.nplan.dot(&self.d1gui);
         d[(3, 2)] = -2.0 * self.d1gui.dot(&tempmid);

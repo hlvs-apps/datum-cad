@@ -10,3 +10,4 @@
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-topopebrep`, `ds/tki.rs` | Goes through the indices of a kind in ascending order. | OCCT goes by the buckets of its hash map. The orders are the same as long as no index is larger than the number of buckets. |
+| `occt-blend`, `chfids/fil_spine.rs`, `max_rad_from_seq_and_laws` | A periodic law that was never evaluated is evaluated once first. | It has no bounds until then, and OCCT searches from -1e100 for ever. |

@@ -7,7 +7,7 @@
 //! Port of `BlendFunc_Corde`. The point of a surface at a given distance from the point of the spine, in the plane normal to it.
 
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
-use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};
+use occt_gp::{Pnt, Vec2d, Vec3};
 use occt_math::{Gauss, Matrix, Vector};
 
 use crate::error::{Error, Result};
@@ -18,7 +18,6 @@ pub struct BlendFuncCorde {
     surf: SurfaceAdaptor,
     guide: CurveAdaptor,
     pts: Pnt,
-    pt2d: Pnt2d,
     dis: f64,
     normtg: f64,
     the_d: f64,
@@ -37,7 +36,6 @@ impl BlendFuncCorde {
             surf: s.clone(),
             guide: cg.clone(),
             pts: Pnt::default(),
-            pt2d: Pnt2d::default(),
             dis: 0.0,
             normtg: 0.0,
             the_d: 0.0,
@@ -154,8 +152,8 @@ impl BlendFuncCorde {
             temp.set_xyz(self.pts.xyz() - self.ptgui.xyz());
             secmember[1] = self.nplan.dot(&self.d1gui) - dnplan.dot(&temp);
             secmember[2] = 2.0 * self.d1gui.dot(&temp);
-            //  gradsol*der = secmember
-            //  with  der(1) = dU/dW, der(2) = dU/dW, W is the guide parameter
+            // gradsol * der = secmember,
+            // with der = (dU/dW, dV/dW), where W is the parameter of the guide.
             let resol = Gauss::new(&gradsol, 1.0e-20)?;
             if resol.is_done() {
                 resol.solve_in_place(&mut secmember)?;
