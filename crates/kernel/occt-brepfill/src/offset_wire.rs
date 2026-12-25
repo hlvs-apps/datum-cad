@@ -197,15 +197,15 @@ struct Way {
     /// Edges that bend more than the offset allows keep their parallels, which turn back on themselves: only the parts
     /// that no other point of the edge is nearer to count.
     beyond_bend: bool,
-    /// These edges become chains of segments.
-    segments: bool,
+    /// How far these edges may be from chains of segments that stand in for them, as a part of the offset. 0: none do.
+    segments: f64,
     /// Whole circles are cut in parts: the map breaks off at some of them.
     cut_circles: bool,
 }
 
 impl Way {
-    const NONE: Way = Way { beyond_bend: false, segments: false, cut_circles: false };
-    const OCCT: Way = Way { segments: true, ..Way::NONE };
+    const NONE: Way = Way { beyond_bend: false, segments: 0., cut_circles: false };
+    const OCCT: Way = Way { segments: 0.01, ..Way::NONE };
 }
 
 /// What a Perform leaves behind.
@@ -214,7 +214,6 @@ struct Answer {
     is_done: bool,
     map: OrientedMap<Vec<Shape>>,
     map_spine: IndexedDataMapOfShape<Shape>,
-    last_spine: Face,
 }
 
 /// What [`OffsetWire::whole_circle`] finds out about a parallel.
@@ -441,7 +440,7 @@ impl OffsetWire {
         }
         const TOL: f64 = 1.0e-5;
         // How far an answer may be off, as a part of the offset: with OCCT segments may stand in for a curve.
-        const SHARES: [f64; 4] = [1.0e-4, 1.0e-3, 3.0e-3, 0.01];
+        const SHARES: [f64; 4] = [1.0e-4, 1.1e-3, 3.0e-3, 0.011];
         const WRONG: Error = Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel");
         let mut error = None;
         // Only the parallel with round corners is known without an algorithm: all points at the offset. Of the others it
@@ -473,6 +472,8 @@ impl OffsetWire {
         for (rules, way, is_of_use) in [
             (Rules::Occt, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
             (Rules::Repaired, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
+            (Rules::Occt, Way { segments: 0.001, ..Way::NONE }, bad_edges),
+            (Rules::Repaired, Way { segments: 0.001, ..Way::NONE }, bad_edges),
             (Rules::Occt, Way::OCCT, true),
             (Rules::Repaired, Way::OCCT, true),
             (Rules::Repaired, Way { cut_circles: true, ..Way::OCCT }, circles),
@@ -480,8 +481,8 @@ impl OffsetWire {
             if !is_of_use {
                 continue;
             }
-            // The segments are off by about a hundredth of the offset themselves.
-            if way.segments && bad_edges && near.as_ref().is_some_and(|n| n.0 < 0.01) {
+            // Segments cannot be better than that.
+            if bad_edges && near.as_ref().is_some_and(|n| n.0 < 1.1 * way.segments) {
                 break;
             }
             let r = self.attempt(rules, way, offset, alt);
@@ -525,9 +526,9 @@ impl OffsetWire {
         self.is_done = false;
         self.shape = Shape::default();
         let mut chains = Vec::new();
-        if way.segments {
+        if way.segments > 0. {
             for e in self.bad_edges(rules, offset)? {
-                let chain = self.segments_of(&topods::edge(&e)?, offset)?;
+                let chain = segments_of(&topods::edge(&e)?, way.segments * offset.abs())?;
                 chains.push((e, chain));
             }
         }
@@ -548,7 +549,7 @@ impl OffsetWire {
         r.is_ok()
             && self.is_done
             && is_closed()
-            && self.is_parallel(&self.last_spine, offset, tolerance, whole).unwrap_or(false)
+            && self.is_parallel(&self.work_spine, offset, tolerance, whole).unwrap_or(false)
     }
 
     /// What a Perform leaves behind.
@@ -558,7 +559,6 @@ impl OffsetWire {
             is_done: self.is_done,
             map: self.map.clone(),
             map_spine: self.map_spine.clone(),
-            last_spine: self.last_spine.clone(),
         }
     }
     fn set_answer(&mut self, a: Answer) {
@@ -569,7 +569,6 @@ impl OffsetWire {
         if self.prepared_map_spine.is_none() {
             self.prepared_map_spine = Some(of_last);
         }
-        self.last_spine = a.last_spine;
     }
 
     /// Each Perform starts from the spine as it was prepared. In OCCT an edge that was replaced once is no longer an
@@ -635,7 +634,10 @@ impl OffsetWire {
     /// of each piece, and a point at the offset from an edge that has none nearer lies on a piece. Without `whole` only
     /// the first is asked for.
     fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
+        let last = if self.last_spine.is_same(spine) { None } else { Some(SpineDistance::new(&self.last_spine)?) };
         let spine = SpineDistance::new(spine)?;
+        // The pieces are the parallels of this one.
+        let last = last.as_ref().unwrap_or(&spine);
         let mut pieces = Vec::new();
         for x in self.map.values.iter().flatten() {
             let (c, f, l) = pcurve(&topods::edge(x)?)?;
@@ -646,7 +648,7 @@ impl OffsetWire {
                     return Ok(false);
                 }
             }
-            if whole && is_flat(&spine, &c)? {
+            if whole && is_flat(last, &c, offset)? {
                 return Ok(false);
             }
         }
@@ -691,25 +693,6 @@ impl OffsetWire {
             }
         }
         Ok(true)
-    }
-
-    /// The segments that stand in for an edge, as close to it as a hundredth of the offset.
-    fn segments_of(&self, e: &Edge, offset: f64) -> Result<Vec<Shape>> {
-        let (vf, vl) = vertices(e, false);
-        let (c, f, l) = bt::curve_transformed(e)?;
-        let c = c.ok_or(Error::NullObject("BRep_Tool::Curve"))?;
-        let points = perform_curve(&GeomAdaptorCurve::with_bounds(&c, f, l)?, 0.01 * offset.abs(), f, l, CONF, 2)?;
-        let mut chain = Vec::new();
-        let mut fv = vf;
-        if points.len() > 2 {
-            for p in &points[1..points.len() - 1] {
-                let lv = MakeVertex::new(p);
-                chain.push(segment(&fv, &lv)?.into_shape());
-                fv = lv;
-            }
-        }
-        chain.push(segment(&fv, &vl)?.into_shape());
-        Ok(chain)
     }
 
     /// The new edges and vertices come from where the replaced edge came from.
@@ -1541,7 +1524,7 @@ impl OffsetWire {
 /// Whether a piece of a parallel lies on another one, so that nothing is left on either side of it. At its ends a piece may
 /// leave another one without an angle: they are apart when they have gone on by about the root of the tolerance. Of a
 /// piece that is not longer nothing can be told.
-fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve) -> Result<bool> {
+fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Result<bool> {
     const N: i32 = 8;
     let (f, l) = (piece.first_parameter(), piece.last_parameter());
     let quarter = (l - f) / 4.;
@@ -1552,7 +1535,7 @@ fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve) -> Result<bool> {
     let mut nb = 0;
     for i in 0..N {
         let d = piece.d1(f + (l - f) * (f64::from(i) + 0.5) / f64::from(N))?;
-        nb = if spine.is_on_two(&d.p, &Dir2d::new(-d.d1.y(), d.d1.x())?)? { nb + 1 } else { 0 };
+        nb = if spine.is_on_two(&d.p, &Dir2d::new(-d.d1.y(), d.d1.x())?, offset)? { nb + 1 } else { 0 };
         if nb == 2 {
             return Ok(true);
         }
@@ -1587,6 +1570,25 @@ fn ends_in_order(wire: &Shape) -> Result<Option<Vec<Vertex>>> {
         });
     }
     Ok(Some(leaves))
+}
+
+/// The segments that stand in for an edge.
+fn segments_of(e: &Edge, deflection: f64) -> Result<Vec<Shape>> {
+    let (vf, vl) = vertices(e, false);
+    let (c, f, l) = bt::curve_transformed(e)?;
+    let c = c.ok_or(Error::NullObject("BRep_Tool::Curve"))?;
+    let points = perform_curve(&GeomAdaptorCurve::with_bounds(&c, f, l)?, deflection, f, l, CONF, 2)?;
+    let mut chain = Vec::new();
+    let mut fv = vf;
+    if points.len() > 2 {
+        for p in &points[1..points.len() - 1] {
+            let lv = MakeVertex::new(p);
+            chain.push(segment(&fv, &lv)?.into_shape());
+            fv = lv;
+        }
+    }
+    chain.push(segment(&fv, &vl)?.into_shape());
+    Ok(chain)
 }
 
 /// Whether each vertex of a wire ends an even number of its edges. MakeWires calls a single edge closed that nothing

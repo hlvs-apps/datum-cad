@@ -145,10 +145,10 @@ impl SpineDistance {
         Ok(!self.is_nearer(&q, d - 2. * CONF)? && !self.is_nearer(&step(&q, n), d + 1.1 * CONF)?)
     }
 
-    /// Whether a point of a parallel with the normal `n` surely lies on another parallel as well: a step to either side is
-    /// nearer to the spine.
-    pub fn is_on_two(&self, q: &Pnt2d, n: &Dir2d) -> Result<bool> {
-        let d = self.distance(q)? - 0.1 * CONF;
+    /// Whether a point of a parallel at the distance `d`, with the normal `n`, surely lies on another parallel as well, or
+    /// beyond it: a step to either side is nearer to the spine.
+    pub fn is_on_two(&self, q: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
+        let d = d - 0.1 * CONF;
         Ok(self.is_nearer(&step(q, n), d)? && self.is_nearer(&step(q, &n.reversed()), d)?)
     }
 
@@ -160,16 +160,5 @@ impl SpineDistance {
             }
         }
         Ok(false)
-    }
-
-    /// The distance of the nearest edge.
-    fn distance(&self, p: &Pnt2d) -> Result<f64> {
-        let mut d = f64::MAX;
-        for e in &self.edges {
-            if !e.is_farther(p, d) {
-                d = d.min(distance_to(p, &e.curve)?);
-            }
-        }
-        Ok(d)
     }
 }

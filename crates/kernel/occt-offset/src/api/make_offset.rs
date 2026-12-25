@@ -36,29 +36,26 @@ fn needs_conversion(wire: &Shape) -> Result<bool> {
     Ok(false)
 }
 
-/// Whether the first vertex of a wire lies in a face.
-fn lies_in(wire: &Shape, face: &Face, class: &FClass2d) -> Result<bool> {
+/// Where the vertices of a wire lie on the surface of a face, one after the other.
+fn places<'a>(wire: &Shape, face: &Face, class: &'a FClass2d) -> Result<impl Iterator<Item = Result<State>> + 'a> {
     let s = BRepAdaptorSurface::new(face, false)?.to_surface();
     let tol = bt::tolerance_face(face);
-    let vertices = Explorer::find(wire, ShapeEnum::Vertex);
-    if !vertices.more() {
-        return Err(Error::NotDone("BRepOffsetAPI_MakeOffset: a wire without a vertex"));
-    }
-    let p = bt::pnt(&topods::vertex(vertices.current())?);
-    let ext = ExtPS::new(&p, &s, tol, tol, ExtFlag::Min, ExtAlgo::Grad)?;
-    let mut nearest = None;
-    let mut dist2_min = precision::infinite();
-    for i in 1..=ext.nb_ext()? {
-        let d = ext.square_distance(i)?;
-        if d < dist2_min {
-            dist2_min = d;
-            nearest = Some(ext.point(i)?.parameter());
+    Ok(Explorer::find(wire, ShapeEnum::Vertex).map(move |v| {
+        let ext = ExtPS::new(&bt::pnt(&topods::vertex(&v)?), &s, tol, tol, ExtFlag::Min, ExtAlgo::Grad)?;
+        let mut nearest = None;
+        let mut dist2_min = precision::infinite();
+        for i in 1..=ext.nb_ext()? {
+            let d = ext.square_distance(i)?;
+            if d < dist2_min {
+                dist2_min = d;
+                nearest = Some(ext.point(i)?.parameter());
+            }
         }
-    }
-    Ok(match nearest {
-        Some((u, v)) => class.perform(&Pnt2d::new(u, v), true)? == State::In,
-        None => false,
-    })
+        Ok(match nearest {
+            Some((u, v)) => class.perform(&Pnt2d::new(u, v), true)?,
+            None => State::Out,
+        })
+    }))
 }
 
 /// The first of the wires, or if it is a hole the outermost one that it lies in. It tells which side is outside. OCCT
@@ -73,7 +70,13 @@ fn leading_wire(wires: &[Shape]) -> Result<Shape> {
             continue;
         }
         if let (_, Some(f)) = make_face_wire(&topods::wire(w)?, true)? {
-            if lies_in(&lead, &f, &FClass2d::new(&f, precision::confusion())?)? {
+            // The hole may touch the wire with one of its vertices.
+            let class = FClass2d::new(&f, precision::confusion())?;
+            let mut is_in = true;
+            for state in places(&lead, &f, &class)? {
+                is_in = is_in && state? != State::Out;
+            }
+            if is_in {
                 lead = w.clone();
             }
         }
@@ -258,7 +261,8 @@ impl MakeWireOffset {
             let class = FClass2d::new(&f, precision::confusion())?;
             let mut left = Vec::new();
             for w in open {
-                if lies_in(&w, &f, &class)? {
+                let place = places(&w, &f, &class)?.next();
+                if place.ok_or(Error::NotDone("BRepOffsetAPI_MakeOffset: a wire without a vertex"))?? == State::In {
                     Builder.add(f.as_shape(), &w)?;
                 } else {
                     left.push(w);
