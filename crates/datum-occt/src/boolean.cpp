@@ -34,15 +34,25 @@
 #include <BOPAlgo_BOP.hxx>
 #include <BOPAlgo_BuilderSolid.hxx>
 #include <BOPAlgo_PaveFiller.hxx>
+#include <BOPAlgo_Tools.hxx>
 #include <BOPDS_DS.hxx>
+#include <BOPDS_Iterator.hxx>
 #include <BOPTools_AlgoTools.hxx>
 #include <BOPTools_MapOfSet.hxx>
 #include <BOPTools_Set.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <Geom_Surface.hxx>
 #include <Message_Report.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_DataMapOfShapeBox.hxx>
+#include <TopTools_DataMapOfShapeListOfShape.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedDataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
@@ -50,10 +60,31 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Solid.hxx>
 
+#include "src/shape_box.h"
+#include "src/near_filler.h"
+
 namespace datum_occt {
 namespace {
 
 thread_local std::uint64_t t_outer_shells_known = 0;
+
+// Whether `piece` lies whole turns away from the `face` it was cut from, in the parameters of a surface
+// that closes on itself. (The kernel can give an edge a curve on the surface that runs to 1e25. A point of
+// such a piece it then moves back turn by turn, without end.)
+bool astray(const TopoDS_Face& face, const TopoDS_Face& piece) {
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (surface.IsNull() || !(surface->IsUPeriodic() || surface->IsVPeriodic())) {
+    return false;
+  }
+  double u0, u1, v0, v1, a0, a1, b0, b1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  BRepTools::UVBounds(piece, a0, a1, b0, b1);
+  const auto far = [](double from, double to, double lo, double hi, double turn) {
+    return !(lo > from - 2.0 * turn && hi < to + 2.0 * turn);
+  };
+  return (surface->IsUPeriodic() && far(u0, u1, a0, a1, surface->UPeriod())) ||
+         (surface->IsVPeriodic() && far(v0, v1, b0, b1, surface->VPeriod()));
+}
 
 // The solids that a set of faces bounds, when each shell the faces form is the outside of one.
 class OuterShells : public BOPAlgo_BuilderSolid {
@@ -173,10 +204,90 @@ class BooleanBuilder : public BOPAlgo_BOP {
     }
   }
 
+  // The same as there, with boxes that hold the faces: a piece whose box misses a solid counts as
+  // outside of it unasked.
+  void FillIn3DParts(TopTools_DataMapOfShapeShape& drafts,
+                     const Message_ProgressRange& range) override {
+    TopTools_DataMapOfShapeBox boxes;
+    TopTools_ListOfShape faces;
+    TopTools_MapOfShape seen;
+    for (Standard_Integer i = 0; i < myDS->NbSourceShapes(); ++i) {
+      const BOPDS_ShapeInfo& info = myDS->ShapeInfo(i);
+      if (info.ShapeType() != TopAbs_FACE) {
+        continue;
+      }
+      const TopTools_ListOfShape* pieces = myImages.Seek(info.Shape());
+      if (pieces == nullptr) {
+        faces.Append(info.Shape());
+        boxes.Bind(info.Shape(), info.Box());
+        continue;
+      }
+      for (TopTools_ListOfShape::Iterator piece(*pieces); piece.More(); piece.Next()) {
+        if (astray(TopoDS::Face(info.Shape()), TopoDS::Face(piece.Value()))) {
+          AddError(new BOPAlgo_AlertBuilderFailed());
+          return;
+        }
+        if (seen.Add(piece.Value())) {
+          faces.Append(piece.Value());
+          Bnd_Box box;
+          add_box(piece.Value(), box);
+          boxes.Bind(piece.Value(), box);
+        }
+      }
+    }
+    TopTools_ListOfShape solids;
+    TopTools_DataMapOfShapeListOfShape internal;
+    TopTools_IndexedDataMapOfShapeShape made;
+    for (Standard_Integer i = 0; i < myDS->NbSourceShapes(); ++i) {
+      BOPDS_ShapeInfo& info = myDS->ChangeShapeInfo(i);
+      if (info.ShapeType() != TopAbs_SOLID) {
+        continue;
+      }
+      if (info.Box().IsVoid()) {
+        myDS->BuildBndBoxSolid(i, info.ChangeBox(), myCheckInverted);
+      }
+      TopoDS_Solid draft;
+      BRep_Builder().MakeSolid(draft);
+      TopTools_ListOfShape own;
+      BuildDraftSolid(info.Shape(), draft, own);
+      solids.Append(draft);
+      internal.Bind(draft, own);
+      boxes.Bind(draft, info.Box());
+      made.Add(info.Shape(), draft);
+    }
+    TopTools_IndexedDataMapOfShapeListOfShape inside;
+    BOPAlgo_Tools::ClassifyFaces(faces, solids, myRunParallel, myContext, inside, boxes, internal,
+                                 range);
+    for (Standard_Integer k = 1; k <= made.Extent(); ++k) {
+      const TopoDS_Shape &solid = made.FindKey(k), &draft = made(k);
+      const TopTools_ListOfShape& in = inside.FindFromKey(draft);
+      bool split = !in.IsEmpty();
+      for (TopoDS_Iterator shell(solid); shell.More() && !split; shell.Next()) {
+        split = myImages.IsBound(shell.Value());
+      }
+      if (!split) {
+        continue;
+      }
+      drafts.Bind(solid, draft);
+      const TopTools_ListOfShape& own = internal.Find(draft);
+      if (!in.IsEmpty() || !own.IsEmpty()) {
+        TopTools_ListOfShape* const parts = myInParts.Bound(solid, TopTools_ListOfShape());
+        for (const TopTools_ListOfShape* list : {&in, &own}) {
+          for (TopTools_ListOfShape::Iterator it(*list); it.More(); it.Next()) {
+            parts->Append(it.Value());
+          }
+        }
+      }
+    }
+  }
+
   // What `BuildSplitSolids` does with the solids of `drafts`, each a source solid with its faces
   // split: the solids that its faces and those of others inside it bound. Leaves everything as it
   // is, and returns false, unless all of them are built.
   bool split_solids(const TopTools_DataMapOfShapeShape& drafts) {
+    if (!outward_) {
+      return false;
+    }
     BOPTools_MapOfSet sets;
     TopTools_MapOfShape seen;
     TopTools_IndexedDataMapOfShapeListOfShape built;
@@ -254,7 +365,7 @@ class BooleanBuilder : public BOPAlgo_BOP {
   // What `BuildShape` does for a fuse of solids whose results are all new: the solids that the
   // outermost faces bound. Returns false, with nothing done, for anything else.
   bool fused_solids() {
-    if (myOperation != BOPAlgo_FUSE || myDims[0] != 3 || myDims[1] != 3 ||
+    if (!outward_ || myOperation != BOPAlgo_FUSE || myDims[0] != 3 || myDims[1] != 3 ||
         CheckArgsForOpenSolid()) {
       return false;
     }
@@ -349,8 +460,8 @@ std::uint64_t outer_shells_known() { return t_outer_shells_known; }
 void SolidBoolean::Build(const Message_ProgressRange& range) {
   NotDone();
   Clear();
-  if (myArguments.IsEmpty() || myTools.IsEmpty() || myOperation == BOPAlgo_UNKNOWN ||
-      myOperation == BOPAlgo_SECTION) {
+  if (!SOLID_BOOLEAN_KNOWS_KERNEL || myArguments.IsEmpty() || myTools.IsEmpty() ||
+      myOperation == BOPAlgo_UNKNOWN || myOperation == BOPAlgo_SECTION) {
     BRepAlgoAPI_BooleanOperation::Build(range);
     return;
   }
@@ -358,7 +469,20 @@ void SolidBoolean::Build(const Message_ProgressRange& range) {
   for (TopTools_ListOfShape::Iterator it(myTools); it.More(); it.Next()) {
     all.Append(it.Value());
   }
-  IntersectShapes(all, Message_ProgressRange());
+  // (`IntersectShapes`, with a `NearFiller`.)
+  delete myDSFiller;
+  auto* const near = new NearFiller(myAllocator, sparing_);
+  myDSFiller = near;
+  myDSFiller->SetArguments(all);
+  myDSFiller->SetRunParallel(myRunParallel);
+  myDSFiller->SetFuzzyValue(myFuzzyValue);
+  myDSFiller->SetNonDestructive(myNonDestructive);
+  myDSFiller->SetGlue(myGlue);
+  myDSFiller->SetUseOBB(myUseOBB);
+  SetAttributes();
+  myDSFiller->Perform(Message_ProgressRange());
+  left_out_ = near->left_out();
+  GetReport()->Merge(myDSFiller->GetReport());
   if (HasErrors()) {
     return;
   }

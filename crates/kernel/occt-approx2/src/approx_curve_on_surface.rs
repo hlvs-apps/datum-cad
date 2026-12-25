@@ -6,6 +6,7 @@
 //! Also Adaptor3d_HSurfaceTool::IsSurfG1 (Adaptor3d_HSurfaceTool.cxx), which picks the 2D tolerances on C0
 //! surfaces.
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec};
 use crate::error::{Error, Result};
 use crate::iso_curve::iso_curve;
@@ -75,6 +76,7 @@ struct CosEval {
 }
 
 impl EvaluatorFunction for CosEval {
+    type Error = crate::Error;
     fn evaluate(&mut self, dimension: i32, start_end: [f64; 2], par: f64, order: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let mut error_code = 0;
@@ -381,25 +383,6 @@ impl ApproxCurveOnSurface {
             }
         }
         Ok(())
-    }
-}
-
-/// std::min(a, b): b < a ? b : a.
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-/// std::max(a, b): a < b ? b : a.
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
     }
 }
 

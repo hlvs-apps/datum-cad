@@ -15,7 +15,7 @@
 //! that unwinds through math_FunctionRoots in OCCT; here the function records it, answers `false`, and Perform
 //! returns it as `Err` once the solver returns.
 //!
-//! Extrema_CurveTool::DeflCurvIntervals's GCPnts_TangentialDeflection branch runs through `gcpnts_td`.
+//! Extrema_CurveTool::DeflCurvIntervals samples with GCPnts_TangentialDeflection.
 
 use occt_geom::{CurveType, Shape};
 use occt_gp::{elclib, precision, Pnt, Vec3};
@@ -920,8 +920,8 @@ pub fn defl_curv_intervals<C: CurveTool + ?Sized>(c: &C) -> Result<Vec<f64>> {
     }
     let min_len = (0.00001 * l).max(precision::confusion());
     let tol = (0.00001 * (tl - tf)).max(precision::p_confusion());
-    let g = crate::gcpnts_td::TangentialDeflection::new_all(
-        c,
+    let g = crate::gcpnts::TangentialDeflection::new_all(
+        &crate::gcpnts::ToolCurve(c),
         std::f64::consts::PI / 6.0,
         defl,
         2,

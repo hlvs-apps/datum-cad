@@ -2,7 +2,7 @@
 //! ShapeAnalysis_FreeBounds and ShapeAnalysis_BoxBndTree: the free edges of a body, chained to wires.
 
 use occt_bnd::BndBox;
-use occt_classify::ubtree::{Selector, UBTree, UBTreeFiller};
+use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
 use occt_sewing::sewing::Sewing;
 
 use crate::prelude::*;
@@ -74,14 +74,15 @@ impl BoxBndTreeSelector {
     }
 }
 
-impl Selector for BoxBndTreeSelector {
-    fn reject(&self, b: &BndBox) -> bool {
+impl Selector<BndBox> for BoxBndTreeSelector {
+    type Error = crate::Error;
+    fn reject(&mut self, b: &BndBox) -> bool {
         let fch = self.f_box.is_out(b);
         let lch = self.l_box.is_out(b);
         fch && lch
     }
 
-    fn accept(&mut self, obj: i32) -> occt_classify::Result<bool> {
+    fn accept(&mut self, obj: i32) -> std::result::Result<bool, Self::Error> {
         if self.list[obj as usize] {
             return Ok(false);
         }
@@ -114,7 +115,7 @@ impl Selector for BoxBndTreeSelector {
             return Ok(true);
         }
         if v1.is_null() || v2.is_null() {
-            return Err(occt_classify::Error::OutOfRange("BRep_Tool::Pnt: a null vertex"));
+            return Err(crate::Error::OutOfRange("BRep_Tool::Pnt: a null vertex"));
         }
         let (p1, p2) = (bt::pnt(&v1), bt::pnt(&v2));
         let tailhead = p1.distance(&self.l_pnt);

@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of ApproxInt_Approx.gxx as GeomInt_WLApprox.
 
+use occt_gp::{cmax, cmin};
 use crate::error::{Error, Result};
 use crate::knot_tools::{build_knots, line_points, Bounded};
 use crate::multi_line::MultiLine;
@@ -21,18 +22,6 @@ use std::rc::Rc;
 /// If quantity of points is less than MIN_NB_POINTS_FOR_APPROX then interpolation is used.
 const MIN_NB_POINTS_FOR_APPROX: i32 = 5;
 const RATIO_TOL: f64 = 1.5;
-
-/// `std::max` NaN semantics: returns `a` unless `b > a`.
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if b > a { b } else { a }
-}
-
-/// `std::min` NaN semantics: returns `a` unless `b < a`.
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a { b } else { a }
-}
 
 /// ComputeTrsf3d
 fn compute_trsf_3d(line: &WLine) -> (f64, f64, f64) {

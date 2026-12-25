@@ -1,20 +1,20 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_CompProjectedCurve / ProjLib_HCompProjectedCurve (ModelingData/TKGeomBase/ProjLib/
-//! ProjLib_CompProjectedCurve.cxx) and the Approx_CurveOnSurface runs used by `ProjLib_ProjectedCurve`
-//! and `GeomProjLib::Project`.
+//! ProjLib_CompProjectedCurve.cxx), also as a 2D curve adaptor for Approx_CurveOnSurface.
 
 use std::sync::Arc;
 
-use occt_approx2::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
+use occt_approx2::approx_curve_on_surface::ApproxCurveOnSurface;
 use occt_approx2::geomlib::tools::fuse_intervals;
-use occt_brepadaptor::{CurveAdaptor, CurveOnSurface, Line2dAdaptor, SurfaceAdaptor};
+use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, Error as AdaptorError, OtherCurve2d, Result as AdaptorResult, SurfaceAdaptor};
 use occt_extrema2::curve::AdCurve;
+use occt_extrema2::ext_cc::ExtCC;
 use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_geom::geom2d::{BSplineCurve2d, Curve2d, HCurve2d, Line2d, TrimmedCurve2d};
+use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{
-    BSplineCurve, Curve, CurveD1, CurveD2, HCurve, Shape, SurfD2, SurfD3, SurfaceType,
+    Curve, Curve2dD1, Curve2dD2, CurveD1, Geom2dAdaptorCurve, CurveD2, HCurve, Shape, SurfD2, SurfD3, SurfaceType,
 };
 use occt_gp::{elclib, precision, Ax2d, Dir2d, Lin, Mat2d, Pnt, Pnt2d, Vec2d, Vec3, XY};
 
@@ -234,6 +234,34 @@ fn dich_exact_bound(
     Ok(())
 }
 
+/// ProjLib_PrjResolve::Perform from (u0, v0) over the whole surface. A curve that runs along the border of a surface cut out
+/// of a periodic one can lie a little beyond it: when that is less than a hundredth of the largest distance, which is the
+/// tolerance the callers project with, the place on the border is taken. OCCT does so only within TolU and TolV, which do not
+/// grow with the tolerance on a surface of revolution, and then breaks the curve into pieces or never ends.
+fn project(prj: &mut PrjResolve<'_>, s: &SurfaceAdaptor, t: f64, start: Pnt2d, a_tol: Pnt2d, max_dist: f64, strict_inside: bool) -> Result<Option<Pnt2d>> {
+    let low = Pnt2d::new(s.first_u_parameter(), s.first_v_parameter());
+    let upp = Pnt2d::new(s.last_u_parameter(), s.last_v_parameter());
+    prj.perform(t, start.x(), start.y(), a_tol, low, upp, FUNC_TOL, strict_inside)?;
+    if prj.is_done() {
+        return Ok(Some(prj.solution()?));
+    }
+    let cut = [s.is_u_periodic()? && !has_seam(s, false)?, s.is_v_periodic()? && !has_seam(s, true)?];
+    if max_dist <= 0. || cut == [false; 2] {
+        return Ok(None);
+    }
+    let du = if cut[0] { 0.01 * (upp.x() - low.x()) } else { 0. };
+    let dv = if cut[1] { 0.01 * (upp.y() - low.y()) } else { 0. };
+    let (wide_low, wide_upp) = (Pnt2d::new(low.x() - du, low.y() - dv), Pnt2d::new(upp.x() + du, upp.y() + dv));
+    prj.perform(t, start.x(), start.y(), a_tol, wide_low, wide_upp, FUNC_TOL, strict_inside)?;
+    if !prj.is_done() {
+        return Ok(None);
+    }
+    let beyond = prj.solution()?;
+    let place = Pnt2d::new(cmin(cmax(beyond.x(), low.x()), upp.x()), cmin(cmax(beyond.y(), low.y()), upp.y()));
+    let off = s.d0(beyond.x(), beyond.y())?.distance(&s.d0(place.x(), place.y())?);
+    Ok((off <= 0.01 * max_dist).then_some(place))
+}
+
 fn initial_point(
     point: &Pnt,
     t: f64,
@@ -257,8 +285,8 @@ fn initial_point(
                 continue;
             }
             let (pu, pv) = ext.point(i)?.parameter();
-            prj.perform(t, pu, pv, Pnt2d::new(tol_u, tol_v), inf, sup, FUNC_TOL, true)?;
-            if prj.is_done() && (argmin == 0 || d2 < min_d2) {
+            let found = project(&mut prj, s, t, Pnt2d::new(pu, pv), Pnt2d::new(tol_u, tol_v), max_dist, true)?;
+            if found.is_some() && (argmin == 0 || d2 < min_d2) {
                 argmin = i;
                 min_d2 = d2;
             }
@@ -268,6 +296,108 @@ fn initial_point(
         Ok(None)
     } else {
         Ok(Some(ext.point(argmin)?.parameter()))
+    }
+}
+
+/// SplitDS: what the search for the crossings with a seam needs.
+struct SplitSearch<'a> {
+    curve: &'a CurveAdaptor,
+    ad: AdCurve,
+    ext_ps: ExtPS,
+    splits: Vec<f64>,
+}
+
+/// Whether the surface meets itself in a seam in u, or in v. OCCT asks only whether it is periodic. When it is cut to less
+/// than its period, OCCT looks for crossings with its border, and a curve that ends at or runs near the border loses all
+/// but its first part.
+fn has_seam(s: &SurfaceAdaptor, in_v: bool) -> Result<bool> {
+    let (periodic, range) = if in_v {
+        (s.is_v_periodic()?, s.last_v_parameter() - s.first_v_parameter())
+    } else {
+        (s.is_u_periodic()?, s.last_u_parameter() - s.first_u_parameter())
+    };
+    Ok(periodic && range > if in_v { s.v_period()? } else { s.u_period()? } - precision::p_confusion())
+}
+
+/// The largest number of crossings with one seam. FindSplitPoint takes them to be at least a hundredth of the curve apart.
+/// A curve that runs along the seam and weaves about it has them everywhere, and OCCT's search does not end in any useful
+/// time.
+const MAX_SPLITS: usize = 100;
+
+/// BuildCurveSplits: the parameters at which the curve crosses the seam of the surface in u, or in v.
+fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_v: f64, in_v: bool) -> Result<Vec<f64>> {
+    let mut ext_ps = ExtPS::empty(s);
+    ext_ps.initialize(s, s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), tol_u, tol_v)?;
+    ext_ps.set_flag(ExtFlag::Min);
+    let mut search = SplitSearch { curve, ad: AdCurve::new(curve.clone())?, ext_ps, splits: vec![] };
+    search.split_on_direction(s, in_v)?;
+    if search.splits.len() > MAX_SPLITS {
+        search.splits.clear();
+    }
+    Ok(search.splits)
+}
+
+impl SplitSearch<'_> {
+    /// SplitOnDirection: with the seam as a curve in space. `in_v`: the surface is periodic in v.
+    fn split_on_direction(&mut self, s: &SurfaceAdaptor, in_v: bool) -> Result<()> {
+        let (u0, u1) = (s.first_u_parameter(), s.last_u_parameter());
+        let (v0, v1) = (s.first_v_parameter(), s.last_v_parameter());
+        let (dir, bounds, last_2d) = if in_v { (Dir2d::new(1., 0.)?, (v0, v1), u1 - u0) } else { (Dir2d::new(0., 1.)?, (u0, u1), v1 - v0) };
+        let line: HCurve2d = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(u0, v0), dir))));
+        let c2d = Geom2dAdaptorCurve::with_bounds(&line, 0., last_2d)?;
+        let seam = AdCurve::new(CurveOnSurface::new(c2d.into(), s.clone())?.into())?;
+        let (first, last) = (self.curve.first_parameter(), self.curve.last_parameter());
+        self.find_split_point(&seam, last_2d, in_v, bounds, first, last)
+    }
+
+    /// FindSplitPoint: the crossing nearest to the seam, then those on its two sides. More than [`MAX_SPLITS`] end the
+    /// search.
+    fn find_split_point(&mut self, seam: &AdCurve, last_2d: f64, in_v: bool, bounds: (f64, f64), min_param: f64, max_param: f64) -> Result<()> {
+        if self.splits.len() > MAX_SPLITS {
+            return Ok(());
+        }
+        let found = {
+            let mut ext_cc = ExtCC::initialized(seam, &self.ad, 0., last_2d, min_param, max_param, 1.0e-10, 1.0e-10);
+            ext_cc.set_single_solution_flag(true);
+            ext_cc.perform()?;
+            if !ext_cc.is_done() || ext_cc.is_parallel()? {
+                return Ok(());
+            }
+            (1..=ext_cc.nb_ext()?).map(|i| Ok(ext_cc.points(i)?.1)).collect::<Result<Vec<_>>>()?
+        };
+        for on_curve in found {
+            self.ext_ps.perform(&on_curve.value())?;
+            if !self.ext_ps.is_done() {
+                return Ok(());
+            }
+            // The nearest point on the surface has to lie on the seam.
+            let (mut min_idx, mut min_sq_dist) = (-1, f64::MAX);
+            for i in 1..=self.ext_ps.nb_ext()? {
+                let d = self.ext_ps.square_distance(i)?;
+                if d < min_sq_dist {
+                    min_sq_dist = d;
+                    min_idx = i;
+                }
+            }
+            let (u, v) = self.ext_ps.point(min_idx)?.parameter();
+            let proj_param = if in_v { v } else { u };
+            let near = |b: f64| (proj_param - b).abs() < precision::p_confusion();
+            if near(bounds.0) || near(bounds.1) {
+                let param = on_curve.parameter();
+                let (first, last) = (self.curve.first_parameter(), self.curve.last_parameter());
+                if param > first + precision::p_confusion() && param < last - precision::p_confusion() {
+                    self.splits.push(param);
+                }
+                let delta = (max_param - min_param + last - first) * 0.01;
+                if param - delta > min_param + precision::p_confusion() {
+                    self.find_split_point(seam, last_2d, in_v, bounds, min_param, param - delta)?;
+                }
+                if param + delta < max_param - precision::p_confusion() {
+                    self.find_split_point(seam, last_2d, in_v, bounds, param + delta, max_param)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -523,9 +653,15 @@ impl CompProjectedCurve {
         let a_tol_ext = precision::p_confusion();
         let ad = AdCurve::new(self.curve.clone())?;
         let c_ext = ExtCS::new(&ad, &self.surface, a_tol_ext, a_tol_ext)?;
-        let n_end = if c_ext.is_done() { c_ext.nb_ext()? } else { 0 };
-        if n_end > 0 && self.max_dist > 0.0 && self.surface.get_type()? != SurfaceType::SurfaceOfExtrusion {
+        // OCCT uses the extrema as start points only when there is a largest distance.
+        let mut n_end = 0;
+        if c_ext.is_done()
+            && c_ext.nb_ext()? > 0
+            && self.max_dist > 0.0
+            && self.surface.get_type()? != SurfaceType::SurfaceOfExtrusion
+        {
             let mut min_val2 = c_ext.square_distance(1)?;
+            n_end = c_ext.nb_ext()?;
             for i in 2..=n_end {
                 let d2 = c_ext.square_distance(i)?;
                 if d2 < min_val2 {
@@ -557,6 +693,16 @@ impl CompProjectedCurve {
         let mut triple = Pnt::default();
         let mut prev_triple;
         let is_par = c_ext.is_done() && c_ext.is_parallel()?;
+        let mut splits: Vec<f64> = vec![];
+        // Whether a point so far lies off the seam in u and in v, and which seams have been searched for crossings.
+        let off = |x: f64, lo: f64, hi: f64, tol: f64| (x - lo).abs().min((x - hi).abs()) > cmax(tol, precision::p_confusion());
+        let (tol_u, tol_v) = (self.tol_u, self.tol_v);
+        let left = |before: [bool; 2], p: &Pnt| {
+            [before[0] || off(p.y(), low.x(), upp.x(), tol_u), before[1] || off(p.z(), low.y(), upp.y(), tol_v)]
+        };
+        let mut off_seam = [false; 2];
+        let mut seams_searched = [false; 2];
+        let mut split_index = 0;
 
         while t <= last_u {
             let mut new_part = false;
@@ -664,6 +810,7 @@ impl CompProjectedCurve {
             }
 
             self.sequence.push(vec![triple]);
+            off_seam = left(off_seam, &triple);
             self.nb_curves += 1;
             prev_triple = triple;
             if triple.x() == last_u {
@@ -691,70 +838,108 @@ impl CompProjectedCurve {
                 u0 = cmin(cmax(u0, low.x()), upp.x());
                 v0 = cmin(cmax(v0, low.y()), upp.y());
 
-                prj.perform(t, u0, v0, a_tol, low, upp, FUNC_TOL, true)?;
-                if !prj.is_done() {
-                    if step <= global_min_step {
-                        let mut tol = cmin(self.tol_u, self.tol_v);
-                        let d = eval_d1(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
-                        tol /= cmax(d.x().abs(), d.y().abs());
-                        if !exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)? {
-                            dich_exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)?;
+                match project(&mut prj, &self.surface, t, Pnt2d::new(u0, v0), a_tol, self.max_dist, true)? {
+                    None => {
+                        if step <= global_min_step {
+                            if t < triple.x() {
+                                // The walk went back to a crossing behind the last point and finds nothing there. OCCT tries
+                                // it again and again.
+                                split_index += 1;
+                            }
+                            let mut tol = cmin(self.tol_u, self.tol_v);
+                            let d = eval_d1(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
+                            tol /= cmax(d.x().abs(), d.y().abs());
+                            if !exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)? {
+                                dich_exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)?;
+                            }
+                            let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
+                            if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
+                                cur_seq.push(triple);
+                            }
+                            if (last_u - triple.x()) < tol {
+                                t = last_u + 1.0;
+                                break;
+                            }
+                            step = search_step;
+                            t = triple.x() + step;
+                            if t > (last_u - min_step / 2.0) {
+                                step = step + last_u - t;
+                                t = last_u;
+                            }
+                            new_part = false;
+                        } else {
+                            let save_step = step;
+                            step /= 2.0;
+                            t = triple.x() + step;
+                            if t > (last_u - min_step / 4.0) {
+                                step = step + last_u - t;
+                                if (step - save_step).abs() <= precision::p_confusion() {
+                                    step = global_min_step;
+                                }
+                                t = last_u;
+                            }
                         }
+                    }
+                    Some(p_sol) => {
+                        prev_triple = triple;
+                        prev_step = step;
+                        triple = Pnt::new(t, p_sol.x(), p_sol.y());
+                        self.update_triple_by_trap_criteria(&mut triple)?;
+
+                        // Once a point lies off a seam, the curve is known not to run along it. OCCT then searches the other
+                        // seam too, along which it can run.
+                        let searched_before = seams_searched != [false; 2];
+                        off_seam = left(off_seam, &triple);
+                        for in_v in [false, true] {
+                            let k = usize::from(in_v);
+                            if seams_searched[k] || !off_seam[k] {
+                                continue;
+                            }
+                            seams_searched[k] = true;
+                            if !has_seam(&self.surface, in_v)? {
+                                continue;
+                            }
+                            let mut found = build_curve_splits(&self.curve, &self.surface, self.tol_u, self.tol_v, in_v)?;
+                            if searched_before {
+                                found.retain(|param| *param > triple.x() - precision::p_confusion());
+                            }
+                            splits.extend(found);
+                            splits[split_index..].sort_by(f64::total_cmp);
+                        }
+
                         let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
                         if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
                             cur_seq.push(triple);
                         }
-                        if (last_u - triple.x()) < tol {
+                        if t == last_u {
                             t = last_u + 1.0;
                             break;
                         }
-                        step = search_step;
-                        t = triple.x() + step;
+                        let (d1, d2) = eval_d2_curv_on_surf(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
+                        let magn_d1 = d1.magnitude();
+                        let magn_d2 = d2.magnitude();
+                        let walk_step = if magn_d2 < precision::confusion() {
+                            max_step
+                        } else {
+                            cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
+                        };
+                        step = walk_step;
+                        t += step;
                         if t > (last_u - min_step / 2.0) {
                             step = step + last_u - t;
                             t = last_u;
                         }
-                        new_part = false;
-                    } else {
-                        let save_step = step;
-                        step /= 2.0;
-                        t = triple.x() + step;
-                        if t > (last_u - min_step / 4.0) {
-                            step = step + last_u - t;
-                            if (step - save_step).abs() <= precision::p_confusion() {
-                                step = global_min_step;
+                        // A part ends where the curve crosses a seam.
+                        for &param in splits.iter().skip(split_index) {
+                            if (param - triple.x()).abs() < precision::p_confusion() {
+                                new_part = false;
+                                split_index += 1;
+                                break;
+                            } else if param < t + precision::p_confusion() {
+                                t = param;
+                                step = t - prev_triple.x();
                             }
-                            t = last_u;
                         }
-                    }
-                } else {
-                    prev_triple = triple;
-                    prev_step = step;
-                    let p_sol = prj.solution()?;
-                    triple = Pnt::new(t, p_sol.x(), p_sol.y());
-                    self.update_triple_by_trap_criteria(&mut triple)?;
-
-                    let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
-                    if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
-                        cur_seq.push(triple);
-                    }
-                    if t == last_u {
-                        t = last_u + 1.0;
-                        break;
-                    }
-                    let (d1, d2) = eval_d2_curv_on_surf(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
-                    let magn_d1 = d1.magnitude();
-                    let magn_d2 = d2.magnitude();
-                    let walk_step = if magn_d2 < precision::confusion() {
-                        max_step
-                    } else {
-                        cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
-                    };
-                    step = walk_step;
-                    t += step;
-                    if t > (last_u - min_step / 2.0) {
-                        step = step + last_u - t;
-                        t = last_u;
                     }
                 }
             }
@@ -892,11 +1077,8 @@ impl CompProjectedCurve {
         };
 
         let mut prj = PrjResolve::new(&self.curve, &self.surface, 1)?;
-        let inf = Pnt2d::new(self.surface.first_u_parameter(), self.surface.first_v_parameter());
-        let sup = Pnt2d::new(self.surface.last_u_parameter(), self.surface.last_v_parameter());
-        prj.perform(u, u0, v0, Pnt2d::new(self.tol_u, self.tol_v), inf, sup, FUNC_TOL, false)?;
-        if prj.is_done() {
-            return prj.solution();
+        if let Some(p) = project(&mut prj, &self.surface, u, Pnt2d::new(u0, v0), Pnt2d::new(self.tol_u, self.tol_v), self.max_dist, false)? {
+            return Ok(p);
         }
         let pt = self.curve.value(u)?;
         let ext = ExtPS::new(&pt, &self.surface, self.tol_u, self.tol_v, ExtFlag::Min, ExtAlgo::Grad)?;
@@ -1049,6 +1231,8 @@ impl CompProjectedCurve {
         Ok(b_arr)
     }
 
+    /// Perform: the projections as curves in the plane of the parameters and in space. OCCT carries `approx2d`, the
+    /// widened surface and the last curve on from one part to the next.
     pub fn perform(&mut self) -> Result<()> {
         if self.nb_curves == 0 {
             return Ok(());
@@ -1056,6 +1240,9 @@ impl CompProjectedCurve {
         let n = self.nb_curves as usize;
         let mut approx2d = self.proj2d;
         let approx3d = self.proj3d;
+        let mut hs = self.surface.clone();
+        let mut pcur2d: Option<HCurve2d> = None;
+        let mut pcur3d: Option<HCurve> = None;
         if self.proj2d {
             self.result_2d_point = vec![Pnt2d::default(); n];
             self.result_2d_curve = vec![None; n];
@@ -1073,53 +1260,37 @@ impl CompProjectedCurve {
             let ki = (k - 1) as usize;
             let (is_sp, p2d) = self.is_single_pnt(k)?;
             if is_sp {
-                let p = self.surface.d0(p2d.x(), p2d.y())?;
                 if self.proj2d {
                     self.result_2d_point[ki] = p2d;
                 }
                 if self.proj3d {
-                    self.result_3d_point[ki] = p;
+                    self.result_3d_point[ki] = self.surface.d0(p2d.x(), p2d.y())?;
                 }
                 self.result_is_point[ki] = true;
                 continue;
             }
             let (mut udeb, mut ufin) = self.bounds(k)?;
-            let mut hs = self.surface.clone();
-            let mut pcur2d: Option<HCurve2d> = None;
-            let mut pcur3d: Option<HCurve> = None;
             let (is_u, u_iso) = self.is_u_iso(k)?;
             let (is_v, v_iso) = self.is_v_iso(k)?;
-
-            if is_u {
+            let hp_cur: Curve2dAdaptor = if is_u || is_v {
                 approx2d = false;
-                let pdeb = self.d0(udeb)?;
-                let pfin = self.d0(ufin)?;
-                udeb = pdeb.y();
-                ufin = pfin.y();
-                let dir = if udeb > ufin {
+                let (pdeb, pfin) = (self.d0(udeb)?, self.d0(ufin)?);
+                (udeb, ufin) = if is_u { (pdeb.y(), pfin.y()) } else { (pdeb.x(), pfin.x()) };
+                let mut sense = 1.;
+                if udeb > ufin {
+                    sense = -1.;
                     udeb = -udeb;
                     ufin = -ufin;
-                    Dir2d::new(0.0, -1.0)?
+                }
+                let (origin, dir) = if is_u {
+                    (Pnt2d::new(u_iso, 0.), Dir2d::new(0., sense)?)
                 } else {
-                    Dir2d::new(0.0, 1.0)?
+                    (Pnt2d::new(0., v_iso), Dir2d::new(sense, 0.)?)
                 };
-                let l: HCurve2d = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(u_iso, 0.0), dir))));
-                pcur2d = Some(Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(l, udeb, ufin, true, true)?)));
-            } else if is_v {
-                approx2d = false;
-                let pdeb = self.d0(udeb)?;
-                let pfin = self.d0(ufin)?;
-                udeb = pdeb.x();
-                ufin = pfin.x();
-                let dir = if udeb > ufin {
-                    udeb = -udeb;
-                    ufin = -ufin;
-                    Dir2d::new(-1.0, 0.0)?
-                } else {
-                    Dir2d::new(1.0, 0.0)?
-                };
-                let l: HCurve2d = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(0.0, v_iso), dir))));
-                pcur2d = Some(Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(l, udeb, ufin, true, true)?)));
+                let line: HCurve2d = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(origin, dir))));
+                let trimmed: HCurve2d = Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(line, udeb, ufin, true, true)?));
+                pcur2d = Some(trimmed.clone());
+                Geom2dAdaptorCurve::new(&trimmed)?.into()
             } else {
                 if !self.surface.is_u_periodic()? {
                     let du = 10.0 * self.tol_u;
@@ -1129,250 +1300,124 @@ impl CompProjectedCurve {
                     let dv = 10.0 * self.tol_v;
                     hs = hs.v_trim(self.surface.first_v_parameter() - dv, self.surface.last_v_parameter() + dv, 0.0)?;
                 }
-            }
+                let mut hp = self.clone();
+                hp.surface = hs.clone();
+                Curve2dAdaptor::Other(Box::new(hp))
+            };
 
             if approx2d || approx3d {
-                let mut only2d = approx2d;
-                let mut only3d = approx3d;
-                if approx2d && approx3d {
-                    only2d = false;
-                    only3d = false;
-                }
-                let appr = approx_comp_on_surface(
-                    self,
-                    &hs,
-                    udeb,
-                    ufin,
-                    self.tol3d,
-                    self.max_seg,
-                    self.max_degree,
-                    self.continuity,
-                    only3d,
-                    only2d,
-                )?;
+                let both = approx2d && approx3d;
+                let (only2d, only3d) = (approx2d && !both, approx3d && !both);
+                let mut appr = ApproxCurveOnSurface::init(hp_cur, hs.clone(), udeb, ufin, self.tol3d);
+                appr.perform(self.max_seg, self.max_degree, self.continuity, only3d, only2d)?;
                 if approx2d {
-                    pcur2d = appr.curve2d.map(|b| Arc::new(Curve2d::BSpline(b)) as HCurve2d);
-                    self.result_2d_u_err[ki] = appr.max_error_2d_u;
-                    self.result_2d_v_err[ki] = appr.max_error_2d_v;
+                    pcur2d = appr.curve2d().map(|b| Arc::new(Curve2d::BSpline(b.clone())) as HCurve2d);
+                    self.result_2d_u_err[ki] = appr.max_error_2d_u();
+                    self.result_2d_v_err[ki] = appr.max_error_2d_v();
                 }
                 if approx3d {
-                    pcur3d = appr.curve3d.map(|b| Arc::new(Curve::BSpline(b)) as HCurve);
-                    self.result_3d_err[ki] = appr.max_error_3d;
+                    pcur3d = appr.curve3d().map(|b| Arc::new(Curve::BSpline(b.clone())) as HCurve);
+                    self.result_3d_err[ki] = appr.max_error_3d();
                 }
             }
             if self.proj2d {
-                self.result_2d_curve[ki] = pcur2d;
+                self.result_2d_curve[ki] = pcur2d.clone();
             }
             if self.proj3d {
-                self.result_3d_curve[ki] = pcur3d;
+                self.result_3d_curve[ki] = pcur3d.clone();
             }
         }
         Ok(())
     }
 }
 
-/// The outputs of Approx_CurveOnSurface.
-#[derive(Clone, Debug, Default)]
-pub struct ApproxOnSurface {
-    pub curve2d: Option<BSplineCurve2d>,
-    pub curve3d: Option<BSplineCurve>,
-    pub max_error_2d_u: f64,
-    pub max_error_2d_v: f64,
-    pub max_error_3d: f64,
-}
-
-struct CompCosEval<'a> {
-    h: &'a CompProjectedCurve,
-    s: &'a SurfaceAdaptor,
-    first: f64,
-    last: f64,
-    only3d: bool,
-    only2d: bool,
-}
-
-impl EvaluatorFunction for CompCosEval<'_> {
-    fn evaluate(
-        &mut self,
-        dimension: i32,
-        start_end: [f64; 2],
-        par: f64,
-        order: i32,
-        result: &mut [f64],
-    ) -> occt_approx2::Result<i32> {
-        let mut ec = 0;
-        let expected_dim = if self.only2d { 2 } else if self.only3d { 3 } else { 5 };
-        if dimension != expected_dim {
-            ec = 1;
-        }
-        if par < start_end[0] || par > start_end[1] {
-            ec = 2;
-        }
-        let _ = (self.first, self.last);
-        if self.only2d {
-            match order {
-                0 => {
-                    let Ok(p) = self.h.d0(par) else { return Ok(3) };
-                    result[0] = p.x();
-                    result[1] = p.y();
-                }
-                1 => {
-                    let Ok((_, v)) = self.h.d1(par) else { return Ok(3) };
-                    result[0] = v.x();
-                    result[1] = v.y();
-                }
-                2 => {
-                    let Ok((_, _, v2)) = self.h.d2(par) else { return Ok(3) };
-                    result[0] = v2.x();
-                    result[1] = v2.y();
-                }
-                _ => {
-                    result[..2].fill(0.0);
-                    ec = 3;
-                }
-            }
-        } else {
-            match order {
-                0 => {
-                    let Ok(p2) = self.h.d0(par) else { return Ok(3) };
-                    let Ok(p3) = self.s.d0(p2.x(), p2.y()) else { return Ok(3) };
-                    if self.only3d {
-                        result[..3].copy_from_slice(&[p3.x(), p3.y(), p3.z()]);
-                    } else {
-                        result[..5].copy_from_slice(&[p2.x(), p2.y(), p3.x(), p3.y(), p3.z()]);
-                    }
-                }
-                1 => {
-                    let Ok((p2, v2)) = self.h.d1(par) else { return Ok(3) };
-                    let Ok(sd) = self.s.d1(p2.x(), p2.y()) else { return Ok(3) };
-                    let v3 = sd.d1u * v2.x() + sd.d1v * v2.y();
-                    if self.only3d {
-                        result[..3].copy_from_slice(&[v3.x(), v3.y(), v3.z()]);
-                    } else {
-                        result[..5].copy_from_slice(&[v2.x(), v2.y(), v3.x(), v3.y(), v3.z()]);
-                    }
-                }
-                2 => {
-                    let Ok((p2, v1, v2)) = self.h.d2(par) else { return Ok(3) };
-                    let Ok(sd) = self.s.d2(p2.x(), p2.y()) else { return Ok(3) };
-                    let d2_3d = sd.d2u * (v1.x() * v1.x())
-                        + sd.d1u * v2.x()
-                        + sd.d2uv * (2.0 * v1.x() * v1.y())
-                        + sd.d2v * (v1.y() * v1.y())
-                        + sd.d1v * v2.y();
-                    if self.only3d {
-                        result[..3].copy_from_slice(&[d2_3d.x(), d2_3d.y(), d2_3d.z()]);
-                    } else {
-                        result[..5].copy_from_slice(&[v2.x(), v2.y(), d2_3d.x(), d2_3d.y(), d2_3d.z()]);
-                    }
-                }
-                _ => {
-                    result[..expected_dim as usize].fill(0.0);
-                    ec = 3;
-                }
+/// ProjLib_HCompProjectedCurve as an Adaptor2d_Curve2d.
+impl OtherCurve2d for CompProjectedCurve {
+    fn clone_box(&self) -> Box<dyn OtherCurve2d> {
+        Box::new(self.clone())
+    }
+    fn first_parameter(&self) -> f64 {
+        self.curve.first_parameter()
+    }
+    fn last_parameter(&self) -> f64 {
+        self.curve.last_parameter()
+    }
+    fn continuity(&self) -> AdaptorResult<Shape> {
+        let mut cont = self.curve.continuity()?;
+        for c in [self.surface.u_continuity()?, self.surface.v_continuity()?] {
+            if c < cont {
+                cont = c;
             }
         }
-        Ok(ec)
+        Ok(cont)
+    }
+    fn intervals(&self, s: Shape) -> AdaptorResult<Vec<f64>> {
+        self.build_intervals(s).map_err(adaptor_error)
+    }
+    /// Trims the 3D curve; the projection stays as it is.
+    fn trim(&self, first: f64, last: f64, tol: f64) -> AdaptorResult<Box<dyn OtherCurve2d>> {
+        let mut c = self.clone();
+        c.curve = self.curve.trim(first, last, tol)?;
+        Ok(Box::new(c))
+    }
+    fn d0(&self, u: f64) -> AdaptorResult<Pnt2d> {
+        CompProjectedCurve::d0(self, u).map_err(adaptor_error)
+    }
+    fn d1(&self, u: f64) -> AdaptorResult<Curve2dD1> {
+        let (p, d1) = CompProjectedCurve::d1(self, u).map_err(adaptor_error)?;
+        Ok(Curve2dD1 { p, d1 })
+    }
+    fn d2(&self, u: f64) -> AdaptorResult<Curve2dD2> {
+        let (p, d1, d2) = CompProjectedCurve::d2(self, u).map_err(adaptor_error)?;
+        Ok(Curve2dD2 { p, d1, d2 })
+    }
+    fn dn(&self, u: f64, n: i32) -> AdaptorResult<Vec2d> {
+        match n {
+            1 => Ok(OtherCurve2d::d1(self, u)?.d1),
+            2 => Ok(OtherCurve2d::d2(self, u)?.d2),
+            n if n < 1 => Err(AdaptorError::OutOfRange("ProjLib_CompProjectedCurve : N must be greater than 0")),
+            _ => Err(AdaptorError::NotImplemented("ProjLib_CompProjectedCurve::DN")),
+        }
     }
 }
 
+fn adaptor_error(e: Error) -> AdaptorError {
+    match e {
+        Error::Adaptor(e) => e,
+        Error::Geom(e) => AdaptorError::Geom(e),
+        Error::Gp(e) => AdaptorError::Gp(e),
+        Error::Domain(m) => AdaptorError::Domain(m),
+        Error::NotImplemented(m) => AdaptorError::NotImplemented(m),
+        _ => AdaptorError::Failure("ProjLib_CompProjectedCurve"),
+    }
+}
+
+/// Approx_CurveOnSurface(HProjector, S, First, Last, Tol) and Perform(MaxSegments, MaxDegree, Continuity, Only3d, Only2d).
 #[allow(clippy::too_many_arguments)]
-fn approx_comp_on_surface(
+pub fn approx_curve_on_surface(
     h: &CompProjectedCurve,
     s: &SurfaceAdaptor,
-    udeb: f64,
-    ufin: f64,
+    range: (f64, f64),
     tol: f64,
-    max_seg: i32,
-    max_deg: i32,
-    cont: Shape,
+    max_segments: i32,
+    max_degree: i32,
+    continuity: Shape,
     only3d: bool,
     only2d: bool,
-) -> Result<ApproxOnSurface> {
-    let mut tol_u = s.u_resolution(tol)?;
-    let mut tol_v = s.v_resolution(tol)?;
-    if tol_u < 1.0e-12 {
-        tol_u = 1.0e-12;
-    }
-    if tol_v < 1.0e-12 {
-        tol_v = 1.0e-12;
-    }
-    let c2 = h.build_intervals(Shape::C2)?;
-    let c3 = h.build_intervals(Shape::C3)?;
-    let cut = PrefAndRec::new(&c2, &c3, 5.0)?;
-    let mut ev = CompCosEval { h, s, first: udeb, last: ufin, only3d, only2d };
-    let (n1, n2, n3, t1, t2, t3): (i32, i32, i32, &[f64], &[f64], &[f64]) = if only2d {
-        (2, 0, 0, &[tol_u, tol_v], &[], &[])
-    } else if only3d {
-        (0, 0, 1, &[], &[], &[tol])
-    } else {
-        (2, 0, 1, &[tol_u, tol_v], &[], &[tol])
-    };
-    let approx = ApproxAFunction::with_cutting(n1, n2, n3, t1, t2, t3, udeb, ufin, cont, max_deg, max_seg, &mut ev, &cut)?;
-    let mut out = ApproxOnSurface::default();
-    if approx.has_result() {
-        let knots = approx.knots().to_vec();
-        let mults = approx.multiplicities().to_vec();
-        let deg = approx.degree();
-        if !only3d {
-            let px = approx.poles1d(1);
-            let py = approx.poles1d(2);
-            let p2: Vec<Pnt2d> = px.iter().zip(py.iter()).map(|(&x, &y)| Pnt2d::new(x, y)).collect();
-            out.curve2d = Some(BSplineCurve2d::new(p2, knots.clone(), mults.clone(), deg, false)?);
-            out.max_error_2d_u = approx.max_error(1, 1)?;
-            out.max_error_2d_v = approx.max_error(1, 2)?;
-        }
-        if !only2d {
-            let p3 = approx.poles(1);
-            out.curve3d = Some(BSplineCurve::new(p3, knots, mults, deg, false)?);
-            out.max_error_3d = approx.max_error(3, 1)?;
-        }
-    }
-    Ok(out)
+) -> Result<ApproxCurveOnSurface> {
+    let mut appr = ApproxCurveOnSurface::init(Curve2dAdaptor::Other(Box::new(h.clone())), s.clone(), range.0, range.1, tol);
+    appr.perform(max_segments, max_degree, continuity, only3d, only2d)?;
+    Ok(appr)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn approx_on_surface(
-    h: &CompProjectedCurve,
-    _i: i32,
-    s: &SurfaceAdaptor,
-    udeb: f64,
-    ufin: f64,
-    tol: f64,
-    max_seg: i32,
-    max_deg: i32,
-    cont: Shape,
-) -> Result<ApproxOnSurface> {
-    approx_comp_on_surface(h, s, udeb, ufin, tol, max_seg, max_deg, cont, false, true)
-}
-
-/// The non-plane branch of GeomProjLib::Project.
+/// The branch of GeomProjLib::Project for a surface that is not a plane.
 pub(crate) fn project_3d(c: &CurveAdaptor, s: &SurfaceAdaptor) -> Result<Option<HCurve>> {
-    let mut tol_u = precision::p_confusion();
-    let mut tol_v = precision::p_confusion();
-    let ures = s.u_resolution(precision::confusion())?;
-    let vres = s.v_resolution(precision::confusion())?;
-    tol_u = cmax(tol_u, ures);
-    tol_v = cmax(tol_v, vres);
-    let hproj = CompProjectedCurve::new(s, c, tol_u, tol_v, -1.0)?;
-    if hproj.nb_curves() <= 0 {
-        return Ok(None);
-    }
-    let (udeb, ufin) = hproj.bounds(1)?;
-    let appr = approx_comp_on_surface(
-        &hproj,
-        s,
-        udeb,
-        ufin,
-        precision::confusion(),
-        16,
-        14,
-        Shape::C1,
-        true,
-        false,
-    )?;
-    Ok(appr.curve3d.map(|b| Arc::new(Curve::BSpline(b)) as HCurve))
+    let tol: f64 = 0.0001;
+    let tol_uv = tol.powf(2. / 3.);
+    let mut proj = CompProjectedCurve::new(s, c, tol_uv, tol_uv, -1.)?;
+    let range = proj.bounds(1)?;
+    proj.curve = proj.curve.trim(range.0, range.1, tol_uv)?;
+    let appr = approx_curve_on_surface(&proj, s, range, tol, 16, 14, Shape::C2, true, false)?;
+    let curve = if appr.is_done() && appr.has_result() { appr.curve3d() } else { None };
+    Ok(curve.map(|b| Arc::new(Curve::BSpline(b.clone()))))
 }
-
-/// Silence unused import warnings for `Line2dAdaptor` if not needed directly.
-#[allow(dead_code)]
-fn _unused(_: Option<(&Line2dAdaptor, &CurveOnSurface)>) {}

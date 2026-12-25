@@ -4,8 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Runs one small case for bench.py: builds a body from a short text and measures it"
-
+description = "Runs one small case of the bench: builds a body from a short text and measures it"
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
@@ -18,12 +17,17 @@ occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepfill = { path = "../occt-brepfill" }
 occt-prim = { path = "../occt-prim" }
 occt-bop = { path = "../occt-bop" }
+occt-bopds = { path = "../occt-bopds" }
+occt-inttools = { path = "../occt-inttools" }
 occt-bnd = { path = "../occt-bnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
+occt-brepextrema = { path = "../occt-brepextrema" }
 occt-fillet = { path = "../occt-fillet" }
+occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
+occt-step = { path = "../occt-step" }
 occt-mesh = { path = "../occt-mesh" }
 occt-offset = { path = "../occt-offset" }
 occt-classify = { path = "../occt-classify" }
@@ -33,6 +37,8 @@ occt-shapediff = { path = "../occt-shapediff" }
 occt-parallel = { path = "../occt-parallel" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
+[dev-dependencies]
+occt-testkit = { path = "../occt-testkit" }
 
 [lints]
 workspace = true

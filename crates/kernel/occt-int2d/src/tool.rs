@@ -317,7 +317,7 @@ const DERIVEE_PREMIERE_NULLE: f64 = 0.000000000001;
 
 /// IntImpParGen::DetermineTransition (with the normals). Tangents may be replaced by the normals, in place.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn determine_transition(
+pub fn determine_transition(
     pos1: Position,
     tan1: &mut Vec2d,
     norm1: &Vec2d,
@@ -383,7 +383,7 @@ pub(crate) fn determine_transition(
 }
 
 /// IntImpParGen::DetermineTransition without normals: false when undecidable (null tangent or touch).
-pub(crate) fn determine_transition_tan(
+pub fn determine_transition_tan(
     pos1: Position,
     tan1: &Vec2d,
     t1: &mut Transition,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_bnd::{geom_bnd_lib2d, BndBox2d};
 use occt_brepbuilder::tools::compare_vertices;
-use occt_brepbuilder::MakeFace;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::Line2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface, RectangularTrimmedSurface, SurfaceType};
@@ -736,7 +736,7 @@ impl ShapeFixFace {
         let (mut ws, vs): (Vec<Shape>, Vec<Shape>) = TIter::new(&self.face, false, true).partition(is_bound);
         let gs = handle.borrow().surface().clone();
         if ws.is_empty() && !uv_infinite(&gs) {
-            let new_face = MakeFace::surface(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
+            let new_face = make_face(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
             if let Some(c) = &ctx {
                 c.replace(&self.face, &new_face);
             }
@@ -781,7 +781,7 @@ impl ShapeFixFace {
             shift_2d_wire(w, &self.face, Vec2d::new(du, dv), &handle, false, self.root.context())?;
         }
         let (Some(surf), l) = bt::surface(&self.face) else { return Ok(false) };
-        let ftmp = MakeFace::surface(&surf, CONFUSION)?.face_result()?.located(l);
+        let ftmp = make_face(&surf, CONFUSION)?.face_result()?.located(l);
         for w in TIter::new(&ftmp, false, true) {
             if w.shape_type() != ShapeEnum::Wire {
                 continue;

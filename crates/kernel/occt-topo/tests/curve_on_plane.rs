@@ -39,6 +39,7 @@ fn kind(c: &Curve2d) -> f64 {
         Curve2d::Parabola(_) => 4.,
         Curve2d::Trimmed(_) => 5.,
         Curve2d::Offset(_) => 6.,
+        Curve2d::Other(_) => 9.,
         Curve2d::BSpline(_) => 7.,
         Curve2d::Bezier(_) => 8.,
     }
@@ -65,6 +66,10 @@ fn eval(i: &mut In) -> Result<Vec<f64>, String> {
     let e = e.located(Location::new(&te));
     // CurveOnSurface finds no stored pcurve, then runs CurveOnPlane: its errors are the case's.
     let (pc, first, last) = bt::curve_on_plane(&e, Some(&s), &Location::new(&ts)).map_err(|e| e.to_string())?;
+    if let Some(Curve2d::Offset(_)) = pc.as_deref() {
+        // offset_on_plane.rs has these.
+        return Err("NotImplemented: OCCT approximates an offset curve".into());
+    }
     let mut o = vec![if pc.is_none() { 1.0 } else { 0.0 }, first, last];
     if let Some(pc) = pc {
         o.extend([kind(&pc), pc.first_parameter(), pc.last_parameter()]);
@@ -87,7 +92,7 @@ fn curve_on_plane_matches_occt() {
         "extrema_curveonplane",
         |_op, i| match eval(i) {
             Ok(v) => Res::Vals(v),
-            Err(e) if e.contains("NotImplemented") => Res::Skip("approximation (not ported)"),
+            Err(e) if e.contains("NotImplemented") => Res::Skip("approximation"),
             Err(e) => Res::Err(e),
         },
         |_| 0,

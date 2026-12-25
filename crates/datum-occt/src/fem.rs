@@ -100,8 +100,8 @@ pub const AUTO_TETS_PER_CUBIC_SIZE: f64 = 6.0;
 /// ([`FEM_SOURCE_HASH`]), so a code change invalidates cached results by itself.
 const REGION_RULE: &str = "occt-facet-centroid-or-all-corners-in-or-on-v2";
 
-/// SHA-256 of the sources that decide FEM region selection (`src/shim.cpp`, `src/measure.cpp`,
-/// `src/rays.cpp`, their headers and `src/fem.rs`), computed by the build script.
+/// SHA-256 of the sources that decide FEM region selection (the shim and what it calls to
+/// intersect, measure and cast rays, their headers and `src/fem.rs`), computed by the build script.
 pub const FEM_SOURCE_HASH: &str = env!("DATUM_OCCT_FEM_SOURCE_HASH");
 
 /// A region overlapping less than this exact area (mm²) of the part's surface is

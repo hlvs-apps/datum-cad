@@ -7,11 +7,9 @@
 //! `nb_points_in_line`, `get_line_point`, `nb_tangent_zones`, `get_tangent_zone_point` (1-based, as OCCT).
 //!
 //! Files: IntPolyh_Point/Edge/Couple/StartPoint/SectionLine/Array*.hxx -> types.rs; IntPolyh_Triangle ->
-//! triangle.rs; IntPolyh_Tools (+ IntCurveSurface_ThePolyhedronOfHInter's deflection) -> tools.rs;
-//! IntPolyh_MaillageAffinage -> maillage.rs; IntPolyh_Intersection -> intersection.rs; GeomGridEval (private
-//! copy of occt-extrema2's) -> grid_eval.rs.
+//! triangle.rs; IntPolyh_Tools -> tools.rs; IntPolyh_MaillageAffinage -> maillage.rs; IntPolyh_Intersection ->
+//! intersection.rs.
 
-mod grid_eval;
 pub mod intersection;
 pub mod maillage;
 pub mod tools;

@@ -114,6 +114,38 @@ fn a_screw_at_its_holes_origin_sits_inside_the_hole() {
     }
 }
 
+// Value: protects=the clearance of a printed screw centred in its hole, as LANGUAGE.md gives it, wherever
+// the two stand; fails_when=a place far outside a thread's face counts as on it, because the line that
+// counts the edges past it runs between the ends of two of them: M8 read 0.03 mm; why_new=no test measured
+// the gap; seam=Sheet::on; no_claim=screws that are not centred
+#[test]
+fn a_centred_screw_has_the_clearance_it_is_said_to_have() {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    for (d, p, gap) in [
+        (6.0, 1.0, 0.2426),
+        (8.0, 1.25, 0.1311),
+        (10.0, 1.5, 0.1569),
+        (12.0, 1.75, 0.1767),
+    ] {
+        let long = 4.0 * p;
+        let nut = build(
+            &format!(
+                "cut(cylinder({w}mm, {long}mm, datum_z()), printed_thread_hole({d}mm, {p}mm, {long}mm))",
+                w = 2.0 * d
+            ),
+            &mut b,
+        );
+        let screw = build(&format!("printed_thread({d}mm, {p}mm, {long}mm)"), &mut b);
+        for (angle, at) in [(0.0, [0.0; 3]), (0.7, [13.0, -4.0, 0.1 * d])] {
+            let [s, n] =
+                [screw, nut].map(|h| b.locate(h, [0.4, 1.0, -0.2], angle, at).expect("placed"));
+            let said = b.separation(s, n).expect("told");
+            assert!((said - gap).abs() < 2e-3, "M{d}: {said}, and it is {gap}");
+        }
+    }
+}
+
 #[test]
 fn impossible_threads_are_e0499_at_check() {
     for expr in [

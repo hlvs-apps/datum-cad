@@ -12,6 +12,7 @@
 //! The object keeps OCCT's state between Perform calls (the grid is built once per Initialize). The surface is
 //! passed to every call (OCCT keeps a pointer to it); it must be the one given to `initialize`.
 
+use std::convert::Infallible;
 use occt_bnd::BndSphere;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::POnSurf;
@@ -626,13 +627,13 @@ impl GenExtPS {
             self.build_tree(s)?;
             if self.flag == ExtFlag::Min || self.flag == ExtFlag::MinMax {
                 let mut sel = SphereSelector { spheres: &self.spheres, sol: self.spheres[0], p: p.xyz(), dist: f64::MAX, max: false };
-                self.tree.as_ref().unwrap().select(&mut sel);
+                let Ok(_) = self.tree.as_ref().unwrap().select(&mut sel);
                 let sph = sel.sol;
                 self.solution_from_sphere(s, f, p, &sph)?;
             }
             if self.flag == ExtFlag::Max || self.flag == ExtFlag::MinMax {
                 let mut sel = SphereSelector { spheres: &self.spheres, sol: self.spheres[0], p: p.xyz(), dist: 0.0, max: true };
-                self.tree.as_ref().unwrap().select(&mut sel);
+                let Ok(_) = self.tree.as_ref().unwrap().select(&mut sel);
                 let sph = sel.sol;
                 self.solution_from_sphere(s, f, p, &sph)?;
             }
@@ -731,10 +732,11 @@ struct SphereSelector<'a> {
 }
 
 impl Selector<BndSphere> for SphereSelector<'_> {
+    type Error = Infallible;
     fn reject(&mut self, b: &BndSphere) -> bool {
         b.is_out_pnt(&self.p, &mut self.dist)
     }
-    fn accept(&mut self, ind: i32) -> bool {
+    fn accept(&mut self, ind: i32) -> std::result::Result<bool, Infallible> {
         let sph = self.spheres[ind as usize];
         let cur = sph.distance(&self.p);
         if !self.max {
@@ -743,15 +745,15 @@ impl Selector<BndSphere> for SphereSelector<'_> {
                 if cur < self.dist {
                     self.dist = cur;
                 }
-                return true;
+                return Ok(true);
             }
         } else if cur > self.sol.distance(&self.p) {
             self.sol = sph;
             if cur > self.dist {
                 self.dist = cur;
             }
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 }

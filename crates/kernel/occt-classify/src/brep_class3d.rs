@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! 3D point-in-solid classification: BRepClass3d_SolidClassifier, BRepClass3d_SClassifier,
-//! BRepClass3d_SolidExplorer, BRepClass3d_BndBoxTree (the point and line selectors), with the pieces they call:
-//! IntCurvesFace_Intersector (line case), BRepTopAdaptor_TopolTool (Classify) and BRepClass_FacePassiveClassifier.
+//! BRepClass3d_SolidExplorer, BRepClass3d_BndBoxTree (the point and line selectors), BRepClass3d_Intersector3d and
+//! BRepClass3d_SolidPassiveClassifier.
 //!
 //! OCCT state that leaks from one point to the next is kept, so a classifier must be fed the same point sequence
 //! as OCCT's to agree:
@@ -12,416 +12,39 @@
 //! - IntCurvesFace_Intersector::IsParallel is only written when the line meets the surface nowhere;
 //! - SClassifier's face is not cleared when a point is found ON by the vertex/edge selector.
 
-use std::cell::OnceCell;
-
 use occt_bnd::BndBox;
-use occt_brepadaptor::BRepAdaptorCurve;
-use occt_extrema::curve_tool::CurveTool;
-use occt_extrema::{ExtPC, ExtPElC, ExtPS};
-use occt_geom::{BSplineCurve, BezierCurve, CurveType, GeomAdaptorSurface, GeomSurface, Shape as Cont};
-use occt_gp::{elclib, precision, Circ, Dir, Elips, Hypr, Lin, Lin2d, Parab, Pnt, Pnt2d, Vec3, XYZ};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
+use occt_extrema::{ExtPC, ExtPElC};
+use occt_extrema2::curve::AdCurve;
+use occt_extrema2::ext_cc::ExtCC;
+use occt_extrema2::ext_ps::ExtPS;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_extrema2::int_cs::{real_to_int, HInter, TransitionOnCurve};
+use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, Line};
+use occt_gp::precision::{self, REAL_LAST};
+use occt_gp::{elclib, Dir, Lin, Lin2d, Pnt, Pnt2d, Vec3, XYZ};
+use occt_math::bullard::BullardGenerator;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
-use occt_topo::topods::{Edge, Face, Shape, Vertex};
+use occt_topo::topods::{Edge, Face, Shape, Shell, Solid, Vertex};
 
 use crate::brep_class::{BRepClassEdge, FClass2d as PassiveClassifier, FaceClassifier};
-use crate::ext_cc::ext_cc_line;
+use crate::curves_face::CurvesFaceIntersector;
 use crate::fclass2d::FClass2d;
-use crate::int_curve_surface::{LineSurfInter, SurfacePolyhedron, TransitionOnCurve};
-use crate::ubtree::{BullardGenerator, Selector, UBTree, UBTreeFiller};
-use crate::util::{
-    brep_adaptor_curve2d, dir2d_nc, dir_nc, nearest_point_on_surface_fallback, BRepAdaptorSurface, REAL_LAST,
-};
+use crate::util::{dir2d_nc, dir_nc};
 use crate::{Error, Result};
 
-// ------------------------------------------------------------------------------------------ edge curve tool
-
-fn ext_err(e: occt_brepadaptor::Error) -> occt_extrema::Error {
-    match e {
-        occt_brepadaptor::Error::Geom(g) => occt_extrema::Error::Geom(g),
-        occt_brepadaptor::Error::Gp(g) => occt_extrema::Error::Gp(g),
-        occt_brepadaptor::Error::NoSuchObject(m) => occt_extrema::Error::NoSuchObject(m),
-        occt_brepadaptor::Error::NotImplemented(m) => occt_extrema::Error::NotImplemented(m),
-        occt_brepadaptor::Error::Domain(m) => occt_extrema::Error::Domain(m),
-        occt_brepadaptor::Error::OutOfRange(m) => occt_extrema::Error::OutOfRange(m),
-        occt_brepadaptor::Error::Construction(m) => occt_extrema::Error::Construction(m),
-        _ => occt_extrema::Error::NoSuchObject("BRepAdaptor_Curve"),
-    }
+/// An edge's curve for Extrema.
+fn edge_curve(e: &Edge) -> Result<AdCurve> {
+    Ok(AdCurve::new(CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(e)?)))?)
 }
 
-/// A BRepAdaptor_Curve seen through Extrema's curve tool (the B-spline/Bezier forms are moved once, up front).
-pub struct EdgeCurve {
-    c: BRepAdaptorCurve,
-    bspline: Option<BSplineCurve>,
-    bezier: Option<BezierCurve>,
-}
-
-impl EdgeCurve {
-    pub fn new(e: &Edge) -> Result<EdgeCurve> {
-        let c = BRepAdaptorCurve::new(e)?;
-        let bspline = if c.get_type() == CurveType::BSplineCurve { Some(c.bspline()?) } else { None };
-        let bezier = if c.get_type() == CurveType::BezierCurve { Some(c.bezier()?) } else { None };
-        Ok(EdgeCurve { c, bspline, bezier })
-    }
-}
-
-type ER<T> = occt_extrema::Result<T>;
-
-impl CurveTool for EdgeCurve {
-    fn first_parameter(&self) -> f64 {
-        self.c.first_parameter()
-    }
-    fn last_parameter(&self) -> f64 {
-        self.c.last_parameter()
-    }
-    fn get_type(&self) -> CurveType {
-        self.c.get_type()
-    }
-    fn nb_intervals(&self, s: Cont) -> ER<i32> {
-        self.c.nb_intervals(s).map_err(ext_err)
-    }
-    fn intervals(&self, s: Cont) -> ER<Vec<f64>> {
-        self.c.intervals(s).map_err(ext_err)
-    }
-    fn is_periodic(&self) -> ER<bool> {
-        self.c.is_periodic().map_err(ext_err)
-    }
-    fn period(&self) -> ER<f64> {
-        self.c.period().map_err(ext_err)
-    }
-    fn resolution(&self, r3d: f64) -> f64 {
-        self.c.resolution(r3d).unwrap_or(0.0)
-    }
-    fn value(&self, u: f64) -> ER<Pnt> {
-        self.c.d0(u).map_err(ext_err)
-    }
-    fn d1(&self, u: f64) -> ER<(Pnt, Vec3)> {
-        let r = self.c.d1(u).map_err(ext_err)?;
-        Ok((r.p, r.d1))
-    }
-    fn d2(&self, u: f64) -> ER<(Pnt, Vec3, Vec3)> {
-        let r = self.c.d2(u).map_err(ext_err)?;
-        Ok((r.p, r.d1, r.d2))
-    }
-    fn dn(&self, u: f64, n: i32) -> ER<Vec3> {
-        self.c.dn(u, n).map_err(ext_err)
-    }
-    fn line(&self) -> ER<Lin> {
-        self.c.line().map_err(ext_err)
-    }
-    fn circle(&self) -> ER<Circ> {
-        self.c.circle().map_err(ext_err)
-    }
-    fn ellipse(&self) -> ER<Elips> {
-        self.c.ellipse().map_err(ext_err)
-    }
-    fn hyperbola(&self) -> ER<Hypr> {
-        self.c.hyperbola().map_err(ext_err)
-    }
-    fn parabola(&self) -> ER<Parab> {
-        self.c.parabola().map_err(ext_err)
-    }
-    fn bezier(&self) -> ER<&BezierCurve> {
-        self.bezier.as_ref().ok_or(occt_extrema::Error::NoSuchObject("BRepAdaptor_Curve::Bezier"))
-    }
-    fn bspline(&self) -> ER<&BSplineCurve> {
-        self.bspline.as_ref().ok_or(occt_extrema::Error::NoSuchObject("BRepAdaptor_Curve::BSpline"))
-    }
-}
-
-// ------------------------------------------------------------------------------------------ TopolTool
-
-/// BRepTopAdaptor_TopolTool, the part Classify uses: the FClass2d built on first use with that call's tolerance.
-pub struct TopolTool {
-    face: Face,
-    fclass: Option<FClass2d>,
-    /// True if an earlier `CurvesFaceIntersector::perform` would have called `classify(_, 0.0)`
-    /// (preserving OCCT's first-call tolerance for lazy `FClass2d` construction).
-    seen_perform_hit: bool,
-}
-
-impl TopolTool {
-    pub fn new(f: &Face) -> TopolTool {
-        TopolTool { face: f.oriented(Orientation::Forward), fclass: None, seen_perform_hit: false }
-    }
-    /// Classify(P, Tol, RecadreOnPeriodic = true)
-    pub fn classify(&mut self, p: &Pnt2d, tol: f64) -> Result<State> {
-        if self.fclass.is_none() {
-            let init_tol = if self.seen_perform_hit { 0.0 } else { tol };
-            self.fclass = Some(FClass2d::new(&self.face, init_tol)?);
-        }
-        self.fclass.as_ref().expect("built").perform(p, true)
-    }
-}
-
-// ------------------------------------------------------------------------------------------ IntCurvesFace_Intersector
-
-/// Fast 3D ray-vs-AABB slab test over `[tmin, tmax]`.
-#[inline]
-fn ray3d_hits_aabb(l: &Lin, b: &[f64; 6], mut tmin: f64, mut tmax: f64, pad: f64) -> bool {
-    let o = l.location();
-    let d = l.direction();
-    let oc = [o.x(), o.y(), o.z()];
-    let dc = [d.x(), d.y(), d.z()];
-    for axis in 0..3 {
-        let dir = dc[axis];
-        let bmin = b[axis] - pad;
-        let bmax = b[axis + 3] + pad;
-        if dir.abs() < 1e-15 {
-            if oc[axis] < bmin || oc[axis] > bmax {
-                return false;
-            }
-        } else {
-            let inv = 1.0 / dir;
-            let mut t1 = (bmin - oc[axis]) * inv;
-            let mut t2 = (bmax - oc[axis]) * inv;
-            if t1 > t2 {
-                std::mem::swap(&mut t1, &mut t2);
-            }
-            if t1 > tmin {
-                tmin = t1;
-            }
-            if t2 < tmax {
-                tmax = t2;
-            }
-            if tmax < tmin {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[inline]
-fn pnt3d_in_aabb(p: &Pnt, b: &[f64; 6], pad: f64) -> bool {
-    p.x() >= b[0] - pad
-        && p.x() <= b[3] + pad
-        && p.y() >= b[1] - pad
-        && p.y() <= b[4] + pad
-        && p.z() >= b[2] - pad
-        && p.z() <= b[5] + pad
-}
-
-/// IntCurvesFace_Intersector for straight lines, with UseBToler false (as BRepClass3d_SolidExplorer builds it).
-/// Analytic surfaces use IntAna; non-analytic surfaces (and near-flat cones) use a lazily cached UV
-/// `SurfacePolyhedron` with Möller–Trumbore seeding and Newton-Raphson refinement.
-pub struct CurvesFaceIntersector {
-    face: Face,
-    restr: bool,
-    surf: BRepAdaptorSurface,
-    topol: TopolTool,
-    needs_polyhedron: bool,
-    polyhedron: OnceCell<SurfacePolyhedron>,
-    face_bbox: Option<Option<[f64; 6]>>,
-    face_tol: f64,
-    transformed_ga: Option<GeomAdaptorSurface>,
-    done: bool,
-    pts: Vec<(Pnt, f64, f64, f64, TransitionOnCurve)>,
-    states: Vec<i32>,
-    parallel: bool,
-}
-
-impl CurvesFaceIntersector {
-    /// IntCurvesFace_Intersector(Face, Tol, aRestr, UseBToler = false)
-    pub fn new(face: &Face, restr: bool) -> Result<CurvesFaceIntersector> {
-        let surf = BRepAdaptorSurface::new(face, restr)?;
-        let topol = TopolTool::new(face);
-        let t = surf.get_type();
-        use occt_geom::SurfaceType as ST;
-        let needs_polyhedron = match t {
-            ST::Plane | ST::Cylinder | ST::Sphere | ST::Torus => false,
-            ST::Cone => {
-                let correction = 1.0e5 * precision::angular();
-                surf.cone()
-                    .map(|cn| cn.semi_angle().abs() >= std::f64::consts::PI / 2.0 - correction)
-                    .unwrap_or(true)
-            }
-            _ => true,
-        };
-        let face_tol = bt::tolerance_face(face);
-        Ok(CurvesFaceIntersector {
-            face: face.clone(),
-            restr,
-            surf,
-            topol,
-            needs_polyhedron,
-            polyhedron: OnceCell::new(),
-            face_bbox: None,
-            face_tol,
-            transformed_ga: None,
-            done: false,
-            pts: Vec::new(),
-            states: Vec::new(),
-            parallel: false,
-        })
-    }
-
-    fn ensure_polyhedron(&self) -> Result<Option<&SurfacePolyhedron>> {
-        if !self.needs_polyhedron {
-            return Ok(None);
-        }
-        if let Some(p) = self.polyhedron.get() {
-            return Ok(Some(p));
-        }
-        let built = SurfacePolyhedron::build(&self.surf)?;
-        let _ = self.polyhedron.set(built);
-        Ok(self.polyhedron.get())
-    }
-
-    /// Lazily computed conservative 3D AABB of the face (only when `restr == true` and finite).
-    fn face_bbox(&mut self) -> Option<[f64; 6]> {
-        if let Some(cached) = self.face_bbox {
-            return cached;
-        }
-        let bb = if !self.restr {
-            None
-        } else {
-            let mut b = BndBox::default();
-            if occt_bnd::brep_bnd_lib::add(self.face.as_shape(), &mut b, false).is_ok() && !b.is_void() && !b.is_whole() {
-                if let Ok((x0, y0, z0, x1, y1, z1)) = b.get() {
-                    if x0.is_finite() && y0.is_finite() && z0.is_finite() && x1.is_finite() && y1.is_finite() && z1.is_finite() {
-                        Some([x0, y0, z0, x1, y1, z1])
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        self.face_bbox = Some(bb);
-        bb
-    }
-
-    fn transformed_geom_adaptor(&mut self) -> Result<&GeomAdaptorSurface> {
-        if self.transformed_ga.is_none() {
-            let f_fwd = self.face.oriented(Orientation::Forward);
-            let gs = bt::surface_transformed(&f_fwd)?
-                .ok_or(Error::NoSuchObject("OtherSegment: no surface"))?;
-            self.transformed_ga = Some(GeomAdaptorSurface::new(&gs)?);
-        }
-        Ok(self.transformed_ga.as_ref().expect("populated"))
-    }
-
-    /// When skipping `perform` via 3D AABB rejection, preserve OCCT's `parallel` flag update
-    /// for elementary surfaces (cheap dot-product test, zero FClass2d build).
-    #[inline]
-    fn update_parallel_if_skipped(&mut self, l: &Lin) {
-        if self.surf.get_type() == occt_geom::SurfaceType::Plane {
-            if let Ok(pln) = self.surf.plane() {
-                let n = pln.axis().direction();
-                let denom = l.direction().dot(n);
-                if denom.abs() <= 1.0e-12 {
-                    self.parallel = true;
-                } else if !self.topol.seen_perform_hit && self.topol.fclass.is_none() {
-                    let o = l.location();
-                    let po = pln.location();
-                    let w = ((po.x() - o.x()) * n.x() + (po.y() - o.y()) * n.y() + (po.z() - o.z()) * n.z()) / denom;
-                    let hp = elclib::value_lin(w, l);
-                    let (u, v) = occt_gp::elslib::parameters_pln(&pln, &hp);
-                    const TOL_TANG: f64 = 1.0e-8;
-                    if (self.surf.first_u_parameter() - u) < TOL_TANG
-                        && (u - self.surf.last_u_parameter()) < TOL_TANG
-                        && (self.surf.first_v_parameter() - v) < TOL_TANG
-                        && (v - self.surf.last_v_parameter()) < TOL_TANG
-                    {
-                        self.topol.seen_perform_hit = true;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Perform(L, ParMin, ParMax)
-    pub fn perform(&mut self, l: &Lin, par_min: f64, par_max: f64) -> Result<()> {
-        self.done = true;
-        self.pts.clear();
-        self.states.clear();
-        let hics = if let Some(poly) = self.ensure_polyhedron()? {
-            poly.intersect_line(l, &self.surf, par_min, par_max)?
-        } else {
-            LineSurfInter::perform(l, &self.surf)?
-        };
-        self.internal_call(&hics, par_min, par_max)
-    }
-
-    fn internal_call(&mut self, hics: &LineSurfInter, parinf: f64, parsup: f64) -> Result<()> {
-        if hics.done && !hics.points.is_empty() {
-            self.topol.seen_perform_hit = true;
-            for p in hics.points.iter().rev() {
-                let w = p.w;
-                if w < parinf || w > parsup {
-                    continue;
-                }
-                let puv = Pnt2d::new(p.u, p.v);
-                let st = self.topol.classify(&puv, 0.0)?;
-                if st == State::In || st == State::On {
-                    let mut tr = p.trans;
-                    if tr != TransitionOnCurve::Tangent && self.face.orientation() == Orientation::Reversed {
-                        tr = if tr == TransitionOnCurve::In {
-                            TransitionOnCurve::Out
-                        } else {
-                            TransitionOnCurve::In
-                        };
-                    }
-                    let ist = if st == State::In { 0 } else { 1 };
-                    let b = self.pts.iter().position(|q| q.3 >= w).unwrap_or(self.pts.len());
-                    self.pts.insert(b, (p.p, p.u, p.v, w, tr));
-                    self.states.insert(b, ist);
-                }
-            }
-        } else if hics.done {
-            self.parallel = hics.parallel;
-        }
-        Ok(())
-    }
-
-    pub fn is_done(&self) -> bool {
-        self.done
-    }
-    pub fn nb_pnt(&self) -> usize {
-        self.pts.len()
-    }
-    pub fn u_parameter(&self, i: usize) -> f64 {
-        self.pts[i - 1].1
-    }
-    pub fn v_parameter(&self, i: usize) -> f64 {
-        self.pts[i - 1].2
-    }
-    pub fn pnt(&self, i: usize) -> Pnt {
-        self.pts[i - 1].0
-    }
-    pub fn w_parameter(&self, i: usize) -> f64 {
-        self.pts[i - 1].3
-    }
-    pub fn transition(&self, i: usize) -> TransitionOnCurve {
-        self.pts[i - 1].4
-    }
-    pub fn state(&self, i: usize) -> State {
-        if self.states[i - 1] == 0 {
-            State::In
-        } else {
-            State::On
-        }
-    }
-    pub fn is_parallel(&self) -> bool {
-        self.parallel
-    }
-    /// Bounding(): the polyhedron's box, void for the analytic surfaces.
-    pub fn bounding(&self) -> BndBox {
-        self.ensure_polyhedron()
-            .ok()
-            .flatten()
-            .map_or_else(BndBox::default, |p| p.bounding())
-    }
-    /// ClassifyUVPoint(Puv)
-    pub fn classify_uv_point(&mut self, p: &Pnt2d) -> Result<State> {
-        self.topol.classify(p, 1e-7)
-    }
+/// GeomAdaptor_Curve of a Geom_Line.
+fn line_curve(l: &Lin) -> HCurve {
+    HCurve::new(Curve::Line(Line::new(*l.position())))
 }
 
 // ------------------------------------------------------------------------------------------ BndBoxTree selectors
@@ -433,8 +56,9 @@ struct SelectorPoint<'a> {
     stop: bool,
 }
 
-impl Selector for SelectorPoint<'_> {
-    fn reject(&self, b: &BndBox) -> bool {
+impl Selector<BndBox> for SelectorPoint<'_> {
+    type Error = Error;
+    fn reject(&mut self, b: &BndBox) -> bool {
         b.is_out_pnt(&self.p)
     }
     fn stop(&self) -> bool {
@@ -450,7 +74,7 @@ impl Selector for SelectorPoint<'_> {
                 let e = Edge::from_shape_unchecked(shp.clone());
                 let mut tsq = bt::tolerance_edge(&e);
                 tsq *= tsq;
-                let c = EdgeCurve::new(&e)?;
+                let c = edge_curve(&e)?;
                 let (f, l) = bt::range(&e);
                 let ext = ExtPC::with_range(&self.p, &c, f, l, 1.0e-10)?;
                 if ext.is_done() {
@@ -487,11 +111,11 @@ struct SelectorLine<'a> {
     lc_last: f64,
     ep: Vec<(Edge, f64, f64)>,
     vp: Vec<(Vertex, f64)>,
-    is_valid: bool,
 }
 
-impl Selector for SelectorLine<'_> {
-    fn reject(&self, b: &BndBox) -> bool {
+impl Selector<BndBox> for SelectorLine<'_> {
+    type Error = Error;
+    fn reject(&mut self, b: &BndBox) -> bool {
         b.is_out_lin(&self.l)
     }
     fn stop(&self) -> bool {
@@ -507,24 +131,21 @@ impl Selector for SelectorLine<'_> {
                 let e = Edge::from_shape_unchecked(shp.clone());
                 let mut tsq = bt::tolerance_edge(&e);
                 tsq *= tsq;
-                let c = EdgeCurve::new(&e)?;
+                let c = edge_curve(&e)?;
                 let (f, l) = bt::range(&e);
-                let ext = ext_cc_line(&c, &self.l, f, l, self.lc_first, self.lc_last)?;
-                if ext.done {
-                    if ext.parallel {
-                        self.is_valid = false;
-                    } else if !ext.sq.is_empty() {
-                        let mut inside = false;
-                        for (i, sq) in ext.sq.iter().enumerate() {
-                            if *sq < tsq {
-                                let (p1, p2) = &ext.pts[i];
-                                self.ep.push((e.clone(), p1.parameter(), p2.parameter()));
-                                inside = true;
-                            }
+                let lc = GeomAdaptorCurve::with_bounds(&line_curve(&self.l), self.lc_first, self.lc_last)?;
+                let ext = ExtCC::with_ranges(&c, &lc, f, l, self.lc_first, self.lc_last, 1.0e-10, 1.0e-10)?;
+                if ext.is_done() && !ext.is_parallel()? {
+                    let mut inside = false;
+                    for i in 1..=ext.nb_ext()? {
+                        if ext.square_distance(i)? < tsq {
+                            let (p1, p2) = ext.points(i)?;
+                            self.ep.push((e.clone(), p1.parameter(), p2.parameter()));
+                            inside = true;
                         }
-                        if inside {
-                            return Ok(true);
-                        }
+                    }
+                    if inside {
+                        return Ok(true);
                     }
                 }
             }
@@ -679,16 +300,21 @@ pub struct SolidExplorer {
     reject: bool,
     first_face: i32,
     param_on_edge: f64,
+    /// The faces of the intersectors.
     faces: IndexedMapOfShape,
     inters: Vec<CurvesFaceIntersector>,
-    /// Cached faces in `Explorer::find(&shape, Face)` order, with their 1-based index into `inters`.
-    face_list: Vec<(Face, usize)>,
-    /// Cached faces grouped by shell, with their 1-based index into `inters`.
-    shell_faces_cached: Vec<Vec<(Face, usize)>>,
-    /// Lazily built Edge -> Face adjacency map (only built when a ray hits an edge in `SelectorLine`).
-    map_ef: Option<IndexedDataMapOfShapeListOfShape>,
     map_ev: IndexedMapOfShape,
-    tree: UBTree,
+    tree: UBTree<BndBox>,
+}
+
+fn faces_of(s: &Shape) -> Vec<Face> {
+    let mut v = Vec::new();
+    let mut ex = Explorer::find(s, ShapeEnum::Face);
+    while ex.more() {
+        v.push(Face::from_shape_unchecked(ex.current().clone()));
+        ex.next();
+    }
+    v
 }
 
 impl SolidExplorer {
@@ -701,61 +327,35 @@ impl SolidExplorer {
             param_on_edge: 0.512345,
             faces: IndexedMapOfShape::new(),
             inters: Vec::new(),
-            face_list: Vec::new(),
-            shell_faces_cached: Vec::new(),
-            map_ef: None,
             map_ev: IndexedMapOfShape::new(),
             tree: UBTree::default(),
         };
-        let mut ex = Explorer::find(s, ShapeEnum::Face);
-        while ex.more() {
-            let f = Face::from_shape_unchecked(ex.current().clone());
-            let it = CurvesFaceIntersector::new(&f, true)?;
-            let k = me.faces.find_index(f.as_shape());
-            let ii = if k == 0 {
-                me.faces.add(f.as_shape());
-                me.inters.push(it);
-                me.inters.len()
-            } else {
-                me.inters[k - 1] = it;
-                k
-            };
-            me.face_list.push((f, ii));
-            me.reject = false;
-            ex.next();
-        }
-        let mut exs = Explorer::find(s, ShapeEnum::Shell);
-        while exs.more() {
-            let mut v = Vec::new();
-            let mut exf = Explorer::find(exs.current(), ShapeEnum::Face);
-            while exf.more() {
-                let f = Face::from_shape_unchecked(exf.current().clone());
-                let ii = me.faces.find_index(f.as_shape());
-                v.push((f, ii));
-                exf.next();
-            }
-            me.shell_faces_cached.push(v);
-            exs.next();
-        }
-        let mut exf = Explorer::find(s, ShapeEnum::Face);
-        while exf.more() {
-            let f = exf.current().clone();
-            let of = f.orientation();
-            if of != Orientation::Internal && of != Orientation::External {
-                let mut exe = Explorer::find(&f, ShapeEnum::Edge);
-                while exe.more() {
-                    let e = exe.current();
-                    let oe = e.orientation();
-                    if oe != Orientation::Internal
-                        && oe != Orientation::External
-                        && !bt::degenerated(&Edge::from_shape_unchecked(e.clone()))
-                    {
-                        top_exp::map_shapes_all(e, &mut me.map_ev, true, true);
-                    }
-                    exe.next();
+        let faces = faces_of(s);
+        for f in &faces {
+            let inter = CurvesFaceIntersector::new(f, true)?;
+            match me.faces.find_index(f) {
+                0 => {
+                    me.faces.add(f);
+                    me.inters.push(inter);
                 }
+                k => me.inters[k - 1] = inter,
             }
-            exf.next();
+            me.reject = false;
+        }
+        for f in &faces {
+            if matches!(f.orientation(), Orientation::Internal | Orientation::External) {
+                continue;
+            }
+            let mut exe = Explorer::find(f, ShapeEnum::Edge);
+            while exe.more() {
+                let e = exe.current();
+                if !matches!(e.orientation(), Orientation::Internal | Orientation::External)
+                    && !bt::degenerated(&Edge::from_shape_unchecked(e.clone()))
+                {
+                    top_exp::map_shapes_all(e, &mut me.map_ev, true, true);
+                }
+                exe.next();
+            }
         }
         let mut filler = UBTreeFiller::default();
         for i in 1..=me.map_ev.extent() {
@@ -780,22 +380,14 @@ impl SolidExplorer {
         self.param_on_edge
     }
 
+    /// The number of the face's intersector, 0 for a face without one.
     fn inter_index(&self, f: &Face) -> usize {
         self.faces.find_index(f.as_shape())
     }
 
-    fn ensure_map_ef(&mut self) -> &IndexedDataMapOfShapeListOfShape {
-        if self.map_ef.is_none() {
-            let mut map_ef = IndexedDataMapOfShapeListOfShape::new();
-            top_exp::map_shapes_and_ancestors(&self.shape, ShapeEnum::Edge, ShapeEnum::Face, &mut map_ef);
-            self.map_ef = Some(map_ef);
-        }
-        self.map_ef.as_ref().expect("populated")
-    }
-
     /// ClassifyUVPoint(Intersector, Surf, P2d)
     fn classify_uv_point(&mut self, ii: usize, surf: &BRepAdaptorSurface, p: &Pnt2d) -> Result<State> {
-        let p3 = surf.value(p.x(), p.y())?;
+        let p3 = surf.d0(p.x(), p.y())?;
         let mut sel = SelectorPoint { map: &self.map_ev, p: p3, stop: false };
         if self.tree.select(&mut sel)? > 0 {
             return Ok(State::On);
@@ -804,17 +396,16 @@ impl SolidExplorer {
     }
 
     /// FindAPointInTheFace(F, P, u, v, param, D1U, D1V)
-    #[allow(clippy::while_immutable_condition)]
     pub fn find_a_point_in_the_face(face0: &Face, param: f64) -> Result<Option<FacePoint>> {
         let face = face0.oriented(Orientation::Forward);
-        let mut fclass: Option<FClass2d> = None;
         let mut ex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
         while ex.more() {
             let edge = Edge::from_shape_unchecked(ex.current().clone());
             ex.next();
-            let Some(c) = brep_adaptor_curve2d(&edge, &face)? else {
+            if bt::curve_on_surface(&edge, &face).0.is_none() {
                 continue;
-            };
+            }
+            let c = BRepAdaptorCurve2d::new(&edge, &face)?;
             let r = c.d1((c.last_parameter() - c.first_parameter()) * param + c.first_parameter())?;
             let (mut p, mut t) = (r.p, r.d1);
             let (x, y) = (t.x(), t.y());
@@ -855,29 +446,23 @@ impl SolidExplorer {
                 }
             }
             // OCCT's `while (APointExist)`: the flag never changes in the loop, every exit is a return.
-            let mut shrink_iters = 0usize;
-            while exist {
-                shrink_iters += 1;
-                param_init *= 0.41234;
-                if !param_init.is_finite() || shrink_iters > 200 {
-                    return Ok(None);
-                }
-                let u = p.x() + param_init * t.x();
-                let v = p.y() + param_init * t.y();
-                if fclass.is_none() {
-                    fclass = Some(FClass2d::new(&face, precision::confusion())?);
-                }
-                let st = fclass.as_ref().expect("built").perform(&Pnt2d::new(u, v), true)?;
-                if st != State::In {
-                    return Ok(None);
-                }
+            if exist {
+                let classifier = FClass2d::new(&face, precision::confusion())?;
                 let s = BRepAdaptorSurface::new(&face, false)?;
-                let (ap, d1u, d1v) = s.d1(u, v)?;
-                if d1u.cross_magnitude(&d1v) > occt_gp::gp::resolution() {
-                    return Ok(Some((ap, u, v, d1u, d1v)));
-                }
-                if param_init < precision::p_confusion() {
-                    return Ok(None);
+                loop {
+                    param_init *= 0.41234;
+                    let u = p.x() + param_init * t.x();
+                    let v = p.y() + param_init * t.y();
+                    if classifier.perform(&Pnt2d::new(u, v), true)? != State::In {
+                        return Ok(None);
+                    }
+                    let d = s.d1(u, v)?;
+                    if d.d1u.cross_magnitude(&d.d1v) > occt_gp::gp::resolution() {
+                        return Ok(Some((d.p, u, v, d.d1u, d.d1v)));
+                    }
+                    if param_init < precision::p_confusion() {
+                        return Ok(None);
+                    }
                 }
             }
         }
@@ -918,9 +503,9 @@ impl SolidExplorer {
                 inside &= *v_ >= v1 && *v_ <= v2;
             }
             if inside && self.classify_uv_point(ii, surf, &Pnt2d::new(*u_, *v_))? == State::In {
-                let (pp, a, b) = surf.d1(*u_, *v_)?;
-                *d1 = (a, b);
-                if pp.square_distance(apoint) < precision::confusion() * precision::confusion() {
+                let d = surf.d1(*u_, *v_)?;
+                *d1 = (d.d1u, d.d1v);
+                if d.p.square_distance(apoint) < precision::confusion() * precision::confusion() {
                     return Ok(true);
                 }
             }
@@ -930,9 +515,9 @@ impl SolidExplorer {
                     if nb >= *index_point && self.classify_uv_point(ii, surf, &Pnt2d::new($u, $v))? == State::In {
                         *u_ = $u;
                         *v_ = $v;
-                        let (pp, a, b) = surf.d1($u, $v)?;
-                        *apoint = pp;
-                        *d1 = (a, b);
+                        let d = surf.d1($u, $v)?;
+                        *apoint = d.p;
+                        *d1 = (d.d1u, d.d1v);
                         *index_point = nb;
                         return Ok(true);
                     }
@@ -941,52 +526,36 @@ impl SolidExplorer {
             let mid_u = (u1 + u2) * 0.5;
             let mid_v = (v1 + v2) * 0.5;
             let mut u = du + mid_u;
-            let mut u_steps = 0usize;
-            while u < u2 && u_steps < 64 {
-                u_steps += 1;
+            while u < u2 {
                 let mut v = dv + mid_v;
-                let mut v_steps = 0usize;
-                while v < v2 && v_steps < 64 {
-                    v_steps += 1;
+                while v < v2 {
                     try_uv!(u, v);
                     v += dv;
                 }
                 u += du;
             }
             let mut u = -du + mid_u;
-            let mut u_steps = 0usize;
-            while u > u1 && u_steps < 64 {
-                u_steps += 1;
+            while u > u1 {
                 let mut v = -dv + mid_v;
-                let mut v_steps = 0usize;
-                while v > v1 && v_steps < 64 {
-                    v_steps += 1;
+                while v > v1 {
                     try_uv!(u, v);
                     v -= dv;
                 }
                 u -= du;
             }
             let mut u = -du + mid_u;
-            let mut u_steps = 0usize;
-            while u > u1 && u_steps < 64 {
-                u_steps += 1;
+            while u > u1 {
                 let mut v = dv + mid_v;
-                let mut v_steps = 0usize;
-                while v < v2 && v_steps < 64 {
-                    v_steps += 1;
+                while v < v2 {
                     try_uv!(u, v);
                     v += dv;
                 }
                 u -= du;
             }
             let mut u = du + mid_u;
-            let mut u_steps = 0usize;
-            while u < u2 && u_steps < 64 {
-                u_steps += 1;
+            while u < u2 {
                 let mut v = -dv + mid_v;
-                let mut v_steps = 0usize;
-                while v > v1 && v_steps < 64 {
-                    v_steps += 1;
+                while v > v1 {
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -1001,13 +570,9 @@ impl SolidExplorer {
                 dv = 1e-12;
             }
             let mut u = du + u1;
-            let mut u_steps = 0usize;
-            while u < u2 && u_steps < 128 {
-                u_steps += 1;
+            while u < u2 {
                 let mut v = dv + v1;
-                let mut v_steps = 0usize;
-                while v < v2 && v_steps < 128 {
-                    v_steps += 1;
+                while v < v2 {
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -1054,33 +619,23 @@ impl SolidExplorer {
         let mut nb_ok = 0;
         let mut restr = true;
         let mut test_invert = false;
-        let mut outer_iters = 0usize;
         loop {
-            outer_iters += 1;
-            if outer_iters > 64 {
-                return Ok((0, Self::bidon(p), 1.0));
-            }
             self.first_face += 1;
-            let nb_faces = self.face_list.len() as i32;
-            let start_idx = (self.first_face - 1).max(0) as usize;
-            for face_idx in start_idx..self.face_list.len() {
-                let (face0, k) = (self.face_list[face_idx].0.clone(), self.face_list[face_idx].1);
+            let faces = faces_of(&self.shape);
+            for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
-                    let cls = FClass2d::new(&face0, precision::confusion())?;
+                    let cls = FClass2d::new(face0, precision::confusion())?;
                     if cls.perform_infinite_point()? == State::In {
                         restr = false;
+                        let k = self.inter_index(face0);
                         if k != 0 {
-                            self.inters[k - 1] = CurvesFaceIntersector::new(&face0, false)?;
+                            self.inters[k - 1] = CurvesFaceIntersector::new(face0, false)?;
                         }
                     } else {
                         restr = true;
                     }
                 }
-                let surf = if k != 0 && self.inters[k - 1].restr == restr {
-                    self.inters[k - 1].surf.clone()
-                } else {
-                    BRepAdaptorSurface::new(&face0, restr)?
-                };
+                let surf = BRepAdaptorSurface::new(face0, restr)?;
                 let (u1, v1, u2, v2) = (
                     surf.first_u_parameter(),
                     surf.first_v_parameter(),
@@ -1101,41 +656,27 @@ impl SolidExplorer {
                     || precision::is_infinite(v2);
                 let mut u = (u1 + u2) * 0.5;
                 let mut v = (v1 + v2) * 0.5;
-                let nearest: Option<(f64, f64, Pnt, f64)> = {
-                    let ga = if k != 0 {
-                        self.inters[k - 1].transformed_geom_adaptor()?
-                    } else {
-                        unreachable!("all faces in face_list have k != 0")
-                    };
-                    match ExtPS::new(p, ga, tol_u, tol_v) {
-                        Ok(ext) => {
-                            if ext.is_done() && ext.nb_ext()? > 0 {
-                                let mut i_near = 1;
-                                let mut d2min = ext.square_distance(1)?;
-                                let iend = ext.nb_ext()?;
-                                for i in 2..=iend {
-                                    let (ux, vx) = ext.point(i)?.parameter();
-                                    if ux >= u1 && ux <= u2 && vx >= v1 && vx <= v2 {
-                                        let d2 = ext.square_distance(i)?;
-                                        if d2 < d2min {
-                                            d2min = d2;
-                                            i_near = i;
-                                        }
-                                    }
-                                }
-                                let px = ext.point(i_near)?;
-                                let (au, av) = px.parameter();
-                                Some((au, av, px.value(), d2min))
-                            } else {
-                                None
+                let gs = bt::surface_transformed(&face)?.ok_or(Error::NoSuchObject("OtherSegment: no surface"))?;
+                let ga = SurfaceAdaptor::from(GeomAdaptorSurface::new(&gs)?);
+                let ext = ExtPS::new(p, &ga, tol_u, tol_v, ExtFlag::Min, ExtAlgo::Grad)?;
+                let mut nearest = None;
+                if ext.is_done() && ext.nb_ext()? > 0 {
+                    let mut i_near = 1;
+                    let mut d2min = ext.square_distance(1)?;
+                    for i in 2..=ext.nb_ext()? {
+                        let (ux, vx) = ext.point(i)?.parameter();
+                        if ux >= u1 && ux <= u2 && vx >= v1 && vx <= v2 {
+                            let d2 = ext.square_distance(i)?;
+                            if d2 < d2min {
+                                d2min = d2;
+                                i_near = i;
                             }
                         }
-                        Err(occt_extrema::Error::NotImplemented(_)) => {
-                            nearest_point_on_surface_fallback(p, ga, u1, u2, v1, v2, tol_u, tol_v)?
-                        }
-                        Err(e) => return Err(e.into()),
                     }
-                };
+                    let px = ext.point(i_near)?;
+                    let (au, av) = px.parameter();
+                    nearest = Some((au, av, px.value(), d2min));
+                }
                 if let Some((au, av, ap, d2min)) = nearest {
                     if d2min < 1.0e-24 {
                         if inf_flag {
@@ -1206,7 +747,7 @@ impl SolidExplorer {
                 index_point = 0;
                 // OCCT reads More() before the loop's Next(), so this is always true.
             }
-            if nb_faces == 0 {
+            if faces.is_empty() {
                 self.reject = true;
                 return Ok((0, l, 0.0));
             }
@@ -1233,7 +774,7 @@ impl SolidExplorer {
                 0.9
             } else {
                 let h = pe * 0.5;
-                if !h.is_finite() || h < 0.0001 {
+                if h < 0.0001 {
                     self.param_on_edge = h;
                     return Ok((0, Self::bidon(p), 1.0));
                 }
@@ -1292,7 +833,7 @@ impl Intersector3d {
         let vperiod = if is_vper { surface.v_period()? } else { 0.0 };
         let (u1, u2) = (surface.first_u_parameter(), surface.last_u_parameter());
         let (v1, v2) = (surface.first_v_parameter(), surface.last_v_parameter());
-        let hics = LineSurfInter::perform(l, &surface)?;
+        let hics = HInter::perform(&GeomAdaptorCurve::new(&line_curve(l))?, &surface.to_surface())?;
         // One classifier for all the points: its 2D classifier keeps state between Performs.
         let mut c2 = FaceClassifier::new();
         self.w = REAL_LAST;
@@ -1303,20 +844,20 @@ impl Intersector3d {
                 if is_uper {
                     let mut n1 = 0i32;
                     if x > u2 {
-                        n1 = ((x - u1) / uperiod) as i32;
+                        n1 = real_to_int((x - u1) / uperiod);
                     }
                     if x < u1 {
-                        n1 = ((x - u2) / uperiod) as i32;
+                        n1 = real_to_int((x - u2) / uperiod);
                     }
                     px = x - uperiod * n1 as f64;
                 }
                 if is_vper {
                     let mut n2 = 0i32;
                     if y > v2 {
-                        n2 = ((y - v1) / vperiod) as i32;
+                        n2 = real_to_int((y - v1) / vperiod);
                     }
                     if y < v1 {
-                        n2 = ((y - v2) / vperiod) as i32;
+                        n2 = real_to_int((y - v2) / vperiod);
                     }
                     py = y - vperiod * n2 as f64;
                 }
@@ -1474,32 +1015,28 @@ impl SolidClassifier {
             self.state = 3;
             return Ok(());
         }
-        {
-            let mut sel = SelectorPoint { map: &se.map_ev, p: *p, stop: false };
-            if se.tree.select(&mut sel)? > 0 {
-                self.state = 2;
-                return Ok(());
-            }
+        let mut sel = SelectorPoint { map: &se.map_ev, p: *p, stop: false };
+        if se.tree.select(&mut sel)? > 0 {
+            self.state = 2;
+            return Ok(());
         }
+        // The faces of each edge, made when the first line meets one.
+        let mut map_ef: Option<IndexedDataMapOfShapeListOfShape> = None;
+        let shells = shells_of(&se.shape);
         self.face = None;
         self.state = 0;
-        let mut faulty = true;
-        let mut ind_face = 0;
         let mut l = Lin::default();
         let mut par = 0.0;
-        let n_shells = se.shell_faces_cached.len();
+        let mut faulty = true;
+        let mut ind_face = 0;
         while faulty {
-            let (flag, nl, npar) = if ind_face == 0 {
+            if ind_face == 0 {
                 se.first_face = 0;
-                se.other_segment_from(p, l, par)?
-            } else {
-                se.other_segment_from(p, l, par)?
-            };
-            l = nl;
-            par = npar;
-            let cur = se.first_face;
-            if cur > ind_face {
-                ind_face = cur;
+            }
+            let flag;
+            (flag, l, par) = se.other_segment_from(p, l, par)?;
+            if se.first_face > ind_face {
+                ind_face = se.first_face;
             } else {
                 self.state = 1;
                 return Ok(());
@@ -1519,173 +1056,123 @@ impl SolidClassifier {
             faulty = false;
             let mut parmin = REAL_LAST;
             let mut near_fault = REAL_LAST;
-            let (sels, sel_ep, sel_vp) = {
-                let mut sel = SelectorLine {
-                    map: &se.map_ev,
-                    l,
-                    lc_first: -precision::p_confusion(),
-                    lc_last: par,
-                    ep: Vec::new(),
-                    vp: Vec::new(),
-                    is_valid: true,
-                };
-                let sels = se.tree.select(&mut sel)?;
-                (sels, sel.ep, sel.vp)
+            let mut sel = SelectorLine {
+                map: &se.map_ev,
+                l,
+                lc_first: -precision::p_confusion(),
+                lc_last: par,
+                ep: Vec::new(),
+                vp: Vec::new(),
             };
-            if sels > 0 {
-                let mut lv = MapOfShape::new();
-                for (v, lp) in &sel_vp {
-                    lv.add(v.as_shape());
+            if se.tree.select(&mut sel)? > 0 {
+                let (ep, vp) = (sel.ep, sel.vp);
+                let mut met = MapOfShape::new();
+                for (v, lp) in &vp {
+                    met.add(v.as_shape());
                     if lp.abs() < near_fault.abs() {
                         near_fault = *lp;
                     }
                 }
-                if !sel_ep.is_empty() {
-                    let map_ef = se.ensure_map_ef();
-                    for (ee, param, lpar) in &sel_ep {
-                        let ffs = map_ef.seek(ee.as_shape()).ok_or(Error::NoSuchObject("mapEF.FindFromKey"))?;
-                        if ffs.len() != 2 {
-                            continue;
-                        }
-                        let f1 = Face::from_shape_unchecked(ffs[0].clone());
-                        let f2 = Face::from_shape_unchecked(ffs[1].clone());
-                        let (v1, v2) = top_exp::vertices(ee, false);
-                        if lv.contains(v1.as_shape()) || lv.contains(v2.as_shape()) {
-                            continue;
-                        }
-                        let (tst, mut tran) = get_transi(&f1, &f2, ee, *param, &l)?;
-                        if tst == 1 && lpar.abs() < parmin.abs() {
-                            parmin = *lpar;
-                            trans(parmin, &mut tran, &mut self.state);
-                        } else if lpar.abs() < near_fault.abs() {
-                            near_fault = *lpar;
-                        }
+                for (ee, param, lpar) in &ep {
+                    let map_ef = map_ef.get_or_insert_with(|| {
+                        let mut m = IndexedDataMapOfShapeListOfShape::new();
+                        top_exp::map_shapes_and_ancestors(&se.shape, ShapeEnum::Edge, ShapeEnum::Face, &mut m);
+                        m
+                    });
+                    let ffs = map_ef.seek(ee.as_shape()).ok_or(Error::NoSuchObject("mapEF.FindFromKey"))?;
+                    let [f1, f2] = &ffs[..] else { continue };
+                    let f1 = Face::from_shape_unchecked(f1.clone());
+                    let f2 = Face::from_shape_unchecked(f2.clone());
+                    let (v1, v2) = top_exp::vertices(ee, false);
+                    if met.contains(v1.as_shape()) || met.contains(v2.as_shape()) {
+                        continue;
+                    }
+                    let (tst, mut tran) = get_transi(&f1, &f2, ee, *param, &l)?;
+                    if tst == 1 && lpar.abs() < parmin.abs() {
+                        parmin = *lpar;
+                        trans(parmin, &mut tran, &mut self.state);
+                    } else if lpar.abs() < near_fault.abs() {
+                        near_fault = *lpar;
                     }
                 }
             }
-            'shells: for sh_idx in 0..n_shells {
+            for shell in &shells {
                 if faulty {
                     break;
                 }
-                let n_sh_faces = se.shell_faces_cached[sh_idx].len();
-                for fi in 0..n_sh_faces {
+                for f in shell {
                     if faulty {
                         break;
                     }
-                    let ii = se.shell_faces_cached[sh_idx][fi].1;
-                    if ii == 0 {
-                        continue;
-                    }
-                    let add_w0 = (10.0 * tol).max(0.01 * par);
-                    let min_w = -add_w0;
-                    let face_pad = tol.max(se.inters[ii - 1].face_tol).max(1.0e-4) * 2.0 + 1.0e-4;
-                    if let Some(ref fbb) = se.inters[ii - 1].face_bbox() {
-                        if !ray3d_hits_aabb(&l, fbb, min_w, par * 10.0, face_pad) && !pnt3d_in_aabb(p, fbb, face_pad) {
-                            // Preserve OCCT's `parallel` flag update for analytic planes/cylinders when skipping.
-                            se.inters[ii - 1].update_parallel_if_skipped(&l);
-                            continue;
-                        }
-                    }
-                    let mut add_w = add_w0;
-                    let boxf = se.inters[ii - 1].bounding();
+                    let k = se.inter_index(f);
+                    let Some(inter) = se.inters.get_mut(k.wrapping_sub(1)) else {
+                        return Err(Error::NoSuchObject("BRepClass3d_SolidExplorer::Intersector"));
+                    };
+                    let least = (10.0 * tol).max(0.01 * par);
+                    let mut add_w = least;
+                    let boxf = inter.bounding();
                     if !boxf.is_void() && !boxf.is_whole() {
                         add_w = add_w.max(get_add_to_param(&l, par, &boxf));
                     }
-                    let max_w = (par * 10.0).min(par + add_w);
-                    se.inters[ii - 1].perform(&l, min_w, max_w)?;
-                    let it = &se.inters[ii - 1];
-                    if it.is_done() {
-                        if it.nb_pnt() == 0 && it.is_parallel() {
-                            let f = &se.shell_faces_cached[sh_idx][fi].0;
-                            let bas = BRepAdaptorSurface::new(f, false)?;
-                            let ta = bas.transformed_adaptor()?;
-                            let proj_hit: Option<(f64, f64, f64)> =
-                                match ExtPS::new(p, &ta, precision::p_confusion(), precision::p_confusion()) {
-                                    Ok(proj) => {
-                                        if proj.is_done() && proj.nb_ext()? > 0 {
-                                            let mut indmin = 0;
-                                            let mut d = REAL_LAST;
-                                            for i in 1..=proj.nb_ext()? {
-                                                if proj.square_distance(i)? < d {
-                                                    d = proj.square_distance(i)?;
-                                                    indmin = i;
-                                                }
-                                            }
-                                            if indmin > 0 {
-                                                let (au, av) = proj.point(indmin)?.parameter();
-                                                Some((au, av, d))
-                                            } else {
-                                                None
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                    Err(occt_extrema::Error::NotImplemented(_)) => {
-                                        let (fu1, fu2, fv1, fv2) = occt_bnd::brep_bnd_lib::uv_bounds(f)
-                                            .unwrap_or((
-                                                ta.first_u_parameter(),
-                                                ta.last_u_parameter(),
-                                                ta.first_v_parameter(),
-                                                ta.last_v_parameter(),
-                                            ));
-                                        nearest_point_on_surface_fallback(
-                                            p,
-                                            &ta,
-                                            fu1,
-                                            fu2,
-                                            fv1,
-                                            fv2,
-                                            precision::p_confusion(),
-                                            precision::p_confusion(),
-                                        )?
-                                        .map(|(au, av, _, d)| (au, av, d))
-                                    }
-                                    Err(e) => return Err(e.into()),
-                                };
-                            if let Some((au, av, d)) = proj_hit {
-                                if d <= tol * tol {
-                                    let st = se.inters[ii - 1].classify_uv_point(&Pnt2d::new(au, av))?;
-                                    if st == State::In || st == State::On {
-                                        self.state = 2;
-                                        self.face = Some(se.shell_faces_cached[sh_idx][fi].0.clone());
-                                        parmin = 0.0;
-                                        break;
-                                    }
+                    inter.perform(&l, -least, (par * 10.0).min(par + add_w))?;
+                    if !inter.is_done() {
+                        self.state = 1;
+                        continue;
+                    }
+                    if inter.nb_pnt() == 0 && inter.is_parallel() {
+                        let surf = BRepAdaptorSurface::new(f, false)?.to_surface();
+                        let tol_uv = precision::p_confusion();
+                        let proj = ExtPS::new(p, &surf, tol_uv, tol_uv, ExtFlag::Min, ExtAlgo::Grad)?;
+                        let mut nearest = 0;
+                        let mut d = REAL_LAST;
+                        if proj.is_done() {
+                            for i in 1..=proj.nb_ext()? {
+                                if proj.square_distance(i)? < d {
+                                    d = proj.square_distance(i)?;
+                                    nearest = i;
                                 }
                             }
                         }
-                        let it = &se.inters[ii - 1];
-                        for i in 1..=it.nb_pnt() {
-                            if it.w_parameter(i).abs() < parmin.abs() - precision::p_confusion() {
-                                parmin = it.w_parameter(i);
-                                let st = it.state(i);
-                                if parmin.abs() <= tol {
-                                    self.state = 2;
-                                    self.face = Some(se.shell_faces_cached[sh_idx][fi].0.clone());
-                                    break;
-                                } else if st == State::In {
-                                    let mut tran = it.transition(i);
-                                    if tran == TransitionOnCurve::Tangent {
-                                        continue;
-                                    }
-                                    trans(parmin, &mut tran, &mut self.state);
-                                    self.face = Some(se.shell_faces_cached[sh_idx][fi].0.clone());
-                                } else if st == State::On {
-                                    faulty = true;
-                                    break;
-                                }
+                        if nearest > 0 && d <= tol * tol {
+                            let (u, v) = proj.point(nearest)?.parameter();
+                            let st = inter.classify_uv_point(&Pnt2d::new(u, v))?;
+                            if st == State::In || st == State::On {
+                                self.state = 2;
+                                self.face = Some(f.clone());
+                                parmin = 0.0;
+                                break;
                             }
                         }
-                        if self.state == 2 {
+                    }
+                    for i in 1..=inter.nb_pnt() {
+                        if inter.w_parameter(i).abs() >= parmin.abs() - precision::p_confusion() {
+                            continue;
+                        }
+                        parmin = inter.w_parameter(i);
+                        let st = inter.state(i);
+                        if parmin.abs() <= tol {
+                            self.state = 2;
+                            self.face = Some(f.clone());
+                            break;
+                        } else if st == State::In {
+                            let mut tran = inter.transition(i);
+                            if tran == TransitionOnCurve::Tangent {
+                                continue;
+                            }
+                            trans(parmin, &mut tran, &mut self.state);
+                            self.face = Some(f.clone());
+                        } else if st == State::On {
+                            // The line meets the boundary of the face: another one is needed.
+                            faulty = true;
                             break;
                         }
-                    } else {
-                        self.state = 1;
+                    }
+                    if self.state == 2 {
+                        break;
                     }
                 }
                 if self.state == 2 {
-                    break 'shells;
+                    break;
                 }
             }
             if near_fault != REAL_LAST && parmin.abs() >= near_fault.abs() - precision::p_confusion() {
@@ -1705,63 +1192,89 @@ impl SolidClassifier {
         let mut rng = BullardGenerator::default();
         self.face = None;
         self.state = 2;
-        let faces: Vec<(Face, usize)> = se.shell_faces_cached.iter().flatten().cloned().collect();
-        let n_shells = se.shell_faces_cached.len();
-        for _itry in 0..10 {
-            for (af, a_ii) in &faces {
-                if *a_ii == 0 {
-                    continue;
-                }
-                let mut a_state = State::Out;
-                let mut a_trans = TransitionOnCurve::Tangent;
-                let a_param = 0.1 + 0.8 * rng.next_real();
-                let Some((apoint, au, av, _, _)) = SolidExplorer::find_a_point_in_the_face(af, a_param)? else {
+        let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().collect();
+        for _ in 0..10 {
+            for f in &faces {
+                let param = 0.1 + 0.8 * rng.next_real();
+                let Some((point, u, v, _, _)) = SolidExplorer::find_a_point_in_the_face(f, param)? else {
                     continue;
                 };
-                let Some(dn) = face_normal(af, au, av)? else {
-                    continue;
-                };
-                let lin = Lin::from_pnt_dir(apoint, dn.reversed());
+                let Some(dn) = face_normal(f, u, v)? else { continue };
+                let lin = Lin::from_pnt_dir(point, dn.reversed());
                 let mut parmin = REAL_LAST;
-                for sh_idx in 0..n_shells {
-                    let n_sh_faces = se.shell_faces_cached[sh_idx].len();
-                    for fi in 0..n_sh_faces {
-                        let ii = se.shell_faces_cached[sh_idx][fi].1;
-                        if ii == 0 {
-                            continue;
-                        }
-                        let face_pad = se.inters[ii - 1].face_tol.max(1.0e-4) * 2.0 + 1.0e-4;
-                        if let Some(ref fbb) = se.inters[ii - 1].face_bbox() {
-                            if !ray3d_hits_aabb(&lin, fbb, -REAL_LAST, parmin, face_pad) {
-                                continue;
+                let mut state = State::Out;
+                let mut transition = TransitionOnCurve::Tangent;
+                for cur in &faces {
+                    let k = se.inter_index(cur);
+                    let Some(inter) = se.inters.get_mut(k.wrapping_sub(1)) else {
+                        return Err(Error::NoSuchObject("BRepClass3d_SolidExplorer::Intersector"));
+                    };
+                    inter.perform(&lin, -REAL_LAST, parmin)?;
+                    if inter.is_done() && inter.nb_pnt() > 0 {
+                        let mut imin = 1;
+                        for i in 2..=inter.nb_pnt() {
+                            if inter.w_parameter(i) < inter.w_parameter(imin) {
+                                imin = i;
                             }
                         }
-                        se.inters[ii - 1].perform(&lin, -REAL_LAST, parmin)?;
-                        let it = &se.inters[ii - 1];
-                        if it.is_done() && it.nb_pnt() > 0 {
-                            let mut imin = 1;
-                            for i in 2..=it.nb_pnt() {
-                                if it.w_parameter(i) < it.w_parameter(imin) {
-                                    imin = i;
-                                }
-                            }
-                            parmin = it.w_parameter(imin);
-                            a_state = it.state(imin);
-                            a_trans = it.transition(imin);
-                        }
+                        parmin = inter.w_parameter(imin);
+                        state = inter.state(imin);
+                        transition = inter.transition(imin);
                     }
                 }
-                if a_state == State::In {
-                    if a_trans == TransitionOnCurve::Out {
-                        self.state = 3;
-                        return Ok(());
-                    } else if a_trans == TransitionOnCurve::In {
-                        self.state = 4;
-                        return Ok(());
+                if state == State::In {
+                    match transition {
+                        TransitionOnCurve::Out => {
+                            self.state = 3;
+                            return Ok(());
+                        }
+                        TransitionOnCurve::In => {
+                            self.state = 4;
+                            return Ok(());
+                        }
+                        TransitionOnCurve::Tangent => {}
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+/// BRepClass3d::OuterShell: the shell of a solid that is around all others. The only shell is taken as it is. None: the
+/// solid has no shell, or none that bounds a finite space from outside.
+pub fn outer_shell(solid: &Solid) -> Result<Option<Shell>> {
+    let shells = || occt_topo::topods::Iterator::of(solid).filter(|s| s.shape_type() == ShapeEnum::Shell);
+    let mut first = shells();
+    match (first.next(), first.next()) {
+        (None, _) => return Ok(None),
+        (Some(only), None) => return Ok(Some(occt_topo::topods::shell(&only)?)),
+        _ => {}
+    }
+    for shell in shells() {
+        // A shell whose first face is inside of the material.
+        let is_internal = occt_topo::topods::Iterator::of(&shell).take(1).any(|f| f.orientation() == Orientation::Internal);
+        if is_internal {
+            continue;
+        }
+        let alone = solid.empty_copied();
+        occt_topo::Builder.add(&alone, &shell)?;
+        let mut classifier = SolidClassifier::new(&alone)?;
+        classifier.perform_infinite_point()?;
+        if classifier.state() == State::Out {
+            return Ok(Some(occt_topo::topods::shell(&shell)?));
+        }
+    }
+    Ok(None)
+}
+
+/// The faces of each shell.
+fn shells_of(s: &Shape) -> Vec<Vec<Face>> {
+    let mut v = Vec::new();
+    let mut ex = Explorer::find(s, ShapeEnum::Shell);
+    while ex.more() {
+        v.push(faces_of(ex.current()));
+        ex.next();
+    }
+    v
 }

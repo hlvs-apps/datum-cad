@@ -12,6 +12,7 @@ use crate::adv_approx::{ApproxAFunction, EvaluatorFunction};
 use crate::error::{Error, Result};
 use crate::extrema_pc::{ext_pc, LocateExtPC};
 use crate::geomlib::MakeCurveFromApprox;
+use occt_brepadaptor::geom_adaptor::make_curve2d;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_bspl::bsplclib;
 use occt_geom::geom2d::{Curve2d, HCurve2d};
@@ -32,6 +33,7 @@ struct SpEvaluator<'a> {
 }
 
 impl EvaluatorFunction for SpEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _dimension: i32, _start_end: [f64; 2], parameter: f64, derivative_request: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let degree = 3;
@@ -298,17 +300,6 @@ pub struct SameParameter {
     pub trace: SameParameterTrace,
 }
 
-fn make_curve(c: &Curve2dAdaptor) -> Result<HCurve2d> {
-    match c {
-        Curve2dAdaptor::Geom(g) => Ok(occt_geom::adaptor2d::make_curve(g)?),
-        Curve2dAdaptor::Line(l) => {
-            let line: HCurve2d = Arc::new(Curve2d::Line(occt_geom::geom2d::Line2d::from_lin2d(&l.line())));
-            let g = Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?;
-            Ok(occt_geom::adaptor2d::make_curve(&g)?)
-        }
-    }
-}
-
 impl SameParameter {
     /// Approx_SameParameter(C3D, C2D, S, Tol) with Geom handles.
     pub fn new(c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, tol: f64) -> Result<Self> {
@@ -412,7 +403,7 @@ impl SameParameter {
             return Ok(());
         } else if (data.nb_pnt as i32) < nb_pnt {
             self.tol_reached = self.compute_tol(&data.cons);
-            self.curve2d = Some(make_curve(&self.hcurve2d)?);
+            self.curve2d = Some(make_curve2d(&self.hcurve2d)?);
             self.done = false;
             self.trace.exit = 1;
             return Ok(());
@@ -496,7 +487,7 @@ impl SameParameter {
         if !self.done {
             data.cons.load_curve(Some(self.hcurve2d.clone()))?;
             self.tol_reached = self.compute_tol(&data.cons);
-            self.curve2d = Some(make_curve(&self.hcurve2d)?);
+            self.curve2d = Some(make_curve2d(&self.hcurve2d)?);
             let num_knots = data.nb_pnt + 7;
             let num_poles = data.nb_pnt + 3;
             let mut poles = vec![0.0; num_poles];

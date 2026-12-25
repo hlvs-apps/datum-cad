@@ -1,25 +1,26 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! BRepBndLib::Add / AddClose (ModelingData/TKTopAlgo/BRepBndLib/BRepBndLib.cxx, OCCT 8.0.2) on shapes without
-//! triangulations or polygons (occt-topo does not carry them), with the pieces they need:
+//! BRepBndLib::Add / AddClose (ModelingData/TKTopAlgo/BRepBndLib/BRepBndLib.cxx, OCCT 8.0.2), with the pieces they need:
+//! Poly_Triangulation::MinMax,
 //! BRepTools::UVBounds / AddUVBounds (TKBRep/BRepTools/BRepTools.cxx) for BRepAdaptor_Surface's restriction, and
 //! the BRepAdaptor_Curve / BRepAdaptor_Surface accessors GeomBndLib reads (the edge or face location applied to
 //! the gp object or to a copy of the B-spline/Bezier curve, the parameters left untransformed).
 //!
-//! Not ported (they return `Error::Failure`): edges with only pcurves (Adaptor3d_CurveOnSurface, boxed by
-//! GeomBndLib_OtherCurve), offset 3D curves (OtherCurve too under BRepAdaptor_Curve), faces on free-form, swept or
-//! offset surfaces, and BRepBndLib::AddOptimal / AddOBB.
+//! Not ported (they return `Error::NotImplemented`): edges with only pcurves other than lines and circles on planes
+//! (Adaptor3d_CurveOnSurface, boxed by GeomBndLib_OtherCurve), nested trimmed curves, and BRepBndLib::AddOptimal /
+//! AddOBB.
 
 use crate::error::{Error, Result};
 use crate::geom_bnd_lib as gc;
 use crate::geom_bnd_lib2d::curve2d_box;
 use crate::geom_bnd_surface as gs;
-use crate::{bndlib, BndBox, BndBox2d};
+use crate::{BndBox, BndBox2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, Surface, SurfaceType};
 use crate::util::mx;
 use occt_gp::precision::{angular, p_confusion};
-use occt_gp::{elslib, precision, Ax1, Ax2, Circ, Dir, Dir2d, Lin, Pnt, Trsf, Vec3};
+use occt_gp::{elslib, precision, Ax1, Ax2, Circ, Dir, Dir2d, Lin, Pnt, Trsf, TrsfForm, Vec3};
 use std::f64::consts::PI;
 use occt_topo::brep::tool as bt;
+use occt_topo::poly::Triangulation;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::Explorer;
 use occt_topo::topods::{Edge, Face, Shape, Vertex};
@@ -35,7 +36,7 @@ fn gp_err(_: occt_gp::Error) -> Error {
 // ------------------------------------------------------------------------------------------- BRepTools::UVBounds
 
 /// BRepTools::AddUVBounds(F, E, B).
-fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
+pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     let (c2d, t1, t2, _) = bt::curve_on_surface(e, f);
     let Some(c2d) = c2d else { return Ok(()) };
     let ga = Geom2dAdaptorCurve::new(&c2d).map_err(geom_err)?;
@@ -146,8 +147,8 @@ fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     Ok(())
 }
 
-/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
-pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+/// BRepTools::AddUVBounds(F, B).
+pub fn add_uv_bounds(face: &Face, b: &mut BndBox2d) -> Result<()> {
     let mut f = face.clone();
     f.set_orientation(Orientation::Forward);
     let mut bx = BndBox2d::new();
@@ -163,8 +164,14 @@ pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
             bx.update(umin, vmin, umax, vmax);
         }
     }
-    let mut b = BndBox2d::new();
     b.add(&bx);
+    Ok(())
+}
+
+/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
+pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+    let mut b = BndBox2d::new();
+    add_uv_bounds(face, &mut b)?;
     if b.is_void() {
         return Ok((0., 0., 0., 0.));
     }
@@ -218,7 +225,7 @@ fn eval_kpart(pc: &Geom2dAdaptorCurve, s: &GeomAdaptorSurface) -> Result<OnSurf>
                 v.set_linear_form_a2(d.d1.x(), &sd.d1u, d.d1.y(), &sd.d1v);
                 Ok(OnSurf::Line(Lin::from_pnt_dir(sd.p, Dir::from_vec(v).map_err(gp_err)?)))
             }
-            _ => Err(Error::Failure("BRepBndLib: non-line, non-circle pcurves on planes (Adaptor3d_CurveOnSurface) are not ported")),
+            _ => Err(Error::NotImplemented("BRepBndLib: non-line, non-circle pcurves on planes (Adaptor3d_CurveOnSurface)")),
         };
     }
     if cty != CurveType::Line {
@@ -425,33 +432,10 @@ fn add_face_surface(f: &Face, s: &Arc<Surface>, loc_t: &Trsf, tol: f64, b: &mut 
         SurfaceType::Cylinder => gs::cylinder_box(&ga.cylinder().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
         SurfaceType::Cone => gs::cone_box(&ga.cone().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
         SurfaceType::Sphere => gs::sphere_box(&ga.sphere().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol),
-        SurfaceType::Torus => {
-            let mut r = BndBox::new();
-            bndlib::add_torus_range(&ga.torus().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol, &mut r)?;
-            r
-        }
-        SurfaceType::BezierSurface => {
-            let mut bz = ga.bezier().map_err(geom_err)?.clone();
-            bz.transform(loc_t).map_err(geom_err)?;
-            gs::bezier_surface_box(&bz, u1, u2, v1, v2, tol)?
-        }
-        SurfaceType::BSplineSurface => {
-            let mut bs = ga.bspline().map_err(geom_err)?.clone();
-            bs.transform(loc_t).map_err(geom_err)?;
-            gs::bspline_surface_box(&bs, u1, u2, v1, v2, tol)?
-        }
-        SurfaceType::SurfaceOfExtrusion
-        | SurfaceType::SurfaceOfRevolution
-        | SurfaceType::OffsetSurface
-        | SurfaceType::OtherSurface => {
-            if loc_t.form() == occt_gp::TrsfForm::Identity {
-                gs::surface_box(&ga, u1, u2, v1, v2, tol)?
-            } else {
-                let s_tr = Arc::new(s.transformed(loc_t).map_err(geom_err)?);
-                let ga_tr =
-                    GeomAdaptorSurface::with_bounds(&s_tr, u1, u2, v1, v2, 0., 0.).map_err(geom_err)?;
-                gs::surface_box(&ga_tr, u1, u2, v1, v2, tol)?
-            }
+        SurfaceType::Torus => gs::torus_box(&ga.torus().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
+        _ => {
+            let moved = if loc_t.form() == TrsfForm::Identity { s.clone() } else { Arc::new(s.transformed(loc_t).map_err(geom_err)?) };
+            gs::adapted_surface_box(&moved, u1, u2, v1, v2, tol)?
         }
     };
     b.add(&r);
@@ -464,13 +448,64 @@ fn surface_type(s: &Arc<Surface>) -> Result<SurfaceType> {
 
 // ------------------------------------------------------------------------------------------- BRepBndLib
 
-/// BRepBndLib::Add(S, B, useTriangulation): the shapes carry no triangulation, so `use_triangulation` changes
-/// nothing (OCCT then falls back to the geometry, as here).
-pub fn add(s: &Shape, b: &mut BndBox, _use_triangulation: bool) -> Result<()> {
+/// Poly_Triangulation::MinMax(Box, Trsf, IsAccurate): false where there is nothing to add. A stored range does for a
+/// transformation that turns nothing, and with `is_accurate` false for any.
+pub fn min_max(t: &Triangulation, b: &mut BndBox, trsf: &Trsf, is_accurate: bool) -> bool {
+    let turns_nothing =
+        matches!(trsf.form(), TrsfForm::Identity | TrsfForm::Translation | TrsfForm::PntMirror | TrsfForm::Scale);
+    let mut own = BndBox::new();
+    match &t.cached_min_max {
+        Some((lo, hi)) if !t.has_geometry() || !is_accurate || turns_nothing => {
+            own.add_pnt(lo);
+            own.add_pnt(hi);
+            own = own.transformed(trsf);
+        }
+        _ => t.nodes.iter().for_each(|p| own.add_pnt(&p.transformed(trsf))),
+    }
+    if own.is_void() {
+        return false;
+    }
+    b.add(&own);
+    true
+}
+
+/// The part of BRepBndLib::Add for an edge that is taken as a polygon. False where it has none.
+fn add_edge_polygon(e: &Edge, b: &mut BndBox) -> bool {
+    let tol = bt::tolerance_edge(e);
+    if let (Some(p), l) = bt::polygon3d(e) {
+        if !p.nodes.is_empty() {
+            p.nodes.iter().for_each(|q| b.add_pnt(&q.transformed(l.transformation())));
+            b.enlarge(p.deflection + tol);
+            return true;
+        }
+    }
+    let Some((Some(p), Some(t), l)) = bt::polygon_on_triangulation_index(e, 1) else { return false };
+    let t = t.read();
+    if t.nodes.is_empty() {
+        return false;
+    }
+    p.nodes.iter().filter_map(|&n| t.node(n)).for_each(|q| b.add_pnt(&q.transformed(l.transformation())));
+    b.enlarge(p.deflection + tol);
+    true
+}
+
+/// BRepBndLib::Add(S, B, useTriangulation): with `use_triangulation` the box of the meshes, where the faces and free edges
+/// have one, enlarged by their deflections.
+pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
         let f = Face::from_shape_unchecked(ex.current().clone());
         let (gs_opt, loc) = bt::surface(&f);
+        if use_triangulation || gs_opt.is_none() {
+            if let (Some(t), l) = bt::triangulation(&f) {
+                let t = t.read();
+                if min_max(&t, b, l.transformation(), false) {
+                    b.enlarge(t.deflection + bt::tolerance_face(&f));
+                    ex.next();
+                    continue;
+                }
+            }
+        }
         if let Some(gsurf) = gs_opt {
             let t = *loc.transformation();
             let ftol = bt::tolerance_face(&f);
@@ -497,7 +532,8 @@ pub fn add(s: &Shape, b: &mut BndBox, _use_triangulation: bool) -> Result<()> {
     let mut ex = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Face);
     while ex.more() {
         let e = Edge::from_shape_unchecked(ex.current().clone());
-        if bt::is_geometric_edge(&e) {
+        let is_geometric = bt::is_geometric_edge(&e);
+        if ((is_geometric && !use_triangulation) || !add_edge_polygon(&e, b)) && is_geometric {
             add_edge(&e, bt::tolerance_edge(&e), b)?;
         }
         ex.next();

@@ -1,460 +1,332 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 2016 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/BRepMesh/BRepMesh_FaceChecker.{hxx,cxx}
-//  and BRepMesh_ModelHealer.{hxx,cxx}.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! BRepMesh_FaceChecker and BRepMesh_ModelHealer (ModelingAlgorithms/TKMesh/BRepMesh): joins the ends of the edges
+//! around a face in its parameters, and makes edges finer that cross each other there.
+//!
+//! OCCT finds the segments whose boxes meet with a tree of boxes for each wire. Here one sweep along X does it for all
+//! wires: the edges that cross are the same.
 
-//! Port of `BRepMesh_FaceChecker` and `BRepMesh_ModelHealer`.
-
-use std::collections::BTreeSet;
-use std::f64::consts::PI;
-
+use crate::data::{
+    EdgeData, FaceData, ModelData, PCurveData, Parameters, STATUS_FAILURE, STATUS_OPEN_WIRE, STATUS_OUTDATED,
+    STATUS_SELF_INTERSECTING_WIRE,
+};
+use crate::edge_discret::amplify_edge;
+use crate::error::Result;
+use crate::geom_tool::{int_seg_seg, IntFlag};
+use crate::shape_tool::{compute_face_deflection, compute_wire_deflection};
 use occt_bnd::BndBox2d;
 use occt_gp::{gp, precision, Pnt, Pnt2d, Vec2d, XY};
 use occt_topo::brep::tool as bt;
-use occt_topo::top_abs::Orientation;
 use occt_topo::top_exp;
 use occt_topo::topods::Vertex;
-
-use crate::data::{
-    EdgeData, FaceData, ModelData, Parameters, STATUS_FAILURE, STATUS_OPEN_WIRE,
-    STATUS_SELF_INTERSECTING_WIRE,
-};
-use crate::edge_discret::{tessellate_2d, tessellate_3d, CurveTessellator};
-use crate::geom_tool::{int_seg_seg, IntFlag};
-use crate::shape_tool::{compute_face_deflection, compute_wire_deflection};
+use std::collections::BTreeSet;
+use std::f64::consts::PI;
 
 const MAX_TANGENT_ANGLE: f64 = 5.0 * PI / 180.0;
 
-#[derive(Clone, Copy)]
+/// BRepMesh_FaceChecker::Segment, with its box.
 struct Segment {
     edge_idx: usize,
     p1: Pnt2d,
     p2: Pnt2d,
-    bbox: BndBox2d,
+    b: BndBox2d,
 }
 
-/// Where a segment lies along X, and which one it is: the number of its wire and its place in it.
+/// Where a segment lies along X, the wire it is in, and its place there.
 struct Swept {
-    xmin: f64,
-    xmax: f64,
+    min: f64,
+    max: f64,
     wire: usize,
     at: usize,
 }
 
-/// `BRepMesh_FaceChecker`.
-pub struct FaceChecker {
-    intersecting_edges: BTreeSet<usize>,
+/// collectSegments: those of each wire of the face.
+fn collect_segments(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Vec<Vec<Segment>> {
+    let of_edge = |&(edge_idx, orientation): &(usize, _)| {
+        let side = edges[edge_idx].find_pcurve_index(face_idx, orientation).map(|i| &edges[edge_idx].pcurves[i]);
+        side.into_iter().flat_map(|s| s.points.windows(2)).map(move |w| {
+            let mut b = BndBox2d::new();
+            b.add_pnt(&w[0]);
+            b.add_pnt(&w[1]);
+            b.enlarge(precision::confusion());
+            Segment { edge_idx, p1: w[0], p2: w[1], b }
+        })
+    };
+    face.wires.iter().map(|w| w.edges.iter().flat_map(of_edge).collect()).collect()
 }
 
-impl FaceChecker {
-    pub fn perform(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> (bool, BTreeSet<usize>) {
-        let mut fc = FaceChecker { intersecting_edges: BTreeSet::new() };
-        let conf = precision::confusion();
-
-        let mut wires_segs: Vec<Vec<Segment>> = Vec::with_capacity(face.wires.len());
-        for w in &face.wires {
-            let mut segs = Vec::new();
-            for &(ei, ori) in &w.edges {
-                let de = &edges[ei];
-                let Some(pi) = de.find_pcurve_index(face_idx, ori) else {
-                    continue;
-                };
-                let pc = &de.pcurves[pi];
-                for k in 1..pc.points.len() {
-                    let p1 = pc.points[k - 1];
-                    let p2 = pc.points[k];
-                    let mut bb = BndBox2d::new();
-                    bb.add_pnt(&p1);
-                    bb.add_pnt(&p2);
-                    bb.enlarge(conf);
-                    segs.push(Segment { edge_idx: ei, p1, p2, bbox: bb });
-                }
-            }
-            wires_segs.push(segs);
+/// BRepMesh_FaceChecker::Perform: the edges that cross another one, or themselves, on the face.
+pub fn intersecting_edges(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let wires = collect_segments(face, face_idx, edges);
+    // (OCCT takes twice the deflection, to fit its regressions.)
+    let tolerance = 2.0 * face.deflection;
+    let max_loop_size = PI * tolerance * tolerance;
+    let mut sweep: Vec<Swept> = Vec::with_capacity(wires.iter().map(Vec::len).sum());
+    for (wire, segments) in wires.iter().enumerate() {
+        for (at, s) in segments.iter().enumerate() {
+            sweep.push(Swept { min: s.p1.x().min(s.p2.x()), max: s.p1.x().max(s.p2.x()), wire, at });
         }
-
-        let max_loop_size = PI * (2.0 * face.deflection) * (2.0 * face.deflection);
-        let res = gp::resolution();
-
-        // OCCT finds the segments whose boxes meet with a BVH per wire. Here one sweep along X does it for all wires.
-        let mut sweep: Vec<Swept> = Vec::with_capacity(wires_segs.iter().map(Vec::len).sum());
-        for (wire, segs) in wires_segs.iter().enumerate() {
-            for (at, s) in segs.iter().enumerate() {
-                let (a, b) = (s.p1.x(), s.p2.x());
-                sweep.push(Swept { xmin: a.min(b), xmax: a.max(b), wire, at });
-            }
-        }
-        sweep.sort_by(|a, b| a.xmin.total_cmp(&b.xmin));
-
-        for (i, a) in sweep.iter().enumerate() {
-            for b in &sweep[i + 1..] {
-                // Every later segment starts even further to the right.
-                if b.xmin - a.xmax > 2.0 * conf {
-                    break;
-                }
-                let (first, second) = if (a.wire, a.at) < (b.wire, b.at) { (a, b) } else { (b, a) };
-                let segs2 = &wires_segs[second.wire];
-                let (s1, s2) = (&wires_segs[first.wire][first.at], &segs2[second.at]);
-                if s1.bbox.is_out(&s2.bbox) {
-                    continue;
-                }
-                let (flag, int_pnt) =
-                    int_seg_seg(&s1.p1.xy(), &s1.p2.xy(), &s2.p1.xy(), &s2.p2.xy(), false, false);
-                if flag != IntFlag::Cross {
-                    continue;
-                }
-                let v1 = Vec2d::from_points(&s1.p1, &s1.p2);
-                let v2 = Vec2d::from_points(&s2.p1, &s2.p2);
-                let angle = v1.angle(&v2).unwrap_or(0.0);
-                if angle.abs() < MAX_TANGENT_ANGLE {
-                    continue;
-                }
-                if first.wire == second.wire {
-                    let mut prev_vec = XY::new(0.0, 0.0);
-                    let mut sum_s = 0.0;
-                    let ref_p = int_pnt.xy();
-                    for seg in &segs2[first.at..second.at] {
-                        let cur_vec = seg.p2.xy().subtracted(ref_p);
-                        if cur_vec.square_modulus() < res {
-                            continue;
-                        }
-                        if prev_vec.square_modulus() > res {
-                            sum_s += prev_vec.crossed(cur_vec);
-                        }
-                        prev_vec = cur_vec;
-                    }
-                    if (sum_s / 2.0).abs() < max_loop_size {
-                        continue;
-                    }
-                }
-                fc.intersecting_edges.insert(s1.edge_idx);
-                fc.intersecting_edges.insert(s2.edge_idx);
-            }
-        }
-
-        let ok = fc.intersecting_edges.is_empty();
-        (ok, fc.intersecting_edges)
     }
+    sweep.sort_by(|a, b| a.min.total_cmp(&b.min));
+    for (i, a) in sweep.iter().enumerate() {
+        // Every later segment starts even further to the right.
+        for b in sweep[i + 1..].iter().take_while(|b| b.min - a.max <= 2.0 * precision::confusion()) {
+            let (first, second) = if (a.wire, a.at) < (b.wire, b.at) { (a, b) } else { (b, a) };
+            let (s1, s2) = (&wires[first.wire][first.at], &wires[second.wire][second.at]);
+            if s1.b.is_out(&s2.b) {
+                continue;
+            }
+            let (flag, at) = int_seg_seg(&s1.p1.xy(), &s1.p2.xy(), &s2.p1.xy(), &s2.p2.xy(), false, false);
+            if flag != IntFlag::Cross {
+                continue;
+            }
+            // (No segment that crosses another one has no length.)
+            let angle = Vec2d::from_points(&s1.p1, &s1.p2).angle(&Vec2d::from_points(&s2.p1, &s2.p2)).unwrap_or(0.0);
+            if angle.abs() < MAX_TANGENT_ANGLE {
+                continue;
+            }
+            if first.wire == second.wire && loop_size(&wires[first.wire][first.at..second.at], &at.xy()) < max_loop_size {
+                continue;
+            }
+            found.insert(s1.edge_idx);
+            found.insert(s2.edge_idx);
+        }
+    }
+    found
 }
 
-fn is_same_with_some_of(rv: &Vertex, v1: &Vertex, v2: &Vertex) -> bool {
-    rv.is_same(v1.as_shape()) || rv.is_same(v2.as_shape())
+/// The area that a wire runs round between the two segments where it crosses itself.
+fn loop_size(segments: &[Segment], at: &XY) -> f64 {
+    let mut prev = XY::new(0.0, 0.0);
+    let mut sum = 0.0;
+    for s in segments {
+        let cur = s.p2.xy().subtracted(*at);
+        if cur.square_modulus() < gp::resolution() {
+            continue;
+        }
+        if prev.square_modulus() > gp::resolution() {
+            sum += prev.crossed(cur);
+        }
+        prev = cur;
+    }
+    (sum / 2.0_f64).abs()
 }
 
-fn is_in_tol_with_some_of(rp: &Pnt, p1: &Pnt, p2: &Pnt, tol: f64) -> bool {
-    let sq = tol * tol;
-    rp.square_distance(p1) < sq || rp.square_distance(p2) < sq
-}
-
-fn get_common_vertex(e1: &EdgeData, e2: &EdgeData) -> Option<Vertex> {
+/// getCommonVertex: whether the two edges have a vertex in common, or two within their tolerances.
+fn have_common_vertex(e1: &EdgeData, e2: &EdgeData) -> bool {
     let (v11, v12) = top_exp::vertices(&e1.edge, false);
-    if v11.as_shape().is_null() || v12.as_shape().is_null() {
-        return None;
+    if v11.is_null() || v12.is_null() {
+        return false;
     }
-    if e1.edge.is_same(e2.edge.as_shape()) {
-        return if v11.is_same(v12.as_shape()) { Some(v11) } else { None };
+    if e1.edge.is_same(&e2.edge) {
+        return v11.is_same(&v12);
     }
     let (v21, v22) = top_exp::vertices(&e2.edge, false);
-    if v21.as_shape().is_null() || v22.as_shape().is_null() {
-        return None;
+    if v21.is_null() || v22.is_null() {
+        return false;
     }
-    if is_same_with_some_of(&v11, &v21, &v22) {
-        return Some(v11);
+    if [&v11, &v12].iter().any(|v| v.is_same(&v21) || v.is_same(&v22)) {
+        return true;
     }
-    if is_same_with_some_of(&v12, &v21, &v22) {
-        return Some(v12);
-    }
-    let p11 = bt::pnt(&v11);
-    let p12 = bt::pnt(&v12);
-    let t11 = bt::tolerance_vertex(&v11);
-    let t12 = bt::tolerance_vertex(&v12);
-    let p21 = bt::pnt(&v21);
-    let p22 = bt::pnt(&v22);
-    let t21 = bt::tolerance_vertex(&v21);
-    let t22 = bt::tolerance_vertex(&v22);
-    if is_in_tol_with_some_of(&p11, &p21, &p22, t11 + t21.max(t22)) {
-        return Some(v11);
-    }
-    if is_in_tol_with_some_of(&p12, &p21, &p22, t12 + t21.max(t22)) {
-        return Some(v12);
-    }
-    None
+    let (p21, p22): (Pnt, Pnt) = (bt::pnt(&v21), bt::pnt(&v22));
+    let tol2 = bt::tolerance_vertex(&v21).max(bt::tolerance_vertex(&v22));
+    let is_near = |v: &Vertex| {
+        let (p, tol) = (bt::pnt(v), bt::tolerance_vertex(v) + tol2);
+        p.square_distance(&p21) < tol * tol || p.square_distance(&p22) < tol * tol
+    };
+    is_near(&v11) || is_near(&v12)
 }
 
-/// Endpoint index selector `(edge_idx, pcurve_idx, is_last)`.
+/// An end of a pcurve: the edge, the pcurve, and whether it is the last point.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct EndRef {
-    e: usize,
-    pc: usize,
+struct End {
+    side: (usize, usize),
     is_last: bool,
 }
 
-fn get_pt(edges: &[EdgeData], r: EndRef) -> Pnt2d {
-    let pts = &edges[r.e].pcurves[r.pc].points;
-    if r.is_last { *pts.last().unwrap() } else { pts[0] }
-}
-
-fn set_pt(edges: &mut [EdgeData], r: EndRef, p: Pnt2d) {
-    let pts = &mut edges[r.e].pcurves[r.pc].points;
-    if r.is_last {
-        if let Some(last) = pts.last_mut() {
-            *last = p;
-        }
-    } else if !pts.is_empty() {
-        pts[0] = p;
+impl End {
+    fn both(side: (usize, usize)) -> [End; 2] {
+        [End { side, is_last: false }, End { side, is_last: true }]
+    }
+    fn at<'a>(&self, edges: &'a mut [EdgeData]) -> &'a mut Pnt2d {
+        let points = &mut edges[self.side.0].pcurves[self.side.1].points;
+        let last = points.len() - 1;
+        &mut points[if self.is_last { last } else { 0 }]
+    }
+    fn get(&self, edges: &[EdgeData]) -> Pnt2d {
+        let points = &edges[self.side.0].pcurves[self.side.1].points;
+        points[if self.is_last { points.len() - 1 } else { 0 }]
+    }
+    /// Moves this end to where the other one is.
+    fn join(&self, to: End, edges: &mut [EdgeData]) {
+        *self.at(edges) = to.get(edges);
     }
 }
 
-fn closest_pt(edges: &[EdgeData], ref_p: Pnt2d, a: EndRef, b: EndRef) -> (EndRef, f64) {
-    let d1 = ref_p.square_distance(&get_pt(edges, a));
-    let d2 = ref_p.square_distance(&get_pt(edges, b));
-    if d1 < d2 { (a, d1) } else { (b, d2) }
+/// closestPoint: the end nearest to `to`, and the square of its distance.
+fn closest_point(edges: &[EdgeData], to: End, ends: [End; 2]) -> (End, f64) {
+    let [d1, d2] = ends.map(|e| to.get(edges).square_distance(&e.get(edges)));
+    if d1 < d2 {
+        (ends[0], d1)
+    } else {
+        (ends[1], d2)
+    }
 }
 
-fn closest_pts(edges: &[EdgeData], a0: EndRef, a1: EndRef, b0: EndRef, b1: EndRef) -> (EndRef, EndRef, f64) {
-    let (c1, d1) = closest_pt(edges, get_pt(edges, a0), b0, b1);
-    let (c2, d2) = closest_pt(edges, get_pt(edges, a1), b0, b1);
+/// closestPoints: one end of each pair such that they are the nearest ones, and the square of their distance.
+fn closest_points(edges: &[EdgeData], ends1: [End; 2], ends2: [End; 2]) -> (End, End, f64) {
+    let (near1, d1) = closest_point(edges, ends1[0], ends2);
+    let (near2, d2) = closest_point(edges, ends1[1], ends2);
     if d1 - d2 < gp::resolution() {
-        (a0, c1, d1)
+        (ends1[0], near1, d1)
     } else {
-        (a1, c2, d2)
+        (ends1[1], near2, d2)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn adjust_same_points(
-    edges: &mut [EdgeData],
-    major1: EndRef,
-    minor1: EndRef,
-    mut major2: EndRef,
-    mut minor2: EndRef,
-    major_first: EndRef,
-    major_last: EndRef,
-    minor_first: EndRef,
-    minor_last: EndRef,
-) {
+/// adjustSamePoints: joins two ends of the major curve to their neighbours. Where both neighbours are nearest to the same
+/// end, the second one gets the other end.
+fn adjust_same_points(edges: &mut [EdgeData], (major1, minor1): (End, End), (mut major2, mut minor2): (End, End), major: [End; 2], minor: [End; 2]) {
     if major2 == major1 {
-        major2 = if major2 == major_first { major_last } else { major_first };
-        let (mc, _) = closest_pt(edges, get_pt(edges, major2), minor_first, minor_last);
-        minor2 = mc;
+        major2 = if major2 == major[0] { major[1] } else { major[0] };
+        minor2 = closest_point(edges, major2, minor).0;
     }
-    let v1 = get_pt(edges, minor1);
-    set_pt(edges, major1, v1);
-    let v2 = get_pt(edges, minor2);
-    set_pt(edges, major2, v2);
+    major1.join(minor1, edges);
+    major2.join(minor2, edges);
 }
 
-fn connect_closest_points(
-    edges: &mut [EdgeData],
-    prev: (usize, usize),
-    curr: (usize, usize),
-    next: (usize, usize),
-) -> bool {
-    if edges[prev.0].pcurves[prev.1].is_internal()
-        || edges[curr.0].pcurves[curr.1].is_internal()
-        || edges[next.0].pcurves[next.1].is_internal()
-    {
-        return true;
-    }
-    if edges[prev.0].pcurves[prev.1].is_empty()
-        || edges[curr.0].pcurves[curr.1].is_empty()
-        || edges[next.0].pcurves[next.1].is_empty()
-    {
-        return true;
-    }
-
-    let prev_f = EndRef { e: prev.0, pc: prev.1, is_last: false };
-    let prev_l = EndRef { e: prev.0, pc: prev.1, is_last: true };
-    if prev == curr {
-        let p = get_pt(edges, prev_l);
-        set_pt(edges, prev_f, p);
-        return true;
-    }
-
-    let curr_f = EndRef { e: curr.0, pc: curr.1, is_last: false };
-    let curr_l = EndRef { e: curr.0, pc: curr.1, is_last: true };
-    let (curr_prev_uv, prev_uv, prev_sq) = closest_pts(edges, curr_f, curr_l, prev_f, prev_l);
-    if prev == next {
-        let next_uv = if prev_uv == prev_f { prev_l } else { prev_f };
-        let curr_next_uv = if curr_prev_uv == curr_f { curr_l } else { curr_f };
-        let p1 = get_pt(edges, curr_next_uv);
-        set_pt(edges, next_uv, p1);
-        let p2 = get_pt(edges, curr_prev_uv);
-        set_pt(edges, prev_uv, p2);
-        return true;
-    }
-
-    let next_f = EndRef { e: next.0, pc: next.1, is_last: false };
-    let next_l = EndRef { e: next.0, pc: next.1, is_last: true };
-    let (curr_next_uv, next_uv, next_sq) = closest_pts(edges, curr_f, curr_l, next_f, next_l);
-
-    if prev_sq - next_sq > gp::resolution() {
-        adjust_same_points(edges, curr_next_uv, next_uv, curr_prev_uv, prev_uv, curr_f, curr_l, prev_f, prev_l);
-    } else {
-        adjust_same_points(edges, curr_prev_uv, prev_uv, curr_next_uv, next_uv, curr_f, curr_l, next_f, next_l);
-    }
-    true
-}
-
-fn fix_face_boundaries(model: &mut ModelData, face_idx: usize, params: &Parameters) {
-    let nb_wires = model.faces[face_idx].wires.len();
-    for wi in 0..nb_wires {
-        compute_wire_deflection(&mut model.faces[face_idx].wires[wi], &model.edges, params);
-        let wire_edges: Vec<(usize, Orientation)> = model.faces[face_idx].wires[wi].edges.clone();
-        let nb = wire_edges.len();
-        for ei in 0..nb {
-            let prev_ei = (ei + nb - 1) % nb;
-            let next_ei = (ei + 1) % nb;
-            let (pe, po) = wire_edges[prev_ei];
-            let (ce, co) = wire_edges[ei];
-            let (ne, no) = wire_edges[next_ei];
-            let connected = get_common_vertex(&model.edges[ce], &model.edges[ne]).is_some()
-                && get_common_vertex(&model.edges[pe], &model.edges[ce]).is_some();
-            if connected {
-                if let (Some(ppc), Some(cpc), Some(npc)) = (
-                    model.edges[pe].find_pcurve_index(face_idx, po),
-                    model.edges[ce].find_pcurve_index(face_idx, co),
-                    model.edges[ne].find_pcurve_index(face_idx, no),
-                ) {
-                    connect_closest_points(&mut model.edges, (pe, ppc), (ce, cpc), (ne, npc));
-                }
-            } else {
-                model.faces[face_idx].wires[wi].set_status(STATUS_OPEN_WIRE);
-            }
-        }
-    }
-    compute_face_deflection(&mut model.faces[face_idx], params);
-}
-
-fn process_face(
-    model: &mut ModelData,
-    face_idx: usize,
-    params: &Parameters,
-) -> Option<BTreeSet<usize>> {
-    fix_face_boundaries(model, face_idx, params);
-    if model.faces[face_idx].is_set(STATUS_FAILURE) {
-        return None;
-    }
-    let (ok, inter) = FaceChecker::perform(&model.faces[face_idx], face_idx, &model.edges);
-    if !ok {
-        return Some(inter);
-    }
-    if model.faces[face_idx].wires.len() == 1 {
-        let w = &model.faces[face_idx].wires[0];
-        if w.edges.len() == 1 {
-            let (e0, o0) = w.edges[0];
-            if !model.edges[e0].degenerated {
-                let pc0_len = model.edges[e0]
-                    .find_pcurve_index(face_idx, o0)
-                    .map_or(0, |pi| model.edges[e0].pcurves[pi].len());
-                if pc0_len < 4 {
-                    let mut s = BTreeSet::new();
-                    s.insert(e0);
-                    return Some(s);
-                }
-            }
-        } else if w.edges.len() == 2 {
-            let (e0, o0) = w.edges[0];
-            let (e1, o1) = w.edges[1];
-            let pc0_len = model.edges[e0]
-                .find_pcurve_index(face_idx, o0)
-                .map_or(0, |pi| model.edges[e0].pcurves[pi].len());
-            let pc1_len = model.edges[e1]
-                .find_pcurve_index(face_idx, o1)
-                .map_or(0, |pi| model.edges[e1].pcurves[pi].len());
-            if pc0_len == 2 && pc1_len == 2 {
-                let mut s = BTreeSet::new();
-                s.insert(e0);
-                s.insert(e1);
-                return Some(s);
-            }
-        }
-    }
-    None
-}
-
-fn amplify_edge(model: &mut ModelData, edge_idx: usize, params: &Parameters) {
-    let mut points_nb = model.edges[edge_idx].curve.len() as i32;
-    model.edges[edge_idx].clear(true);
-    let new_defl = (model.edges[edge_idx].deflection / 3.0).max(precision::confusion());
-    model.edges[edge_idx].deflection = new_defl;
-
-    for pi in 0..model.edges[edge_idx].pcurves.len() {
-        let fidx = model.edges[edge_idx].pcurves[pi].face_idx;
-        if let Some(w) = model.faces[fidx].wires.first() {
-            if w.edges.len() <= 2 {
-                points_nb += 1;
-                break;
-            }
-        }
-    }
-
-    if model.edges[edge_idx].pcurves.is_empty() {
+/// connectClosestPoints: joins the ends of a pcurve to those of its neighbours in the wire.
+fn connect_closest_points(edges: &mut [EdgeData], prev: (usize, usize), curr: (usize, usize), next: (usize, usize)) {
+    // (OCCT reads past the ends of a pcurve without points, which a failed edge has.)
+    if [prev, curr, next].iter().any(|&(e, p)| edges[e].pcurves[p].is_internal() || edges[e].pcurves[p].is_empty()) {
         return;
     }
-    let tess_res = if model.edges[edge_idx].same_param {
-        CurveTessellator::new(&model.edges[edge_idx], None, None, &model.faces, params, points_nb)
+    let prev_ends = End::both(prev);
+    if prev == curr {
+        // A wire of a single edge.
+        prev_ends[0].join(prev_ends[1], edges);
+        return;
+    }
+    let curr_ends = End::both(curr);
+    let (prev_uv, curr_prev_uv, prev_sq_dist) = closest_points(edges, prev_ends, curr_ends);
+    if prev == next {
+        // A wire of two edges: both ends.
+        let other = |ends: [End; 2], uv: End| if uv == ends[0] { ends[1] } else { ends[0] };
+        other(prev_ends, prev_uv).join(other(curr_ends, curr_prev_uv), edges);
+        prev_uv.join(curr_prev_uv, edges);
+        return;
+    }
+    let next_ends = End::both(next);
+    let (next_uv, curr_next_uv, next_sq_dist) = closest_points(edges, next_ends, curr_ends);
+    // The closest ones first: that may tell which ends belong together where there is a gap.
+    if prev_sq_dist - next_sq_dist > gp::resolution() {
+        adjust_same_points(edges, (curr_next_uv, next_uv), (curr_prev_uv, prev_uv), curr_ends, prev_ends);
     } else {
-        let ori = model.edges[edge_idx].pcurves[0].orientation;
-        let fidx = model.edges[edge_idx].pcurves[0].face_idx;
-        CurveTessellator::new(
-            &model.edges[edge_idx],
-            Some(ori),
-            Some(&model.faces[fidx]),
-            &model.faces,
-            params,
-            points_nb,
-        )
-    };
-    if let Ok(tess) = tess_res {
-        tessellate_3d(&mut model.edges[edge_idx], &tess, false);
-        tessellate_2d(&mut model.edges[edge_idx], &model.faces, false);
+        adjust_same_points(edges, (curr_prev_uv, prev_uv), (curr_next_uv, next_uv), curr_ends, next_ends);
     }
 }
 
-/// `BRepMesh_ModelHealer::performInternal`.
-pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
-    let mut heal_params = params.clone();
-    heal_params.min_size = precision::confusion();
-
-    let nb_faces = model.faces.len();
-    let mut face_inters: Vec<Option<BTreeSet<usize>>> = vec![None; nb_faces];
-    for (fi, slot) in face_inters.iter_mut().enumerate().take(nb_faces) {
-        *slot = process_face(model, fi, &heal_params);
-    }
-
-    for _ in 0..5 {
-        let mut edges_to_update = BTreeSet::new();
-        for inter in &mut face_inters {
-            if let Some(set) = inter.take() {
-                edges_to_update.extend(set);
+/// fixFaceBoundaries
+fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &mut [EdgeData], params: &Parameters) -> Result<()> {
+    for w in 0..face.wires.len() {
+        compute_wire_deflection(&mut face.wires[w], edges, params);
+        let nb = face.wires[w].edges.len();
+        for i in 0..nb {
+            let near = [(i + nb - 1) % nb, i, (i + 1) % nb].map(|k| face.wires[w].edges[k]);
+            let [prev, curr, next] = near.map(|(e, _)| e);
+            let mut is_connected =
+                have_common_vertex(&edges[curr], &edges[next]) && have_common_vertex(&edges[prev], &edges[curr]);
+            if is_connected {
+                let side = |(e, o): (usize, _)| edges[e].find_pcurve_index(face_idx, o).map(|p| (e, p));
+                if let (Some(prev), Some(curr), Some(next)) = (side(near[0]), side(near[1]), side(near[2])) {
+                    connect_closest_points(edges, prev, curr, next);
+                } else {
+                    is_connected = false;
+                }
+            }
+            if !is_connected || edges[curr].is_set(STATUS_OUTDATED) {
+                face.set_status(STATUS_OUTDATED);
+                if !is_connected {
+                    // It may do for a mesh nevertheless.
+                    face.wires[w].set_status(STATUS_OPEN_WIRE);
+                }
             }
         }
-        if edges_to_update.is_empty() {
+    }
+    compute_face_deflection(face, params)
+}
+
+/// process, but for fixFaceBoundaries: the edges to be made finer, None where there are none.
+fn edges_to_amplify(face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> Option<BTreeSet<usize>> {
+    if face.is_set(STATUS_FAILURE) {
+        return None;
+    }
+    let crossing = intersecting_edges(face, face_idx, edges);
+    if !crossing.is_empty() {
+        return Some(crossing);
+    }
+    // A face without area as yet: one wire of two edges, both without a point between their ends.
+    let [wire] = &face.wires[..] else { return None };
+    // Other than OCCT (DEPARTURES.md): one edge that ends where it began, too, if it has two places at most. The face would
+    // stay without triangles.
+    let nb_points = |&(e, o): &(usize, _)| edges[e].find_pcurve_index(face_idx, o).map_or(0, |p| edges[e].pcurves[p].len());
+    let is_bare = match &wire.edges[..] {
+        [one] => (2..4).contains(&nb_points(one)) && !edges[one.0].degenerated && !crate::as_occt(),
+        [one, other] => nb_points(one) == 2 && nb_points(other) == 2,
+        _ => false,
+    };
+    is_bare.then(|| wire.edges.iter().map(|&(e, _)| e).collect())
+}
+
+/// BRepMesh_ModelHealer::performInternal
+pub fn heal_model(model: &mut ModelData, params: &Parameters) -> bool {
+    // MinSize is as small as can be: a rude discretization may cross itself, and then could not be mended.
+    let params = Parameters { min_size: precision::confusion(), ..params.clone() };
+    let topo_faces = model.topo_faces();
+    let ModelData { faces, edges, .. } = model;
+    let mut crossing: Vec<Option<BTreeSet<usize>>> = vec![None; faces.len()];
+    let process = |faces: &mut [FaceData], edges: &mut [EdgeData], which: &[bool], crossing: &mut [Option<BTreeSet<usize>>]| {
+        for (i, face) in faces.iter_mut().enumerate().filter(|(i, _)| which[*i]) {
+            if fix_face_boundaries(face, i, edges, &params).is_err() {
+                face.set_status(STATUS_FAILURE);
+            }
+        }
+        let edges: &[EdgeData] = edges;
+        let found = occt_parallel::map_mut(params.in_parallel, false, faces, &mut (), || (), |_, i, face| {
+            which[i].then(|| edges_to_amplify(face, i, edges))
+        });
+        for (to, found) in crossing.iter_mut().zip(found) {
+            if let Some(found) = found {
+                *to = found;
+            }
+        }
+    };
+    let all = vec![true; faces.len()];
+    process(faces, edges, &all, &mut crossing);
+
+    // amplifyEdges
+    const ITER_NB: usize = 5;
+    for _ in 0..ITER_NB {
+        // popEdgesToUpdate
+        let to_update: BTreeSet<usize> = crossing.iter_mut().filter_map(Option::take).flatten().collect();
+        if to_update.is_empty() {
             break;
         }
-        let mut faces_to_check = BTreeSet::new();
-        for &ei in &edges_to_update {
-            amplify_edge(model, ei, &heal_params);
-            for pc in &model.edges[ei].pcurves {
-                faces_to_check.insert(pc.face_idx);
+        let mut to_check = vec![false; faces.len()];
+        for e in to_update {
+            let edge = &mut edges[e];
+            edge.pcurves.iter().for_each(|p| to_check[p.face_idx] = true);
+            let is_short = |p: &PCurveData| faces[p.face_idx].wires.first().is_some_and(|w| w.edges.len() <= 2);
+            let has_short_wire = edge.pcurves.iter().any(is_short);
+            // (OCCT lets an error out of here, and ends without a mesh.)
+            if amplify_edge(edge, has_short_wire, &topo_faces, &params).is_err() {
+                edge.set_status(STATUS_FAILURE);
             }
         }
-        for fi in faces_to_check {
-            face_inters[fi] = process_face(model, fi, &heal_params);
-        }
+        process(faces, edges, &to_check, &mut crossing);
     }
-
-    for (fi, inter) in face_inters.into_iter().enumerate() {
-        if inter.is_some() {
-            model.faces[fi].set_status(STATUS_SELF_INTERSECTING_WIRE);
-            model.faces[fi].set_status(STATUS_FAILURE);
-        }
+    for (face, _) in faces.iter_mut().zip(&crossing).filter(|(_, c)| c.is_some()) {
+        face.set_status(STATUS_SELF_INTERSECTING_WIRE | STATUS_FAILURE);
     }
-
     true
 }

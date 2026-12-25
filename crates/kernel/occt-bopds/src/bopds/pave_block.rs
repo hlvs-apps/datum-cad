@@ -3,8 +3,8 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use std::cell::{Cell, Ref, RefCell, RefMut};
-use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -36,7 +36,7 @@ pub struct PaveBlock {
     ts1: f64,
     ts2: f64,
     shrunk_box: BndBox,
-    fence: BTreeSet<i32>,
+    fence: IntSet,
     is_splittable: bool,
 }
 
@@ -58,7 +58,7 @@ impl PaveBlock {
             ts1: -99.0,
             ts2: -99.0,
             shrunk_box: BndBox::new(),
-            fence: BTreeSet::new(),
+            fence: IntSet::new(),
             is_splittable: false,
         }
     }
