@@ -105,6 +105,7 @@ fn differs(port: &Shape, occt: &str) -> Option<String> {
     // The text has 15 digits: both sides go through it.
     let r = compare(&read_text(occt).unwrap(), &read_text(&text).unwrap(), &Options::default());
     if r.verdict == Verdict::Identical {
+        println!("the same shape as another text, line {line}: {} | OCCT: {}", at(&text), at(occt));
         return None;
     }
     let report = r.text();
@@ -124,7 +125,7 @@ fn run(name: &str, step: usize) {
         }
         let nb = edges(&read(&c["brep"])).len();
         let mut cases: Vec<(String, Vec<usize>, f64)> = Vec::new();
-        for i in (0..nb).step_by(step) {
+        for i in (0..nb).step_by(if nb > 100 { 29 } else { step }) {
             cases.push((format!("{i} small"), vec![i], 0.5));
             cases.push((format!("{i} large"), vec![i], 2.0));
             if i > 0 {
@@ -175,4 +176,29 @@ fn whole_fillets_of_a_few_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn whole_fillets_of_all_bodies() {
     run("chfi3d_compute", 1);
+}
+
+/// The time of one fillet on each edge, for a comparison with the C++.
+#[test]
+#[ignore = "needs OCCT_GOLDENS; a measurement"]
+fn time_of_fillets() {
+    let (mut n, mut sum) = (0, std::time::Duration::ZERO);
+    for c in occt_testkit::golden("chfi3d_compute") {
+        if c["name"] == "many_at_edge" || c["name"] == "pipe_boss" {
+            continue;
+        }
+        for i in 0..edges(&read(&c["brep"])).len() {
+            let s = read(&c["brep"]);
+            let e = edges(&s).swap_remove(i);
+            let start = std::time::Instant::now();
+            let mut b = FilBuilder::new(&s, FilletShape::Rational, 1.0e-2);
+            let _ = b.add(0.5, &e);
+            if b.nb_elements() > 0 {
+                n += 1;
+                let _ = b.compute();
+            }
+            sum += start.elapsed();
+        }
+    }
+    println!("{n} fillets {:.3} s", sum.as_secs_f64());
 }

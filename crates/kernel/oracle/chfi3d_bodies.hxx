@@ -83,6 +83,32 @@ inline std::vector<Body> walkBodies() {
        }},
       {"twist_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, 5}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
       {"twist_down_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, -4}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
+      // A sharp seam: one face on both sides of the edge, which ends at closed edges.
+      {"teardrop", [] {
+         occ::handle<NCollection_HArray1<gp_Pnt>> q = new NCollection_HArray1<gp_Pnt>(1, 6);
+         const double X[6][2] = {{0, 0}, {8, -5}, {14, -3}, {14, 4}, {7, 6}, {0, 0}};
+         for (int i = 0; i < 6; ++i) q->SetValue(i + 1, gp_Pnt(X[i][0], X[i][1], 0));
+         GeomAPI_Interpolate in(q, false, 1.e-7);
+         in.Perform();
+         return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(in.Curve()).Edge()).Wire()).Face(), gp_Vec(0, 1, 15)).Shape();
+       }},
+      // More solids and shells than one, and so many that the order of OCCT's hash map shows.
+      {"boxes", [] {
+         BRep_Builder B;
+         TopoDS_Compound c;
+         B.MakeCompound(c);
+         B.Add(c, box(0, 0, 0, 10, 10, 10));
+         B.Add(c, withoutFaces(box(20, 0, 0, 10, 10, 10), {2}));
+         B.Add(c, cyl(40, 0, 0, 5, 10));
+         return c;
+       }},
+      {"boxes_many", [] {
+         BRep_Builder B;
+         TopoDS_Compound c;
+         B.MakeCompound(c);
+         for (int i = 0; i < 22; ++i) B.Add(c, box(20 * i, 0, 0, 10, 10 + i, 10));
+         return c;
+       }},
   };
   std::vector<Body> r;
   for (auto &m : ms) {
