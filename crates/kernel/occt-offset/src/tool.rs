@@ -362,7 +362,9 @@ pub fn to_small(c: &HCurve) -> Result<bool> {
     let p1 = c.value(c.first_parameter())?;
     let p2 = c.value(c.last_parameter())?;
     let p3 = c.value(m)?;
-    Ok(p1.distance(&p2) <= tol && p2.distance(&p3) <= tol)
+    // An infinite curve has distances that are NaN: it is small.
+    let apart = |a: &Pnt, b: &Pnt| a.distance(b) > tol;
+    Ok(!apart(&p1, &p2) && !apart(&p2, &p3))
 }
 
 /// `IsOnSurface`: whether points of the curve lie on an elementary surface, and the distance of the last one looked at.

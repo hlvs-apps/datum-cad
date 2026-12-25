@@ -89,6 +89,16 @@ static std::vector<Body> allBodies() {
   return r;
 }
 
+/// GeomLib::ExtendSurfByLength raises the degree of a B-spline surface of degree 1 in place, and with it the surface of
+/// the argument. The port leaves the argument alone: such faces are not compared after the call.
+static bool changedInPlace(const TopoDS_Face &f) {
+  TopLoc_Location l;
+  occ::handle<Geom_Surface> s = BRep_Tool::Surface(f, l);
+  if (occ::handle<Geom_OffsetSurface> o = occ::down_cast<Geom_OffsetSurface>(s); !o.IsNull()) s = o->BasisSurface();
+  occ::handle<Geom_BSplineSurface> b = occ::down_cast<Geom_BSplineSurface>(s);
+  return !b.IsNull() && (b->UDegree() < 2 || b->VDegree() < 2);
+}
+
 static TopoDS_Face offsetFace(const TopoDS_Face &f, double d) { return BRepOffset_Offset(f, d).Face(); }
 
 static Names listed(const Names &args, const List &l1, const List &l2) {
@@ -108,7 +118,7 @@ static void enlarge(const std::string &name, const TopoDS_Face &f) {
   run("enlarge", name, {f}, a, i, [&](const Names &s, std::vector<double> &v) {
     TopoDS_Face bf;
     v.push_back(BRepOffset_Tool::EnLargeFace(TopoDS::Face(s[0]), bf, i[0], i[1], i[2], i[3], i[4], i[5], a[0], a[1], a[2], a[3]));
-    return Names{s[0], bf};
+    return changedInPlace(f) ? Names{bf} : Names{s[0], bf};
   });
 }
 
@@ -180,7 +190,7 @@ int main(int argc, char **argv) {
       });
 
       // The larger face, with its edges to be made again beside the offset neighbours.
-      if (i <= 4) {
+      if (i <= 4 && !changedInPlace(f)) {
         Names args = {f};
         std::vector<int> which;
         IMap es;

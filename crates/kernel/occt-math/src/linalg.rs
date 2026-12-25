@@ -221,7 +221,12 @@ impl Svd {
         Ok(())
     }
     fn zero_small(&mut self, eps: f64) {
-        let wmin = eps * self.diag[self.diag.max()];
+        let largest = self.diag.max();
+        // Every value is NaN: no comparison below would hold.
+        if largest < self.diag.lower() {
+            return;
+        }
+        let wmin = eps * self.diag[largest];
         for x in self.diag.as_mut_slice() {
             if *x < wmin {
                 *x = 0.0;
