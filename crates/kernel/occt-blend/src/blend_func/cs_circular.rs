@@ -18,7 +18,7 @@ use occt_math::{Gauss, Matrix, Vector};
 use crate::blend::BlendPoint;
 use crate::blend_func::{geom_fill_circle, get_minimal_weights, get_shape, next_shape, SectionShape};
 use crate::error::{Error, Result};
-use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, linear3_plus, std_min};
+use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, linear3_plus, std_min, Unit};
 
 /// A circular section between a curve and a surface.
 pub struct BlendFuncCSCircular {
@@ -108,7 +108,7 @@ impl BlendFuncCSCircular {
         self.d2gui = r.d2;
         (self.prmc, self.dprmc) = self.law.d1(param)?;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         Ok(())
     }
 
@@ -198,7 +198,7 @@ impl BlendFuncCSCircular {
             if self.ray > 0.0 {
                 ns.reverse();
             }
-            let nc = -resul.normalized()?;
+            let nc = -resul.unit();
             let cosa = ns.dot(&nc);
             let mut sina = self.nplan.dot(&ns.crossed(&nc));
             if self.choix % 2 != 0 {
@@ -407,7 +407,7 @@ impl BlendFuncCSCircular {
     pub fn section_circ(&mut self, param: f64, u: f64, v: f64, w: f64) -> Result<(f64, f64, Circ)> {
         let r = self.guide.d1(param)?;
         self.d1gui = r.d1;
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let r = self.surf.d1(u, v)?;
         self.pts = r.p;
         let d1u1 = r.d1u;
@@ -547,7 +547,7 @@ impl BlendFuncCSCircular {
             let mut dn2w = linear2_plus(self.ray, dnw, -1.0, self.tgc, self.tgs);
             norm = resul.magnitude();
             dn2w.divide(norm);
-            ns2 = -resul.normalized()?;
+            ns2 = -resul.unit();
             dn2w = linear2(ns2.dot(&dn2w), ns2, -1.0, dn2w);
             if self.ray > 0.0 {
                 ns.reverse();
@@ -687,7 +687,7 @@ impl BlendFuncCSCircular {
         ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
         let mut center = Pnt::default();
         center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
-        let ns2 = Vec3::from_points(&center, &self.ptc).normalized()?;
+        let ns2 = Vec3::from_points(&center, &self.ptc).unit();
         if self.ray > 0.0 {
             ns.reverse();
         }
@@ -801,12 +801,12 @@ impl BlendFuncCSCircular {
             dn2w = linear2_plus(self.ray, dnw, -1.0, self.tgc, self.tgs);
             norm = resul.magnitude();
             dn2w.divide(norm);
-            ns2 = -resul.normalized()?;
+            ns2 = -resul.unit();
             dn2w = linear2(ns2.dot(&dn2w), ns2, -1.0, dn2w);
             istgt = false;
         } else {
             ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-            ns2 = -resul.normalized()?;
+            ns2 = -resul.unit();
             istgt = true;
         }
         // 2D poles

@@ -7,7 +7,7 @@
 //! Port of `BRepBlend_CurvPointRadInv`. Finds the section of a rolling ball that goes through a point and touches a curve.
 
 use occt_blend::error::{Error, Result};
-use occt_blend::linear::linear1_plus;
+use occt_blend::linear::{linear1_plus, Unit};
 use occt_brepadaptor::CurveAdaptor;
 use occt_gp::Pnt;
 use occt_math::{Matrix, Vector};
@@ -49,7 +49,7 @@ impl CurvPointRadInv {
         let r = self.curv1.d1(x[1])?;
         let ptcur1 = r.p;
         let d1cur1 = r.d1;
-        let nplan = d1cur1.normalized()?.xyz();
+        let nplan = d1cur1.unit().xyz();
         let the_d = -(nplan.dot(ptcur1.xyz()));
         let r = self.curv2.d1(x[2])?;
         let ptcur2 = r.p;

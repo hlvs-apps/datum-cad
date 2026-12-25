@@ -14,7 +14,7 @@ use occt_math::{Gauss, Matrix, Vector};
 use crate::blend::BlendPoint;
 use crate::blend_func::next_shape;
 use crate::error::{Error, Result};
-use crate::linear::{copy_into, linear2, linear3};
+use crate::linear::{copy_into, linear2, linear3, Unit};
 
 /// A ruled surface between two surfaces.
 pub struct BlendFuncRuled {
@@ -72,7 +72,7 @@ impl BlendFuncRuled {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         self.the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         self.istangent = true;
         Ok(())
@@ -468,7 +468,7 @@ impl BlendFuncRuled {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         self.the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         sol[1] = u1;
         sol[2] = v1;
@@ -670,7 +670,7 @@ impl BlendFuncRuled {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let dnplan = linear2(
             1.0 / self.normtg,
             self.d2gui,
@@ -681,7 +681,7 @@ impl BlendFuncRuled {
         let mut axrot = Ax1::default();
         axrot.set_direction(Dir::from_vec(dirax)?);
         let mut oriax = Pnt::default();
-        oriax.set_xyz(self.ptgui.xyz() + (dnplan.normalized()?.xyz() * (self.normtg / dnplan.magnitude())));
+        oriax.set_xyz(self.ptgui.xyz() + (dnplan.unit().xyz() * (self.normtg / dnplan.magnitude())));
         axrot.set_location(oriax);
         Ok(axrot)
     }

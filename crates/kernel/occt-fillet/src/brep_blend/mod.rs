@@ -15,6 +15,7 @@
 //! | `BRepBlend_ConstRad`, `BRepBlend_Chamfer` and the other names for classes of `BlendFunc` | `occt_blend::blend_func` |
 
 pub mod app_func;
+pub mod app_surf;
 pub mod app_surface;
 pub mod cs_walking;
 pub mod curv_point_rad_inv;
@@ -35,6 +36,7 @@ mod walk_common;
 pub mod walking;
 
 pub use app_func::{AppFunc, AppFuncRst, AppFuncRstRst};
+pub use app_surf::AppSurf;
 pub use app_surface::AppSurface;
 pub use cs_walking::CSWalking;
 pub use curv_point_rad_inv::CurvPointRadInv;

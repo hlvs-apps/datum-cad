@@ -12,7 +12,7 @@ use occt_math::{Matrix, Vector};
 
 use crate::blend_func::BlendFuncConstThroatInv;
 use crate::error::{Error, Result, NULL};
-use crate::linear::linear2;
+use crate::linear::{linear2, Unit};
 
 /// Finds the section of a chamfer of constant throat with penetration that touches a curve on one surface.
 pub struct BlendFuncConstThroatWithPenetrationInv {
@@ -43,7 +43,7 @@ impl BlendFuncConstThroatWithPenetrationInv {
         self.base.d1gui = r.d1;
         self.base.d2gui = r.d2;
         self.base.normtg = self.base.d1gui.magnitude();
-        self.base.nplan = self.base.d1gui.normalized()?;
+        self.base.nplan = self.base.d1gui.unit();
         self.base.the_d = -(self.base.nplan.xyz().dot(self.base.ptgui.xyz()));
         let mut xx = Vector::new(1, 4);
         if self.base.base.first {
@@ -80,7 +80,7 @@ impl BlendFuncConstThroatWithPenetrationInv {
         self.base.d1gui = r.d1;
         self.base.d2gui = r.d2;
         self.base.normtg = self.base.d1gui.magnitude();
-        self.base.nplan = self.base.d1gui.normalized()?;
+        self.base.nplan = self.base.d1gui.unit();
         self.base.the_d = -(self.base.nplan.xyz().dot(self.base.ptgui.xyz()));
         let dnplan = linear2(
             1.0 / self.base.normtg,

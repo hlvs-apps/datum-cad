@@ -13,7 +13,7 @@ use occt_math::{Matrix, Vector};
 use crate::blend_func::gen_chamfer::gen_chamfer_methods;
 use crate::blend_func::{BlendFuncCorde, BlendFuncGenChamfer};
 use crate::error::{Error, Result};
-use crate::linear::std_min;
+use crate::linear::{std_min, Unit};
 
 /// A chamfer by two distances from the spine.
 pub struct BlendFuncChamfer {
@@ -147,8 +147,8 @@ impl BlendFuncChamfer {
         let d1u2 = r.d1u;
         let d1v2 = r.d1v;
         let nm_l = d1u2.crossed(&d1v2);
-        let mut tg_f = nplan.crossed(&nm_f).normalized()?;
-        let mut tg_l = nplan.crossed(&nm_l).normalized()?;
+        let mut tg_f = nplan.crossed(&nm_f).unit();
+        let mut tg_l = nplan.crossed(&nm_l).unit();
         if (self.base.choix == 2) || (self.base.choix == 5) {
             rev_f = true;
             rev_l = true;

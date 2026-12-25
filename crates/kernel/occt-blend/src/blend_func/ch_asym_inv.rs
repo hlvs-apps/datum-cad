@@ -11,6 +11,7 @@ use occt_gp::{precision, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{Matrix, Vector};
 
 use crate::error::{Error, Result, NULL};
+use crate::linear::Unit;
 
 /// Finds the section of a chamfer by distance and angle that touches a curve on one surface.
 pub struct BlendFuncChAsymInv {
@@ -123,7 +124,7 @@ impl BlendFuncChAsymInv {
         let d1v1: Vec3;
         let r = self.curv.d1(sol[2])?;
         let d1gui = r.d1;
-        let nplan = d1gui.normalized()?;
+        let nplan = d1gui.unit();
         let pt2d = self.csurf.as_ref().ok_or(NULL)?.value(sol[1])?;
         if self.first {
             let r = self.surf1.d1(pt2d.x(), pt2d.y())?;
@@ -176,7 +177,7 @@ impl BlendFuncChAsymInv {
             let r = self.curv.d1(x[2])?;
             ptgui = r.p;
             d1gui = r.d1;
-            nplan = d1gui.normalized()?;
+            nplan = d1gui.unit();
             if self.choix % 2 != 0 {
                 nplan.reverse();
             }
@@ -199,7 +200,7 @@ impl BlendFuncChAsymInv {
             ptgui = r.p;
             d1gui = r.d1;
             let d2gui = r.d2;
-            nplan = d1gui.normalized()?;
+            nplan = d1gui.unit();
             normg = d1gui.magnitude();
             dnplan = (d2gui - (nplan * nplan.dot(&d2gui))).divided(normg);
             if self.choix % 2 != 0 {
