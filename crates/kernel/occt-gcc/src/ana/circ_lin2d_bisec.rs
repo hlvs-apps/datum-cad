@@ -47,27 +47,27 @@ impl CircLin2dBisec {
         if index <= 0 || index > self.nbr_sol {
             return Err(Error::OutOfRange);
         }
-        let mut bissol: Bisec;
-        let mut xdir = self.line.direction().x();
-        let mut ydir = self.line.direction().y();
-        let mut xloc = self.line.location().x();
-        let mut yloc = self.line.location().y();
-        let mut xcencir = self.circle.location().x();
-        let mut ycencir = self.circle.location().y();
-        let mut r1 = self.circle.radius();
-        let mut dist = self.line.distance(self.circle.location());
+        let bissol: Bisec;
+        let xdir = self.line.direction().x();
+        let ydir = self.line.direction().y();
+        let xloc = self.line.location().x();
+        let yloc = self.line.location().y();
+        let xcencir = self.circle.location().x();
+        let ycencir = self.circle.location().y();
+        let r1 = self.circle.radius();
+        let dist = self.line.distance(self.circle.location());
         if (self.line.distance(self.circle.location()) - self.circle.radius()).abs() <= RESOLUTION && index == 1 {
-            let mut biscirlin1 = Lin2d::new(*self.circle.location(), dir2d(-ydir, xdir));
+            let biscirlin1 = Lin2d::new(*self.circle.location(), dir2d(-ydir, xdir));
             bissol = Bisec::Line(biscirlin1);
         } else {
-            let mut signe: i32;
+            let signe: i32;
             if -ydir * (xcencir - xloc) + xdir * (ycencir - yloc) > 0.0 {
                 signe = 1;
             } else {
                 signe = -1;
             }
-            let mut axeparab1: Ax2d;
-            let mut biscirlin: Parab2d;
+            let axeparab1: Ax2d;
+            let biscirlin: Parab2d;
             if dist != r1 {
                 if index == 1 {
                     axeparab1 = Ax2d::new(

@@ -55,7 +55,7 @@ impl CircPnt2dBisec {
 
     /// GccAna_CircPnt2dBisec::DefineSolutions()
     pub fn define_solutions(&mut self) -> Result<()> {
-        let mut dist = self.circle.radius() - self.point.distance(self.circle.location());
+        let dist = self.circle.radius() - self.point.distance(self.circle.location());
         if dist.abs() < self.my_tolerance {
             self.theposition = 0;
             self.nbr_sol = 1;
@@ -78,46 +78,46 @@ impl CircPnt2dBisec {
         if index <= 0 || index > self.nbr_sol {
             return Err(Error::OutOfRange);
         }
-        let mut bissol: Bisec;
-        let mut xpoint = self.point.x();
-        let mut ypoint = self.point.y();
-        let mut xcencir = self.circle.location().x();
-        let mut ycencir = self.circle.location().y();
-        let mut r1 = self.circle.radius();
-        let mut dist = self.point.distance(self.circle.location());
+        let bissol: Bisec;
+        let xpoint = self.point.x();
+        let ypoint = self.point.y();
+        let xcencir = self.circle.location().x();
+        let ycencir = self.circle.location().y();
+        let r1 = self.circle.radius();
+        let dist = self.point.distance(self.circle.location());
         if dist < self.my_tolerance {
-            let mut biscirpnt1 = circ2d(&Ax2d::new(self.point, Dir2d::DX), r1 / 2.0);
+            let biscirpnt1 = circ2d(&Ax2d::new(self.point, Dir2d::DX), r1 / 2.0);
             bissol = Bisec::Circle(biscirpnt1);
         } else {
-            let mut center = Pnt2d::new((xpoint + xcencir) / 2.0, (ypoint + ycencir) / 2.0);
-            let mut majax = Ax2d::new(center, dir2d(xpoint - xcencir, ypoint - ycencir));
+            let center = Pnt2d::new((xpoint + xcencir) / 2.0, (ypoint + ycencir) / 2.0);
+            let majax = Ax2d::new(center, dir2d(xpoint - xcencir, ypoint - ycencir));
             // The point is inside the circle
             if self.theposition == -1 {
-                let mut biscirpnt = elips2d(&majax, r1 / 2.0, (r1 * r1 - dist * dist).sqrt() / 2.0);
+                let biscirpnt = elips2d(&majax, r1 / 2.0, (r1 * r1 - dist * dist).sqrt() / 2.0);
                 bissol = Bisec::Ellipse(biscirpnt);
             } else if self.theposition == 0 {
                 // The point is on the circle
                 // There is only one solution : straight line passing through point and the center
                 // Of the circle
-                let mut dirsol: Dir2d;
+                let dirsol: Dir2d;
                 if self.circle.is_direct() {
                     dirsol = dir2d(xcencir - xpoint, ycencir - ypoint);
                 } else {
                     dirsol = dir2d(xpoint - xcencir, ypoint - ycencir);
                 }
-                let mut biscirpnt = Lin2d::new(self.point, dirsol);
+                let biscirpnt = Lin2d::new(self.point, dirsol);
                 bissol = Bisec::Line(biscirpnt);
             } else {
                 // The point is outside of the circle
                 // There are two solutions : two main branches of the hyperbola
-                let mut d1 = (dist * dist - r1 * r1).sqrt() / 2.0;
-                let mut d2 = r1 / 2.0;
+                let d1 = (dist * dist - r1 * r1).sqrt() / 2.0;
+                let d2 = r1 / 2.0;
                 if index == 1 {
-                    let mut biscirpnt1 = hypr2d(&majax, d2, d1);
+                    let biscirpnt1 = hypr2d(&majax, d2, d1);
                     bissol = Bisec::Hyperbola(biscirpnt1);
                 } else {
-                    let mut biscirpnt1 = hypr2d(&majax, d2, d1);
-                    let mut biscirpnt2 = biscirpnt1.other_branch();
+                    let biscirpnt1 = hypr2d(&majax, d2, d1);
+                    let biscirpnt2 = biscirpnt1.other_branch();
                     bissol = Bisec::Hyperbola(biscirpnt2);
                 }
             }

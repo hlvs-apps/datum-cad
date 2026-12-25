@@ -40,7 +40,7 @@ impl Lin2dBisec {
 
         s.well_done = false;
         s.nbr_sol = 0;
-        let mut intp = AnaIntersection::lin_lin(lin1, lin2);
+        let intp = AnaIntersection::lin_lin(lin1, lin2);
         if intp.is_done() {
             if intp.parallel_elements()? {
                 if intp.identical_elements()? {
@@ -51,7 +51,7 @@ impl Lin2dBisec {
                     // As straight lines can be concurrent for gp_Lin2d
                     // So dist = 0.0 (test of the angle too strict ?)
                     let mut dist = lin1.distance(lin2.location()) / 2.0;
-                    let mut cross = Vec2d::new(-lin2.direction().y(), lin2.direction().x())
+                    let cross = Vec2d::new(-lin2.direction().y(), lin2.direction().x())
                         .dot(&Vec2d::from_points(lin2.location(), lin1.location()));
                     if cross < 0.0 {
                         dist = -dist;

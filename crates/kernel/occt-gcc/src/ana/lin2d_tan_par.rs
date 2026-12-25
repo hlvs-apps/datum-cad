@@ -59,9 +59,9 @@ impl Lin2dTanPar {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut xdir = lin1.direction().x();
-        let mut ydir = lin1.direction().y();
+        let c1 = qualified1.qualified();
+        let xdir = lin1.direction().x();
+        let ydir = lin1.direction().y();
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         } else if qualified1.is_enclosing() {
@@ -78,8 +78,8 @@ impl Lin2dTanPar {
             s.qualifier1.set(1, Position::Outside)?;
             s.qualifier1.set(2, Position::Enclosing)?;
         }
-        let mut xy = XY::new(-c1.radius() * ydir, c1.radius() * xdir);
-        for j in 1..=nbsol {
+        let xy = XY::new(-c1.radius() * ydir, c1.radius() * xdir);
+        for _j in 1..=nbsol {
             signe = -signe;
             s.nbr_sol += 1;
             s.linsol.set(

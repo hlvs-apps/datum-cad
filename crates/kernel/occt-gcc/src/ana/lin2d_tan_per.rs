@@ -46,7 +46,7 @@ impl Lin2dTanPer {
             Lin2d::new(*the_pnt, dir2d(-the_lin.direction().y(), the_lin.direction().x())),
         )?;
         s.pnttg1sol.set(1, *the_pnt)?;
-        let mut intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_lin);
+        let intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_lin);
         if intp.is_done() {
             if !intp.is_empty()? {
                 for i in 1..=intp.nb_points()? {
@@ -75,7 +75,7 @@ impl Lin2dTanPer {
             Lin2d::new(*the_pnt, dir2d_xy(the_circle.location().xy() - the_pnt.xy())),
         )?;
         s.pnttg1sol.set(1, *the_pnt)?;
-        let mut intp = AnaIntersection::lin_circ(&s.linsol.at(1)?, the_circle);
+        let intp = AnaIntersection::lin_circ(&s.linsol.at(1)?, the_circle);
         if intp.is_done() {
             if !intp.is_empty()? {
                 let maxdist = f64::MAX;
@@ -106,7 +106,7 @@ impl Lin2dTanPer {
         let mut nbsol = 0;
         let mut signe = 0;
         s.nbr_sol = 0;
-        let mut c1 = qualified1.qualified();
+        let c1 = qualified1.qualified();
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         } else if qualified1.is_enclosing() {
@@ -119,8 +119,8 @@ impl Lin2dTanPer {
             nbsol = 2;
             signe = -1;
         }
-        let mut xy = c1.radius() * the_lin.direction().xy();
-        for j in 1..=nbsol {
+        let xy = c1.radius() * the_lin.direction().xy();
+        for _j in 1..=nbsol {
             signe = -signe;
             s.nbr_sol += 1;
             s.linsol.set(
@@ -132,7 +132,7 @@ impl Lin2dTanPer {
             )?;
             s.pnttg1sol
                 .set(s.nbr_sol, Pnt2d::from_xy(c1.location().xy().added(signe as f64 * xy)))?;
-            let mut intp = AnaIntersection::lin_lin(&s.linsol.at(s.nbr_sol)?, the_lin);
+            let intp = AnaIntersection::lin_lin(&s.linsol.at(s.nbr_sol)?, the_lin);
             if intp.is_done() {
                 if !intp.is_empty()? {
                     for i in 1..=intp.nb_points()? {
@@ -166,7 +166,7 @@ impl Lin2dTanPer {
         s.well_done = false;
         s.nbr_sol = 0;
         let mut signe = 0;
-        let mut c1 = qualified1.qualified();
+        let c1 = qualified1.qualified();
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         } else if qualified1.is_enclosing() {
@@ -180,10 +180,10 @@ impl Lin2dTanPer {
             s.qualifier1.set(1, Position::Enclosing)?;
             s.qualifier1.set(2, Position::Outside)?;
         }
-        for j in 1..=2 {
+        for _j in 1..=2 {
             s.nbr_sol += 1;
             signe = -signe;
-            let mut d1 = dir2d_xy(the_circle.location().xy() - c1.location().xy());
+            let d1 = dir2d_xy(the_circle.location().xy() - c1.location().xy());
             s.linsol.set(
                 s.nbr_sol,
                 Lin2d::new(
@@ -195,7 +195,7 @@ impl Lin2dTanPer {
                 s.nbr_sol,
                 Pnt2d::from_xy(c1.location().xy() + signe as f64 * (d1.xy() * c1.radius())),
             )?;
-            let mut intp = AnaIntersection::lin_circ(&s.linsol.at(s.nbr_sol)?, the_circle);
+            let intp = AnaIntersection::lin_circ(&s.linsol.at(s.nbr_sol)?, the_circle);
             if intp.is_done() {
                 if !intp.is_empty()? {
                     let maxdist = f64::MAX;

@@ -42,14 +42,14 @@ impl Lin2d2Tan {
     pub fn pnt_pnt(the_point1: &Pnt2d, the_point2: &Pnt2d, tolerance: f64) -> Result<Lin2d2Tan> {
         let mut s = Lin2d2Tan::empty(1);
 
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
-        let mut dist = the_point1.distance(the_point2);
+        let dist = the_point1.distance(the_point2);
         s.qualifier1.set(1, Position::NoQualifier)?;
         s.qualifier2.set(1, Position::NoQualifier)?;
         if dist >= tol {
-            let mut dir = dir2d(the_point2.x() - the_point1.x(), the_point2.y() - the_point1.y());
+            let dir = dir2d(the_point2.x() - the_point1.x(), the_point2.y() - the_point1.y());
             s.linsol.set(1, Lin2d::new(*the_point1, dir))?;
             s.well_done = true;
             s.nbr_sol = 1;
@@ -73,7 +73,7 @@ impl Lin2d2Tan {
     pub fn circ_pnt(qualified1: &QualifiedCirc, the_point: &Pnt2d, tolerance: f64) -> Result<Lin2d2Tan> {
         let mut s = Lin2d2Tan::empty(2);
 
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -83,14 +83,14 @@ impl Lin2d2Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         } else if tol < r1 - the_point.distance(c1.location()) {
             s.well_done = true;
         } else if (the_point.distance(c1.location()) - r1).abs() <= tol {
-            let mut dir = dir2d_vec(Vec2d::from_points(c1.location(), the_point));
+            let dir = dir2d_vec(Vec2d::from_points(c1.location(), the_point));
             s.linsol.set(1, Lin2d::new(*the_point, dir2d(-dir.y(), dir.x())))?;
             s.qualifier1.set(1, qualified1.qualifier())?;
             s.qualifier2.set(1, Position::NoQualifier)?;
@@ -100,8 +100,8 @@ impl Lin2d2Tan {
             s.pnttg2sol.set(1, *the_point)?;
         } else {
             let mut signe = 1.0;
-            let mut dist = the_point.distance(c1.location());
-            let mut d = dist - (dist * dist - r1 * r1).sqrt();
+            let dist = the_point.distance(c1.location());
+            let d = dist - (dist * dist - r1 * r1).sqrt();
             if qualified1.is_enclosing() {
                 signe = 1.0;
                 s.nbr_sol = 1;
@@ -114,7 +114,7 @@ impl Lin2d2Tan {
             }
             for i in 1..=s.nbr_sol {
                 let mut p1 = c1.location().rotated(the_point, (signe * r1 / dist).asin());
-                let mut d1 = dir2d_vec(Vec2d::from_points(&p1, the_point));
+                let d1 = dir2d_vec(Vec2d::from_points(&p1, the_point));
                 p1 = Pnt2d::from_xy(p1.xy() + d * d1.xy());
                 s.linsol
                     .set(i, Lin2d::new(p1, dir2d_vec(Vec2d::from_points(&p1, the_point))))?;
@@ -141,7 +141,7 @@ impl Lin2d2Tan {
     pub fn circ_circ(qualified1: &QualifiedCirc, qualified2: &QualifiedCirc, tolerance: f64) -> Result<Lin2d2Tan> {
         let mut s = Lin2d2Tan::empty(4);
 
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -155,16 +155,16 @@ impl Lin2d2Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut c2 = qualified2.qualified();
+        let c1 = qualified1.qualified();
+        let c2 = qualified2.qualified();
         if qualified1.is_enclosed() || qualified2.is_enclosed() {
             return Err(Error::BadQualifier);
         } else {
-            let mut r1 = c1.radius();
-            let mut r2 = c2.radius();
+            let r1 = c1.radius();
+            let r2 = c2.radius();
             let mut d1: Dir2d;
             let mut signe = 1;
-            let mut dist = c1.location().distance(c2.location());
+            let dist = c1.location().distance(c2.location());
             if tol < cmax(r1, r2) - dist - cmin(r1, r2) {
                 s.well_done = true;
             } else if !qualified1.is_unqualified() || !qualified2.is_unqualified() {
@@ -175,7 +175,7 @@ impl Lin2d2Tan {
                         } else {
                             d1 = dir2d_vec(Vec2d::from_points(c1.location(), c2.location()));
                         }
-                        let mut p1 = Pnt2d::from_xy(c1.location().xy() + r1 * d1.xy());
+                        let p1 = Pnt2d::from_xy(c1.location().xy() + r1 * d1.xy());
                         s.linsol.set(1, Lin2d::new(p1, dir2d(-d1.y(), d1.x())))?;
                         s.qualifier1.set(1, qualified1.qualifier())?;
                         s.qualifier2.set(1, qualified2.qualifier())?;
@@ -210,7 +210,7 @@ impl Lin2d2Tan {
                         s.well_done = true;
                     } else if (dist - r1 - r2).abs() < tol && dist > tol {
                         d1 = dir2d_vec(Vec2d::from_points(c1.location(), c2.location()));
-                        let mut p1 = Pnt2d::from_xy(c1.location().xy() + r1 * d1.xy());
+                        let p1 = Pnt2d::from_xy(c1.location().xy() + r1 * d1.xy());
                         s.linsol.set(1, Lin2d::new(p1, dir2d(-d1.y(), d1.x())))?;
                         s.qualifier1.set(1, qualified1.qualifier())?;
                         s.qualifier2.set(1, qualified1.qualifier())?;
@@ -316,7 +316,7 @@ impl Lin2d2Tan {
                                 let mut p2 = c2
                                     .location()
                                     .rotated(c1.location(), (signe as f64 * (r1 + r2) / dist).asin());
-                                let mut d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
+                                let d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
                                 p2 = Pnt2d::from_xy(
                                     c1.location().xy() + signe as f64 * XY::new(r1 * d2.y(), -r1 * d2.x()),
                                 );
@@ -378,7 +378,7 @@ impl Lin2d2Tan {
                                 let mut p2 = c2
                                     .location()
                                     .rotated(c1.location(), (signe as f64 * (-r2 - r1) / dist).asin());
-                                let mut d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
+                                let d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
                                 p2 = Pnt2d::from_xy(
                                     c1.location().xy() + signe as f64 * XY::new(-r1 * d2.y(), r1 * d2.x()),
                                 );
@@ -398,7 +398,7 @@ impl Lin2d2Tan {
                     }
                 }
             } else {
-                for i in 1..=2 {
+                for _i in 1..=2 {
                     signe = -signe;
                     s.nbr_sol += 1;
                     let mut p1 = c2
@@ -419,7 +419,7 @@ impl Lin2d2Tan {
                         let mut p2 = c2
                             .location()
                             .rotated(c1.location(), (signe as f64 * (r2 + r1) / dist).asin());
-                        let mut d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
+                        let d2 = dir2d_vec(Vec2d::from_points(c1.location(), &p2));
                         p2 = Pnt2d::from_xy(c1.location().xy() + signe as f64 * XY::new(r1 * d2.y(), -r1 * d2.x()));
                         s.nbr_sol += 1;
                         s.linsol.set(s.nbr_sol, Lin2d::new(p2, d2))?;

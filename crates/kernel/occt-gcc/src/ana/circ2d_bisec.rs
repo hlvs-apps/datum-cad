@@ -55,7 +55,7 @@ impl Circ2dBisec {
             s.circle1 = *circ1;
             s.circle2 = *circ2;
         }
-        let mut dist = s.circle2.location().distance(s.circle1.location());
+        let dist = s.circle2.location().distance(s.circle1.location());
         if r1 - dist - r2 > tol {
             s.intersection = 0;
             s.nbr_sol = 2;
@@ -102,58 +102,58 @@ impl Circ2dBisec {
 
     /// GccAna_Circ2dBisec::ThisSolution(int Index)
     pub fn this_solution(&self, index: i32) -> Result<Bisec> {
-        let mut tol = 1e-14;
+        let tol = 1e-14;
         let mut bissol: Bisec = Bisec::default();
         if !self.well_done {
             return Err(Error::NotDone);
         } else if index <= 0 || index > self.nbr_sol {
             return Err(Error::OutOfRange);
         } else {
-            let mut xcencir1 = self.circle1.location().x();
-            let mut ycencir1 = self.circle1.location().y();
-            let mut xcencir2 = self.circle2.location().x();
-            let mut ycencir2 = self.circle2.location().y();
-            let mut dist = self.circle1.location().distance(self.circle2.location());
-            let mut pcen = Pnt2d::new((xcencir1 + xcencir2) / 2.0, (ycencir1 + ycencir2) / 2.0);
+            let xcencir1 = self.circle1.location().x();
+            let ycencir1 = self.circle1.location().y();
+            let xcencir2 = self.circle2.location().x();
+            let ycencir2 = self.circle2.location().y();
+            let dist = self.circle1.location().distance(self.circle2.location());
+            let pcen = Pnt2d::new((xcencir1 + xcencir2) / 2.0, (ycencir1 + ycencir2) / 2.0);
             let mut dircen: Dir2d = Dir2d::default();
             let mut medcen: Dir2d = Dir2d::default();
             if dist > tol {
                 dircen = dir2d(xcencir2 - xcencir1, ycencir2 - ycencir1);
                 medcen = dir2d(ycencir2 - ycencir1, xcencir1 - xcencir2);
             }
-            let mut dirx = Dir2d::DX;
-            let mut acenx = Ax2d::new(pcen, dirx);
-            let mut acencen = Ax2d::new(pcen, dircen);
-            let mut r1 = self.circle1.radius();
-            let mut r2 = self.circle2.radius();
+            let dirx = Dir2d::DX;
+            let acenx = Ax2d::new(pcen, dirx);
+            let acencen = Ax2d::new(pcen, dircen);
+            let r1 = self.circle1.radius();
+            let r2 = self.circle2.radius();
             if self.nbr_sol == 1 && self.intersection == 0 {
-                let mut r: f64;
+                let r: f64;
                 if index == 1 {
                     r = (r1 + r2) / 2.0;
                 } else {
                     r = (r1 - r2) / 2.0;
                 }
-                let mut c = circ2d(&acenx, r);
+                let c = circ2d(&acenx, r);
                 bissol = Bisec::Circle(c);
             } else if self.nbr_sol == 2 && self.intersection == 1 {
                 if index == 1 {
-                    let mut e = elips2d(
+                    let e = elips2d(
                         &acencen,
                         (r1 + r2) / 2.0,
                         ((r1 * r1 + r2 * r2 - dist * dist) / 4.0 + r1 * r2 / 2.0).sqrt(),
                     );
                     bissol = Bisec::Ellipse(e);
                 } else if index == 2 {
-                    let mut l = Lin2d::new(*self.circle1.location(), dircen);
+                    let l = Lin2d::new(*self.circle1.location(), dircen);
                     bissol = Bisec::Line(l);
                 }
             } else if self.nbr_sol == 2 && self.intersection == 0 {
                 if index == 1 {
                     if (xcencir2 - xcencir1).abs() < tol && (ycencir2 - ycencir1).abs() < tol {
-                        let mut c = circ2d(&acenx, (r1 + r2) / 2.0);
+                        let c = circ2d(&acenx, (r1 + r2) / 2.0);
                         bissol = Bisec::Circle(c);
                     } else {
-                        let mut e = elips2d(
+                        let e = elips2d(
                             &acencen,
                             (r1 + r2) / 2.0,
                             ((r1 * r1 + r2 * r2 - dist * dist) / 4.0 + r1 * r2 / 2.0).sqrt(),
@@ -162,10 +162,10 @@ impl Circ2dBisec {
                     }
                 } else if index == 2 {
                     if (xcencir2 - xcencir1).abs() < tol && (ycencir2 - ycencir1).abs() < tol {
-                        let mut c = circ2d(&acencen, (r1 - r2) / 2.0);
+                        let c = circ2d(&acencen, (r1 - r2) / 2.0);
                         bissol = Bisec::Circle(c);
                     } else {
-                        let mut e = elips2d(
+                        let e = elips2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             ((r1 * r1 + r2 * r2 - dist * dist) / 4.0 - r1 * r2 / 2.0).sqrt(),
@@ -176,15 +176,15 @@ impl Circ2dBisec {
             } else if self.intersection == 2 {
                 if self.sameradius {
                     if index == 1 {
-                        let mut l = Lin2d::new(pcen, medcen);
+                        let l = Lin2d::new(pcen, medcen);
                         bissol = Bisec::Line(l);
                     } else if index == 2 {
-                        let mut e = elips2d(&acencen, r1, (r1 * r1 - dist * dist / 4.0).sqrt());
+                        let e = elips2d(&acencen, r1, (r1 * r1 - dist * dist / 4.0).sqrt());
                         bissol = Bisec::Ellipse(e);
                     }
                 } else {
                     if index == 1 {
-                        let mut h1: Hypr2d;
+                        let h1: Hypr2d;
                         h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
@@ -192,14 +192,14 @@ impl Circ2dBisec {
                         );
                         bissol = Bisec::Hyperbola(h1);
                     } else if index == 2 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0,
                         );
                         bissol = Bisec::Hyperbola(h1.other_branch());
                     } else if index == 3 {
-                        let mut e = elips2d(
+                        let e = elips2d(
                             &acencen,
                             (r1 + r2) / 2.0,
                             ((r1 * r1 + r2 * r2 - dist * dist) / 4.0 + r1 * r2 / 2.0).sqrt(),
@@ -210,25 +210,25 @@ impl Circ2dBisec {
             } else if self.intersection == 3 {
                 if self.sameradius {
                     if index == 1 {
-                        let mut l = Lin2d::new(pcen, dircen);
+                        let l = Lin2d::new(pcen, dircen);
                         bissol = Bisec::Line(l);
                     } else if index == 2 {
-                        let mut l = Lin2d::new(pcen, medcen);
+                        let l = Lin2d::new(pcen, medcen);
                         bissol = Bisec::Line(l);
                     }
                 } else {
                     if index == 1 {
-                        let mut l = Lin2d::new(pcen, dircen);
+                        let l = Lin2d::new(pcen, dircen);
                         bissol = Bisec::Line(l);
                     } else if index == 2 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0,
                         );
                         bissol = Bisec::Hyperbola(h1);
                     } else if index == 3 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0,
@@ -239,39 +239,39 @@ impl Circ2dBisec {
             } else if self.intersection == 4 {
                 if self.sameradius {
                     if index == 1 {
-                        let mut l = Lin2d::new(pcen, medcen);
+                        let l = Lin2d::new(pcen, medcen);
                         bissol = Bisec::Line(l);
                     } else if index == 2 {
-                        let mut h1 = hypr2d(&acencen, r1, (dist * dist - 4.0 * r1 * r1).sqrt() / 2.0);
+                        let h1 = hypr2d(&acencen, r1, (dist * dist - 4.0 * r1 * r1).sqrt() / 2.0);
                         bissol = Bisec::Hyperbola(h1);
                     } else if index == 3 {
-                        let mut h1 = hypr2d(&acencen, r1, (dist * dist - 4.0 * r1 * r1).sqrt() / 2.0);
+                        let h1 = hypr2d(&acencen, r1, (dist * dist - 4.0 * r1 * r1).sqrt() / 2.0);
                         bissol = Bisec::Hyperbola(h1.other_branch());
                     }
                 } else {
                     if index == 1 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0,
                         );
                         bissol = Bisec::Hyperbola(h1);
                     } else if index == 2 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 - r2) / 2.0,
                             (dist * dist - (r1 - r2) * (r1 - r2)).sqrt() / 2.0,
                         );
                         bissol = Bisec::Hyperbola(h1.other_branch());
                     } else if index == 3 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 + r2) / 2.0,
                             (dist * dist - (r1 + r2) * (r1 + r2)).sqrt() / 2.0,
                         );
                         bissol = Bisec::Hyperbola(h1);
                     } else if index == 4 {
-                        let mut h1 = hypr2d(
+                        let h1 = hypr2d(
                             &acencen,
                             (r1 + r2) / 2.0,
                             (dist * dist - (r1 + r2) * (r1 + r2)).sqrt() / 2.0,

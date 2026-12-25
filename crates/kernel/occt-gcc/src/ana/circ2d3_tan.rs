@@ -65,8 +65,8 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(16);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -84,23 +84,23 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut cir1 = qualified1.qualified();
-        let mut cir2 = qualified2.qualified();
-        let mut cir3 = qualified3.qualified();
-        let mut r1 = cir1.radius();
-        let mut r2 = cir2.radius();
-        let mut r3 = cir3.radius();
-        let mut center1 = *cir1.location();
-        let mut center2 = *cir2.location();
-        let mut center3 = *cir3.location();
-        let mut x1 = center1.x();
-        let mut x2 = center2.x();
-        let mut x3 = center3.x();
-        let mut y1 = center1.y();
-        let mut y2 = center2.y();
-        let mut y3 = center3.y();
-        let mut dir2 = center1.xy() - center2.xy();
-        let mut dir3 = center1.xy() - center3.xy();
+        let cir1 = qualified1.qualified();
+        let cir2 = qualified2.qualified();
+        let cir3 = qualified3.qualified();
+        let r1 = cir1.radius();
+        let r2 = cir2.radius();
+        let r3 = cir3.radius();
+        let center1 = *cir1.location();
+        let center2 = *cir2.location();
+        let center3 = *cir3.location();
+        let x1 = center1.x();
+        let x2 = center2.x();
+        let x3 = center3.x();
+        let y1 = center1.y();
+        let y2 = center2.y();
+        let y3 = center3.y();
+        let dir2 = center1.xy() - center2.xy();
+        let dir3 = center1.xy() - center3.xy();
         if (r1 - r2).abs() <= tolerance && center1.is_equal(&center2, tolerance)
             || (r1 - r3).abs() <= tolerance && center1.is_equal(&center3, tolerance)
             || (r2 - r3).abs() <= tolerance && center2.is_equal(&center3, tolerance)
@@ -108,9 +108,9 @@ impl Circ2d3Tan {
             return Ok(s);
         } else {
             if dir2.crossed(dir3).abs() <= tolerance {
-                let mut dist1 = center1.distance(&center2);
-                let mut dist2 = center1.distance(&center3);
-                let mut dist3 = center2.distance(&center3);
+                let dist1 = center1.distance(&center2);
+                let dist2 = center1.distance(&center3);
+                let dist3 = center2.distance(&center3);
                 if ((r1 - r2).abs() - dist1).abs() <= tolerance {
                     if ((r1 - r3).abs() - dist2).abs() <= tolerance {
                         if ((r2 - r3).abs() - dist3).abs() <= tolerance {
@@ -167,7 +167,7 @@ impl Circ2d3Tan {
         let mut d: f64;
         let mut e: f64;
         let mut is_same: bool;
-        let mut is_touch: bool;
+        let is_touch: bool;
         let mut first_index: i32;
         let mut i: i32;
         let mut j: i32;
@@ -337,7 +337,7 @@ impl Circ2d3Tan {
                 a = c2_2;
                 b = 2.0 * e2_2;
                 c = f2_2;
-                let mut y_roots = DirectPolynomialRoots::quadratic(a, b, c);
+                let y_roots = DirectPolynomialRoots::quadratic(a, b, c);
                 if y_roots.is_done() && !y_roots.infinite_roots() {
                     k = 1;
                     while k <= y_roots.nb_solutions() {
@@ -350,7 +350,7 @@ impl Circ2d3Tan {
                             a = a3_2;
                             b = 2.0 * (b3_2 * y + d3_2);
                             c = c3_2 * (y * y) + 2.0 * e3_2 * y + f3_2;
-                            let mut x_roots = DirectPolynomialRoots::quadratic(a, b, c);
+                            let x_roots = DirectPolynomialRoots::quadratic(a, b, c);
                             if x_roots.is_done() && !x_roots.infinite_roots() {
                                 j = 1;
                                 while j <= x_roots.nb_solutions() {
@@ -385,7 +385,7 @@ impl Circ2d3Tan {
                 // Special case: one circle touches other
                 if is_touch {
                     // Derivation of the equation Ay4 + By3 + Cy2 + Dy + E
-                    let mut y_roots1 = DirectPolynomialRoots::cubic(4.0 * a, 3.0 * b, 2.0 * c, d);
+                    let y_roots1 = DirectPolynomialRoots::cubic(4.0 * a, 3.0 * b, 2.0 * c, d);
                     if y_roots1.is_done() && !y_roots1.infinite_roots() {
                         k = 1;
                         while k <= y_roots1.nb_solutions() {
@@ -414,7 +414,7 @@ impl Circ2d3Tan {
                         }
                     }
                 }
-                let mut y_roots1 = DirectPolynomialRoots::quartic(a, b, c, d, e);
+                let y_roots1 = DirectPolynomialRoots::quartic(a, b, c, d, e);
                 if y_roots1.is_done() && !y_roots1.infinite_roots() {
                     k = 1;
                     while k <= y_roots1.nb_solutions() {
@@ -450,7 +450,7 @@ impl Circ2d3Tan {
                 s_2 = 2.0 * b3_2 - 2.0 * a3_2 * b2_2 / a2_2;
                 v = 2.0 * d3_2 - 2.0 * d2_2 * a3_2 / a2_2;
                 if s_2.abs() <= tolerance && v.abs() <= tolerance {
-                    let mut y_roots = DirectPolynomialRoots::quadratic(m, n, t);
+                    let y_roots = DirectPolynomialRoots::quadratic(m, n, t);
                     if y_roots.is_done() && !y_roots.infinite_roots() {
                         k = 1;
                         while k <= y_roots.nb_solutions() {
@@ -469,7 +469,7 @@ impl Circ2d3Tan {
                                 a = a2_2;
                                 b = 2.0 * (b2_2 * y + d2_2);
                                 c = c2_2 * y * y + 2.0 * e2_2 * y + f2_2;
-                                let mut x_roots = DirectPolynomialRoots::quadratic(a, b, c);
+                                let x_roots = DirectPolynomialRoots::quadratic(a, b, c);
                                 if x_roots.is_done() && !x_roots.infinite_roots() {
                                     l = 1;
                                     while l <= x_roots.nb_solutions() {
@@ -502,7 +502,7 @@ impl Circ2d3Tan {
                     // Special case: one circle touches other
                     if is_touch {
                         // Derivation of the equation Ay4 + By3 + Cy2 + Dy + E
-                        let mut y_roots1 = DirectPolynomialRoots::cubic(4.0 * a, 3.0 * b, 2.0 * c, d);
+                        let y_roots1 = DirectPolynomialRoots::cubic(4.0 * a, 3.0 * b, 2.0 * c, d);
                         if y_roots1.is_done() && !y_roots1.infinite_roots() {
                             k = 1;
                             while k <= y_roots1.nb_solutions() {
@@ -532,7 +532,7 @@ impl Circ2d3Tan {
                                         a = a2_2;
                                         b = 2.0 * (b2_2 * y + d2_2);
                                         c = c2_2 * y * y + 2.0 * e2_2 * y + f2_2;
-                                        let mut x_roots = DirectPolynomialRoots::quadratic(a, b, c);
+                                        let x_roots = DirectPolynomialRoots::quadratic(a, b, c);
                                         if x_roots.is_done() && !x_roots.infinite_roots() {
                                             l = 1;
                                             while l <= x_roots.nb_solutions() {
@@ -552,7 +552,7 @@ impl Circ2d3Tan {
                             }
                         }
                     }
-                    let mut y_roots = DirectPolynomialRoots::quartic(a, b, c, d, e);
+                    let y_roots = DirectPolynomialRoots::quartic(a, b, c, d, e);
                     if y_roots.is_done() && !y_roots.infinite_roots() {
                         k = 1;
                         while k <= y_roots.nb_solutions() {
@@ -578,7 +578,7 @@ impl Circ2d3Tan {
                                 a = a2_2;
                                 b = 2.0 * (b2_2 * y + d2_2);
                                 c = c2_2 * y * y + 2.0 * e2_2 * y + f2_2;
-                                let mut x_roots = DirectPolynomialRoots::quadratic(a, b, c);
+                                let x_roots = DirectPolynomialRoots::quadratic(a, b, c);
                                 if x_roots.is_done() && !x_roots.infinite_roots() {
                                     l = 1;
                                     while l <= x_roots.nb_solutions() {
@@ -790,10 +790,10 @@ impl Circ2d3Tan {
                 if s.nbr_sol > s.cirsol.upper() {
                     s.nbr_sol = s.cirsol.upper();
                 }
-                let mut center = Pnt2d::new(x_sol.at(j)?, y_sol.at(j)?);
+                let center = Pnt2d::new(x_sol.at(j)?, y_sol.at(j)?);
                 s.cirsol
                     .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), r_sol.at(j)?))?;
-                let mut distcc1 = center.distance(&center1);
+                let distcc1 = center.distance(&center1);
                 if !qualified1.is_unqualified() {
                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                 } else if (distcc1 + r_sol.at(j)? - r1).abs() <= tol {
@@ -803,7 +803,7 @@ impl Circ2d3Tan {
                 } else {
                     s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                 }
-                let mut distcc2 = center.distance(&center1);
+                let distcc2 = center.distance(&center1);
                 if !qualified2.is_unqualified() {
                     s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                 } else if (distcc2 + r_sol.at(j)? - r2).abs() <= tol {
@@ -813,7 +813,7 @@ impl Circ2d3Tan {
                 } else {
                     s.qualifier2.set(s.nbr_sol, Position::Enclosing)?;
                 }
-                let mut distcc3 = center.distance(&center1);
+                let distcc3 = center.distance(&center1);
                 if !qualified3.is_unqualified() {
                     s.qualifier3.set(s.nbr_sol, qualified3.qualifier())?;
                 } else if (distcc3 + r_sol.at(j)? - r3).abs() <= tol {
@@ -827,7 +827,7 @@ impl Circ2d3Tan {
                     s.the_same1.set(s.nbr_sol, 1)?;
                 } else {
                     s.the_same1.set(s.nbr_sol, 0)?;
-                    let mut dc: Dir2d;
+                    let dc: Dir2d;
                     if i == 2 || i == 5 || i == 6 || i == 8 || r_sol.at(j)? > r1 {
                         dc = dir2d_xy(cir1.location().xy() - center.xy());
                     } else {
@@ -846,7 +846,7 @@ impl Circ2d3Tan {
                     s.the_same2.set(s.nbr_sol, 1)?;
                 } else {
                     s.the_same2.set(s.nbr_sol, 0)?;
-                    let mut dc: Dir2d;
+                    let dc: Dir2d;
                     if i == 3 || i == 5 || i == 7 || i == 8 || r_sol.at(j)? > r2 {
                         dc = dir2d_xy(cir2.location().xy() - center.xy());
                     } else {
@@ -865,7 +865,7 @@ impl Circ2d3Tan {
                     s.the_same3.set(s.nbr_sol, 1)?;
                 } else {
                     s.the_same3.set(s.nbr_sol, 0)?;
-                    let mut dc: Dir2d;
+                    let dc: Dir2d;
                     if i == 4 || i == 6 || i == 7 || i == 8 || r_sol.at(j)? > r3 {
                         dc = dir2d_xy(cir3.location().xy() - center.xy());
                     } else {
@@ -897,8 +897,8 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(16);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -913,29 +913,29 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut c2 = qualified2.qualified();
-        let mut l3 = qualified3.qualified();
-        let mut r1 = c1.radius();
-        let mut r2 = c2.radius();
-        let mut center1 = *c1.location();
-        let mut center2 = *c2.location();
-        let mut origin3 = *l3.location();
-        let mut dir3 = *l3.direction();
-        let mut norm_l3 = dir2d(-dir3.y(), dir3.x());
+        let c1 = qualified1.qualified();
+        let c2 = qualified2.qualified();
+        let l3 = qualified3.qualified();
+        let r1 = c1.radius();
+        let r2 = c2.radius();
+        let center1 = *c1.location();
+        let _center2 = *c2.location();
+        let origin3 = *l3.location();
+        let dir3 = *l3.direction();
+        let norm_l3 = dir2d(-dir3.y(), dir3.x());
         let mut radius: Arr1<f64> = Arr1::new(2);
-        let mut bis1 = CircLin2dBisec::circ_lin(&c1, &l3)?;
-        let mut bis2 = CircLin2dBisec::circ_lin(&c2, &l3)?;
+        let bis1 = CircLin2dBisec::circ_lin(&c1, &l3)?;
+        let bis2 = CircLin2dBisec::circ_lin(&c2, &l3)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution1 = bis1.nb_solutions()?;
-            let mut nbsolution2 = bis2.nb_solutions()?;
+            let nbsolution1 = bis1.nb_solutions()?;
+            let nbsolution2 = bis2.nb_solutions()?;
             for i in 1..=nbsolution1 {
-                let mut sol1 = bis1.this_solution(i)?;
-                let mut typ1 = sol1.arc_type();
+                let sol1 = bis1.this_solution(i)?;
+                let typ1 = sol1.arc_type();
                 let mut intp = AnaIntersection::default();
                 for k in 1..=nbsolution2 {
-                    let mut sol2 = bis2.this_solution(k)?;
-                    let mut typ2 = sol2.arc_type();
+                    let sol2 = bis2.this_solution(k)?;
+                    let typ2 = sol2.arc_type();
                     if typ1 == IType::Lin {
                         if typ2 == IType::Lin {
                             intp.perform_lin_lin(&sol1.line()?, &sol2.line()?);
@@ -953,14 +953,14 @@ impl Circ2d3Tan {
                         if !intp.is_empty()? {
                             for j in 1..=intp.nb_points()? {
                                 let mut rradius = 0.0;
-                                let mut center = *intp.point(j)?.value();
+                                let center = *intp.point(j)?.value();
                                 // Pop : if the coordinates are too great, no creation
                                 if center.x() > 10000000000.0 || center.y() > 10000000000.0 {
                                     break;
                                 }
-                                let mut dist1 = center.distance(c1.location());
-                                let mut dist2 = center.distance(c2.location());
-                                let mut dist3 = l3.distance(&center);
+                                let dist1 = center.distance(c1.location());
+                                let dist2 = center.distance(c2.location());
+                                let dist3 = l3.distance(&center);
                                 // Pop : if the coordinates are too great, no creation
                                 if dist3 > 10000000000.0 {
                                     break;
@@ -1063,7 +1063,7 @@ impl Circ2d3Tan {
                                         s.nbr_sol += 1;
                                         s.cirsol
                                             .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(ind3)?))?;
-                                        let mut distcc1 = center.distance(&center1);
+                                        let distcc1 = center.distance(&center1);
                                         if !qualified1.is_unqualified() {
                                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                         } else if (distcc1 + radius.at(ind3)? - r1).abs() < tol {
@@ -1073,7 +1073,7 @@ impl Circ2d3Tan {
                                         } else {
                                             s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                                         }
-                                        let mut distcc2 = center.distance(&center1);
+                                        let distcc2 = center.distance(&center1);
                                         if !qualified2.is_unqualified() {
                                             s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                                         } else if (distcc2 + radius.at(ind3)? - r2).abs() < tol {
@@ -1083,7 +1083,7 @@ impl Circ2d3Tan {
                                         } else {
                                             s.qualifier2.set(s.nbr_sol, Position::Enclosing)?;
                                         }
-                                        let mut dc3 = dir2d_xy(origin3.xy() - center.xy());
+                                        let dc3 = dir2d_xy(origin3.xy() - center.xy());
                                         if !qualified3.is_unqualified() {
                                             s.qualifier3.set(s.nbr_sol, qualified3.qualifier())?;
                                         } else if dc3.dot(&norm_l3) > 0.0 {
@@ -1097,7 +1097,7 @@ impl Circ2d3Tan {
                                             s.the_same1.set(s.nbr_sol, 1)?;
                                         } else {
                                             s.the_same1.set(s.nbr_sol, 0)?;
-                                            let mut dc = dir2d_xy(c1.location().xy() - center.xy());
+                                            let dc = dir2d_xy(c1.location().xy() - center.xy());
                                             s.pnttg1sol.set(
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(ind3)? * dc.xy()),
@@ -1137,7 +1137,7 @@ impl Circ2d3Tan {
                                             s.the_same2.set(s.nbr_sol, 1)?;
                                         } else {
                                             s.the_same2.set(s.nbr_sol, 0)?;
-                                            let mut dc = dir2d_xy(c2.location().xy() - center.xy());
+                                            let dc = dir2d_xy(c2.location().xy() - center.xy());
                                             s.pnttg2sol.set(
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(ind3)? * dc.xy()),
@@ -1173,7 +1173,7 @@ impl Circ2d3Tan {
                                         }
                                         s.the_same3.set(s.nbr_sol, 0)?;
                                         let mut dc = dir2d_xy(l3.location().xy() - center.xy());
-                                        let mut sign = dc.dot(&dir2d(-l3.direction().y(), l3.direction().x()));
+                                        let sign = dc.dot(&dir2d(-l3.direction().y(), l3.direction().x()));
                                         dc = dir2d_xy(sign * XY::new(-l3.direction().y(), l3.direction().x()));
                                         s.pnttg3sol
                                             .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(ind3)? * dc.xy()))?;
@@ -1210,8 +1210,8 @@ impl Circ2d3Tan {
         let mut s = Circ2d3Tan::empty(8);
 
         s.the_same1.init(0);
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -1223,26 +1223,26 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut l3 = qualified3.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
-        let mut origin2 = *l2.location();
-        let mut dir2 = *l2.direction();
-        let mut norm_l2 = dir2d(-dir2.y(), dir2.x());
-        let mut origin3 = *l3.location();
-        let mut dir3 = *l3.direction();
-        let mut norm_l3 = dir2d(-dir3.y(), dir3.x());
+        let c1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let l3 = qualified3.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
+        let origin2 = *l2.location();
+        let dir2 = *l2.direction();
+        let norm_l2 = dir2d(-dir2.y(), dir2.x());
+        let origin3 = *l3.location();
+        let dir3 = *l3.direction();
+        let norm_l3 = dir2d(-dir3.y(), dir3.x());
         let mut radius: Arr1<f64> = Arr1::new(2);
-        let mut bis1 = CircLin2dBisec::circ_lin(&c1, &l2)?;
-        let mut bis2 = Lin2dBisec::lin_lin(&l2, &l3)?;
+        let bis1 = CircLin2dBisec::circ_lin(&c1, &l2)?;
+        let bis2 = Lin2dBisec::lin_lin(&l2, &l3)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution1 = bis1.nb_solutions()?;
-            let mut nbsolution2 = bis2.nb_solutions()?;
+            let nbsolution1 = bis1.nb_solutions()?;
+            let nbsolution2 = bis2.nb_solutions()?;
             for i in 1..=nbsolution1 {
-                let mut sol1 = bis1.this_solution(i)?;
-                let mut typ1 = sol1.arc_type();
+                let sol1 = bis1.this_solution(i)?;
+                let typ1 = sol1.arc_type();
                 let mut intp = AnaIntersection::default();
                 for k in 1..=nbsolution2 {
                     if typ1 == IType::Lin {
@@ -1253,10 +1253,10 @@ impl Circ2d3Tan {
                     if intp.is_done() {
                         if !intp.is_empty()? && !intp.parallel_elements()? && !intp.identical_elements()? {
                             for j in 1..=intp.nb_points()? {
-                                let mut center = *intp.point(j)?.value();
-                                let mut dist1 = center.distance(&center1);
-                                let mut dist2 = l2.distance(&center);
-                                let mut dist3 = l3.distance(&center);
+                                let center = *intp.point(j)?.value();
+                                let dist1 = center.distance(&center1);
+                                let dist2 = l2.distance(&center);
+                                let dist3 = l3.distance(&center);
                                 let mut nbsol1 = 0;
                                 let mut nbsol3 = 0;
                                 let mut ok = false;
@@ -1341,7 +1341,7 @@ impl Circ2d3Tan {
                                         s.nbr_sol += 1;
                                         s.cirsol
                                             .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(m)?))?;
-                                        let mut distcc1 = center.distance(&center1);
+                                        let distcc1 = center.distance(&center1);
                                         if !qualified1.is_unqualified() {
                                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                         } else if (distcc1 + radius.at(m)? - r1).abs() < tol {
@@ -1351,7 +1351,7 @@ impl Circ2d3Tan {
                                         } else {
                                             s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                                         }
-                                        let mut dc2 = dir2d_xy(origin2.xy() - center.xy());
+                                        let dc2 = dir2d_xy(origin2.xy() - center.xy());
                                         if !qualified2.is_unqualified() {
                                             s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                                         } else if dc2.dot(&norm_l2) > 0.0 {
@@ -1359,7 +1359,7 @@ impl Circ2d3Tan {
                                         } else {
                                             s.qualifier2.set(s.nbr_sol, Position::Enclosed)?;
                                         }
-                                        let mut dc3 = dir2d_xy(origin3.xy() - center.xy());
+                                        let dc3 = dir2d_xy(origin3.xy() - center.xy());
                                         if !qualified3.is_unqualified() {
                                             s.qualifier3.set(s.nbr_sol, qualified3.qualifier())?;
                                         } else if dc3.dot(&norm_l3) > 0.0 {
@@ -1373,7 +1373,7 @@ impl Circ2d3Tan {
                                             s.the_same1.set(s.nbr_sol, 1)?;
                                         } else {
                                             s.the_same1.set(s.nbr_sol, 0)?;
-                                            let mut dc = dir2d_xy(center1.xy() - center.xy());
+                                            let dc = dir2d_xy(center1.xy() - center.xy());
                                             s.pnttg1sol.set(
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(m)? * dc.xy()),
@@ -1448,7 +1448,7 @@ impl Circ2d3Tan {
         s.the_same1.init(0);
         s.the_same2.init(0);
         s.the_same3.init(0);
-        let mut dirx = Dir2d::DX;
+        let dirx = Dir2d::DX;
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified())
@@ -1457,32 +1457,32 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut l1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut l3 = qualified3.qualified();
-        let mut origin1 = *l1.location();
-        let mut dir1 = *l1.direction();
-        let mut norm_l1 = dir2d(-dir1.y(), dir1.x());
-        let mut origin2 = *l2.location();
-        let mut dir2 = *l2.direction();
-        let mut norm_l2 = dir2d(-dir2.y(), dir2.x());
-        let mut origin3 = *l3.location();
-        let mut dir3 = *l3.direction();
-        let mut norm_l3 = dir2d(-dir3.y(), dir3.x());
-        let mut xloc1 = origin1.x();
-        let mut xloc2 = origin2.x();
-        let mut xloc3 = origin3.x();
-        let mut yloc1 = origin1.y();
-        let mut yloc2 = origin2.y();
-        let mut yloc3 = origin3.y();
-        let mut xdir1 = dir1.x();
-        let mut xdir2 = dir2.x();
-        let mut xdir3 = dir3.x();
-        let mut ydir1 = dir1.y();
-        let mut ydir2 = dir2.y();
-        let mut ydir3 = dir3.y();
-        let mut bisec1 = Lin2dBisec::lin_lin(&l1, &l2)?;
-        let mut bisec2 = Lin2dBisec::lin_lin(&l1, &l3)?;
+        let l1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let l3 = qualified3.qualified();
+        let origin1 = *l1.location();
+        let dir1 = *l1.direction();
+        let norm_l1 = dir2d(-dir1.y(), dir1.x());
+        let origin2 = *l2.location();
+        let dir2 = *l2.direction();
+        let norm_l2 = dir2d(-dir2.y(), dir2.x());
+        let origin3 = *l3.location();
+        let dir3 = *l3.direction();
+        let norm_l3 = dir2d(-dir3.y(), dir3.x());
+        let xloc1 = origin1.x();
+        let xloc2 = origin2.x();
+        let xloc3 = origin3.x();
+        let yloc1 = origin1.y();
+        let yloc2 = origin2.y();
+        let yloc3 = origin3.y();
+        let xdir1 = dir1.x();
+        let xdir2 = dir2.x();
+        let xdir3 = dir3.x();
+        let ydir1 = dir1.y();
+        let ydir2 = dir2.y();
+        let ydir3 = dir3.y();
+        let bisec1 = Lin2dBisec::lin_lin(&l1, &l2)?;
+        let bisec2 = Lin2dBisec::lin_lin(&l1, &l3)?;
         let mut ncote1 = 0;
         let mut ncote2 = 0;
         let mut ncote3 = 0;
@@ -1493,20 +1493,20 @@ impl Circ2d3Tan {
         if bisec1.is_done() && bisec2.is_done() {
             for i in 1..=bisec1.nb_solutions()? {
                 for j in 1..=bisec2.nb_solutions()? {
-                    let mut intp = AnaIntersection::lin_lin(&bisec1.this_solution(i)?, &bisec2.this_solution(j)?);
+                    let intp = AnaIntersection::lin_lin(&bisec1.this_solution(i)?, &bisec2.this_solution(j)?);
                     if intp.is_done() {
                         if !intp.is_empty()? {
                             for k in 1..=intp.nb_points()? {
                                 nbsol += 1;
-                                let mut radius = (l1.distance(intp.point(k)?.value())
+                                let radius = (l1.distance(intp.point(k)?.value())
                                     + l2.distance(intp.point(k)?.value())
                                     + l3.distance(intp.point(k)?.value()))
                                     / 3.0;
-                                let mut center = *intp.point(k)?.value();
-                                let mut cx = center.x();
-                                let mut cy = center.y();
+                                let center = *intp.point(k)?.value();
+                                let cx = center.x();
+                                let cy = center.y();
                                 s.cirsol.set(nbsol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                                let mut dc1 = dir2d_xy(origin1.xy() - center.xy());
+                                let dc1 = dir2d_xy(origin1.xy() - center.xy());
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(nbsol, qualified1.qualifier())?;
                                 } else if dc1.dot(&norm_l1) > 0.0 {
@@ -1514,7 +1514,7 @@ impl Circ2d3Tan {
                                 } else {
                                     s.qualifier1.set(nbsol, Position::Enclosed)?;
                                 }
-                                let mut dc2 = dir2d_xy(origin2.xy() - center.xy());
+                                let dc2 = dir2d_xy(origin2.xy() - center.xy());
                                 if !qualified2.is_unqualified() {
                                     s.qualifier2.set(nbsol, qualified2.qualifier())?;
                                 } else if dc2.dot(&norm_l2) > 0.0 {
@@ -1522,7 +1522,7 @@ impl Circ2d3Tan {
                                 } else {
                                     s.qualifier2.set(nbsol, Position::Enclosed)?;
                                 }
-                                let mut dc3 = dir2d_xy(origin3.xy() - center.xy());
+                                let dc3 = dir2d_xy(origin3.xy() - center.xy());
                                 if !qualified3.is_unqualified() {
                                     s.qualifier3.set(nbsol, qualified3.qualifier())?;
                                 } else if dc3.dot(&norm_l3) > 0.0 {
@@ -1768,8 +1768,8 @@ impl Circ2d3Tan {
                         {
                             s.nbr_sol += 1;
                             s.cirsol.set(s.nbr_sol, s.cirsol.at(i)?)?;
-                            let mut radius = s.cirsol.at(s.nbr_sol)?.radius();
-                            let mut center = *s.cirsol.at(s.nbr_sol)?.location();
+                            let radius = s.cirsol.at(s.nbr_sol)?.radius();
+                            let center = *s.cirsol.at(s.nbr_sol)?.location();
                             let mut dc = dir2d_xy(origin1.xy() - center.xy());
                             let mut sign = dc.dot(&dir2d(-dir1.y(), dir1.x()));
                             dc = dir2d_xy(sign * XY::new(-dir1.y(), dir1.x()));
@@ -1820,8 +1820,8 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(20);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -1835,25 +1835,25 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut c2 = qualified2.qualified();
-        let mut r1 = c1.radius();
-        let mut r2 = c2.radius();
-        let mut center1 = *c1.location();
-        let mut center2 = *c2.location();
+        let c1 = qualified1.qualified();
+        let c2 = qualified2.qualified();
+        let r1 = c1.radius();
+        let r2 = c2.radius();
+        let center1 = *c1.location();
+        let center2 = *c2.location();
         let mut radius: Arr1<f64> = Arr1::new(2);
-        let mut bis1 = Circ2dBisec::circ_circ(&c1, &c2)?;
-        let mut bis2 = CircPnt2dBisec::circ_pnt(&c1, point3)?;
+        let bis1 = Circ2dBisec::circ_circ(&c1, &c2)?;
+        let bis2 = CircPnt2dBisec::circ_pnt(&c1, point3)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution1 = bis1.nb_solutions()?;
-            let mut nbsolution2 = bis2.nb_solutions()?;
+            let nbsolution1 = bis1.nb_solutions()?;
+            let nbsolution2 = bis2.nb_solutions()?;
             for i in 1..=nbsolution1 {
-                let mut sol1 = bis1.this_solution(i)?;
-                let mut typ1 = sol1.arc_type();
+                let sol1 = bis1.this_solution(i)?;
+                let typ1 = sol1.arc_type();
                 let mut intp = AnaIntersection::default();
                 for k in 1..=nbsolution2 {
-                    let mut sol2 = bis2.this_solution(k)?;
-                    let mut typ2 = sol2.arc_type();
+                    let sol2 = bis2.this_solution(k)?;
+                    let typ2 = sol2.arc_type();
                     if typ1 == IType::Cir {
                         if typ2 == IType::Cir {
                             intp.perform_circ_circ(&sol1.circle()?, &sol2.circle()?);
@@ -1899,10 +1899,10 @@ impl Circ2d3Tan {
                         if !intp.is_empty()? {
                             for j in 1..=intp.nb_points()? {
                                 let mut rradius = 0.0;
-                                let mut center = *intp.point(j)?.value();
-                                let mut dist1 = center.distance(&center1);
-                                let mut dist2 = center.distance(&center2);
-                                let mut dist3 = center.distance(point3);
+                                let center = *intp.point(j)?.value();
+                                let dist1 = center.distance(&center1);
+                                let dist2 = center.distance(&center2);
+                                let dist3 = center.distance(point3);
                                 let mut nbsol1 = 0;
                                 let mut nbsol2 = 0;
                                 let mut nbsol3 = 0;
@@ -1987,7 +1987,7 @@ impl Circ2d3Tan {
                                         s.nbr_sol += 1;
                                         s.cirsol
                                             .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(k1)?))?;
-                                        let mut distcc1 = center.distance(&center1);
+                                        let distcc1 = center.distance(&center1);
                                         if !qualified1.is_unqualified() {
                                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                         } else if (distcc1 + radius.at(k1)? - r1).abs() < tol {
@@ -1997,7 +1997,7 @@ impl Circ2d3Tan {
                                         } else {
                                             s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                                         }
-                                        let mut distcc2 = center.distance(&center2);
+                                        let distcc2 = center.distance(&center2);
                                         if !qualified2.is_unqualified() {
                                             s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                                         } else if (distcc2 + radius.at(k1)? - r2).abs() < tol {
@@ -2042,7 +2042,7 @@ impl Circ2d3Tan {
                                             s.the_same2.set(s.nbr_sol, 1)?;
                                         } else {
                                             s.the_same2.set(s.nbr_sol, 0)?;
-                                            let mut dc = dir2d_xy(center2.xy() - center.xy());
+                                            let dc = dir2d_xy(center2.xy() - center.xy());
                                             // Case of concentric circles :
                                             // 2nd tangency point is at the other side of the circle solution
                                             let mut alpha = 1.0;
@@ -2101,8 +2101,8 @@ impl Circ2d3Tan {
         let mut kk: i32;
         kk = 1;
         while kk <= s.nbr_sol {
-            let mut cc = s.cirsol.at(kk)?;
-            let mut nr = cc.location().distance(point3);
+            let cc = s.cirsol.at(kk)?;
+            let nr = cc.location().distance(point3);
             if (nr - cc.radius()).abs() > tol {
                 s.cirsol.at_mut(kk)?.set_radius(nr)?;
             }
@@ -2110,13 +2110,13 @@ impl Circ2d3Tan {
         }
         // Debug to eliminate multiple solution
         // This happens in case of intersection line hyperbola
-        let mut tol2 = tol * tol;
+        let tol2 = tol * tol;
         kk = 1;
         while kk < s.nbr_sol {
-            let mut pk = *s.cirsol.at(kk)?.location();
+            let pk = *s.cirsol.at(kk)?.location();
             let mut ll = kk + 1;
             while ll <= s.nbr_sol {
-                let mut pl = *s.cirsol.at(ll)?.location();
+                let pl = *s.cirsol.at(ll)?.location();
                 if pk.square_distance(&pl) < tol2 {
                     for mm in ll + 1..=s.nbr_sol {
                         s.cirsol.set(mm - 1, s.cirsol.at(mm)?)?;
@@ -2151,10 +2151,10 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(4);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
-        let mut max_rad = 10000000000.0;
-        let mut min_rad = 1e-06;
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let max_rad = 10000000000.0;
+        let min_rad = 1e-06;
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -2165,23 +2165,23 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
-        let mut origin2 = *l2.location();
-        let mut dir2 = *l2.direction();
-        let mut norm_l2 = dir2d(-dir2.y(), dir2.x());
+        let c1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
+        let origin2 = *l2.location();
+        let dir2 = *l2.direction();
+        let norm_l2 = dir2d(-dir2.y(), dir2.x());
         let mut radius: Arr1<f64> = Arr1::new(2);
-        let mut bis1 = CircLin2dBisec::circ_lin(&c1, &l2)?;
-        let mut bis2 = LinPnt2dBisec::lin_pnt(&l2, point3)?;
+        let bis1 = CircLin2dBisec::circ_lin(&c1, &l2)?;
+        let bis2 = LinPnt2dBisec::lin_pnt(&l2, point3)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution1 = bis1.nb_solutions()?;
+            let nbsolution1 = bis1.nb_solutions()?;
             for i in 1..=nbsolution1 {
-                let mut sol1 = bis1.this_solution(i)?;
-                let mut sol2 = bis2.this_solution()?;
-                let mut typ1 = sol1.arc_type();
-                let mut typ2 = sol2.arc_type();
+                let sol1 = bis1.this_solution(i)?;
+                let sol2 = bis2.this_solution()?;
+                let typ1 = sol1.arc_type();
+                let typ2 = sol2.arc_type();
                 let mut intp = AnaIntersection::default();
                 if typ1 == IType::Lin {
                     if typ2 == IType::Lin {
@@ -2199,10 +2199,10 @@ impl Circ2d3Tan {
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         for j in 1..=intp.nb_points()? {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = center.distance(c1.location());
-                            let mut dist2 = l2.distance(&center);
-                            let mut dist3 = center.distance(point3);
+                            let center = *intp.point(j)?.value();
+                            let dist1 = center.distance(c1.location());
+                            let dist2 = l2.distance(&center);
+                            let dist3 = center.distance(point3);
                             let mut nbsol1 = 0;
                             let mut nbsol3 = 0;
                             let mut ok = false;
@@ -2279,7 +2279,7 @@ impl Circ2d3Tan {
                                     s.nbr_sol += 1;
                                     s.cirsol
                                         .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(k)?))?;
-                                    let mut distcc1 = center.distance(&center1);
+                                    let distcc1 = center.distance(&center1);
                                     if !qualified1.is_unqualified() {
                                         s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                     } else if (distcc1 + radius.at(k)? - r1).abs() < tol {
@@ -2289,7 +2289,7 @@ impl Circ2d3Tan {
                                     } else {
                                         s.qualifier1.set(s.nbr_sol, Position::Enclosing)?;
                                     }
-                                    let mut dc2 = dir2d_xy(origin2.xy() - center.xy());
+                                    let dc2 = dir2d_xy(origin2.xy() - center.xy());
                                     if !qualified2.is_unqualified() {
                                         s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                                     } else if dc2.dot(&norm_l2) > 0.0 {
@@ -2304,7 +2304,7 @@ impl Circ2d3Tan {
                                         s.the_same1.set(s.nbr_sol, 1)?;
                                     } else {
                                         s.the_same1.set(s.nbr_sol, 0)?;
-                                        let mut dc = dir2d_xy(center.xy() - c1.location().xy());
+                                        let dc = dir2d_xy(center.xy() - c1.location().xy());
                                         s.pnttg1sol
                                             .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(k)? * dc.xy()))?;
                                         s.par1sol.set(
@@ -2322,7 +2322,7 @@ impl Circ2d3Tan {
                                     s.the_same2.set(s.nbr_sol, 0)?;
                                     s.the_same3.set(s.nbr_sol, 0)?;
                                     let mut dc = dir2d_xy(l2.location().xy() - center.xy());
-                                    let mut sign = dc.dot(&dir2d(-l2.direction().y(), l2.direction().x()));
+                                    let sign = dc.dot(&dir2d(-l2.direction().y(), l2.direction().x()));
                                     dc = dir2d_xy(sign * XY::new(-l2.direction().y(), l2.direction().x()));
                                     s.pnttg2sol
                                         .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(k)? * dc.xy()))?;
@@ -2361,9 +2361,9 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(2);
 
-        let mut dirx = Dir2d::DX;
+        let dirx = Dir2d::DX;
         s.well_done = false;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified())
             || !(qualified2.is_enclosed() || qualified2.is_outside() || qualified2.is_unqualified())
@@ -2371,22 +2371,22 @@ impl Circ2d3Tan {
             return Err(Error::BadQualifier);
         }
         s.pnttg3sol.init(*point3);
-        let mut l1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut origin1 = *l1.location();
-        let mut dir1 = *l1.direction();
-        let mut norm_l1 = dir2d(-dir1.y(), dir1.x());
-        let mut origin2 = *l2.location();
-        let mut dir2 = *l2.direction();
-        let mut norm_l2 = dir2d(-dir2.y(), dir2.x());
-        let mut bis1 = Lin2dBisec::lin_lin(&l1, &l2)?;
-        let mut bis2 = LinPnt2dBisec::lin_pnt(&l1, point3)?;
+        let l1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let origin1 = *l1.location();
+        let dir1 = *l1.direction();
+        let norm_l1 = dir2d(-dir1.y(), dir1.x());
+        let origin2 = *l2.location();
+        let dir2 = *l2.direction();
+        let norm_l2 = dir2d(-dir2.y(), dir2.x());
+        let bis1 = Lin2dBisec::lin_lin(&l1, &l2)?;
+        let bis2 = LinPnt2dBisec::lin_pnt(&l1, point3)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution1 = bis1.nb_solutions()?;
-            let mut sol2 = bis2.this_solution()?;
+            let nbsolution1 = bis1.nb_solutions()?;
+            let sol2 = bis2.this_solution()?;
             for i in 1..=nbsolution1 {
                 let sol1 = bis1.this_solution(i)?;
-                let mut typ2 = sol2.arc_type();
+                let typ2 = sol2.arc_type();
                 let mut intp = AnaIntersection::default();
                 if typ2 == IType::Lin {
                     intp.perform_lin_lin(&sol1, &sol2.line()?);
@@ -2396,10 +2396,10 @@ impl Circ2d3Tan {
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         for j in 1..=intp.nb_points()? {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = l1.distance(&center);
-                            let mut dist2 = l2.distance(&center);
-                            let mut dist3 = center.distance(point3);
+                            let center = *intp.point(j)?.value();
+                            let dist1 = l1.distance(&center);
+                            let dist2 = l2.distance(&center);
+                            let dist3 = center.distance(point3);
                             let mut radius = 0.0;
                             let mut nbsol3 = 0;
                             let mut ok = false;
@@ -2449,10 +2449,10 @@ impl Circ2d3Tan {
                                 }
                             }
                             if ok {
-                                for k in 1..=nbsol3 {
+                                for _k in 1..=nbsol3 {
                                     s.nbr_sol += 1;
                                     s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                                    let mut dc1 = dir2d_xy(origin1.xy() - center.xy());
+                                    let dc1 = dir2d_xy(origin1.xy() - center.xy());
                                     if !qualified1.is_unqualified() {
                                         s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                     } else if dc1.dot(&norm_l1) > 0.0 {
@@ -2460,7 +2460,7 @@ impl Circ2d3Tan {
                                     } else {
                                         s.qualifier1.set(s.nbr_sol, Position::Enclosed)?;
                                     }
-                                    let mut dc2 = dir2d_xy(origin2.xy() - center.xy());
+                                    let dc2 = dir2d_xy(origin2.xy() - center.xy());
                                     if !qualified2.is_unqualified() {
                                         s.qualifier2.set(s.nbr_sol, qualified2.qualifier())?;
                                     } else if dc2.dot(&norm_l2) > 0.0 {
@@ -2519,8 +2519,8 @@ impl Circ2d3Tan {
     ) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(2);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
@@ -2530,22 +2530,22 @@ impl Circ2d3Tan {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
         let mut radius: Arr1<f64> = Arr1::new(2);
         if point2.is_equal(point3, precision::confusion()) {
             s.well_done = false;
             return Ok(s);
         }
-        let mut bis1 = Pnt2dBisec::pnt_pnt(point2, point3)?;
-        let mut bis2 = CircPnt2dBisec::circ_pnt(&c1, point2)?;
+        let bis1 = Pnt2dBisec::pnt_pnt(point2, point3)?;
+        let bis2 = CircPnt2dBisec::circ_pnt(&c1, point2)?;
         if bis1.is_done() && bis2.is_done() {
-            let mut nbsolution2 = bis2.nb_solutions()?;
+            let nbsolution2 = bis2.nb_solutions()?;
             for i in 1..=nbsolution2 {
-                let mut sol2 = bis2.this_solution(i)?;
-                let mut typ2 = sol2.arc_type();
-                let mut sol1 = bis1.this_solution()?;
+                let sol2 = bis2.this_solution(i)?;
+                let typ2 = sol2.arc_type();
+                let sol1 = bis1.this_solution()?;
                 let mut intp = AnaIntersection::default();
                 if typ2 == IType::Cir {
                     intp.perform_lin_circ(&sol1, &sol2.circle()?);
@@ -2559,10 +2559,10 @@ impl Circ2d3Tan {
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         for j in 1..=intp.nb_points()? {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = center.distance(&center1);
-                            let mut dist2 = center.distance(point2);
-                            let mut dist3 = center.distance(point3);
+                            let center = *intp.point(j)?.value();
+                            let dist1 = center.distance(&center1);
+                            let dist2 = center.distance(point2);
+                            let dist3 = center.distance(point3);
                             let mut nbsol1 = 0;
                             let mut nbsol3 = 0;
                             let mut ok = false;
@@ -2607,7 +2607,7 @@ impl Circ2d3Tan {
                                 s.nbr_sol += 1;
                                 s.cirsol
                                     .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(nbsol3)?))?;
-                                let mut distcc1 = center.distance(&center1);
+                                let distcc1 = center.distance(&center1);
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                 } else if (distcc1 + radius.at(nbsol3)? - r1).abs() < tol {
@@ -2674,29 +2674,29 @@ impl Circ2d3Tan {
         let mut s = Circ2d3Tan::empty(2);
 
         s.well_done = false;
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified()) {
             return Err(Error::BadQualifier);
         }
-        let mut l1 = qualified1.qualified();
-        let mut origin1 = *l1.location();
-        let mut dir1 = *l1.direction();
-        let mut norm_l1 = dir2d(-dir1.y(), dir1.x());
+        let l1 = qualified1.qualified();
+        let origin1 = *l1.location();
+        let dir1 = *l1.direction();
+        let norm_l1 = dir2d(-dir1.y(), dir1.x());
         if point2.is_equal(point3, precision::confusion()) {
             s.well_done = false;
             return Ok(s);
         }
-        let mut bis1 = Pnt2dBisec::pnt_pnt(point2, point3)?;
-        let mut bis2 = LinPnt2dBisec::lin_pnt(&l1, point2)?;
+        let bis1 = Pnt2dBisec::pnt_pnt(point2, point3)?;
+        let bis2 = LinPnt2dBisec::lin_pnt(&l1, point2)?;
         if bis1.is_done() && bis2.is_done() {
             let linint1 = bis1.this_solution()?;
-            let mut sol2 = bis2.this_solution()?;
-            let mut typ2 = sol2.arc_type();
+            let sol2 = bis2.this_solution()?;
+            let typ2 = sol2.arc_type();
             let mut intp = AnaIntersection::default();
             if typ2 == IType::Lin {
-                let mut linint2 = sol2.line()?;
+                let linint2 = sol2.line()?;
                 intp.perform_lin_lin(&linint1, &linint2);
             } else if typ2 == IType::Par {
                 intp.perform_lin_conic(&linint1, &Conic::from_parab(&sol2.parabola()?));
@@ -2704,13 +2704,13 @@ impl Circ2d3Tan {
             if intp.is_done() {
                 if !intp.is_empty()? && !intp.parallel_elements()? && !intp.identical_elements()? {
                     for j in 1..=intp.nb_points()? {
-                        let mut center = *intp.point(j)?.value();
-                        let mut dist1 = l1.distance(&center);
-                        let mut dist2 = center.distance(point2);
+                        let center = *intp.point(j)?.value();
+                        let dist1 = l1.distance(&center);
+                        let dist2 = center.distance(point2);
                         let mut radius = 0.0;
                         let mut nbsol3 = 0;
                         let mut ok = false;
-                        let mut difference =
+                        let difference =
                             (origin1.x() - center.x()) * -dir1.y() + (origin1.y() - center.y()) * dir1.x();
                         if qualified1.is_enclosed() && difference <= 0.0
                             || qualified1.is_outside() && difference >= 0.0
@@ -2727,10 +2727,10 @@ impl Circ2d3Tan {
                             }
                         }
                         if ok {
-                            for k in 1..=nbsol3 {
+                            for _k in 1..=nbsol3 {
                                 s.nbr_sol += 1;
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                                let mut dc1 = dir2d_xy(origin1.xy() - center.xy());
+                                let dc1 = dir2d_xy(origin1.xy() - center.xy());
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                 } else if dc1.dot(&norm_l1) > 0.0 {
@@ -2742,7 +2742,7 @@ impl Circ2d3Tan {
                                 s.qualifier3.set(s.nbr_sol, Position::NoQualifier)?;
                                 s.the_same1.set(s.nbr_sol, 0)?;
                                 let mut dc = dir2d_xy(origin1.xy() - center.xy());
-                                let mut sign = dc.dot(&dir2d(-dir1.y(), dir1.x()));
+                                let sign = dc.dot(&dir2d(-dir1.y(), dir1.x()));
                                 dc = dir2d_xy(sign * XY::new(-dir1.y(), dir1.x()));
                                 s.pnttg1sol
                                     .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius * dc.xy()))?;
@@ -2780,12 +2780,12 @@ impl Circ2d3Tan {
     pub fn pnt_pnt_pnt(point1: &Pnt2d, point2: &Pnt2d, point3: &Pnt2d, tolerance: f64) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(1);
 
-        let mut dirx = Dir2d::DX;
+        let dirx = Dir2d::DX;
         s.well_done = false;
         s.nbr_sol = 0;
-        let mut dist1 = point1.distance(point2);
-        let mut dist2 = point1.distance(point3);
-        let mut dist3 = point2.distance(point3);
+        let dist1 = point1.distance(point2);
+        let dist2 = point1.distance(point3);
+        let dist3 = point2.distance(point3);
         s.qualifier1.set(1, Position::NoQualifier)?;
         s.qualifier2.set(1, Position::NoQualifier)?;
         s.qualifier3.set(1, Position::NoQualifier)?;
@@ -2827,7 +2827,7 @@ impl Circ2d3Tan {
             } else if dist3 <= tolerance {
                 l2 = Lin2d::new(*point1, dir2d(point1.y() - point2.y(), point2.x() - point1.x()));
             }
-            let mut intp = AnaIntersection::lin_lin(&l1, &l2);
+            let intp = AnaIntersection::lin_lin(&l1, &l2);
             if intp.is_done() {
                 if !intp.is_empty()? {
                     for i in 1..=intp.nb_points()? {

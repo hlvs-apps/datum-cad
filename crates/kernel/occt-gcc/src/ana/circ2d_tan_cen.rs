@@ -46,12 +46,12 @@ impl Circ2dTanCen {
         {
             return Err(Error::BadQualifier);
         }
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
-        let mut dist: f64;
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
+        let dist: f64;
         let mut signe = 0;
         let mut signe1 = 0;
         if !qualified1.is_unqualified() {
@@ -82,7 +82,7 @@ impl Circ2dTanCen {
                     s.the_same1.set(s.nbr_sol, 1)?;
                 } else {
                     s.the_same1.set(s.nbr_sol, 0)?;
-                    let mut d = dir2d(pcenter.x() - center1.x(), pcenter.y() - center1.y());
+                    let d = dir2d(pcenter.x() - center1.x(), pcenter.y() - center1.y());
                     s.pnttg1sol
                         .set(s.nbr_sol, Pnt2d::from_xy(pcenter.xy() + signe as f64 * radius * d.xy()))?;
                     s.par1sol.set(
@@ -98,7 +98,7 @@ impl Circ2dTanCen {
             dist = pcenter.distance(&center1);
             if dist >= RESOLUTION {
                 signe = 1;
-                for i in 1..=2 {
+                for _i in 1..=2 {
                     signe = -signe;
                     if r1 - dist <= 0.0 {
                         signe1 = -1;
@@ -108,7 +108,7 @@ impl Circ2dTanCen {
                     radius = (r1 + signe as f64 * dist).abs();
                     s.nbr_sol += 1;
                     s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(*pcenter, dirx), radius))?;
-                    let mut distcc1 = pcenter.distance(&center1);
+                    let distcc1 = pcenter.distance(&center1);
                     if !qualified1.is_unqualified() {
                         s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                     } else if (distcc1 + radius - r1).abs() < tol {
@@ -120,7 +120,7 @@ impl Circ2dTanCen {
                     }
                     s.the_same1.set(s.nbr_sol, 0)?;
                     s.well_done = true;
-                    let mut d = dir2d(pcenter.x() - center1.x(), pcenter.y() - center1.y());
+                    let d = dir2d(pcenter.x() - center1.x(), pcenter.y() - center1.y());
                     s.pnttg1sol.set(
                         s.nbr_sol,
                         Pnt2d::from_xy(pcenter.xy() + signe1 as f64 * radius * d.xy()),
@@ -147,15 +147,15 @@ impl Circ2dTanCen {
     pub fn lin_pnt(linetan: &Lin2d, pcenter: &Pnt2d) -> Result<Circ2dTanCen> {
         let mut s = Circ2dTanCen::empty(1);
 
-        let mut dirx = Dir2d::DX;
-        let mut rayon = linetan.distance(pcenter);
+        let dirx = Dir2d::DX;
+        let rayon = linetan.distance(pcenter);
         s.cirsol.set(1, circ2d(&Ax2d::new(*pcenter, dirx), rayon))?;
         s.qualifier1.set(1, Position::NoQualifier)?;
         s.the_same1.set(1, 0)?;
-        let mut xloc = linetan.location().x();
-        let mut yloc = linetan.location().y();
-        let mut xdir = linetan.direction().x();
-        let mut ydir = linetan.direction().y();
+        let xloc = linetan.location().x();
+        let yloc = linetan.location().y();
+        let xdir = linetan.direction().x();
+        let ydir = linetan.direction().y();
         if dir2d(xloc - pcenter.x(), yloc - pcenter.y()).dot(&dir2d(-ydir, xdir)) > 0.0 {
             s.pnttg1sol
                 .set(1, Pnt2d::from_xy(pcenter.xy() + rayon * XY::new(-ydir, xdir)))?;
@@ -180,8 +180,8 @@ impl Circ2dTanCen {
     pub fn pnt_pnt(point1: &Pnt2d, pcenter: &Pnt2d) -> Result<Circ2dTanCen> {
         let mut s = Circ2dTanCen::empty(1);
 
-        let mut dirx = Dir2d::DX;
-        let mut rayon = point1.distance(pcenter);
+        let dirx = Dir2d::DX;
+        let rayon = point1.distance(pcenter);
         s.cirsol.set(1, circ2d(&Ax2d::new(*pcenter, dirx), rayon))?;
         s.qualifier1.set(1, Position::NoQualifier)?;
         s.the_same1.set(1, 0)?;

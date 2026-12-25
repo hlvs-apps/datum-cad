@@ -41,8 +41,8 @@ impl Lin2dTanObl {
     pub fn pnt_lin(the_point: &Pnt2d, the_line: &Lin2d, the_angle: f64) -> Result<Lin2dTanObl> {
         let mut s = Lin2dTanObl::empty(1);
 
-        let mut cosa = the_line.direction().x();
-        let mut sina = the_line.direction().y();
+        let cosa = the_line.direction().x();
+        let sina = the_line.direction().y();
         s.linsol.set(
             1,
             Lin2d::new(
@@ -55,7 +55,7 @@ impl Lin2dTanObl {
         )?;
         s.qualifier1.set(1, Position::NoQualifier)?;
         s.pnttg1sol.set(1, *the_point)?;
-        let mut intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
+        let intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
         if intp.is_done() {
             if !intp.is_empty()? {
                 for i in 1..=intp.nb_points()? {
@@ -91,15 +91,15 @@ impl Lin2dTanObl {
         {
             return Err(Error::BadQualifier);
         }
-        let mut cosa = the_line.direction().x();
-        let mut sina = the_line.direction().y();
+        let cosa = the_line.direction().x();
+        let sina = the_line.direction().y();
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         } else {
-            let mut c1 = qualified1.qualified();
-            let mut r1 = c1.radius();
+            let c1 = qualified1.qualified();
+            let r1 = c1.radius();
             if qualified1.is_enclosing() {
-                let mut xy = XY::new(
+                let xy = XY::new(
                     sin_cos(the_angle).1 * cosa - sin_cos(the_angle).0 * sina,
                     sin_cos(the_angle).1 * sina + sin_cos(the_angle).0 * cosa,
                 );
@@ -107,7 +107,7 @@ impl Lin2dTanObl {
                     .set(1, Pnt2d::from_xy(c1.location().xy() + r1 * XY::new(xy.y(), -xy.x())))?;
                 s.linsol.set(1, Lin2d::new(s.pnttg1sol.at(1)?, dir2d_xy(xy)))?;
                 s.qualifier1.set(1, qualified1.qualifier())?;
-                let mut intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
+                let intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
                 s.nbr_sol = 1;
                 s.well_done = true;
                 if intp.is_done() {
@@ -118,7 +118,7 @@ impl Lin2dTanObl {
                     }
                 }
             } else if qualified1.is_outside() {
-                let mut xy = XY::new(
+                let xy = XY::new(
                     sin_cos(the_angle).1 * cosa - sin_cos(the_angle).0 * sina,
                     sin_cos(the_angle).1 * sina + sin_cos(the_angle).0 * cosa,
                 );
@@ -126,7 +126,7 @@ impl Lin2dTanObl {
                     .set(1, Pnt2d::from_xy(c1.location().xy() + r1 * XY::new(-xy.y(), xy.x())))?;
                 s.linsol.set(1, Lin2d::new(s.pnttg1sol.at(1)?, dir2d_xy(xy)))?;
                 s.qualifier1.set(1, qualified1.qualifier())?;
-                let mut intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
+                let intp = AnaIntersection::lin_lin(&s.linsol.at(1)?, the_line);
                 s.well_done = true;
                 s.nbr_sol = 1;
                 if intp.is_done() {
@@ -137,7 +137,7 @@ impl Lin2dTanObl {
                     }
                 }
             } else if qualified1.is_unqualified() {
-                let mut xy = XY::new(
+                let xy = XY::new(
                     sin_cos(the_angle).1 * cosa - sin_cos(the_angle).0 * sina,
                     sin_cos(the_angle).1 * sina + sin_cos(the_angle).0 * cosa,
                 );
