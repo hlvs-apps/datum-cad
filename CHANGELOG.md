@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.2.0] - 2026-12-25
+
+### Fixed
+
+- **An obligation is measured on what is emitted, and on nothing else.** `clearance`, `interference`, `volume`, `mass` and
+  `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
+  one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
+  deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of
+  a part are measured as before. Of a blank only what is sure is told: `clearance(blank, b) >= 5mm` can pass, because a
+  cut only takes away. Everything else is INDETERMINATE, and the report names what to ask for instead (#145, #146).
+- **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
+  unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
+  that cannot be built is told (exit 3).
+- **`datum optimize` and `datum verify` say the same.** A value is feasible if `datum verify` passes the design with it.
+  Before, `optimize` looked at the obligations alone, so joints, springs, laser-cut plates and parts that cannot be
+  built were missed (#144). Where a better value is only not known, the answer is `best known` and not `optimal`, and the
+  value is named (#147). A gap beside the best mass is found (#174), two solids that just touch are an answer (#175), and
+  a source that does not compile shows its errors (#99).
+- **Reference geometry has no mass and is not printed, wherever it stands.** One that was moved, mirrored, copied or in a
+  group with a part counted as made, in obligations, in `optimize` and in the STL and 3MF. An obligation on a group with
+  a `reference(…)` in it is measured without it and with it, and is decided where both say the same (#177).
+- **A pocket and the part it is made for** are measured where the deliverable has them. A plug that the design itself puts
+  into the wall of its tray passed in some designs with connectors or a moved pocket.
+- **`weight(part) >= x` fails** where not even the solid part is as heavy as that (#102).
+
+### Changed
+
+- Some obligations that passed or failed before are INDETERMINATE now (exit 3), because they name a shape that is not
+  emitted. The report says which shape to name.
+
 ## [0.44.1.0] - 2026-12-25
 
 ### Fixed
