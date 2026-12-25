@@ -6,6 +6,8 @@
 // Gone with the last function that is only declared.
 #![allow(unused_variables, clippy::ptr_arg)]
 
+use std::slice::from_ref;
+
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{nearest, within};
 use occt_topo::topods::Iterator as Children;
@@ -138,7 +140,7 @@ fn volume_shared(x: &Piece, y: &Piece) -> Answer<f64> {
             (true, true) => {}
         }
     }
-    volume_in_both(&[a.clone()], &[b.clone()])
+    volume_in_both(from_ref(a), from_ref(b))
 }
 
 /// The volume (mm³) that `a` and `b` share. Two solids of one operand that overlap count once.

@@ -1,8 +1,5 @@
 //! Where parts bear on each other and guide each other, and what rays hit.
 
-// Gone with the last function that is only declared.
-#![allow(unused_variables, clippy::ptr_arg)]
-
 use std::f64::consts::PI;
 use std::ops::Range;
 
@@ -12,14 +9,15 @@ use occt_bop::Operation;
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::make_face::MakeFace;
 use occt_geom::{CylindricalSurface, HSurface, Surface, SurfaceType};
-use occt_gp::{precision, Ax3, Dir, Pnt, Vec3};
+use occt_gp::{precision, Ax3, Dir, Lin, Pnt, Vec3, XYZ};
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::booleans::{boolean, compound_of};
 use crate::bounds::wide_box;
 use crate::context::OcctCtx;
-use crate::error::{called, fail, not_yet, Answer, Result};
+use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
+use crate::primitives::{finite, positive};
 use crate::profiles::drawn;
 use crate::transforms::{placed, placement};
 use crate::volumes::{area_of, signed_area};
@@ -123,7 +121,7 @@ fn bearing(coil: &Shape, seat: &Shape, plane: &[f64], tolerance: f64) -> Answer<
     let &[x, y, z, ox, oy, oz, ix, iy, iz] = plane else {
         fail!("invalid spring bearing plane");
     };
-    if !crate::primitives::positive(&[tolerance]) {
+    if !positive(&[tolerance]) {
         fail!("invalid spring bearing plane");
     }
     let origin = Pnt::new(x, y, z);
@@ -429,7 +427,7 @@ fn cones(member: &Shape, nominal: f64, bore: bool) -> Answer<Vec<f64>> {
         };
         let (mut low, mut high) = (end(wall.along.start), end(wall.along.end));
         let numbers = [low.0, low.1, high.0, high.1];
-        if !crate::primitives::finite(&numbers)
+        if !finite(&numbers)
             || low.1.min(high.1) < -NEAR
             || (high.0 - low.0).abs() <= NEAR
             || !wall.covers(PI * (low.1 + high.1) * (wall.along.end - wall.along.start))?
@@ -521,6 +519,23 @@ impl OcctCtx {
 
     /// By ray `[origin, direction]`: how many faces of `h` it crosses, and where along it.
     pub fn ray_hits(&mut self, h: usize, rays: &[f64]) -> Result<Vec<f64>> {
-        not_yet("ray_hits")
+        called("ray_hits", || {
+            let (rays, []) = rays.as_chunks::<6>() else {
+                fail!("six numbers per ray");
+            };
+            let target = self.operands.of(self.shape(h)?)?;
+            let mut told = Vec::new();
+            for ray in rays {
+                let &[x, y, z, dx, dy, dz] = ray;
+                if !finite(ray) || XYZ::new(dx, dy, dz).modulus() < 1e-12 {
+                    fail!("a ray needs a finite origin and direction");
+                }
+                let line = Lin::from_pnt_dir(Pnt::new(x, y, z), Dir::new(dx, dy, dz)?);
+                let hits = target.crossings(&line)?;
+                told.push(hits.len() as f64);
+                told.extend(hits);
+            }
+            Ok(told)
+        })
     }
 }
