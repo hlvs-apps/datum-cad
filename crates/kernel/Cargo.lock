@@ -839,6 +839,7 @@ dependencies = [
  "occt-projapprox",
  "occt-testkit",
  "occt-topo",
+ "serde_json",
 ]
 
 [[package]]
