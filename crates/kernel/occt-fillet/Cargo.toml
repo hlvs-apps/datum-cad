@@ -32,7 +32,6 @@ occt-geomplate = { path = "../occt-geomplate" }
 occt-faircurve = { path = "../occt-faircurve" }
 occt-classify = { path = "../occt-classify" }
 occt-check = { path = "../occt-check" }
-occt-prim = { path = "../occt-prim" }
 occt-sewing = { path = "../occt-sewing" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 occt-shapefix = { path = "../occt-shapefix" }
@@ -44,6 +43,7 @@ occt-blend = { path = "../occt-blend" }
 occt-topopebrep = { path = "../occt-topopebrep" }
 
 [dev-dependencies]
+occt-prim = { path = "../occt-prim" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

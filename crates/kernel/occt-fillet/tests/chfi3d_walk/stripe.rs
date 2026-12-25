@@ -138,8 +138,9 @@ fn stripe(ix: &Index, b: &FilBuilder, st: &HStripe, simul: bool) -> Result<Value
 }
 
 /// The fillet of one edge up to its corners: a small radius, a larger one, one that changes, the
-/// first two simulated, and a large one.
-fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i32) -> Result<()> {
+/// first two simulated, a large one, and the second one with a surface in the middle that is said to be twisted, for the
+/// filling between its neighbors. `i` is the place of the edge, from 1.
+fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, i: usize, k: i32) -> Result<()> {
     let shape = match k {
         1 => FilletShape::QuasiAngular,
         2 => FilletShape::Polynomial,
@@ -147,7 +148,7 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
     };
     let mut b = FilBuilder::new(s, shape, 1.0e-2);
     let radius = match k {
-        1 | 4 => 2.5,
+        1 | 4 | 6 => 2.5,
         5 => 5.0,
         _ => 0.5,
     };
@@ -172,7 +173,27 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
         Ok(())
     });
     sp.change(|s| s.set_error_status(ErrorStatus::Ok));
-    match b.perform_set_of_surf(&mut st, simul) {
+    let mut made = b.perform_set_of_surf(&mut st, simul);
+    if k == 6 && made.is_ok() {
+        let seq = st.get().set_of_surf_data().to_vec();
+        if seq.len() < 3 {
+            return Ok(());
+        }
+        let length = |j: usize| seq[j].get().last_spine_param() - seq[j].get().first_spine_param();
+        let mut m = 1;
+        for j in 2..seq.len() - 1 {
+            if length(j) < length(m) {
+                m = j;
+            }
+        }
+        seq[m].change(|d| {
+            d.set_twist_on_s1(i % 3 != 1);
+            d.set_twist_on_s2(i % 3 != 0);
+        });
+        sp.change(|s| s.change_el_spines().clear());
+        made = b.perform_set_of_kgen(&mut st, false);
+    }
+    match made {
         Err(Error::NotImplemented(e)) => return Err(Error::NotImplemented(e)),
         Err(e) => {
             if std::env::var_os("SHOW_ERRORS").is_some() {
@@ -214,11 +235,11 @@ fn run(name: &str, step: usize) {
             if bt::degenerated(&e) {
                 continue;
             }
-            for k in 0..6 {
+            for k in 0..7 {
                 let y = theirs.next().unwrap();
                 let what = format!("{body} edge {} way {k}", i + 1);
                 let mut o = L::new();
-                match fillet(&mut o, &ix, &s, &e, k) {
+                match fillet(&mut o, &ix, &s, &e, i + 1, k) {
                     Err(Error::NotImplemented(f)) => left_out.push(format!("{what}: not ported: {f}")),
                     _ if y == &serde_json::json!(["crash"]) || y == &serde_json::json!(["hangs"]) => {
                         left_out.push(format!("{what}: OCCT {y}"))

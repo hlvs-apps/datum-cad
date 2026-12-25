@@ -1565,10 +1565,6 @@ impl Plating {
         Ok(())
     }
 
-    fn curve3d(&self) -> i32 {
-        self.curve3d_at(self.n3d)
-    }
-
     fn curve3d_at(&self, n3d: usize) -> i32 {
         self.indcurve3d.get(n3d).copied().unwrap_or(0)
     }
