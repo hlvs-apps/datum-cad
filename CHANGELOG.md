@@ -8,9 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- **The teeth of strongly twisted helical gears have the right size.** From about a third of a tooth of twist per section
-  on, the corners of neighbouring sections were matched wrongly and the gear came out 0.2 to 1.5 % too large, without a
-  word.
+- **Helical gears have the right size.** Where the teeth turn by more than about a third of a tooth from one section to the
+  next, the corners of the two sections were matched wrongly, and the gear came out too large without a word: the gear
+  of `examples/helical_gear.datum` by 1.3 % of its volume. Gears that were exported or printed before may be affected.
 
 ### Internal
 
