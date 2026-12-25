@@ -45,7 +45,7 @@ pub use ds::{DataStructureOfDelaun, MeshEdge, MeshTriangle, OrientedEdge, PairOf
 pub use error::{Error, Result};
 pub use geom_tool::{cells_count, int_lin_lin, int_seg_seg, normal, square_deflection_of_segment, IntFlag};
 pub use incremental_mesh::{IncrementalMesh, MeshContext};
-pub use mesh_algo::{MeshAlgo, PCurveNodes};
+pub use mesh_algo::{MeshAlgo, Meshed};
 pub use range_splitter::{RangeSplitter, SplitterKind};
 pub use triangulator::Triangulator;
 pub use vertex_tool::{DegreeOfFreedom, MeshVertex, VertexTool};

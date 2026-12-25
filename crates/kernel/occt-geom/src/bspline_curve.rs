@@ -772,6 +772,10 @@ impl BSplineCurve {
         }
         let index1 = knot_at(&self.knots, newu1, self.periodic, eps, 0)?;
         let index2 = knot_at(&self.knots, newu2, self.periodic, eps, index1)?;
+        if index2 < index1 {
+            // The first end went on to the next knot and the second did not. OCCT makes a curve without poles.
+            return Err(Error::Domain("Geom_BSplineCurve::Segment"));
+        }
         let off = |index: i32, u: f64| (self.knots[(index - 1) as usize] - u).abs();
         let off = off(index1, newu1).max(off(index2, newu2));
         let nbknots = (index2 - index1 + 1) as usize;

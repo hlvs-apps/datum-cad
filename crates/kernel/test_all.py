@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """test_all.py [crate ...] [-- arguments of the test programs]: builds the tests, then runs the programs side by side,
-and after them the bench (bench/run.py). "bench" among the crates asks for the bench only.
+and after them the bench (bench/run.py) and the comparison of the bytes of a handful of cases across processes and
+thread counts (bench/determinism.py). "bench" among the crates asks for the bench only.
 
 `cargo test` runs one program after the other. With OCCT_GOLDENS set, `-- --include-ignored` compares everything. Tests
 that are ignored for a reason of their own, not for what they need, are run then too: what fails among them is known."""
@@ -10,8 +11,16 @@ here = pathlib.Path(__file__).resolve().parent
 args = sys.argv[1:]
 crates, rest = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
 with_bench = not crates or "bench" in crates
+
+
+def bench():
+    """The bench, then the same bytes on every run. Not 0 when either fails."""
+    return sum(subprocess.run([sys.executable, here / "bench" / script]).returncode != 0
+               for script in ("run.py", "determinism.py"))
+
+
 if crates == ["bench"]:
-    sys.exit(subprocess.run([sys.executable, here / "bench" / "run.py"]).returncode)
+    sys.exit(bench())
 crates = [c for c in crates if c != "bench"]
 build = subprocess.run(["cargo", "test", "--release", "--no-run", *(x for c in crates for x in ("-p", c))],
                        cwd=here, stderr=subprocess.PIPE, text=True)
@@ -89,5 +98,5 @@ for crate, test in failed_as_known:
 print(f"{len(programs)} programs, {len(bad)} not ok; {passed} tests passed, {failed} failed, {ignored} ignored")
 print("slowest:", ", ".join(f"{name(p)} {s:.0f} s" for s, _, p, _ in results[:5]))
 sys.stdout.flush()
-worse = with_bench and subprocess.run([sys.executable, here / "bench" / "run.py"]).returncode
+worse = with_bench and bench()
 sys.exit(1 if bad or worse or not programs else 0)

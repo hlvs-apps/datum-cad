@@ -63,7 +63,7 @@ fn run_one(o: &mut L, es: &[Edge], closed: bool, g: &Range, f: f64, len: f64) ->
     let (p, v) = sp.d1(wl)?;
     s.set_last_point_and_tgt(p, v);
     let mut hes = HElSpine::new(s);
-    b0::perform_el_spine(&mut hes, &mut HSpine::new(AnySpine::Spine(sp)), g.cont, 1.0e-4, g.off)?;
+    b0::perform_el_spine(&mut hes, &mut HSpine::new(AnySpine::Spine(sp)), g.cont, 1.0e-4, g.off, None)?;
     let s = hes.get();
     o.n(s.first_parameter()).n(s.last_parameter()).i(s.nb_vertices());
     for k in 1..=s.nb_vertices() {

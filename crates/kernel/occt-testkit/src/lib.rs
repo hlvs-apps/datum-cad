@@ -28,8 +28,12 @@ pub fn golden(name: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
         panic!("{}: {e}. Make it: oracle/make_goldens.py <folder of OCCT> <folder of the answers> {name}", p.display())
     });
-    let v: Value = serde_json::from_str(&text).expect("golden JSON");
-    v["cases"].as_array().expect("cases").clone()
+    let mut v: Value = serde_json::from_str(&text).expect("golden JSON");
+    drop(text);
+    match v["cases"].take() {
+        Value::Array(cases) => cases,
+        _ => panic!("{}: no cases", p.display()),
+    }
 }
 
 /// A double from a golden value.

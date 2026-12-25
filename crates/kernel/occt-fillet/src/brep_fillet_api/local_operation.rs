@@ -10,6 +10,7 @@
 use std::rc::Rc;
 
 use occt_blend::chfids::ChFiDSCircSection;
+use occt_check::Analyzer;
 use occt_topo::{Edge, Explorer, MapOfShape, Shape, ShapeEnum, State, Vertex};
 use occt_topopebrep::HBuilder;
 
@@ -23,6 +24,13 @@ pub struct MakeShape {
     shape: Shape,
     /// The faces of the result.
     map: MapOfShape,
+    /// Is `shape` damaged, though the body given was sound?
+    damaged: bool,
+}
+
+/// Does `BRepCheck` find nothing wrong? A solid needs closed shells for that.
+fn is_sound(s: &Shape) -> Result<bool> {
+    Ok(Analyzer::new(s, true)?.is_valid(s)?)
 }
 
 /// `BRepFilletAPI_LocalOperation`.
@@ -111,7 +119,8 @@ pub trait LocalOperation {
         self.base().builder()
     }
 
-    /// `Build()`.
+    /// `Build()`. A size that does not fit gives a damaged body in OCCT; here the operation is not done then, unless the
+    /// body given was damaged before.
     fn build(&mut self) -> Result<()> {
         self.base_mut().compute()?;
         if self.base().is_done() {
@@ -120,9 +129,16 @@ pub trait LocalOperation {
             for f in Explorer::new(&shape, ShapeEnum::Face, ShapeEnum::Shape) {
                 map.add(&f);
             }
-            *self.make_shape_mut() = MakeShape { done: true, shape, map };
+            let damaged = !is_sound(&shape)? && is_sound(self.base().given_shape())?;
+            *self.make_shape_mut() = MakeShape { done: !damaged, shape, map, damaged };
         }
         Ok(())
+    }
+
+    /// The body that was refused because it is damaged: what OCCT gives as its result.
+    fn damaged_shape(&self) -> Option<&Shape> {
+        let m = self.make_shape();
+        m.damaged.then_some(&m.shape)
     }
 
     /// `IsDone()`.
@@ -132,14 +148,14 @@ pub trait LocalOperation {
 
     /// `Shape()`: builds first when that has not been done.
     fn shape(&mut self) -> Result<Shape> {
-        if !self.is_done() {
+        if !self.is_done() && !self.make_shape().damaged {
             self.build()?;
         }
         let m = self.make_shape();
-        if m.done {
-            Ok(m.shape.clone())
-        } else {
-            Err(Error::NotDone("BRep_API: command not done"))
+        match (m.done, m.damaged) {
+            (true, _) => Ok(m.shape.clone()),
+            (_, true) => Err(Error::NotDone("BRepFilletAPI: the result is damaged, the size may not fit")),
+            _ => Err(Error::NotDone("BRep_API: command not done")),
         }
     }
 
@@ -147,6 +163,7 @@ pub trait LocalOperation {
     fn reset(&mut self) -> Result<()> {
         let m = self.make_shape_mut();
         m.done = false;
+        m.damaged = false;
         m.map = MapOfShape::new();
         self.base_mut().reset()
     }

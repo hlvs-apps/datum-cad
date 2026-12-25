@@ -2,15 +2,18 @@
 //! BRepFill_OffsetWire against goldens/offset2d_wire.json (oracle/offset2d_wire.cpp): the text of BRepTools::Write of
 //! the result, and which edge or vertex of the spine gave which edge.
 
+use occt_brepadaptor::BRepAdaptorCurve;
 use occt_brepfill::offset_wire::OffsetWire;
+use occt_brepfill::wire_crossings::{edges_meet, Meeting};
 use occt_brepfill::Result;
+use occt_gp::Pnt;
 use occt_mat2d::JoinType;
 use occt_shapediff::{compare_texts, Options, Verdict};
 use occt_testkit::{fs, golden};
-use occt_topo::top_exp::map_shapes_all;
-use occt_topo::top_tools::IndexedMapOfShape;
+use occt_topo::top_exp::{map_shapes_all, map_shapes_and_ancestors};
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedMapOfShape};
 use occt_topo::topods::Iterator as TIterator;
-use occt_topo::{brep_tools, topods, Orientation};
+use occt_topo::{brep_tools, topods, Explorer, Face, Orientation, Shape, ShapeEnum};
 use serde_json::Value;
 
 type Gen = Vec<Vec<f64>>;
@@ -41,22 +44,26 @@ fn perform(w: &mut OffsetWire, d: f64, alt: f64) -> Result<(bool, Option<(String
 struct Count {
     n: usize,
     equal: usize,
+    refused: usize,
     close: Vec<String>,
     bad: Vec<String>,
 }
 
-fn check(c: &mut Count, label: &str, want: &Value, got: Result<(bool, Option<(String, Gen)>)>, error: Option<String>) {
+fn check(c: &mut Count, label: &str, want: &Value, got: Result<(bool, Option<(String, Gen)>)>, error: Option<String>, is_none: &dyn Fn(&str) -> bool) {
     c.n += 1;
     let bad = |c: &mut Count, m: String| c.bad.push(format!("{label}: {m}"));
     match (want, got) {
         // OCCT crashes or runs for ever: any answer will do.
         (Value::String(s), _) if s == "crash" || s == "hang" => c.equal += 1,
         (Value::String(_), Err(_)) => c.equal += 1,
+        // The port tells of a failure in `error`.
+        (Value::String(_), Ok((false, _))) if error.is_some() => c.equal += 1,
         (Value::String(s), Ok(_)) => bad(c, format!("OCCT {s}, the port does not")),
         (_, Err(e)) => bad(c, format!("{e}")),
         (w, Ok((done, r))) => match (w.get("brep"), r) {
             (None, None) if (w["done"] == 1) == done => c.equal += 1,
             (None, r) => bad(c, format!("done {} in OCCT, here {done}, shape {}", w["done"], r.is_some())),
+            (Some(t), None) if error.is_some() && is_none(t.as_str().unwrap()) => c.refused += 1,
             (Some(_), None) => bad(c, format!("no result, done {done}, {error:?}")),
             (Some(t), Some((text, gen))) => {
                 let t = t.as_str().unwrap();
@@ -82,6 +89,29 @@ fn check(c: &mut Count, label: &str, want: &Value, got: Result<(bool, Option<(St
             }
         },
     }
+}
+
+/// Whether an answer of OCCT is no parallel of any kind: it has no wire or one that does not close, its edges cross, or a
+/// point of it is nearer to the spine than the offset, by more than segments that stand in for a curve may be. `alt`: how
+/// far the answer lies above the spine.
+fn is_none(answer: &str, spine: &Face, offset: f64, alt: f64, open: bool) -> bool {
+    let points = |s: &Shape, n: usize| -> Vec<Pnt> {
+        let curves = Explorer::find(s, ShapeEnum::Edge).map(|e| BRepAdaptorCurve::new(&topods::edge(&e).unwrap()).unwrap());
+        let at = |c: BRepAdaptorCurve| {
+            let (f, l) = (c.first_parameter(), c.last_parameter());
+            (0..=n).map(|i| c.d0(f + (l - f) * i as f64 / n as f64).unwrap()).collect::<Vec<_>>()
+        };
+        curves.flat_map(at).collect()
+    };
+    let s = brep_tools::read(answer).unwrap().shape;
+    let contour = points(spine.as_shape(), 1000);
+    let distance = |p: &Pnt| contour.iter().map(|q| p.square_distance(q)).fold(f64::MAX, f64::min) - alt * alt;
+    let mut ends = IndexedDataMapOfShape::new();
+    map_shapes_and_ancestors(&s, ShapeEnum::Vertex, ShapeEnum::Edge, &mut ends);
+    !Explorer::find(&s, ShapeEnum::Wire).more()
+        || !open && ends.values().iter().any(|l| l.len() == 1 && !occt_topo::brep::tool::is_closed(&l[0]))
+        || edges_meet(&s).unwrap() == Meeting::Crossing
+        || points(&s, 20).iter().any(|p| distance(p) < (0.98 * offset).powi(2))
 }
 
 /// Whether the port may differ from OCCT (DEPARTURES.md): curves that bend more than the offset allows, which are
@@ -122,13 +152,14 @@ fn run(name: &str) {
                     for (k, &x) in each.iter().enumerate() {
                         let label = format!("{name} open={open} {join:?} {x} ({} of {})", k + 1, each.len());
                         let want = if want.is_string() { want } else { &want[k] };
+                        let wrong = |t: &str| is_none(t, &f, x, alt, open);
                         let before = (count.bad.len(), count.close.len());
                         match &mut w {
                             Ok(w) => {
                                 let r = perform(w, x, alt);
-                                check(&mut count, &label, want, r, w.error().map(|e| e.to_string()));
+                                check(&mut count, &label, want, r, w.error().map(|e| e.to_string()), &wrong);
                             }
-                            Err(e) => check(&mut count, &label, want, Err(e.clone()), None),
+                            Err(e) => check(&mut count, &label, want, Err(e.clone()), None, &wrong),
                         }
                         if (count.bad.len(), count.close.len()) != before && may_differ(name, holes, join) {
                             count.bad.truncate(before.0);
@@ -140,9 +171,9 @@ fn run(name: &str) {
             }
         }
     }
-    let Count { n, equal, close, bad } = count;
+    let Count { n, equal, refused, close, bad } = count;
     println!(
-        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different, {other} that may differ",
+        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different, {refused} refused where OCCT is wrong, {other} that may differ",
         close.len(),
         bad.len()
     );

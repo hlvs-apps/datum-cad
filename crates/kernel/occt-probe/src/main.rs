@@ -6,6 +6,7 @@
 //! gap <shape> <shape>      section <shape> <x>      ray <shape> <point> <dir>    classify <shape> <point> ...
 //! read <step file>         readmesh <file> <defl>   stl <shape> <file>           breptext <shape> <file>
 //! hlr <shape> <dir>        tightbox <shape>         strip
+//! dump <shape | step file> <prefix>      BREP text, STEP text and triangles, to compare between runs
 //! ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]      what the pave filler knows, see `ds.rs`
 //! truth <shape> [lines]    truth <shape> <shape>    points <shape>    pieces <shape>      the right answers, without the kernel
 //! ```
@@ -34,7 +35,10 @@ macro_rules! say {
 use say;
 
 fn main() {
-    occt_parallel::set_threads(1);
+    // One thread, unless the variable asks for more (`bench/determinism.py`; 0: the default, every core).
+    if std::env::var_os(occt_parallel::THREADS_VAR).is_none() {
+        occt_parallel::set_threads(1);
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let run = move || commands::run(&arguments).map_err(|e| e.to_string());
     // A deep recursion is not what a case asks about.
