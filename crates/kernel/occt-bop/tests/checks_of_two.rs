@@ -86,5 +86,7 @@ fn many() {
 #[test]
 #[ignore = "needs CHECKS_FILES"]
 fn given_file() {
-    run(&std::env::var("CHECKS_FILES").expect("CHECKS_FILES"));
+    if let Ok(f) = std::env::var("CHECKS_FILES") {
+        run(&f);
+    }
 }

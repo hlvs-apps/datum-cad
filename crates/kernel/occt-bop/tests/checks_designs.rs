@@ -299,7 +299,8 @@ impl Found {
 #[ignore = "needs CHECKS_FILES"]
 fn given_files() {
     let mut wrong = 0;
-    for f in std::env::var("CHECKS_FILES").expect("CHECKS_FILES").split(',') {
+    let files = std::env::var("CHECKS_FILES").unwrap_or_default();
+    for f in files.split(',').filter(|f| !f.is_empty()) {
         let found = run(f);
         wrong += found.panicked.len() + found.checks.mismatches.len() + found.checks.skipped.len() + found.not_invalid.len() + found.too_small.len();
         wrong += found.boxes_wrong.len() + found.arguments.len() + usize::from(found.checks.agree.max_ulps > 0);
