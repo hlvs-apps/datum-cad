@@ -1335,19 +1335,16 @@ impl IWalking {
         Ok(())
     }
 
-    fn is_valid_end_point(&mut self, ind_of_point: i32, ind_of_line: i32) -> bool {
+    fn is_valid_end_point(&mut self, ind_of_point: i32, ind_of_line: i32) -> Result<bool> {
         if self.point_line_line.is_empty() {
-            return true;
+            return Ok(true);
         }
-        // PointLineLine(IndOfPoint) on an unbound key raises NoSuchObject in OCCT; never happens on its paths.
-        let Some(l) = self.point_line_line.get_mut(&ind_of_point) else {
-            return false;
-        };
-        if let Some(p) = l.iter().position(|&x| x == ind_of_line) {
+        let l = self.point_line_line.get_mut(&ind_of_point).ok_or(Error::Failure("NCollection_DataMap::Find"))?;
+        let place = l.iter().position(|&x| x == ind_of_line);
+        if let Some(p) = place {
             l.remove(p);
-            return true;
         }
-        false
+        Ok(place.is_some())
     }
 
     fn remove_two_end_points(&mut self, ind_of_point: i32) {
