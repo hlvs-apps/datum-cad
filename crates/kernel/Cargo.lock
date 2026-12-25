@@ -264,6 +264,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-parallel",
+ "occt-prim",
  "occt-testkit",
  "occt-topo",
  "serde_json",

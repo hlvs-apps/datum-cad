@@ -35,7 +35,16 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<BooleanOper
     if others.is_empty() {
         fail!("a boolean needs at least two parts");
     }
-    let mut op = BooleanOperation::with_multi(vec![first.clone()], others.to_vec(), kind);
+    boolean_of_groups(kind, vec![first.clone()], others.to_vec())
+}
+
+/// The boolean of all `objects` with all `tools`, at once.
+pub(crate) fn boolean_of_groups(
+    kind: Operation,
+    objects: Vec<Shape>,
+    tools: Vec<Shape>,
+) -> Answer<BooleanOperation> {
+    let mut op = BooleanOperation::with_multi(objects, tools, kind);
     op.set_non_destructive(true);
     op.build();
     if !op.is_done() {

@@ -7,13 +7,12 @@ use crate::shapes::{boolean, build, distinct, each, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
+use occt_brepextrema::nearest::{self, nearest};
 use occt_brepbuilder::MakeFace;
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_brepextrema::DistShapeShape;
-use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_geom::{HSurface, Plane, Surface};
-use occt_gp::{Ax2, Ax3, Dir, Lin, Pnt};
+use occt_gp::{Ax2, Ax3, Dir, Lin, Pnt, Trsf};
 use occt_topo::{Face, Shape, ShapeEnum, State};
 use std::sync::Arc;
 use std::time::Instant;
@@ -58,8 +57,8 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
         }
         "ds" => crate::ds::run(arguments)?,
         "gap" => {
-            let gap = DistShapeShape::new(&shape(1)?, &shape(2)?, ExtFlag::MinMax, ExtAlgo::Grad, 1)?.value()?;
-            say!("gap {gap:.9}");
+            let place = nearest(&nearest::Body::new(&shape(1)?)?, &nearest::Body::new(&shape(2)?)?, &Trsf::default())?;
+            say!("gap {:.9}", place.ok_or("there is nothing to measure from")?.distance);
         }
         "read" => {
             let s = read_step(text(1)?)?;
