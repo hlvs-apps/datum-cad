@@ -9,7 +9,7 @@
 
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus};
 use occt_brepadaptor::{BRepAdaptorCurve2d, BRepAdaptorSurface, SurfaceAdaptor};
-use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface};
+use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface};
 use occt_gp::Pnt2d;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{topods, Edge, Shape, ShapeEnum};
