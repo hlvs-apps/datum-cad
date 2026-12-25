@@ -771,6 +771,8 @@ const CUT: [(&str, &str); 8] = [
     ("divide-angle", "other_axes18_here_sound"),
     ("divide-area", "loft26_nested_sound"),
 ];
+/// An edge that is kept inside of a new face and has no pcurve there in OCCT.
+const KEPT_INSIDE: (&str, &str) = ("unify-b-i-t-k", "ribs8_nested_slit");
 /// Bodies with faces whose pcurves do not hang together. Nothing sound comes of them, here or in OCCT.
 const BROKEN: [(&str, &str); 6] = [
     ("unify-e", "spherehalves_shift"),
@@ -786,6 +788,14 @@ const BROKEN: [(&str, &str); 6] = [
 pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> Option<String> {
     if BROKEN.contains(&(op, on)) {
         return got.as_ref().err().cloned();
+    }
+    if (op, on) == KEPT_INSIDE {
+        let bare = |s: &Shape| {
+            let on = |f: &Shape| Explorer::find(f, ShapeEnum::Edge).filter(|e| pcurve(&as_e(e), &as_f(f)).0.is_none()).count();
+            Explorer::find(s, ShapeEnum::Face).map(|f| on(&f)).sum::<usize>()
+        };
+        let better = matches!((got, read_text(want)), (Ok(s), Ok(w)) if bare(s) < bare(&w));
+        return (!better).then(|| "no fewer edges without a pcurve".into());
     }
     let joined = JOINED.contains(&(op, on));
     if !joined && !CUT.contains(&(op, on)) {

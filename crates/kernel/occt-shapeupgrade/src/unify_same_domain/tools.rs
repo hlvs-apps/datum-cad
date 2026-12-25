@@ -389,16 +389,8 @@ impl Shifts {
     pub fn moves(&self, ind: usize) -> bool {
         self.of_face.iter().any(|x| x[ind] != self.of_face[0][ind])
     }
-    /// Moves the pcurves on the common face itself.
-    pub fn apply(&self, ref_face: &Face, moved: [bool; 2], temporary: &mut Temporary) -> Result<()> {
-        for e in self.places.keys() {
-            if let Some(c) = self.pcurves(e, ref_face, moved)? {
-                temporary.note(&as_e(e), ref_face);
-                Builder.update_edge_pcurve_face(&as_e(e), None, ref_face, 0.)?;
-                put_pcurves(e, c, ref_face)?;
-            }
-        }
-        Ok(())
+    pub fn edges(&self) -> &[Shape] {
+        self.places.keys()
     }
     /// Moves everything so that a face stays where it is.
     pub fn keep_in_place(&mut self, face: usize, ind: usize) {
@@ -433,6 +425,44 @@ impl Shifts {
     }
 }
 
+/// The repair of a face lays each wire for itself into the middle of a closed surface. Holes of an outline that begins
+/// elsewhere are then a period beside it, and are brought back.
+pub(super) fn lay_holes_into_outline(face: &Face) -> Result<()> {
+    let Some(surf) = surface_of(face).map(clear_rts) else { return Ok(()) };
+    let periods = [if surf.is_u_periodic() { surf.u_period()? } else { 0. }, if surf.is_v_periodic() { surf.v_period()? } else { 0. }];
+    let wires: Vec<Wire> = TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).map(|w| as_w(&w)).collect();
+    if periods == [0.; 2] || wires.len() < 2 {
+        return Ok(());
+    }
+    let mut boxes = Vec::with_capacity(wires.len());
+    for w in &wires {
+        let (u1, u2, v1, v2) = occt_brepbuilder::tools::uv_bounds_wire(face, w)?;
+        boxes.push([(u1, u2), (v1, v2)]);
+    }
+    let size = |b: &[(f64, f64); 2]| (b[0].1 - b[0].0) * (b[1].1 - b[1].0);
+    let Some(outline) = boxes.iter().copied().max_by(|a, b| size(a).total_cmp(&size(b))) else { return Ok(()) };
+    for (w, b) in wires.iter().zip(&boxes) {
+        let by = [0, 1].map(|i| {
+            let ((lo, hi), (a, b), period) = (outline[i], b[i], periods[i]);
+            let within = |by: f64| a + by >= lo - P_CONFUSION && b + by <= hi + P_CONFUSION;
+            let by = if period == 0. { 0. } else { -period * (((a + b) / 2. - lo) / period).floor() };
+            if !within(0.) && within(by) { by } else { 0. }
+        });
+        if by == [0.; 2] || Explorer::find(w, ShapeEnum::Edge).any(|e| bt::is_closed_on_face(&as_e(&e), face)) {
+            continue;
+        }
+        let mut seen = MapOfShape::new();
+        for e in Explorer::find(w, ShapeEnum::Edge).filter(|e| seen.add(e)) {
+            let (Some(c), a, b) = pcurve(&as_e(&e), face) else { continue };
+            let mut n = (*c).clone();
+            n.translate(&Vec2d::new(by[0], by[1]))?;
+            Builder.update_edge_pcurve_face(&as_e(&e), Some(Arc::new(n)), face, 0.)?;
+            Builder.range_face(&as_e(&e), face, a, b)?;
+        }
+    }
+    Ok(())
+}
+
 /// InsertWiresIntoFaces: puts each wire into the face it lies in.
 pub(super) fn insert_wires_into_faces(wires: &[Shape], faces: &[Shape], ref_face: &Face) -> Result<()> {
     for w in wires {
@@ -462,6 +492,18 @@ pub(super) fn reconstruct_missed_seam(
         let (c, a, b) = need_pcurve(e, ref_face)?;
         Ok(c.value(if is_forward(e) { a } else { b })?)
     };
+    // One that begins at the point as it is.
+    let near = |(du, dv): (f64, f64)| (uperiod == 0. || du < uperiod / 2.) && (vperiod == 0. || dv < vperiod / 2.);
+    let diff = |p: Pnt2d| ((p.x() - cur_point.x()).abs(), (p.y() - cur_point.y()).abs());
+    for x in removed.iter().filter(|x| !x.is_same(cur_edge) && bt::is_closed_on_face(&as_e(x), ref_face)) {
+        for e in [as_e(x), as_e(&x.reversed())] {
+            if top_exp::first_vertex(&e, true).is_same(cur_vertex) && near(diff(begin_of(&e)?)) {
+                let (c, a, b) = need_pcurve(&e, ref_face)?;
+                let next = c.value(if is_forward(&e) { b } else { a })?;
+                return Ok(Some((e, next)));
+            }
+        }
+    }
     for x in removed {
         let mut e = as_e(x);
         if e.is_same(cur_edge) || pcurve(&e, ref_face).0.is_none() {
@@ -471,7 +513,6 @@ pub(super) fn reconstruct_missed_seam(
         if !(first.is_same(cur_vertex) || last.is_same(cur_vertex)) || !bt::is_closed_on_face(&e, ref_face) {
             continue;
         }
-        let diff = |p: Pnt2d| ((p.x() - cur_point.x()).abs(), (p.y() - cur_point.y()).abs());
         let (mut du, mut dv) = diff(begin_of(&e)?);
         if (uperiod != 0. && du > uperiod / 2.) || (vperiod != 0. && dv > vperiod / 2.) {
             if last.is_same(cur_vertex) || (uperiod != 0. && vperiod != 0.) {
@@ -485,7 +526,7 @@ pub(super) fn reconstruct_missed_seam(
             }
             (du, dv) = diff(begin_of(&e)?);
         }
-        if (uperiod == 0. || du < uperiod / 2.) && (vperiod == 0. || dv < vperiod / 2.) && top_exp::first_vertex(&e, true).is_same(cur_vertex) {
+        if near((du, dv)) && top_exp::first_vertex(&e, true).is_same(cur_vertex) {
             let (c, a, b) = need_pcurve(&e, ref_face)?;
             let next = c.value(if is_forward(&e) { b } else { a })?;
             return Ok(Some((e, next)));
@@ -641,12 +682,9 @@ impl Temporary {
             self.before.push((e, old.map(|(a, b)| [a, b])));
         }
     }
-    pub fn contains(&self, e: &Edge) -> bool {
-        self.edges.contains(e)
-    }
-    /// The edges as they were, when the faces are not joined.
-    pub fn take_back(&self, ref_face: &Face) -> Result<()> {
-        for (e, old) in &self.before {
+    /// The edges get back what they had on the common surface, except those that are still needed there.
+    pub fn take_back(&self, ref_face: &Face, needed: Option<&MapOfShape>) -> Result<()> {
+        for (e, old) in self.before.iter().filter(|(e, _)| !needed.is_some_and(|m| m.contains(e))) {
             Builder.update_edge_pcurve_face(e, None, ref_face, 0.)?;
             if let Some(c) = old {
                 put_pcurves(e, c.clone(), ref_face)?;
@@ -735,11 +773,22 @@ fn transform_pcurves(ref_face: &Face, face: &Face, turned: bool, temporary: &mut
 }
 
 /// AddPCurves: pcurves on the common face for all edges of the faces. Planes need none.
-pub(super) fn add_pcurves(faces: &[Shape], ref_face: &Face, temporary: &mut Temporary) -> Result<()> {
+pub(super) fn add_pcurves(faces: &[Shape], ref_face: &Face, g_edge_faces: &Lists, temporary: &mut Temporary) -> Result<()> {
     if BRepAdaptorSurface::new(ref_face, false)?.get_type() == SurfaceType::Plane {
         return Ok(());
     }
+    // Edges may still have pcurves there from a time when the same faces were joined before. Only those of faces that lie
+    // on the common surface itself count.
     let common = as_f(&ref_face.oriented(Orientation::Forward));
+    let (surf, loc) = bt::surface(&common);
+    let is_common = |f: &Shape| matches!((bt::surface(&as_f(f)), &surf), ((Some(s), l), Some(t)) if Arc::ptr_eq(&s, t) && l == loc);
+    for x in faces.iter().flat_map(|f| Explorer::find(f, ShapeEnum::Edge)) {
+        let e = as_e(&x);
+        if pcurve(&e, &common).0.is_some() && !find(g_edge_faces, &e)?.iter().any(is_common) {
+            temporary.note(&e, &common);
+            Builder.update_edge_pcurve_face(&e, None, &common, 0.)?;
+        }
+    }
     for f in faces.iter().filter(|f| !f.is_same(ref_face)) {
         transform_pcurves(&common, &as_f(&f.oriented(Orientation::Forward)), f.orientation() != ref_face.orientation(), temporary)?;
     }

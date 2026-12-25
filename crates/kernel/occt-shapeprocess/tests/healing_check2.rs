@@ -9,8 +9,8 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_geom::geom2d::BSplineCurve2d;
-use occt_geom::{Line, SphericalSurface, ToroidalSurface};
-use occt_gp::{Ax3, Dir};
+use occt_geom::{Circle, Line, SphericalSurface, ToroidalSurface};
+use occt_gp::{Ax2, Ax3, Dir};
 use occt_shapeanalysis::prelude::*;
 use occt_shapediff::read_text;
 use occt_shapefix::{ShapeFixEdge, ShapeFixWire};
@@ -186,5 +186,51 @@ fn a_corner_whose_wire_runs_against_the_surface_closes() {
         fix.perform().unwrap();
         assert_eq!(fix.nb_edges(), 4);
         closes(&fix.wire(), &f);
+    }
+}
+
+/// The wire round a cylinder, whose edges all have vertices of their own. The seam stands in it twice. Wherever the wire
+/// begins, and whichever way round it runs, `ShapeFixEdgeConnect` gives it two vertices, each at the ends of its curves.
+#[test]
+fn edges_of_a_cylinder_are_connected_in_place() {
+    let v = |z: f64| Builder.make_vertex(&Pnt::new(2., 0., z), CONFUSION);
+    let edge = |c: Curve, last: f64, a: f64, b: f64| {
+        let e = Builder.make_edge(Some(Arc::new(c)), CONFUSION);
+        Builder.add(&e, &v(a).oriented(Orientation::Forward)).unwrap();
+        Builder.add(&e, &v(b).oriented(Orientation::Reversed)).unwrap();
+        Builder.range(&e, 0., last, false).unwrap();
+        e
+    };
+    let ring = |z: f64| {
+        let c = Circle::new(Ax2::from_pnt_dir(Pnt::new(0., 0., z), Dir::DZ), 2.).unwrap();
+        edge(Curve::Circle(c), 2. * PI, z, z)
+    };
+    for first in 0..4 {
+        for reversed in [false, true] {
+            let seam = edge(Curve::Line(Line::from_pnt_dir(Pnt::new(2., 0., 0.), Dir::DZ)), 5., 0., 5.);
+            let mut edges = [ring(0.), seam.clone(), as_e(&ring(5.).reversed()), as_e(&seam.reversed())];
+            edges.rotate_left(first);
+            if reversed {
+                edges.reverse();
+                edges = edges.map(|e| as_e(&e.reversed()));
+            }
+            let w = Builder.make_wire();
+            edges.iter().for_each(|e| Builder.add(&w, e).unwrap());
+            w.set_closed(true);
+            let mut fix = occt_shapefix::ShapeFixEdgeConnect::new();
+            fix.add_shape(&w);
+            fix.build().unwrap();
+            let mut vertices = IndexedMapOfShape::new();
+            top_exp::map_shapes(&w, ShapeEnum::Vertex, &mut vertices);
+            assert_eq!(vertices.extent(), 2, "begins at {first}, reversed {reversed}");
+            for e in &edges {
+                let (c, a, b) = curve3d(e);
+                let (c, (from, to)) = (c.unwrap(), top_exp::vertices(&as_e(&e.oriented(Orientation::Forward)), false));
+                for (v, t) in [(from, a), (to, b)] {
+                    let far = bt::pnt(&v).distance(&c.value(t).unwrap());
+                    assert!(far <= bt::tolerance_vertex(&v), "begins at {first}, reversed {reversed}: a vertex {far} away");
+                }
+            }
+        }
     }
 }
