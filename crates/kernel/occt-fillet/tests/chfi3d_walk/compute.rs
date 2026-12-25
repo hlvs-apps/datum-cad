@@ -93,16 +93,23 @@ fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> 
     Ok((o.list(), bad))
 }
 
-/// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers.
+/// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers (OCCT raises the degree of some
+/// surfaces of the body in place, which changes the text alone).
 fn differs(port: &Shape, occt: &str) -> Option<String> {
-    if brep_write::write(port) == occt {
+    let text = brep_write::write(port);
+    if text == occt {
         return None;
     }
-    let r = compare(&read_text(occt).unwrap(), port, &Options::default());
-    (r.verdict != Verdict::Identical).then(|| {
-        let text = r.text();
-        format!("{:?} {}", r.verdict, text.lines().take(12).collect::<Vec<_>>().join("\n      "))
-    })
+    let line = text.lines().zip(occt.lines()).position(|(a, b)| a != b).unwrap_or(0);
+    let at = |t: &str| t.lines().nth(line).unwrap_or("").to_string();
+    // The text has 15 digits: both sides go through it.
+    let r = compare(&read_text(occt).unwrap(), &read_text(&text).unwrap(), &Options::default());
+    if r.verdict == Verdict::Identical {
+        return None;
+    }
+    let report = r.text();
+    let report = report.lines().skip(3).take(9).collect::<Vec<_>>().join("\n      ");
+    Some(format!("{:?}, line {line}: {} | OCCT: {}\n{report}", r.verdict, at(&text), at(occt)))
 }
 
 fn run(name: &str, step: usize) {
@@ -154,7 +161,7 @@ fn run(name: &str, step: usize) {
     for n in &notes {
         println!("{n}");
     }
-    println!("{name}: {same_shapes} of {shapes} shapes are the same");
+    println!("{name}: {same_shapes} of {shapes} shapes are the same, {} cases without a comparison", notes.len());
     t.finish(name);
     assert_eq!(same_shapes, shapes);
 }

@@ -8,6 +8,7 @@
 //! what the walk along it asks at the border of the faces. A module of the crate, because the functions are its own.
 
 #[path = "../chfi3d_core/common.rs"]
+#[allow(clippy::duplicate_mod)]
 mod common;
 mod compute;
 mod stripe;
