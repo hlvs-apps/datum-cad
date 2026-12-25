@@ -5,6 +5,8 @@
 //! adaptors of TKG3d/TKBRep: GeomAdaptor_Curve, Adaptor3d_CurveOnSurface, GeomAdaptor_TransformedCurve (the base
 //! of BRepAdaptor_Curve, which is carried with its edge) and BRepAdaptor_CompCurve.
 
+use std::ops::Deref;
+
 use crate::brep::BRepAdaptorCurve;
 use crate::comp_curve::CompCurve;
 use crate::curve_on_surface::CurveOnSurface;
@@ -268,6 +270,41 @@ impl TransformedCurve {
     }
 }
 
+/// A curve that has bounds and a period of its own: ChFiDS_ElSpine as an Adaptor3d_Curve. It is evaluated beyond the
+/// bounds, and `trim` gives a part of the curve without them.
+#[derive(Clone, Debug)]
+pub struct SpineCurve {
+    curve: GeomAdaptorCurve,
+    first: f64,
+    last: f64,
+    period: Option<f64>,
+}
+
+impl SpineCurve {
+    pub fn new(curve: GeomAdaptorCurve, first: f64, last: f64, period: Option<f64>) -> SpineCurve {
+        SpineCurve { curve, first, last, period }
+    }
+    pub fn first_parameter(&self) -> f64 {
+        self.first
+    }
+    pub fn last_parameter(&self) -> f64 {
+        self.last
+    }
+    pub fn is_periodic(&self) -> occt_geom::Result<bool> {
+        Ok(self.period.is_some())
+    }
+    pub fn period(&self) -> occt_geom::Result<f64> {
+        self.period.ok_or(occt_geom::Error::NoSuchObject("ElSpine non periodique"))
+    }
+}
+
+impl Deref for SpineCurve {
+    type Target = GeomAdaptorCurve;
+    fn deref(&self) -> &GeomAdaptorCurve {
+        &self.curve
+    }
+}
+
 /// An Adaptor3d_Curve.
 #[derive(Clone, Debug)]
 pub enum CurveAdaptor {
@@ -281,6 +318,8 @@ pub enum CurveAdaptor {
     BRep(Box<BRepAdaptorCurve>),
     /// BRepAdaptor_CompCurve.
     Comp(Box<CompCurve>),
+    /// ChFiDS_ElSpine.
+    Spine(Box<SpineCurve>),
 }
 
 impl From<GeomAdaptorCurve> for CurveAdaptor {
@@ -298,6 +337,11 @@ impl From<BRepAdaptorCurve> for CurveAdaptor {
         CurveAdaptor::BRep(Box::new(c))
     }
 }
+impl From<SpineCurve> for CurveAdaptor {
+    fn from(c: SpineCurve) -> Self {
+        CurveAdaptor::Spine(Box::new(c))
+    }
+}
 impl From<CompCurve> for CurveAdaptor {
     fn from(c: CompCurve) -> Self {
         CurveAdaptor::Comp(Box::new(c))
@@ -312,6 +356,7 @@ macro_rules! dispatch {
             CurveAdaptor::Transformed($c) => $other,
             CurveAdaptor::BRep($c) => $other,
             CurveAdaptor::Comp($c) => $other,
+            CurveAdaptor::Spine($c) => $geom,
         }
     };
 }
@@ -339,6 +384,7 @@ impl CurveAdaptor {
             CurveAdaptor::Transformed(c) => CurveAdaptor::Transformed(Box::new(c.trim(first, last, tol)?)),
             CurveAdaptor::BRep(c) => CurveAdaptor::BRep(Box::new(c.trim(first, last, tol)?)),
             CurveAdaptor::Comp(c) => CurveAdaptor::Comp(Box::new(c.trim(first, last, tol)?)),
+            CurveAdaptor::Spine(c) => CurveAdaptor::Geom(c.trim(first, last, tol)?),
         })
     }
     pub fn is_closed(&self) -> Result<bool> {
