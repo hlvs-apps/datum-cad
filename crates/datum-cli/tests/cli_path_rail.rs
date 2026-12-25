@@ -71,6 +71,27 @@ fn the_example_travels_rolls_is_held_and_threads_in() {
     }
 }
 
+// Value: protects=the machine the README shows: a rack that moves two fingers through closed loops of
+// links, on one stroke with its pinion, every screw reachable, a mounting order that ends with the
+// plate of the robot; fails_when=a change of the checks makes a loop, the rack, a cap or a screw of it
+// fail or undecided; why_new=the README tells people to try it, and `cli_every_design.rs` leaves it out;
+// seam=none; no_claim=its other openings and sizes
+#[test]
+fn the_gripper_moves_through_its_stroke_and_can_be_mounted() {
+    let dir = scratch("gripper");
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/gripper.datum");
+    let (code, out) = run(&dir, &["assembly", example]);
+    assert_eq!(code, Some(0), "{out}");
+    for want in [
+        "== assembly `on_robot` ==",
+        "== assembly `gripper` ==",
+        "PASS: motion of rail_along #1 from 22.000mm to 40.569mm (257 samples",
+        "Seat `adapter_on_robot «adapter»` in its pocket in `housing`, moving toward +Y.",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in\n{out}");
+    }
+}
+
 /// The example with its CARRIAGE as the ground: the track, with its rack and its glued stop,
 /// travels over it.
 fn over_the_carriage() -> String {

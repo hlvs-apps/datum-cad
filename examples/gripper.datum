@@ -1,0 +1,550 @@
+// A parallel gripper for a robot arm. A stepper motor turns a pinion, its rack pulls a crosshead
+// along a rail, two links pass the pull on to the inner arms, and each pair of equal arms
+// carries its finger without turning it: the pads stay parallel from closed to open.
+//
+//   datum assembly examples/gripper.datum     moves it through its stroke, finds a mounting order
+//   datum bom examples/gripper.datum          what to buy and what to print
+//
+// 80 mm instead of 60 mm? `gripper(adapter, opening: 30mm, g: size(widest: 80mm))`
+
+fn main() {
+    process fdm;
+    let adapter = adapter();
+    adapter.name = "adapter";
+    emit on_robot(adapter);                  // first the adapter alone, with four M6
+    emit gripper(adapter, opening: 30mm);    // built on the bench, then joined to it in one piece
+}
+
+/// The gripper with its pads `opening` apart
+pub fn gripper(
+    adapter_on_robot: Solid,   /// What the finished gripper goes onto
+    opening: Length,           /// Gap between the pads, from 0 (closed) to `g.widest`
+) -> Part {
+    let housing = housing();
+    let lid = lid();
+    close(housing, lid);
+    dock(housing, adapter_on_robot);
+
+    let nema17 = nema17();
+    let motor = nema17.body;
+    let shaft = nema17.shaft;
+    let pinion = pinion();
+    fit_motor(motor, shaft, housing, pinion);
+    let bearing = bearing();
+    let inner_ring = bearing.inner;
+    let outer_ring = bearing.outer;
+    fit_bearing(inner_ring, outer_ring, pinion, lid);
+
+    // The one motion: the crosshead travels along the rail, and its rack rolls the pinion.
+    let head = crosshead();
+    let crosshead = head.part;
+    let at = closed() + head_y(opening) - g.shut_y;
+    let on_rail = provide(housing.rail, Seat { d: 6mm }, on_path(post(1mm, 0mm, 1mm), rail_line(), closed()));
+    rail_along(crosshead, on_rail, rail_line(), closed(), closed() + stroke(), at);
+    rack_drive(head.rack, pinion);
+
+    let (left, left_pad) = jaw(housing, crosshead, -1);
+    let (right, right_pad) = jaw(housing, crosshead, 1);
+    obligation(clearance(left_pad, right_pad) >= opening - 0.01mm, fdm);    // measured on the built parts
+
+    // Names for the parts list
+    housing.name = "housing"; lid.name = "lid";
+    pinion.name = "pinion_12_teeth"; crosshead.name = "crosshead"; motor.name = "NEMA_17_stepper_motor_38_mm";
+    // The housing is the base. What comes next in the list is taken off first and put on last.
+    return assembly(housing, adapter_on_robot, motor, shaft, crosshead, left, right, lid, pinion,
+                    inner_ring, outer_ring);
+}
+
+// ---- The numbers the parts share. Change `widest` and everything follows ----
+
+pub struct Size {
+    widest: Length,   /// Widest gap between the pads
+    folded: Angle,    /// Lean of the arms when closed (negative is inward)
+    spread: Angle,    /// Lean of the arms when fully open
+    arm: Length,      /// Length of an arm, pivot to pivot
+    lever: Length,    /// How far up the inner arm the link takes hold
+    inner: Length,    /// Distance of the inner arms' pivots from the middle
+    link: Length,     /// Length of a link, pivot to pivot
+    shut_y: Length,   /// Where the crosshead stands when the gripper is closed
+    wide_y: Length,   /// Where it stands when the gripper is fully open
+}
+
+pub fn size(
+    widest: Length = 60mm,
+    folded: Angle = -12deg,
+    spread: Angle = 24deg,
+    arm: Length = widest / 2 / (sin(spread) - sin(folded)),
+    lever: Length = 0.65 * arm,
+    inner: Length = 20mm - arm * sin(folded),
+    link: Length = (inner + lever * sin(spread) - 7mm) / sin(68deg),
+    shut_y: Length = pushed_to(folded, inner, lever, link),
+    wide_y: Length = pushed_to(spread, inner, lever, link),
+) -> Size {
+    require(widest >= 60mm);    // below that the links run into the fingers
+    return Size {
+        widest: widest, folded: folded, spread: spread, arm: arm, lever: lever, inner: inner, link: link,
+        shut_y: shut_y, wide_y: wide_y,
+    };
+}
+
+/// Where the crosshead stands when the arms lean by `lean`: the y of its two pivots, 7 mm left and right of the middle
+fn pushed_to(lean: Angle, inner: Length, lever: Length, link: Length) -> Length {
+    let aside = inner + lever * sin(lean) - 7mm;
+    return lever * cos(lean) - link * cos(asin(aside / link));
+}
+
+context g: Size = size();
+
+// One frame for everything that stands still: x to the right, y forward to the fingertips, z up.
+// The origin lies on the housing's floor, in the middle between the inner arms' pivots.
+
+/// Pivot of the right outer arm
+fn outer() -> (Length, Length) { return (g.inner + 17mm, -4mm); }
+
+/// The four pivots of the arms
+fn pivots() -> [(Length, Length)] {
+    let (x, y) = outer();
+    return [(g.inner, 0mm), (-g.inner, 0mm), (x, y), (-x, y)];
+}
+
+/// Lean of the arms that holds the pads `opening` apart
+fn lean(opening: Length) -> Angle { return asin(opening / 2 / g.arm + sin(g.folded)); }
+
+/// Where that puts the crosshead
+fn head_y(opening: Length) -> Length { return pushed_to(lean(opening), g.inner, g.lever, g.link); }
+fn stroke() -> Length { return g.wide_y - g.shut_y; }
+
+// Heights
+fn play() -> Length { return fdm.running_clearance; }
+fn arm_z() -> Length { return play(); }                    // arms and crosshead, 8 mm thick
+fn link_z() -> Length { return arm_z() + 8mm + play(); }   // links, 4 mm thick
+fn lid_z() -> Length { return 20.3mm; }                    // underside of the lid, 4 mm thick
+fn bearing_z() -> Length { return 13.7mm; }                // the ball bearing on the motor's shaft
+
+// From the crosshead back to the robot
+fn motor_y() -> Length { return g.shut_y - 15.5mm; }                 // axis of motor and pinion
+fn tooth() -> Length { return 3.14159265358979mm; }                     // tooth pitch of module 1
+fn tail_y() -> Length { return motor_y() - stroke() - 2 * tooth(); }    // rear end of the closed crosshead
+fn wall_y() -> Length { return tail_y() - 0.5mm; }                      // front of the housing's back wall, 3 mm thick
+fn plug_y() -> Length { return wall_y() - 3.2mm; }                      // the adapter's front face
+fn back_y() -> Length { return plug_y() - 10mm; }                       // rear end of the housing
+fn robot_z() -> Length { return lid_z() + 4mm - 31.5mm; }               // axis of the robot's flange
+
+// ---- Small shapes and the three joints everything is held together with ----
+
+struct Seat { d: Length }
+
+/// Raises an outline over the point `p`, from one height to another
+fn raise(outline: Profile, from: Length, to: Length, p: (Length, Length) = (0mm, 0mm)) -> Solid {
+    let (x, y) = p;
+    return move(extrude(outline, to - from, datum_z()), x, y, from);
+}
+
+/// The same for a circle: a pin, a hole, the place of a joint
+fn post(d: Length, from: Length, to: Length, p: (Length, Length) = (0mm, 0mm)) -> Solid {
+    let (x, y) = p;
+    return move(cylinder(d, to - from, datum_z()), x, y, from);
+}
+
+/// Four points in a square of this side
+fn square(side: Length) -> [(Length, Length)] {
+    let s = side / 2;
+    return [(s, s), (-s, s), (-s, -s), (s, -s)];
+}
+
+/// A plate of this outline with its edges broken
+fn slab(outline: Profile, t: Length) -> Solid {
+    return chamfer(extrude(outline, t, datum_z()), 0.6mm);
+}
+
+/// A cap screw M3 x 10 with a washer, through `grip` of `top` into `base`. Both sides name the
+/// place where they touch.
+fn screw_down(base: Solid, thread: Solid, top: Solid, hole: Solid, grip: Length = 4mm) {
+    let screw = cap_screw(M3, 10);
+    let washer = plain_washer(M3);
+    require(screw.length - washer.thickness - grip >= 1.8 * screw.nominal);    // enough thread in plastic
+    bolt(provide(base.thread, Seat { d: 3mm }, thread), provide(top.hole, Seat { d: 3mm }, hole), screw, washer);
+}
+
+/// A bar `t` thick turns on an 8 mm pin of `base`, from height `z` up; its bore is `along` the bar
+fn turn(base: Solid, p: (Length, Length), z: Length, hub: Solid, along: Length, t: Length) {
+    pivot(provide(base.pin, Seat { d: 8mm }, post(8mm, z, z + t, p)),
+          provide(hub.bore, Seat { d: 8mm + 2 * play() }, post(8mm, 0mm, t, (0mm, along))));
+}
+
+/// The same on a pin that ends in a cap, for the links. The pin's end has two flats, the cap a
+/// pocket for them, so it cannot turn and work its screw loose. Returns the cap.
+fn turn_capped(base: Solid, p: (Length, Length), z: Length, hub: Solid, along: Length) -> Solid {
+    turn(base, p, z + play(), hub, along, 4mm);
+    let cap = cap();
+    cap.name = "cap";
+    let end = z + pin_length();
+    let (on_pin, in_cap) = (post(3mm, end, end + 1mm, p), post(3mm, 0mm, 1mm));
+    nest(provide(base.flats, Seat { d: 6mm }, on_pin), provide(cap.pocket, Seat { d: 6mm }, in_cap));
+    screw_down(base, on_pin, cap, in_cap, grip: 1.5mm);
+    return cap;
+}
+
+fn pin_length() -> Length { return 4mm + 2 * play(); }
+
+/// Puts such pins on a part that is `z` high there
+fn with_pins(part: Solid, spots: [(Length, Length)], z: Length) -> Solid {
+    let end = z + pin_length();
+    let flats = [raise(rect_profile(6mm, 4.4mm), end - 1mm, end + 1.8mm, p) for p in spots];
+    let pins = [post(8mm, z - 1mm, end, p) for p in spots];
+    return cut(fuse(part, ..pins, ..flats), union(..[post(2.5mm, end - 7mm, end + 5mm, p) for p in spots]));
+}
+
+fn cap() -> Solid {
+    let pocket = raise(rect_profile(6.2mm, 4.6mm), -1mm, 2mm);
+    return cut(cut(chamfer(cylinder(12mm, 3.5mm, datum_z()), 0.4mm), pocket), post(3.4mm, 1mm, 5mm));
+}
+
+// ---- What stands still. The housing, its lid, and the adapter on the robot ----
+
+/// Outline of housing and lid: a neck over the motor, shoulders that carry the arms
+fn outline() -> Profile {
+    let (x, y) = outer();
+    let half = x + 10mm;
+    return fillet_profile(polygon_profile([
+        (-31.5mm, back_y()), (31.5mm, back_y()), (31.5mm, y - 24mm), (half, y - 10mm), (half, y + 5mm),
+        (0mm, stop_y() + 10mm), (-half, y + 5mm), (-half, y - 10mm), (-31.5mm, y - 24mm),
+    ]), [0mm, 0mm, 12mm, 8mm, 8mm, 30mm, 8mm, 8mm, 12mm]);
+}
+
+/// The room inside the walls, which are 4 mm thick. It runs straight out at both ends, where the housing is open.
+fn room() -> Profile {
+    let (x, y) = outer();
+    let half = x + 6mm;
+    return fillet_profile(polygon_profile([
+        (-27.5mm, -200mm), (27.5mm, -200mm), (27.5mm, y - 21.6mm), (half, y - 7.6mm),
+        (half, 100mm), (-half, 100mm), (-half, y - 7.6mm), (-27.5mm, y - 21.6mm),
+    ]), [0mm, 0mm, 16mm, 4mm, 0mm, 0mm, 4mm, 16mm]);
+}
+
+/// Where the lid's post stops the crosshead, half a millimetre past fully open
+fn stop_y() -> Length { return g.wide_y + 11.5mm; }
+
+fn housing() -> Solid {
+    let (_x, y) = outer();
+    let tray = move(slab(outline(), lid_z() + 6mm), 0mm, 0mm, -6mm);
+    let hollow = raise(room(), 0mm, 40mm);
+    let front = move(box(300mm, 300mm, 40mm), -150mm, y - 4mm, 0mm);             // open for the arms
+    let back = move(box(55mm, 11mm, 100mm), -27.5mm, back_y() - 0.8mm, -50mm);   // open for the adapter
+    let shell = cut(cut(cut(tray, hollow), front), back);
+    let walls = [move(gusset(), x, 0mm, 0mm) for x in [-31.5mm, 27.5mm]];
+    let stop = move(box(57mm, 3mm, lid_z() + 1mm), -28.5mm, wall_y() - 3mm, -1mm);   // ends the crosshead's way
+    let ribs = [docked(rib(side, 0mm)) for side in [-1, 1]];
+    let pins = [post(8mm, -1mm, lid_z(), p) for p in lid_screws()];
+    let body = fuse(shell, on_path(dovetail(0mm, 40mm), rail_line(), 2mm), stop, ..walls, ..ribs, ..pins);
+
+    let threads = [post(2.5mm, lid_z() - 8mm, lid_z() + 1mm, p) for p in lid_screws()];
+    let sides = [docked(at_side(p, post(4.5mm, -1mm, 9mm))) for p in side_screws()];
+    let sunk = [fuse(post(3.4mm, -10mm, 1mm, p), post(6mm, -3.1mm, 1mm, p)) for p in motor_screws()];
+    let motor = fuse(post(22.3mm, -7mm, -3.7mm, motor_axis()), post(6mm, -7mm, 1mm, motor_axis()));
+    return cut(body, union(motor, ..sunk, ..threads, ..sides));
+}
+
+/// A side wall down along the adapter: the load goes round the motor through these
+fn gusset() -> Solid {
+    let (back, front) = (back_y(), motor_y() + 25mm);
+    let shape = polygon_profile([(back, 0mm), (back, -27mm), (back + 16mm, -27mm), (front, -6mm), (front, 0mm)]);
+    let plate = slab(fillet_profile(shape, [0mm, 0mm, 10mm, 8mm, 0mm]), 4mm);
+    return rotate(rotate(plate, 1, 0, 0, 90deg), 0, 0, 1, 90deg);
+}
+
+/// The lid. Four sleeves keep the arms down on the floor, a post stops the crosshead when the
+/// gripper is fully open, a bridge over the window holds the ball bearing of the motor's shaft.
+fn lid() -> Solid {
+    let z = lid_z();
+    let (from, to) = (wall_y() + 2mm, 13mm);
+    let window = raise(rounded_rect_profile(38mm, to - from, 5mm), z - 1mm, z + 5mm, (0mm, (from + to) / 2));
+    let plate = cut(move(slab(outline(), 4mm), 0mm, 0mm, z), window);
+    let bridge = raise(rect_profile(40mm, 10mm), z, z + 4mm, motor_axis());
+    let ring = post(19.6mm, bearing_z() + 0.4mm, z + 1mm, motor_axis());
+    let stop = post(9mm, arm_z(), z + 1mm, (0mm, stop_y()));
+    let sleeves = [post(12mm, link_z(), z + 1mm, p) for p in pivots()];
+    let body = fuse(plate, bridge, ring, stop, ..sleeves);
+
+    let name = raise(text_profile(label("datum ", g.widest), 5mm), z + 3.4mm, z + 5mm, (0mm, 20mm));
+    let sockets = [fuse(post(8.4mm, link_z() - 1mm, z, p), post(3.4mm, z - 1mm, z + 5mm, p)) for p in pivots()];
+    let screws = [post(3.4mm, z - 1mm, z + 5mm, p) for p in back_screws()];
+    let bearing = fuse(post(16mm, 0mm, bearing_z() + 5.1mm, motor_axis()), post(13mm, 0mm, z + 5mm, motor_axis()));
+    return cut(body, union(name, bearing, ..sockets, ..screws));
+}
+
+/// The lid is screwed to the four pins of the arms and to two posts at the back
+fn lid_screws() -> [(Length, Length)] { return concat(pivots(), back_screws()); }
+fn back_screws() -> [(Length, Length)] { return [(23.5mm, wall_y() + 2mm), (-23.5mm, wall_y() + 2mm)]; }
+
+fn close(housing: Solid, lid: Solid) {
+    for p in lid_screws() {
+        let at = post(3mm, lid_z(), lid_z() + 1mm, p);
+        screw_down(housing, at, lid, at);
+    }
+}
+
+// ---- where the gripper goes onto the adapter ----
+// The housing slides over the adapter's plug, and two ribs in two slots carry it. Four M4 from
+// outside hold it: to take the gripper off, nothing else has to be loosened. The adapter is drawn
+// from the middle of its plug's front face, with the robot behind it.
+
+/// Puts something of the adapter where the housing has it
+fn docked(part: Solid) -> Solid { return move(part, 0mm, plug_y(), robot_z()); }
+
+/// The rib on the housing's right (1) or left (-1) wall; with a `gap` its slot in the adapter
+fn rib(side: Count, gap: Length) -> Solid {
+    let (deep, high) = (3mm + 2 * gap, 5mm + 2 * gap);
+    return move(box(deep, 10mm + gap, high), 26.5mm * side - deep / 2, -10mm, -high / 2);
+}
+
+/// Two screws in either side wall
+fn side_screws() -> [(Length, Length)] { return square(13mm); }
+
+/// Turns a post outward and sets it where a side wall touches the adapter
+fn at_side(p: (Length, Length), part: Solid) -> Solid {
+    let (x, z) = p;
+    let side = x / 6.5mm;
+    return move(rotate(part, 0, 1, 0, 90deg * side), 27.5mm * side, -5mm, z);
+}
+
+fn dock(housing: Solid, adapter: Solid) {
+    let front = rotate(post(50mm, 0mm, 1mm), 1, 0, 0, 90deg);
+    nest(provide(housing.socket, Seat { d: 55mm }, docked(front)), provide(adapter.plug, Seat { d: 54.6mm }, front));
+    for p in side_screws() {
+        let at = at_side(p, post(4mm, 0mm, 1mm));
+        bolt(provide(adapter.thread, Seat { d: 4mm }, at), provide(housing.side, Seat { d: 4mm }, docked(at)),
+             cap_screw(M4, 16), plain_washer(M4));
+    }
+}
+
+/// The adapter, drawn standing with the robot on top, then laid on its back
+fn adapter() -> Solid {
+    let plug = raise(fillet_profile(rect_profile(54.6mm, 54.6mm), [8mm, 8mm, 0mm, 0mm]), 0mm, 11mm);
+    let plate = move(slab(fillet_profile(rect_profile(63mm, 63mm), [12mm, 12mm, 0mm, 0mm]), 8mm), 0mm, 0mm, 10mm);
+    let spigot = post(31.4mm, 17mm, 23.5mm);             // 5.5 mm into the robot's 31.5 H7
+    let pin = post(6mm, 12mm, 19mm, (0mm, 25mm));        // for the 6 mm locating pin
+    let sunk = [fuse(post(6.6mm, -1mm, 30mm, p), post(12.6mm, -1mm, 9.2mm, p)) for p in m6()];
+    let body = rotate(cut(fuse(plate, plug, spigot), union(pin, ..sunk)), 1, 0, 0, 90deg);
+
+    let slots = [rib(side, play()) for side in [-1, 1]];
+    let threads = [at_side(p, post(3.3mm, -13mm, 1mm)) for p in side_screws()];
+    return cut(body, union(..slots, ..threads));
+}
+
+// ---- the robot's side: ISO 9409-1-50-4-M6 ----
+
+/// Four M6 on the 50 mm circle, at 45°
+fn m6() -> [(Length, Length)] { return square(50mm * cos(45deg)); }
+
+/// The adapter on the robot. Nothing is in front of the four M6 yet.
+fn on_robot(adapter: Solid) -> Part {
+    let robot = reference(waiting(robot_flange()));
+    for p in m6() {
+        let down = rotate(post(6mm, 0mm, 1mm, p), 1, 0, 0, 180deg);
+        bolt(provide(robot.thread, Seat { d: 6mm }, waiting(down)),
+             provide(adapter.hole, Seat { d: 6mm }, rotate(move(down, 0mm, 0mm, 18mm), 1, 0, 0, 90deg)),
+             cap_screw(M6, 16), plain_washer(M6));
+    }
+    return assembly(robot, adapter);
+}
+
+/// The end of the robot's arm, a stand-in to screw the adapter to
+fn robot_flange() -> Solid {
+    let disc = chamfer(cylinder(63mm, 12mm, datum_z()), 0.6mm);
+    let threads = [post(5mm, -1mm, 7mm, p) for p in m6()];
+    return cut(disc, union(post(31.5mm, -1mm, 6.2mm), post(6mm, -1mm, 6.2mm, (0mm, 25mm)), ..threads));
+}
+/// The robot waits behind the gripper, on its axis
+fn waiting(part: Solid) -> Solid { return move(rotate(part, 1, 0, 0, 90deg), 0mm, -150mm, robot_z()); }
+
+// ---- What moves the crosshead. Motor, pinion, rack, rail ----
+//
+// The motor holds 0.36 Nm. On the pinion's 6 mm radius that is a pull of 60 N on the rack, and at
+// each pad 13 N when closed, 16 N half open and 40 N fully open. Friction takes its part of that.
+
+fn motor_axis() -> (Length, Length) { return (0mm, motor_y()); }
+fn motor_screws() -> [(Length, Length)] { return [from_motor(p) for p in square(31mm)]; }
+fn from_motor(p: (Length, Length)) -> (Length, Length) {
+    let (x, y) = p;
+    return (x, motor_y() + y);
+}
+
+/// A bought stepper motor, NEMA 17, 38 mm long (SY42STH38-1684A). Its shaft turns, so it is a
+/// solid of its own.
+struct Motor { body: Solid, shaft: Solid }
+
+fn nema17() -> Motor {
+    let ends = [motor_block(-9mm, 0mm, 3mm), motor_block(-38mm, -29mm, 3mm)];
+    let body = fuse(motor_block(-38mm, 0mm, 8mm), post(22mm, -1mm, 2mm), ..ends);
+    let threads = [post(2.5mm, -4.5mm, 1mm, p) for p in square(31mm)];
+    return Motor {
+        body: reference(cut(body, union(post(5.6mm, -21mm, 3mm), ..threads))),
+        shaft: reference(shaft(5mm, -20mm)),
+    };
+}
+fn motor_block(from: Length, to: Length, corner: Length) -> Solid {
+    return move(chamfer_edges(box(42.3mm, 42.3mm, to - from).edge_vertical, corner), -21.15mm, -21.15mm, from);
+}
+
+/// A shaft that ends 24 mm over the motor's face, half a millimetre flat on the last 20 mm
+fn shaft(d: Length, from: Length) -> Solid {
+    return cut(post(d, from, 24mm), move(box(d, d, 21mm), d / 2 - 0.5mm, -d / 2, 4mm));
+}
+
+/// 12 teeth of module 1. The hub keeps them off the floor and off the bearing's outer ring.
+fn pinion() -> Solid {
+    let teeth = move(spur_gear(1mm, 12, 20deg, 8mm), 0mm, 0mm, 4.9mm);
+    let bore = move(shaft(5.1mm, -10mm), 0mm, 0mm, -5mm);
+    return move(cut(fuse(teeth, post(7mm, play(), bearing_z() - play())), bore), 0mm, motor_y(), 0mm);
+}
+
+/// Four M3 through the floor into the motor; the pinion turns with the shaft in the motor's bearings
+fn fit_motor(motor: Solid, shaft: Solid, housing: Solid, pinion: Solid) {
+    for i in 0..4 {
+        bolt(provide(motor.thread, Seat { d: 3mm }, post(3mm, 0mm, 1mm, square(31mm)[i])),
+             provide(housing.motor, Seat { d: 3mm }, post(3mm, -6mm, -5mm, motor_screws()[i])), cap_screw(M3, 6));
+    }
+    attach(provide(pinion.bore, Seat { d: 5mm }, post(5mm, -6mm, 0mm, motor_axis())),
+           provide(shaft.end, Seat { d: 5mm }, post(5mm, 0mm, 6mm)));
+    pivot(provide(pinion.shaft, Seat { d: 5mm }, post(5mm, -26mm, -8mm, motor_axis())),
+          provide(motor.bearing, Seat { d: 5.6mm }, post(5.6mm, -20mm, -2mm)));
+}
+
+/// The ball bearing on the end of the motor's shaft: its two rings, the balls left out
+struct Bearing { inner: Solid, outer: Solid }
+
+fn bearing() -> Bearing {
+    let b = ball_bearing(625);
+    let inner = bore_hole(cylinder(8.4mm, b.width, datum_z()), b.bore, datum_z());
+    let outer = bore_hole(cylinder(b.outer_diameter, b.width, datum_z()), 13.2mm, datum_z());
+    return Bearing { inner: reference(inner), outer: reference(outer) };
+}
+
+/// The inner ring sits on the shaft over the pinion, the outer ring in the lid
+fn fit_bearing(inner: Solid, outer: Solid, pinion: Solid, lid: Solid) {
+    let place = post(5mm, bearing_z(), bearing_z() + 5mm, motor_axis());
+    let own = post(5mm, 0mm, 5mm);
+    attach(provide(pinion.top, Seat { d: 5mm }, place), provide(inner.bore, Seat { d: 5mm }, own));
+    attach(provide(lid.pocket, Seat { d: 16mm }, place), provide(outer.rim, Seat { d: 16mm }, own));
+}
+
+/// The line the crosshead slides along, from its front end when closed back towards the robot
+fn rail_line() -> Path {
+    let front = g.shut_y + 6.5mm;
+    return segment_path((8.6mm, front, 1.7mm), -90deg, [path_line(front - tail_y())]);
+}
+/// Where on it the pinion stands when the gripper is closed
+fn closed() -> Length { return g.shut_y + 6.5mm - motor_y(); }
+
+/// The rail on the housing's floor; with a `gap` its groove in the crosshead
+fn dovetail(gap: Length, length: Length) -> Solid {
+    let section = [(-1.8mm, -3mm), (1.8mm, -3mm), (1.8mm, -1.7mm), (3.2mm, 1.7mm), (-3.2mm, 1.7mm), (-1.8mm, -1.7mm)];
+    return raise(offset_profile(polygon_profile(section), gap), 0mm, length);
+}
+
+/// The crosshead: a head with the links' two pins, a foot on the rail, a rack beside the pinion
+struct Crosshead { part: Solid, rack: Solid }
+
+fn head_pins() -> [(Length, Length)] { return [(-7mm, g.shut_y), (7mm, g.shut_y)]; }
+
+fn crosshead() -> Crosshead {
+    let (y, tail) = (g.shut_y, tail_y());
+    let head = move(slab(rounded_rect_profile(26.8mm, 13mm, 3mm), 8mm), 0mm, y, arm_z());
+    let foot = move(box(9.6mm, y + 4mm - tail, 4.3mm), 3.8mm, tail, arm_z());
+    let rack = rack_along(rail_line(), 1mm, 20deg, 8.5mm, (-2.5mm, 6.95mm), (-1, 0),
+                          closed() - 1.5 * tooth(), closed() + stroke() + 1.5 * tooth(), 5.5mm, 0.15mm);
+    let groove = on_path(move(dovetail(play(), 200mm), 0mm, 0mm, -50mm), rail_line(), 0mm);
+    return Crosshead { part: cut(with_pins(fuse(head, foot, rack), head_pins(), arm_z() + 8mm), groove), rack: rack };
+}
+
+// ---- One side of the gripper. Two arms, the link that drives them, the finger ----
+
+/// Builds one side, the right (1) or the left (-1). Also returns the pad on its own, to measure from.
+fn jaw(housing: Solid, crosshead: Solid, side: Count) -> (Part, Solid) {
+    let inner_arm = with_pins(bar(g.arm, 13mm, 8mm), [(0mm, g.lever)], 8mm);
+    let outer_arm = bar(g.arm, 13mm, 8mm);
+    let link = bar(g.link, 12mm, 4mm);
+    let finger = finger(side);
+    let cheek = cheek(side);
+    let pad = pad();
+    inner_arm.name = "inner_arm"; outer_arm.name = "outer_arm"; link.name = "link"; pad.name = "pad";
+    if side > 0 {
+        finger.name = "finger_right"; cheek.name = "cheek_right";
+    } else {
+        finger.name = "finger_left"; cheek.name = "cheek_left";
+    }
+
+    // Both arms turn on pins of the housing and on pins of the finger.
+    let bars = [inner_arm, outer_arm];
+    let (x, y) = outer();
+    let feet = [(g.inner * side, 0mm), (x * side, y)];
+    for i in 0..2 {
+        turn(housing, feet[i], arm_z(), bars[i], 0mm, 8mm);
+        turn(finger, finger_pins(side)[i], play(), bars[i], g.arm, 8mm);
+    }
+    // The link turns on a pin of the crosshead and on one of the inner arm.
+    let head_cap = turn_capped(crosshead, head_pins()[(1 + side) / 2], arm_z() + 8mm, link, 0mm);
+    let arm_cap = turn_capped(inner_arm, (0mm, g.lever), 8mm, link, g.link);
+
+    for p in cheek_screws(side) {
+        let at = post(3mm, cheek_z(), cheek_z() + 1mm, p);
+        screw_down(finger, at, cheek, at);
+    }
+    glue(provide(finger.face, Seat { d: 16mm }, pad_spot(side)),
+         provide(pad.back, Seat { d: 16mm }, post(1mm, 0mm, 1mm)));
+    return (assembly(inner_arm, outer_arm, link, finger, cheek, pad, head_cap, arm_cap), pad);
+}
+
+/// A bar with round ends that turns on a pin at either end, from the origin along +y
+fn bar(length: Length, wide: Length, t: Length) -> Solid {
+    let blank = move(slab(rounded_rect_profile(wide, length + wide, wide / 2), t), 0mm, length / 2, 0mm);
+    return cut(blank, union(..[post(8mm + 2 * play(), -1mm, t + 1mm, (0mm, length * i)) for i in 0..2]));
+}
+
+// ---- the finger: z = 0 is where the arms lie on it, the origin is the inner arm's pin ----
+
+fn finger_pins(side: Count) -> [(Length, Length)] {
+    let (x, y) = outer();
+    return [(0mm, 0mm), ((x - g.inner) * side, y)];
+}
+fn cheek_screws(side: Count) -> [(Length, Length)] { return concat(finger_pins(side), [(3mm * side, 15mm)]); }
+fn cheek_z() -> Length { return 8mm + 2 * play(); }
+
+fn finger_shape(side: Count) -> Profile {
+    let points = [(-7.5mm, -7.5mm), (9mm, -11.5mm), (25mm, -11.5mm), (25mm, 6mm),
+                  (-3mm, 44mm), (-6mm, 74mm), (-16mm, 74mm), (-16mm, 30mm)];
+    let radii = [7mm, 6mm, 7mm, 10mm, 20mm, 3mm, 1.5mm, 20mm];
+    return fillet_profile(polygon_profile([mirrored(p, side) for p in points]), radii);
+}
+fn mirrored(p: (Length, Length), side: Count) -> (Length, Length) {
+    let (x, y) = p;
+    return (x * side, y);
+}
+
+/// The finger, with the arms' two pins. Behind y = 22 mm it is open on top for the cheek.
+fn finger(side: Count) -> Solid {
+    let whole = move(slab(finger_shape(side), cheek_z() + 9mm), 0mm, 0mm, -5mm);
+    let arms = move(box(100mm, 100mm, cheek_z() + 1mm), -50mm, -92mm, 0mm);
+    let body = fuse(cut(cut(whole, arms), behind()), ..[post(8mm, -1mm, cheek_z(), p) for p in finger_pins(side)]);
+    return cut(body, union(..[post(2.5mm, cheek_z() - 8mm, cheek_z() + 1mm, p) for p in cheek_screws(side)]));
+}
+fn behind() -> Solid { return move(box(100mm, 100mm, 50mm), -50mm, -78mm, cheek_z()); }
+
+/// The plate on top that keeps the arms on the finger's pins and holds those at both ends
+fn cheek(side: Count) -> Solid {
+    let plate = intersect(move(slab(finger_shape(side), 4mm), 0mm, 0mm, cheek_z()), move(behind(), 0mm, -0.2mm, -10mm));
+    return cut(plate, union(..[post(3.4mm, 0mm, 20mm, p) for p in cheek_screws(side)]));
+}
+
+/// The gripping pad, with ribs across the finger
+fn pad() -> Solid {
+    let groove = rotate(extrude(regular_profile(4, 1.6mm), 30mm, datum_z()), 1, 0, 0, 90deg);
+    let grooves = [move(groove, 4mm * i - 16mm, 15mm, 4mm) for i in 0..9];
+    return cut(move(box(38mm, 16mm, 4mm), -19mm, -8mm, 0mm), union(..grooves));
+}
+/// Where the finger carries it, pointing at the other finger
+fn pad_spot(side: Count) -> Solid {
+    let spot = rotate(rotate(post(1mm, 0mm, 1mm), 0, 0, 1, 90deg), 0, 1, 0, -90deg * side);
+    return move(spot, -16mm * side, 53mm, 3.8mm);
+}
