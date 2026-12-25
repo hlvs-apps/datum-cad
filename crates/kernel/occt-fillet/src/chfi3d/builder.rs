@@ -115,7 +115,8 @@ pub(crate) fn end_on_surf(fi: &ChFiDSFaceInterference, is_first: bool) -> Result
     Ok(pc.value(fi.parameter(is_first))?)
 }
 
-/// `S->SetOfSurfData()->Sequence().Value(I)`.
+/// `S->SetOfSurfData()->Sequence().Value(I)`. `PerformMoreThreeCorner` may ask for a surface that it has taken out before:
+/// OCCT gives another one then and makes a damaged body; here it is an error.
 pub(crate) fn surf_data_at(seq: &[HSurfData], i: i32) -> Result<HSurfData> {
     let i = usize::try_from(i).ok().and_then(|i| i.checked_sub(1));
     i.and_then(|i| seq.get(i)).cloned().ok_or(Error::OutOfRange("ChFiDS_Stripe::SetOfSurfData"))

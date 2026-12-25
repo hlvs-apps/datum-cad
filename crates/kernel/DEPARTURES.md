@@ -134,6 +134,7 @@
 | `occt-fillet`, `chfi3d/builder_6.rs`, `approximation` | A surface that would need more than 1000 pieces along its edge is not made. | OCCT goes on to 5000 and then takes any surface for the rest, which can take minutes (#118). |
 | `occt-fillet`, `chfi3d/builder_6.rs`, `store_data` | The search for a place where the surface is no point takes larger and larger steps. | OCCT takes hundreds of millions of steps, or never ends. |
 | `occt-fillet`, `chfi3d/builder_0.rs`, `perform_el_spine` | An edge whose offset could not be made is an error. | OCCT follows a null pointer. |
+| `occt-fillet`, `chfi3d/builder.rs`, `surf_data_at` | A corner that needs a surface which it has cut away itself fails. | OCCT reads behind the end of its sequence, gets another surface and makes a damaged body. |
 | `occt-geom`, splines, `segment` | A part between two parameters at one knot is an error. | OCCT makes a curve without poles and crashes. |
 | `occt-step`, `topods_to_step/make_faceted_brep.rs` | A solid can be written as `FACETED_BREP`, with its triangles if it has any. | The test for the triangles is the wrong way round: OCCT crashes where there are none and forgets those that are there. |
 | `occt-step`, `topods_to_step` | The shape that is written keeps its offset surfaces and gets no normals. | OCCT puts a surface of revolution below an offset surface of the shape itself, cut to the first face on it, and stores the normals it computes in the triangulation. |

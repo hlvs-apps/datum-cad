@@ -9,7 +9,7 @@
 //! stripes and in the data structure.
 //!
 //! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>`
-//! writes what the port makes of the last one.
+//! writes what the port makes of the last one. `STOP=<number>`: only so many corners, for the oracle too.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
@@ -276,7 +276,8 @@ fn corners(
         return Ok(());
     }
     stripes(o, ix, &b)?;
-    for j in 1..=b.my_v_data_map.extent() {
+    let stop = std::env::var("STOP").map_or(b.my_v_data_map.extent(), |n| n.parse().unwrap());
+    for j in 1..=stop {
         o.i(ix.of(b.my_v_data_map.find_key(j)?.as_shape()));
         match if prepare { b.perform_one_corner(j, true) } else { b.perform_fillet_on_vertex(j) } {
             Ok(()) => o.b(b.done),

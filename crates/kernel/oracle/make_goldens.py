@@ -90,6 +90,22 @@ PARTS = {
     # These take shapes in files, or write such files: the head of each source names the calls.
     **{name: {} for name in ("mesh_copy", "mesh_corpus", "mesh_gen", "mesh_steps", "meshcheck", "meshcheck_cuts", "meshcheck_gen",
                               "meshcheck_odd")},
+    **{f"chfi3d_{k}": {f"chfi3d_{k}": [], f"chfi3d_{k}_small": ["small"]}
+       for k in ("below", "compute", "corner_parts", "ds", "geom", "spine", "stripe", "topo", "walk")},
+    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{k}": [k] for k in ("small", "more", "open", "random")}},
+    "chfi3d_corner": {f"chfi3d_corner_{k}": [k] for k in ("all", "small", "more", "random", "round", "prepare")},
+    "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_small": ["small"], "chfi3d_surf_more": ["more"]},
+    "fillet_designs": {"fillet_designs": ["0", "840"], "fillet_designs_small": ["0", "5"]},
+    "fillet_surf": {"fillet_surf": [], "fillet_surf_small": ["small"]},
+    "tob_hbuilder": {"tob_hbuilder": ["0", "5"], "tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs": ["pairs", "6", "3"],
+                     "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_approx": ["approx", "0", "100"],
+                     "tob_hbuilder_bounded": ["bounded", "0", "100"], "tob_hbuilder_bounded_small": ["bounded", "6", "1"],
+                     "tob_hbuilder_parts": ["parts", "0", "200"], "tob_hbuilder_parts_small": ["parts", "1198", "12"]},
+    "tob_tool": {"tob_tool": ["1"], "tob_tool_many": ["150"], "tob_tool_rest": ["rest", "1"], "tob_tool_rest_many": ["rest", "150"]},
+    "topopebrepds_funcs": {"topopebrepds_funcs": [], "topopebrepds_funcs_small": ["small"], "topopebrepds_approx": ["approx"],
+                           "topopebrepds_approx_small": ["approx", "small"]},
+    "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_tools_small": ["small"], "topopebrepds_fuzz": ["fuzz"],
+                           "topopebrepds_rest": ["rest"], "topopebrepds_rest_small": ["rest", "small"]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 
