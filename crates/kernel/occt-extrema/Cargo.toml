@@ -11,10 +11,10 @@ occt-gp = { path = "../occt-gp" }
 occt-bspl = { path = "../occt-bspl" }
 occt-math = { path = "../occt-math" }
 occt-geom = { path = "../occt-geom" }
+occt-approx = { path = "../occt-approx" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

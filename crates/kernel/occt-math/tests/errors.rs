@@ -48,3 +48,43 @@ fn exceptions_become_errors() {
     let ord = IntegerVector::with_value(1, 2, 4);
     assert_eq!(GaussSetIntegration::new(&mut Two, &lo, &lo, &ord).err(), Some(Error::NotImplemented));
 }
+
+/// A function without numbers: the search is not done, whatever the memory beside the eigenvalues holds in C++.
+#[test]
+fn newton_minimum_without_numbers_is_not_done() {
+    struct Without {
+        /// Where the numbers end: the matrix, or only the values behind the start.
+        only_behind: bool,
+    }
+    impl MultipleVarFunction for Without {
+        fn nb_variables(&self) -> i32 {
+            1
+        }
+        fn value(&mut self, _x: &Vector, f: &mut f64) -> bool {
+            *f = f64::NAN;
+            !self.only_behind
+        }
+    }
+    impl MultipleVarFunctionWithGradient for Without {
+        fn gradient(&mut self, _x: &Vector, g: &mut Vector) -> bool {
+            g[1] = f64::NAN;
+            true
+        }
+        fn values(&mut self, x: &Vector, f: &mut f64, g: &mut Vector) -> bool {
+            self.value(x, f);
+            self.gradient(x, g)
+        }
+    }
+    impl MultipleVarFunctionWithHessian for Without {
+        fn values_hessian(&mut self, x: &Vector, f: &mut f64, g: &mut Vector, h: &mut Matrix) -> bool {
+            h[(1, 1)] = if self.only_behind { 1.0 } else { f64::NAN };
+            self.values(x, f, g)
+        }
+    }
+    for only_behind in [false, true] {
+        let mut f = Without { only_behind };
+        let mut m = NewtonMinimum::new(&f, 1e-7, 40, 1e-6, true);
+        m.perform(&mut f, &Vector::new(1, 1));
+        assert!(!m.is_done());
+    }
+}

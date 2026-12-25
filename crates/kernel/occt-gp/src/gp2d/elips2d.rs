@@ -97,6 +97,15 @@ impl Elips2d {
             minor_radius,
         )
     }
+    /// gp_Elips2d(MajorAxis, MajorRadius, MinorRadius, IsSense) without the check (what library code compiled with
+    /// `No_Exception` does): the minor radius may be the longer one by the last digit.
+    pub fn new_nc(major_axis: &Ax2d, major_radius: f64, minor_radius: f64, is_sense: bool) -> Elips2d {
+        Elips2d { pos: Ax22d::from_ax2d(major_axis, is_sense), major_radius, minor_radius }
+    }
+    /// SetMajorRadius and SetMinorRadius without the checks, as [`Elips2d::new_nc`].
+    pub fn with_radii_nc(&self, major_radius: f64, minor_radius: f64) -> Elips2d {
+        Elips2d { major_radius, minor_radius, ..*self }
+    }
     /// gp_Elips2d(A, MajorRadius, MinorRadius): Err unless 0 <= minor <= major.
     pub fn from_ax22d(a: &Ax22d, major_radius: f64, minor_radius: f64) -> Result<Elips2d> {
         if minor_radius < 0.0 || major_radius < minor_radius {

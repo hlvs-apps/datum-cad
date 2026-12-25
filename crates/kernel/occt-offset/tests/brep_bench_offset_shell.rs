@@ -4,6 +4,8 @@
 //! orthogonal polyhedron Arc Minkowski sums, cut-sphere / capsule / L-block / cylinder-side
 //! shelling, and closed-manifold guard checks.
 
+mod by_formula;
+
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
@@ -20,6 +22,8 @@ use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool as bt;
 use occt_topo::{Explorer, Face, Orientation, Shape, ShapeEnum};
 
+use by_formula::judge;
+
 fn vol_area(s: &Shape) -> (f64, f64) {
     let v = brep_gprop::volume_properties(s, false, false)
         .map(|g| g.mass())
@@ -35,8 +39,7 @@ fn check_vol_area(label: &str, s: &Shape, exp_vol: f64, exp_area: f64, tol: f64)
     let ve = (v - exp_vol).abs() / exp_vol.abs().max(1.0);
     let ae = (a - exp_area).abs() / exp_area.abs().max(1.0);
     println!("{label:42}: V={v:.6} (exp {exp_vol:.6}, rel={ve:.2e}) A={a:.6} (exp {exp_area:.6}, rel={ae:.2e})");
-    assert!(ve < tol, "{label}: volume mismatch {v} vs {exp_vol} (rel={ve:.2e})");
-    assert!(ae < tol, "{label}: area mismatch {a} vs {exp_area} (rel={ae:.2e})");
+    judge(label, ve < tol && ae < tol, &format!("volume {v} vs {exp_vol}, area {a} vs {exp_area}"));
 }
 
 fn find_face_by_point_and_type(s: &Shape, target_normal: Option<Dir>, z_coord: Option<f64>) -> Face {
@@ -81,7 +84,7 @@ fn test_torus_offsets_and_half_torus_shell() {
     // 1. Torus shrunk: R=10, r=3, offset=-1.5 -> R=10, r=1.5
     let t1 = MakeOneAxis::torus(10.0, 3.0).solid().unwrap().into_shape();
     let mut mo = MakeOffsetShape::new();
-    mo.perform_by_join(&t1, -1.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo.perform_by_join(&t1, -1.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(mo.is_done());
     check_vol_area(
         "torus_shrunk",
@@ -94,7 +97,7 @@ fn test_torus_offsets_and_half_torus_shell() {
     // 2. Torus grown to its hole (horn torus): R=4, r=2, offset=+2 -> R=4, nr=4
     let t2 = MakeOneAxis::torus(4.0, 2.0).solid().unwrap().into_shape();
     let mut mo2 = MakeOffsetShape::new();
-    mo2.perform_by_join(&t2, 2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo2.perform_by_join(&t2, 2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(mo2.is_done());
     check_vol_area(
         "torus_horn",
@@ -106,7 +109,7 @@ fn test_torus_offsets_and_half_torus_shell() {
 
     // 3. Torus grown past its hole (spindle torus): R=4, r=2, offset=+3 -> R=4, nr=5
     let mut mo3 = MakeOffsetShape::new();
-    mo3.perform_by_join(&t2, 3.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo3.perform_by_join(&t2, 3.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(mo3.is_done());
     let (v3, a3) = vol_area(mo3.shape());
     assert!(v3 > 1000.0 && a3 > 400.0, "spindle torus bad V={v3} A={a3}");
@@ -127,7 +130,7 @@ fn test_torus_offsets_and_half_torus_shell() {
     }
     assert_eq!(end_faces.len(), 2);
     let mut ts = MakeThickSolid::new();
-    ts.make_thick_solid_by_join(&ht, &end_faces, -0.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts.make_thick_solid_by_join(&ht, &end_faces, -0.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts.is_done());
     let exp_v_ht = PI * PI * 6.0 * (4.0 - 2.25);
     let exp_a_ht = 2.0 * PI * PI * 6.0 * (2.0 + 1.5) + 2.0 * PI * (4.0 - 2.25);
@@ -144,7 +147,7 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
         .into_shape();
     let flat1 = find_face_by_point_and_type(&sp1, Some(Dir::DZ), Some(3.0));
     let mut ts1 = MakeThickSolid::new();
-    ts1.make_thick_solid_by_join(&sp1, &[flat1], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts1.make_thick_solid_by_join(&sp1, &[flat1], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts1.is_done());
     let cap_vol = |r: f64, h: f64| PI * (r * r * (h + r) - (h.powi(3) + r.powi(3)) / 3.0);
     check_vol_area(
@@ -163,7 +166,7 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
         .into_shape();
     let flat2 = find_face_by_point_and_type(&sp2, Some(Dir::DZ), Some(4.5));
     let mut ts2 = MakeThickSolid::new();
-    ts2.make_thick_solid_by_join(&sp2, &[flat2], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts2.make_thick_solid_by_join(&sp2, &[flat2], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts2.is_done());
     check_vol_area(
         "sphere_opening_sealed",
@@ -181,7 +184,7 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
         .into_shape();
     let dome = find_face_by_point_and_type(&hemi, None, None);
     let mut ts3 = MakeThickSolid::new();
-    ts3.make_thick_solid_by_join(&hemi, &[dome], 2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false);
+    ts3.make_thick_solid_by_join(&hemi, &[dome], 2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false).unwrap();
     assert!(ts3.is_done());
     check_vol_area(
         "hemisphere_outward_dome_by_2",
@@ -195,8 +198,7 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
     let cyl = MakeOneAxis::cylinder(5.0, 10.0).solid().unwrap().into_shape();
     let cside = find_face_by_point_and_type(&cyl, None, None);
     let mut ts4 = MakeThickSolid::new();
-    ts4.make_thick_solid_by_join(&cyl, &[cside], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
-    assert!(ts4.is_done());
+    ts4.make_thick_solid_by_join(&cyl, &[cside], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     check_vol_area("cylinder_side_open", ts4.shape(), 50.0 * PI, 120.0 * PI, 1e-5);
 
     // 5. Capsule open at dome: R=5, H=10, t=1
@@ -220,7 +222,7 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
         exp.next();
     }
     let mut ts5 = MakeThickSolid::new();
-    ts5.make_thick_solid_by_join(&capsule, &[cap_dome], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts5.make_thick_solid_by_join(&capsule, &[cap_dome], -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts5.is_done());
     check_vol_area("capsule_open_at_dome", ts5.shape(), 124.0 * PI, 267.0 * PI, 1e-5);
 
@@ -238,12 +240,12 @@ fn test_cut_sphere_and_capsule_and_l_block_shells() {
     let step = find_face_by_point_and_type(&lblock, Some(Dir::DY), Some(5.0));
 
     let mut ts6 = MakeThickSolid::new();
-    ts6.make_thick_solid_by_join(&lblock, std::slice::from_ref(&step), -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false);
+    ts6.make_thick_solid_by_join(&lblock, std::slice::from_ref(&step), -1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false).unwrap();
     assert!(ts6.is_done());
     check_vol_area("l_block_open_step_inward", ts6.shape(), 1448.0, 2970.0, 1e-5);
 
     let mut ts7 = MakeThickSolid::new();
-    ts7.make_thick_solid_by_join(&lblock, &[step], 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false);
+    ts7.make_thick_solid_by_join(&lblock, &[step], 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false).unwrap();
     assert!(ts7.is_done());
     check_vol_area("l_block_open_step_outward", ts7.shape(), 1868.0, 3814.0, 1e-5);
 }
@@ -264,7 +266,7 @@ fn test_drilled_plate_and_orthogonal_arc_offsets() {
     let drilled = cut.shape().clone();
 
     let mut mo = MakeOffsetShape::new();
-    mo.perform_by_join(&drilled, 3.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo.perform_by_join(&drilled, 3.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(mo.is_done());
     check_vol_area("drilled_plate_grown_by_hole", mo.shape(), 6300.904006357122, 2070.4846720026976, 1e-5);
 
@@ -278,7 +280,7 @@ fn test_drilled_plate_and_orthogonal_arc_offsets() {
     cut2.build();
     let pocketed = cut2.shape().clone();
     let mut mo2 = MakeOffsetShape::new();
-    mo2.perform_by_join(&pocketed, 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo2.perform_by_join(&pocketed, 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(mo2.is_done());
     check_vol_area("square_pocketed_block_grown", mo2.shape(), 3715.16812683, 1643.8583772, 1e-4);
     let chk = BRepCheckAnalyzer::new(mo2.shape(), true).unwrap();
@@ -317,7 +319,7 @@ fn test_tetrahedron_and_countersunk_and_tray() {
     bb.add(tet.as_shape(), &sh).unwrap();
 
     let mut mo = MakeOffsetShape::new();
-    mo.perform_by_join(tet.as_shape(), 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    mo.perform_by_join(tet.as_shape(), 1.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     println!("tet grown is_done={}", mo.is_done());
     if mo.is_done() {
         let (v, a) = vol_area(mo.shape());

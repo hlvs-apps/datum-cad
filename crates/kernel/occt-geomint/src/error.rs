@@ -38,7 +38,7 @@ impl Error {
             Error::Approx(occt_approx::Error::NotImplemented(_)) => true,
             Error::Extrema(e) => format!("{e:?}").starts_with("NotImplemented"),
             Error::Extrema2(e) => format!("{e:?}").starts_with("NotImplemented"),
-            Error::Approx2(e) => format!("{e:?}").starts_with("NotImplemented"),
+            Error::Approx2(e) => format!("{e:?}").contains("NotImplemented("),
             _ => false,
         }
     }
@@ -93,13 +93,6 @@ impl From<occt_projapprox::Error> for Error {
             occt_projapprox::Error::Adaptor(e) => Error::Adaptor(e),
             occt_projapprox::Error::Approx(e) => Error::Approx(e),
             occt_projapprox::Error::Approx2(e) => Error::Approx2(e),
-            occt_projapprox::Error::BRepBuilder2(e) => {
-                if format!("{e:?}").starts_with("NotImplemented") {
-                    Error::NotImplemented("occt-projapprox: BRepBuilder2 not implemented")
-                } else {
-                    Error::Failure("occt-projapprox: BRepBuilder2 error")
-                }
-            }
         }
     }
 }

@@ -93,6 +93,8 @@ fn gprop_against_occt() {
         };
         ran += 1;
         let is_swept_bspline = name.starts_with("revol2_") || name.starts_with("prism_curved");
+        // Their curves have more spans than OCCT's 18 points can follow (DEPARTURES.md).
+        let finer_than_occt = ["prism_curved2_5", "revol2_11"].contains(&name);
         let p = |r: Result<GProps>, what: &str| r.unwrap_or_else(|e| panic!("{name} {what}: {e}"));
 
         st.check(
@@ -109,7 +111,7 @@ fn gprop_against_occt() {
         );
         let surf_props = p(surface_properties(&shape, false), "surf");
         let surf_skip_props = p(surface_properties(&shape, true), "surf_skip");
-        if is_swept_bspline {
+        if finer_than_occt {
             let occt_surf = fs(&c["surf"]);
             assert!(
                 (surf_props.mass() - occt_surf[0]).abs() <= 1e-4 * occt_surf[0].abs().max(1.0),
@@ -144,7 +146,7 @@ fn gprop_against_occt() {
         let vol_props = p(volume_properties(&shape, false, false), "vol");
         let vol_closed_props = p(volume_properties(&shape, true, false), "vol_closed");
         let vol_skip_props = p(volume_properties(&shape, false, true), "vol_skip");
-        if is_swept_bspline {
+        if finer_than_occt {
             let occt_vol = fs(&c["vol"]);
             assert!(
                 (vol_props.mass() - occt_vol[0]).abs() <= 1e-3 * occt_vol[0].abs().max(1.0),
@@ -186,7 +188,7 @@ fn gprop_against_occt() {
                 volume_properties_gk(&shape, eps, false, span, cg, inertia, false)
             };
             let (g, err) = r.unwrap_or_else(|x| panic!("{name} gk: {x}"));
-            if is_swept_bspline {
+            if finer_than_occt {
                 assert!(err.is_finite() && err >= 0.0);
                 let occt_gk = fs(&e[6]);
                 assert!(

@@ -369,3 +369,36 @@ fn min_against_occt() {
         a.assert_within(k, 0);
     }
 }
+
+/// A function of one variable whose second derivative is no number has no eigenvalue to go by.
+#[test]
+fn newton_minimum_without_an_eigenvalue() {
+    struct F;
+    impl MultipleVarFunction for F {
+        fn nb_variables(&self) -> i32 {
+            1
+        }
+        fn value(&mut self, x: &Vector, f: &mut f64) -> bool {
+            *f = x[1];
+            true
+        }
+    }
+    impl MultipleVarFunctionWithGradient for F {
+        fn gradient(&mut self, _: &Vector, g: &mut Vector) -> bool {
+            g[1] = 1.0;
+            true
+        }
+        fn values(&mut self, x: &Vector, f: &mut f64, g: &mut Vector) -> bool {
+            self.value(x, f) && self.gradient(x, g)
+        }
+    }
+    impl MultipleVarFunctionWithHessian for F {
+        fn values_hessian(&mut self, x: &Vector, f: &mut f64, g: &mut Vector, h: &mut Matrix) -> bool {
+            h[(1, 1)] = f64::NAN;
+            self.values(x, f, g)
+        }
+    }
+    let mut nm = NewtonMinimum::new(&F, 1e-7, 40, 1e-6, true);
+    nm.perform(&mut F, &Vector::with_value(1, 1, 0.5));
+    assert!(!nm.is_done());
+}

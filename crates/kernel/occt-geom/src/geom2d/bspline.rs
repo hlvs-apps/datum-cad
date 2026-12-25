@@ -69,7 +69,7 @@ pub(crate) fn xy(p: &Pnt2d) -> [f64; 2] {
     [p.x(), p.y()]
 }
 
-use crate::bspline_curve::{check_curve_data, weights_rational};
+use crate::bspline_curve::{check_curve_data, is_range, knot_at, weights_rational};
 
 impl BSplineCurve2d {
     /// Geom2d_BSplineCurve(Poles, Knots, Mults, Degree, Periodic): a non-rational curve.
@@ -717,9 +717,40 @@ impl BSplineCurve2d {
         Ok(())
     }
 
-    /// Geom2d_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()).
+    /// Geom2d_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()). An error for a piece without length at the
+    /// end of the curve: OCCT makes a curve with a single knot of it, and reads behind its arrays as soon as a point is asked for.
     pub fn segment(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
-        if u2 < u1 {
+        self.segment_or_point(u1, u2, tolerance)?;
+        if self.knots.len() < 2 {
+            return Err(Error::Domain("BSpline curve: Segment: shorter than the tolerance"));
+        }
+        Ok(())
+    }
+
+    /// `segment` that leaves a single knot and at most one pole of such a piece. Then only the poles may be asked.
+    pub fn segment_or_point(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
+        // Once round, one end may lie as near as the tolerance to a knot that the other one does not reach, if only by the
+        // last digits that are left when whole periods are taken away. OCCT keeps a part of the curve then, or reads
+        // behind its arrays; here the curve is cut again, with a tolerance that takes both ends to the knot.
+        let period = self.last_parameter() - self.first_parameter();
+        let largest = u1.abs().max(u2.abs()).max(self.first_parameter().abs()).max(self.last_parameter().abs());
+        let near = 4.0 * tolerance.max(2.0 * epsilon(largest));
+        if !self.periodic || (u2 - u1 - period).abs() > near.max(precision::confusion()) {
+            return self.cut_out(u1, u2, tolerance).map(|_| ());
+        }
+        let whole = self.clone();
+        if !self.cut_out(u1, u2, tolerance).is_ok_and(|off| off <= near) {
+            *self = whole;
+            if self.cut_out(u1, u2, near)? > 2.0 * near {
+                return Err(Error::Domain("Geom2d_BSplineCurve::Segment"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Segment as in OCCT, and how far the ends lie from the knots that the curve is cut at.
+    fn cut_out(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<f64> {
+        if !is_range(u1, u2) {
             return Err(Error::Domain("Geom2d_BSplineCurve::Segment"));
         }
         let mut du = 0.0;
@@ -747,24 +778,19 @@ impl BSplineCurve2d {
         let eps = epsilon(abs_umax).max(tolerance);
         self.insert_knots(&knots, &mults, eps, false)?;
         if self.periodic {
-            let nk = self.knots.len() as i32;
-            let (mut index, u) = bsc::locate_parameter_knots(&self.knots, u1, self.periodic, 1, nk);
-            if (self.knots[index as usize] - u).abs() <= eps {
-                index += 1;
-            }
+            let index = knot_at(&self.knots, u1, self.periodic, eps, 0)?;
             self.set_origin(index)?;
             self.set_not_periodic();
             newu2 = newu1 + du;
         }
-        let nk = self.knots.len() as i32;
-        let (mut index1, u) = bsc::locate_parameter_knots(&self.knots, newu1, self.periodic, 1, nk);
-        if (self.knots[index1 as usize] - u).abs() <= eps {
-            index1 += 1;
+        let index1 = knot_at(&self.knots, newu1, self.periodic, eps, 0)?;
+        let index2 = knot_at(&self.knots, newu2, self.periodic, eps, index1)?;
+        if index2 < index1 {
+            // The first end went on to the next knot and the second did not. OCCT makes a curve without poles.
+            return Err(Error::Domain("Geom2d_BSplineCurve::Segment"));
         }
-        let (mut index2, u) = bsc::locate_parameter_knots(&self.knots, newu2, self.periodic, 1, nk);
-        if (self.knots[index2 as usize] - u).abs() <= eps || index2 == index1 {
-            index2 += 1;
-        }
+        let off = |index: i32, u: f64| (self.knots[(index - 1) as usize] - u).abs();
+        let off = off(index1, newu1).max(off(index2, newu2));
         let nbknots = (index2 - index1 + 1) as usize;
         if du > 0.0 {
             du = newu1 - u1;
@@ -791,7 +817,7 @@ impl BSplineCurve2d {
         self.poles = npoles;
         self.weights = nweights;
         self.update_knots();
-        Ok(())
+        Ok(off)
     }
 
     /// Geom2d_BSplineCurve::SetKnot(Index, K).

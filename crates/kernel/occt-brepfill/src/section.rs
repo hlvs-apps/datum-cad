@@ -7,7 +7,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::Explorer;
 use occt_topo::topods::{Builder, Iterator as TIterator, Shape, Vertex, Wire};
 
-use crate::helpers::remove_locations_compound;
+use crate::helpers::{not_null, remove_locations_compound};
 use crate::{Error, Result};
 
 /// Port of `BRepFill_Section`.
@@ -33,7 +33,7 @@ impl Section {
         with_contact: bool,
         with_correction: bool,
     ) -> Result<Self> {
-        let a_profile = remove_locations_compound(profile)?;
+        let a_profile = remove_locations_compound(not_null(profile)?)?;
         let (wire, is_punctual) = if a_profile.shape_type() == ShapeEnum::Wire {
             (occt_topo::topods::wire(&a_profile)?, false)
         } else if a_profile.shape_type() == ShapeEnum::Vertex {

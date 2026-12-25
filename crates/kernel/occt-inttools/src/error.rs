@@ -62,6 +62,12 @@ impl From<occt_bnd::Error> for Error {
     }
 }
 
+impl From<occt_brepbnd::Error> for Error {
+    fn from(e: occt_brepbnd::Error) -> Self {
+        Error::Failure(format!("brepbnd: {e}"))
+    }
+}
+
 impl From<occt_gprop::Error> for Error {
     fn from(e: occt_gprop::Error) -> Self {
         Error::Failure(format!("gprop: {e}"))

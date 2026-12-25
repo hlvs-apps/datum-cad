@@ -1,22 +1,19 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 2016 OPEN CASCADE SAS
-//
-// This file is part of Open CASCADE Technology software library.
-// (Rust port, derived from OCCT 8.0.2 TKMesh/IMeshData, IMeshTools, BRepMeshData.)
-//
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
-
-//! Port of `IMeshData_*`, `IMeshTools_Parameters`, `IMeshTools_MeshAlgoType`,
-//! and `BRepMeshData_*` plus output triangulation/polygon types.
-
-use std::collections::HashMap;
+//! IMeshData, BRepMeshData, IMeshTools_Parameters (ModelingAlgorithms/TKMesh): the discrete model of a shape, which the
+//! steps of meshing hand on.
+//!
+//! OCCT's model is made of handles that point at each other. Here the model holds its faces and edges in two rows, and
+//! wires and pcurves name them by their places there, which count from 0 as OCCT's do.
 
 use occt_brepadaptor::BRepAdaptorSurface;
+use occt_geom::SurfaceType;
 use occt_gp::{precision, Pnt, Pnt2d};
 use occt_topo::brep::tool as bt;
+pub use occt_topo::poly::{Polygon3D, PolygonOnTriangulation, Triangulation};
 use occt_topo::top_abs::Orientation;
-use occt_topo::top_loc::Location;
 use occt_topo::topods::{Edge, Face, Shape, Wire};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// `IMeshData_Status` bitmask flags.
 pub const STATUS_NO_ERROR: i32 = 0x0;
@@ -84,75 +81,33 @@ impl Default for Parameters {
 }
 
 impl Parameters {
-    /// `IMeshTools_Parameters::RelMinSize()`.
-    #[inline]
+    /// RelMinSize: the default of `min_size` as a part of the deflection.
     pub fn rel_min_size() -> f64 {
         0.1
     }
-
-    /// `BRepMesh_IncrementalMesh::initParameters()`.
+    /// BRepMesh_IncrementalMesh::initParameters: what was not given follows from what was.
     pub fn init(&mut self) {
         if self.deflection_interior < precision::confusion() {
             self.deflection_interior = self.deflection;
         }
+        if self.min_size < precision::confusion() {
+            self.min_size = (Self::rel_min_size() * self.deflection.min(self.deflection_interior)).max(precision::confusion());
+        }
         if self.angle_interior < precision::angular() {
             self.angle_interior = 2.0 * self.angle;
         }
-        if self.min_size < precision::confusion() {
-            self.min_size = (self.deflection * Self::rel_min_size()).max(precision::confusion());
-        }
     }
 }
 
-/// Output `Poly_Triangulation` equivalent stored in `MeshResult`.
-#[derive(Clone, Debug, Default)]
-pub struct Triangulation {
-    pub nodes: Vec<Pnt>,
-    pub uv_nodes: Vec<Pnt2d>,
-    /// 1-based node indices `[n1, n2, n3]`.
-    pub triangles: Vec<[usize; 3]>,
-    pub deflection: f64,
-}
-
-impl Triangulation {
-    pub fn nb_nodes(&self) -> usize {
-        self.nodes.len()
-    }
-
-    pub fn nb_triangles(&self) -> usize {
-        self.triangles.len()
-    }
-
-    pub fn has_uv_nodes(&self) -> bool {
-        self.uv_nodes.len() == self.nodes.len() && !self.nodes.is_empty()
-    }
-}
-
-/// Output `Poly_Polygon3D` equivalent for free edges.
-#[derive(Clone, Debug, Default)]
-pub struct Polygon3D {
-    pub nodes: Vec<Pnt>,
-    pub parameters: Vec<f64>,
-    pub deflection: f64,
-}
-
-/// Output `Poly_PolygonOnTriangulation` equivalent for edges on faces.
-#[derive(Clone, Debug, Default)]
-pub struct PolygonOnTriangulation {
-    /// 1-based node indices into the face's `Triangulation`.
-    pub nodes: Vec<usize>,
-    pub parameters: Vec<f64>,
-    pub deflection: f64,
-}
-
-/// Clean mesh output without needing to mutate `occt-topo` TShapes.
+/// The meshes of a shape beside it: what BRepMesh_IncrementalMesh put on its faces and edges.
 #[derive(Clone, Debug, Default)]
 pub struct MeshResult {
     pub status: i32,
+    /// The faces of the model, each with its triangulation as it lies in the face: the face's location moves the nodes.
     pub faces: Vec<(Face, Option<Triangulation>)>,
-    /// Per `(face_index, edge_index_in_model)` polygons (1 for normal edge, 2 for seam edge).
+    /// The polygons of an edge on a face, by their places in the model: two for a seam.
     pub face_edge_polygons: HashMap<(usize, usize), Vec<PolygonOnTriangulation>>,
-    /// Keyed by `(face_index, TShape ptr, Location hash)`? Use `Shape::tshape_id()` + orientation-independent lookup.
+    /// The same by the face.
     pub edge_polys_by_face: Vec<Vec<(Edge, Vec<PolygonOnTriangulation>)>>,
     pub free_edge_polys: Vec<(Edge, Polygon3D)>,
 }
@@ -161,29 +116,20 @@ impl MeshResult {
     pub fn triangulation_of(&self, face_index: usize) -> Option<&Triangulation> {
         self.faces.get(face_index).and_then(|(_, t)| t.as_ref())
     }
-
-    /// Look up the triangulation for a topological face occurrence, applying its
-    /// `Location` transform if non-identity (matching `BRep_Tool::Triangulation` +
-    /// transforming nodes by the returned location).
+    /// The triangulation of a face of the shape, moved to where that face is.
     pub fn triangulation_for_face(&self, face: &Face) -> Option<Triangulation> {
-        let taddr = face.as_shape().tshape_addr();
-        let (_, tri_opt) = self
-            .faces
-            .iter()
-            .find(|(pf, _)| pf.as_shape().tshape_addr() == taddr)?;
-        let mut tri = tri_opt.clone()?;
-        let loc = face.location();
-        if !loc.is_identity() {
-            let trsf = loc.transformation();
-            for p in &mut tri.nodes {
-                p.transform(trsf);
-            }
+        let (_, t) = self.faces.iter().find(|(f, _)| f.is_partner(face))?;
+        let mut t = t.clone()?;
+        if !face.location().is_identity() {
+            let trsf = face.location().transformation();
+            t.nodes.iter_mut().for_each(|p| p.transform(trsf));
+            t.cached_min_max = None;
         }
-        Some(tri)
+        Some(t)
     }
 }
 
-/// `IMeshData_Curve` / `BRepMeshData_Curve`.
+/// IMeshData_Curve / BRepMeshData_Curve: an edge in space.
 #[derive(Clone, Debug, Default)]
 pub struct CurveData {
     pub points: Vec<Pnt>,
@@ -191,113 +137,93 @@ pub struct CurveData {
 }
 
 impl CurveData {
-    pub fn clear(&mut self, is_keep_end_points: bool) {
-        if is_keep_end_points && self.points.len() >= 2 {
-            let p0 = self.points[0];
-            let p1 = *self.points.last().unwrap();
-            let t0 = self.parameters[0];
-            let t1 = *self.parameters.last().unwrap();
-            self.points.clear();
-            self.parameters.clear();
-            self.points.push(p0);
-            self.points.push(p1);
-            self.parameters.push(t0);
-            self.parameters.push(t1);
-        } else {
-            self.points.clear();
-            self.parameters.clear();
-        }
+    /// ParametersNb
+    pub fn len(&self) -> usize {
+        self.parameters.len()
     }
-
+    pub fn is_empty(&self) -> bool {
+        self.parameters.is_empty()
+    }
     pub fn add_point(&mut self, p: Pnt, t: f64) {
         self.points.push(p);
         self.parameters.push(t);
     }
-
     pub fn insert_point(&mut self, index: usize, p: Pnt, t: f64) {
         self.points.insert(index, p);
         self.parameters.insert(index, t);
     }
-
-    pub fn len(&self) -> usize {
-        self.parameters.len()
+    pub fn remove_point(&mut self, index: usize) {
+        self.points.remove(index);
+        self.parameters.remove(index);
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.parameters.is_empty()
+    /// Clear
+    pub fn clear(&mut self, is_keep_end_points: bool) {
+        clear(&mut self.points, is_keep_end_points);
+        clear(&mut self.parameters, is_keep_end_points);
     }
 }
 
-/// `IMeshData_PCurve` / `BRepMeshData_PCurve`.
+fn clear<T>(v: &mut Vec<T>, is_keep_end_points: bool) {
+    if !is_keep_end_points {
+        v.clear();
+    } else if v.len() > 2 {
+        v.drain(1..v.len() - 1);
+    }
+}
+
+/// IMeshData_PCurve / BRepMeshData_PCurve: an edge in the parameters of a face.
 #[derive(Clone, Debug)]
 pub struct PCurveData {
+    /// The face, by its place in the model.
     pub face_idx: usize,
     pub orientation: Orientation,
     pub points: Vec<Pnt2d>,
     pub parameters: Vec<f64>,
-    /// 1-based node indices in the face's triangulation structure.
+    /// The nodes of the face's triangulation at the points, counted from 1.
     pub indices: Vec<usize>,
 }
 
 impl PCurveData {
     pub fn new(face_idx: usize, orientation: Orientation) -> Self {
-        PCurveData {
-            face_idx,
-            orientation,
-            points: Vec::new(),
-            parameters: Vec::new(),
-            indices: Vec::new(),
-        }
+        PCurveData { face_idx, orientation, points: Vec::new(), parameters: Vec::new(), indices: Vec::new() }
     }
-
+    /// IsForward: all but a reversed one.
     pub fn is_forward(&self) -> bool {
-        self.orientation == Orientation::Forward
+        self.orientation != Orientation::Reversed
     }
-
     pub fn is_internal(&self) -> bool {
         self.orientation == Orientation::Internal
     }
-
+    pub fn len(&self) -> usize {
+        self.parameters.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.parameters.is_empty()
+    }
     pub fn add_point(&mut self, p: Pnt2d, t: f64) {
         self.points.push(p);
         self.parameters.push(t);
         self.indices.push(0);
     }
-
     pub fn insert_point(&mut self, index: usize, p: Pnt2d, t: f64) {
         self.points.insert(index, p);
         self.parameters.insert(index, t);
         self.indices.insert(index, 0);
     }
-
+    pub fn remove_point(&mut self, index: usize) {
+        self.points.remove(index);
+        self.parameters.remove(index);
+        self.indices.remove(index);
+    }
+    /// Clear
     pub fn clear(&mut self, is_keep_end_points: bool) {
-        if is_keep_end_points && self.points.len() >= 2 {
-            let p0 = self.points[0];
-            let p1 = *self.points.last().unwrap();
-            let t0 = self.parameters[0];
-            let t1 = *self.parameters.last().unwrap();
-            let i0 = self.indices[0];
-            let i1 = *self.indices.last().unwrap();
-            self.points = vec![p0, p1];
-            self.parameters = vec![t0, t1];
-            self.indices = vec![i0, i1];
-        } else {
-            self.points.clear();
-            self.parameters.clear();
-            self.indices.clear();
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.parameters.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.parameters.is_empty()
+        clear(&mut self.points, is_keep_end_points);
+        clear(&mut self.parameters, is_keep_end_points);
+        clear(&mut self.indices, is_keep_end_points);
     }
 }
 
-/// `IMeshData_Edge` / `BRepMeshData_Edge`.
+/// IMeshData_Edge / BRepMeshData_Edge
 #[derive(Clone, Debug)]
 pub struct EdgeData {
     pub edge: Edge,
@@ -309,15 +235,12 @@ pub struct EdgeData {
     pub degenerated: bool,
     pub curve: CurveData,
     pub pcurves: Vec<PCurveData>,
-    /// Map face_idx -> indices into `self.pcurves`.
-    pub pcurves_map: HashMap<usize, Vec<usize>>,
 }
 
 impl EdgeData {
     pub fn new(edge: Edge) -> Self {
-        let same_param = bt::same_parameter(&edge);
-        let same_range = bt::same_range(&edge);
-        let degenerated = bt::degenerated(&edge);
+        let (same_param, same_range, degenerated) =
+            (bt::same_parameter(&edge), bt::same_range(&edge), bt::degenerated(&edge));
         EdgeData {
             edge,
             status: STATUS_NO_ERROR,
@@ -328,50 +251,36 @@ impl EdgeData {
             degenerated,
             curve: CurveData::default(),
             pcurves: Vec::new(),
-            pcurves_map: HashMap::new(),
         }
     }
-
     pub fn set_status(&mut self, s: i32) {
         self.status |= s;
     }
-
     pub fn is_set(&self, s: i32) -> bool {
-        (self.status & s) != 0
+        self.status & s != 0
     }
-
+    /// IsFree: on no face.
     pub fn is_free(&self) -> bool {
         self.pcurves.is_empty()
     }
-
-    pub fn add_pcurve(&mut self, face_idx: usize, ori: Orientation) -> usize {
-        // Avoid duplicating exact same (face, orientation) unless seam.
-        if let Some(list) = self.pcurves_map.get(&face_idx) {
-            for &pi in list {
-                if self.pcurves[pi].orientation == ori {
-                    return pi;
-                }
-            }
-        }
-        let idx = self.pcurves.len();
-        self.pcurves.push(PCurveData::new(face_idx, ori));
-        self.pcurves_map.entry(face_idx).or_default().push(idx);
-        idx
+    /// AddPCurve: gives its place.
+    pub fn add_pcurve(&mut self, face_idx: usize, orientation: Orientation) -> usize {
+        self.pcurves.push(PCurveData::new(face_idx, orientation));
+        self.pcurves.len() - 1
     }
-
-    pub fn find_pcurve_index(&self, face_idx: usize, ori: Orientation) -> Option<usize> {
-        let list = self.pcurves_map.get(&face_idx)?;
-        if list.len() == 1 {
-            return Some(list[0]);
-        }
-        for &pi in list {
-            if self.pcurves[pi].orientation == ori {
-                return Some(pi);
-            }
-        }
-        list.first().copied()
+    /// GetPCurves(Face): their places.
+    pub fn pcurves_on(&self, face_idx: usize) -> impl Iterator<Item = usize> + '_ {
+        self.pcurves.iter().enumerate().filter(move |(_, p)| p.face_idx == face_idx).map(|(i, _)| i)
     }
-
+    /// GetPCurve(Face, Orientation): the first one on the face if it has that orientation, else the last one.
+    pub fn find_pcurve_index(&self, face_idx: usize, orientation: Orientation) -> Option<usize> {
+        let first = self.pcurves_on(face_idx).next()?;
+        if self.pcurves[first].orientation == orientation {
+            return Some(first);
+        }
+        self.pcurves_on(face_idx).last()
+    }
+    /// Clear
     pub fn clear(&mut self, is_keep_end_points: bool) {
         self.curve.clear(is_keep_end_points);
         for pc in &mut self.pcurves {
@@ -380,111 +289,112 @@ impl EdgeData {
     }
 }
 
-/// `IMeshData_Wire` / `BRepMeshData_Wire`.
+/// IMeshData_Wire / BRepMeshData_Wire
 #[derive(Clone, Debug)]
 pub struct WireData {
     pub wire: Wire,
     pub status: i32,
     pub deflection: f64,
+    /// The edges, by their places in the model, each with its orientation in the wire.
     pub edges: Vec<(usize, Orientation)>,
 }
 
 impl WireData {
     pub fn new(wire: Wire) -> Self {
-        WireData {
-            wire,
-            status: STATUS_NO_ERROR,
-            deflection: f64::MAX,
-            edges: Vec::new(),
-        }
+        WireData { wire, status: STATUS_NO_ERROR, deflection: f64::MAX, edges: Vec::new() }
     }
-
     pub fn set_status(&mut self, s: i32) {
         self.status |= s;
     }
-
     pub fn is_set(&self, s: i32) -> bool {
-        (self.status & s) != 0
+        self.status & s != 0
+    }
+    /// AddEdge
+    pub fn add_edge(&mut self, edge_idx: usize, orientation: Orientation) {
+        self.edges.push((edge_idx, orientation));
     }
 }
 
-/// `IMeshData_Face` / `BRepMeshData_Face`.
+/// The surface of a face, for all threads. An adaptor remembers what it computed last, so each takes one of its own.
+#[derive(Debug)]
+pub struct FaceSurface {
+    kind: SurfaceType,
+    adaptor: Mutex<BRepAdaptorSurface>,
+}
+
+impl FaceSurface {
+    pub fn new(adaptor: BRepAdaptorSurface) -> Self {
+        FaceSurface { kind: adaptor.get_type(), adaptor: Mutex::new(adaptor) }
+    }
+    /// GetType
+    pub fn get_type(&self) -> SurfaceType {
+        self.kind
+    }
+    pub fn adaptor(&self) -> BRepAdaptorSurface {
+        self.adaptor.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Clone for FaceSurface {
+    fn clone(&self) -> Self {
+        FaceSurface { kind: self.kind, adaptor: Mutex::new(self.adaptor()) }
+    }
+}
+
+/// IMeshData_Face / BRepMeshData_Face
 #[derive(Clone, Debug)]
 pub struct FaceData {
     pub face: Face,
     pub status: i32,
     pub deflection: f64,
-    pub surface: Option<BRepAdaptorSurface>,
+    /// None where the face has a surface that cannot be adapted.
+    pub surface: Option<FaceSurface>,
     pub wires: Vec<WireData>,
-    pub triangulation: Option<Triangulation>,
 }
 
 impl FaceData {
     pub fn new(face: Face) -> Self {
-        let surface = BRepAdaptorSurface::new(&face, false).ok();
-        FaceData {
-            face,
-            status: STATUS_NO_ERROR,
-            deflection: f64::MAX,
-            surface,
-            wires: Vec::new(),
-            triangulation: None,
-        }
+        let surface = BRepAdaptorSurface::new(&face, false).ok().map(FaceSurface::new);
+        FaceData { face, status: STATUS_NO_ERROR, deflection: f64::MAX, surface, wires: Vec::new() }
     }
-
     pub fn set_status(&mut self, s: i32) {
         self.status |= s;
     }
-
     pub fn is_set(&self, s: i32) -> bool {
-        (self.status & s) != 0
+        self.status & s != 0
     }
-
-    pub fn is_valid(&self) -> bool {
-        self.surface.is_some()
+    /// AddWire: gives its place.
+    pub fn add_wire(&mut self, wire: Wire) -> usize {
+        self.wires.push(WireData::new(wire));
+        self.wires.len() - 1
     }
 }
 
-/// `IMeshData_Model` / `BRepMeshData_Model`.
+/// IMeshData_Model / BRepMeshData_Model. Threads can read one model at the same time.
 #[derive(Clone, Debug)]
 pub struct ModelData {
     pub shape: Shape,
     pub max_size: f64,
     pub faces: Vec<FaceData>,
     pub edges: Vec<EdgeData>,
-    pub free_edge_polys: Vec<(Edge, Polygon3D)>,
 }
 
 impl ModelData {
     pub fn new(shape: Shape) -> Self {
-        ModelData {
-            shape,
-            max_size: 1.0,
-            faces: Vec::new(),
-            edges: Vec::new(),
-            free_edge_polys: Vec::new(),
-        }
+        ModelData { shape, max_size: 0.0, faces: Vec::new(), edges: Vec::new() }
     }
-
+    /// AddFace: gives its place.
     pub fn add_face(&mut self, face: Face) -> usize {
-        let idx = self.faces.len();
         self.faces.push(FaceData::new(face));
-        idx
+        self.faces.len() - 1
     }
-
+    /// AddEdge: gives its place.
     pub fn add_edge(&mut self, edge: Edge) -> usize {
-        let idx = self.edges.len();
         self.edges.push(EdgeData::new(edge));
-        idx
+        self.edges.len() - 1
     }
-}
-
-/// Helper: transform a point using a `Location` if non-identity (`BRepMesh_ShapeTool::UseLocation`).
-#[inline]
-pub fn use_location(p: &Pnt, loc: &Location) -> Pnt {
-    if loc.is_identity() {
-        *p
-    } else {
-        p.transformed(loc.transformation())
+    /// The faces of the shape that the faces of the model stand for.
+    pub(crate) fn topo_faces(&self) -> Vec<Face> {
+        self.faces.iter().map(|f| f.face.clone()).collect()
     }
 }

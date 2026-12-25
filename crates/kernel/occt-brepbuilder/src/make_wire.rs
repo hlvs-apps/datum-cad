@@ -9,7 +9,7 @@
 use crate::error::{Error, Result};
 use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator as TIter;
-use occt_topo::{top_exp, Builder, Edge, IndexedMapOfShape, Orientation, Vertex, Wire};
+use occt_topo::{top_exp, Builder, Edge, IndexedMapOfShape, Orientation, Shape, Vertex, Wire};
 
 /// BRepLib_WireError.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +51,18 @@ impl Default for MakeWire {
             done: false,
         }
     }
+}
+
+/// BRep_Tool::Pnt and BRep_Tool::Tolerance of a vertex in one look: every edge that joins a wire asks all of its
+/// vertices.
+fn place(v: &Shape) -> (occt_gp::Pnt, f64) {
+    if v.location().is_identity() {
+        if let Some(d) = v.tshape().and_then(|t| t.vertex_data()) {
+            return (d.pnt, d.tolerance.max(occt_gp::precision::confusion()));
+        }
+    }
+    let v = Vertex::from_shape_unchecked(v.clone());
+    (bt::pnt(&v), bt::tolerance_vertex(&v))
 }
 
 impl MakeWire {
@@ -113,11 +125,12 @@ impl MakeWire {
                     self.vertex = ve.clone();
                     self.orient_by(&ve, &ve, &mut forward, &mut reverse);
                 } else if check_proximity {
-                    let pe = bt::pnt(&ve);
+                    let (pe, tole) = place(&ve);
                     for i in 1..=self.vertices.extent() {
-                        let vw = Vertex::from_shape_unchecked(self.vertices[i].clone());
-                        let l = pe.distance(&bt::pnt(&vw));
-                        if l < bt::tolerance_vertex(&ve) || l < bt::tolerance_vertex(&vw) {
+                        let (pw, tolw) = place(&self.vertices[i]);
+                        let l = pe.distance(&pw);
+                        if l < tole || l < tolw {
+                            let vw = Vertex::from_shape_unchecked(self.vertices[i].clone());
                             copyedge = true;
                             self.orient_by(&vw, &ve, &mut forward, &mut reverse);
                             break;
@@ -146,15 +159,13 @@ impl MakeWire {
                 let mut it = TIter::of(ee.as_shape());
                 while it.more() {
                     let ve = Vertex::from_shape_unchecked(it.value().clone());
-                    let pe = bt::pnt(&ve);
+                    let (pe, tole) = place(&ve);
                     let mut newvertex = false;
                     for i in 1..=self.vertices.extent() {
-                        let vw = Vertex::from_shape_unchecked(self.vertices[i].clone());
-                        let pw = bt::pnt(&vw);
+                        let (pw, tolw) = place(&self.vertices[i]);
                         let l = pe.distance(&pw);
-                        let tolw = bt::tolerance_vertex(&vw);
-                        let tole = bt::tolerance_vertex(&ve);
                         if l < tole || l < tolw {
+                            let vw = Vertex::from_shape_unchecked(self.vertices[i].clone());
                             let mut maxtol = 0.5 * (tolw + tole + l);
                             let (cw, ce);
                             if maxtol > tolw && maxtol > tole {

@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 
 use crate::func_ps::FuncPSNorm;
 use crate::gen_ext_ps::{ExtAlgo, ExtFlag, GenExtPS};
+use crate::util::dir_nc;
 use crate::{Error, Result};
 
 fn is_conic_or_line(t: CurveType) -> bool {
@@ -348,6 +349,13 @@ fn get_position_ext(c: &CurveAdaptor) -> Result<Ax2> {
 // Extrema_ExtPRevS
 // ---------------------------------------------------------------------------------------------------------------
 
+/// `gp_Vec::AngleWithRef` without the check for null vectors, as in OCCT's libraries: such an angle is no number, and no
+/// comparison with it holds.
+fn angle_with_ref(a: &Vec3, b: &Vec3, vref: &Vec3) -> f64 {
+    let dir = |v: &Vec3| dir_nc(v.x(), v.y(), v.z());
+    dir(a).angle_with_ref(&dir(b), &dir(vref))
+}
+
 /// Extrema_ExtPRevS: point / surface of revolution.
 #[derive(Clone, Debug)]
 pub struct ExtPRevS {
@@ -460,7 +468,7 @@ impl ExtPRevS {
             if o.is_equal(&ppp, precision::confusion()) {
                 u = PI / 2.;
             } else {
-                u = Vec3::from_points(&o, &ppp).angle_with_ref(&Vec3::from_points(&o, &pp), &dir)?;
+                u = angle_with_ref(&Vec3::from_points(&o, &ppp), &Vec3::from_points(&o, &pp), &dir);
             }
         }
         let oppp = Vec3::from_points(&o, &ppp);
@@ -469,7 +477,7 @@ impl ExtPRevS {
             if opq.magnitude().abs() <= RESOLUTION {
                 opq = Vec3::from_points(&o, &self.s.value(PI / 2., self.c.last_parameter() / 10.)?);
             }
-            if oppp.angle_with_ref(&opq, &dir)? < 0. {
+            if angle_with_ref(&oppp, &opq, &dir) < 0. {
                 u += PI;
             }
         }

@@ -16,7 +16,7 @@
 )]
 
 pub mod bean_face;
-pub(crate) mod bnd_curve_helper;
+pub mod bnd_curve_helper;
 pub mod common_prt;
 pub mod context;
 pub mod curve;
@@ -25,7 +25,7 @@ pub mod edge_face;
 pub mod error;
 pub mod face_face;
 pub mod fclass2d;
-pub(crate) mod helpers;
+pub mod hatch;
 pub mod int_tools;
 pub mod marked_range_set;
 pub mod pnt_on_face;

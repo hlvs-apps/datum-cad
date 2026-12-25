@@ -14,7 +14,7 @@ use occt_topo::Face;
 
 use crate::context::Context;
 use crate::error::Result;
-use crate::helpers::cmin;
+use occt_gp::cmin;
 
 fn make_wline(pts: Vec<PntOn2S>, tang: bool) -> WLine {
     let mut l = LineOn2S::new();
@@ -388,7 +388,7 @@ impl WLineTool {
                                     || ap2.y() < vmin
                                     || ap2.y() > vmax
                                 {
-                                    if let Some(p) = find_point(&ap1, &ap2, umin, umax, vmin, vmax)
+                                    if let Some(p) = find_point(&ap1, &ap2, umin, umax, vmin, vmax)?
                                     {
                                         new_pt2d = p;
                                         found = true;
@@ -429,7 +429,7 @@ impl WLineTool {
                                     break;
                                 }
                             }
-                            if let Some(p) = find_point(&ap2, &ap1, umin, umax, vmin, vmax) {
+                            if let Some(p) = find_point(&ap2, &ap1, umin, umax, vmin, vmax)? {
                                 new_pt2d = p;
                                 found = true;
                             }
@@ -629,36 +629,33 @@ fn is_point_in_degenerated_zone(p2s: &PntOn2S, f1: &Face, f2: &Face) -> Result<b
         .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S2"))?;
     // Faithful OCCT quirk (IntTools_WLineTool.cxx:143): queries aS1->Bounds() for S2.
     let (us21, us22, vs21, vs22) = s1.bounds();
-    let gas2 = GeomAdaptorSurface::new(&s2)?;
-
     let (u1, v1, u2, v2) = p2s.parameters();
     const DELTA: f64 = 1.0e-7;
 
+    let (p1, p2) = (Pnt2d::new(u1, v1), Pnt2d::new(u2, v2));
     let d = gas1.u_resolution(DELTA);
-    let p1 = Pnt2d::new(u1, v1);
-    if ((u1 - us11).abs() < d || (u1 - us12).abs() < d) && is_degenerated_zone(&p1, &s1, 1)? {
-        return Ok(true);
+    let borders = [
+        ((u1 - us11).abs() < d, &p1, &s1, 1),
+        ((u1 - us12).abs() < d, &p1, &s1, 1),
+        ((v1 - vs11).abs() < DELTA, &p1, &s1, 2),
+        ((v1 - vs12).abs() < DELTA, &p1, &s1, 2),
+        ((u2 - us21).abs() < DELTA, &p2, &s2, 1),
+        ((u2 - us22).abs() < DELTA, &p2, &s2, 1),
+        ((v2 - vs21).abs() < DELTA, &p2, &s2, 2),
+        ((v2 - vs22).abs() < DELTA, &p2, &s2, 2),
+    ];
+    // OCCT's flag stands for "on a border" at the end (`return !bFlag`): a point on any border counts, degenerated or
+    // not, and one inside of both surfaces does not.
+    let mut on_border = false;
+    for (near, p, s, dir) in borders {
+        if near {
+            if is_degenerated_zone(p, s, dir)? {
+                return Ok(true);
+            }
+            on_border = true;
+        }
     }
-    let _ = gas1.v_resolution(DELTA);
-    if ((v1 - vs11).abs() < DELTA || (v1 - vs12).abs() < DELTA) && is_degenerated_zone(&p1, &s1, 2)?
-    {
-        return Ok(true);
-    }
-
-    let _ = gas2.u_resolution(DELTA);
-    let p2 = Pnt2d::new(u2, v2);
-    if ((u2 - us21).abs() < DELTA || (u2 - us22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 1)?
-    {
-        return Ok(true);
-    }
-    let _ = gas2.v_resolution(DELTA);
-    if ((v2 - vs21).abs() < DELTA || (v2 - vs22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 2)?
-    {
-        return Ok(true);
-    }
-    // Faithful OCCT quirk (IntTools_WLineTool.cxx:222): returns `!bFlag` (= true) when no
-    // degenerated zone triggered an early return.
-    Ok(true)
+    Ok(on_border)
 }
 
 fn is_point_on_boundary(par: f64, lo: f64, hi: f64, res: f64) -> Option<bool> {
@@ -730,10 +727,10 @@ fn find_point(
     umax: f64,
     vmin: f64,
     vmax: f64,
-) -> Option<Pnt2d> {
+) -> Result<Option<Pnt2d>> {
     let a_vec = Vec2d::from_points(first_pt, last_pt);
     for i in 0..4 {
-        let (other_vec, other_normal, mut proj_pt) = if i % 2 == 0 {
+        let (other_vec, other_normal, proj_pt) = if i % 2 == 0 {
             let mut p = *last_pt;
             p.set_x(if i < 2 { umin } else { umax });
             (Vec2d::new(0.0, 1.0), Vec2d::new(1.0, 0.0), p)
@@ -742,11 +739,7 @@ fn find_point(
             p.set_y(if i < 2 { vmin } else { vmax });
             (Vec2d::new(1.0, 0.0), Vec2d::new(0.0, 1.0), p)
         };
-        let _ = &mut proj_pt;
-        let Ok(d_norm) = Dir2d::from_vec(&a_vec) else {
-            continue;
-        };
-        let mut norm_vec = Vec2d::from_dir(&d_norm);
+        let mut norm_vec = Vec2d::from_dir(&Dir2d::from_vec(&a_vec)?);
         refine_vector(&mut norm_vec);
         let dot1 = norm_vec.dot(&other_normal);
         if dot1.abs() < precision::angular() {
@@ -777,19 +770,17 @@ fn find_point(
                 cur_vec.reverse();
             }
             let dot_x = a_vec.dot(&cur_vec);
-            let Ok(ang_x) = a_vec.angle(&cur_vec) else {
-                continue;
-            };
+            let ang_x = a_vec.angle(&cur_vec)?;
             if dot_x > 0.0 && ang_x.abs() < precision::p_confusion() {
                 if i % 2 == 0 {
                     if cur_pt.y() >= vmin && cur_pt.y() <= vmax {
-                        return Some(cur_pt);
+                        return Ok(Some(cur_pt));
                     }
                 } else if cur_pt.x() >= umin && cur_pt.x() <= umax {
-                    return Some(cur_pt);
+                    return Ok(Some(cur_pt));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }

@@ -114,7 +114,7 @@ fn geom_curve_ops() {
                 let (mut crv, cf, cl) = make_curve(c["kind"].as_str().unwrap());
                 let _ = &mut crv;
                 let q = fv(&c["q"]);
-                let (d, proj, par) = sac.project_range(&crv, &Pnt::new(q[0], q[1], q[2]), 1e-6, cf, cl, true);
+                let (d, proj, par) = sac.project_range(&crv, &Pnt::new(q[0], q[1], q[2]), 1e-6, cf, cl, true).unwrap();
                 agr.check_all(c["kind"].as_str().unwrap(), &[d, par, proj.x(), proj.y(), proj.z()], &fv(&c["out"]));
             }
             "curve_props" => {
@@ -138,7 +138,7 @@ fn geom_curve_ops() {
             }
             "fill_bnd_box" => {
                 let mut b = BndBox2d::new();
-                sac.fill_bnd_box(&c2d, f(&c["f"]), f(&c["l"]), 20, c["exact"].as_i64().unwrap() != 0, &mut b);
+                sac.fill_bnd_box(&c2d, f(&c["f"]), f(&c["l"]), 20, c["exact"].as_i64().unwrap() != 0, &mut b).unwrap();
                 let (x0, y0, x1, y1) = b.get().unwrap();
                 agr.check_all("fill_bnd_box", &[x0, y0, x1, y1], &fv(&c["out"]));
             }
@@ -177,14 +177,14 @@ fn geom_surface_ops() {
         match c["op"].as_str().unwrap() {
             "surf_meta" => {
                 let kind = c["kind"].as_str().unwrap().to_string();
-                let mut sas = ShapeAnalysisSurface::new(make_surface(&kind));
-                let nbs = sas.nb_singularities(1e-3);
+                let mut sas = ShapeAnalysisSurface::new(make_surface(&kind)).unwrap();
+                let nbs = sas.nb_singularities(1e-3).unwrap();
                 assert_eq!(nbs as i64, c["nbs"].as_i64().unwrap(), "nbs {kind}");
-                assert_eq!(i64::from(sas.is_u_closed(1e-6)), c["uc"].as_i64().unwrap(), "uc {kind}");
-                assert_eq!(i64::from(sas.is_v_closed(1e-6)), c["vc"].as_i64().unwrap(), "vc {kind}");
+                assert_eq!(i64::from(sas.is_u_closed(1e-6).unwrap()), c["uc"].as_i64().unwrap(), "uc {kind}");
+                assert_eq!(i64::from(sas.is_v_closed(1e-6).unwrap()), c["vc"].as_i64().unwrap(), "vc {kind}");
                 let mut sing = Vec::new();
                 for k in 1..=nbs {
-                    let (pr, p3, _, _, _, _, uid) = sas.singularity(k).unwrap();
+                    let (pr, p3, _, _, _, _, uid) = sas.singularity(k).unwrap().unwrap();
                     sing.extend_from_slice(&[pr, p3.x(), p3.y(), p3.z(), f64::from(i32::from(uid))]);
                 }
                 if !sing.is_empty() {
@@ -196,7 +196,7 @@ fn geom_surface_ops() {
                 let kind = c["kind"].as_str().unwrap();
                 let sas = cache.get_mut(kind).unwrap();
                 let q = fv(&c["q"]);
-                let uv = sas.value_of_uv(Pnt::new(q[0], q[1], q[2]), 1e-6);
+                let uv = sas.value_of_uv(Pnt::new(q[0], q[1], q[2]), 1e-6).unwrap();
                 let gap = sas.gap();
                 agr.check_all(&format!("uv_{kind}"), &[uv.x(), uv.y()], &fv(&c["uv"]));
                 agr.check(|| format!("gap_{kind}"), gap, f(&c["gap"]));
@@ -257,4 +257,17 @@ fn geom_wire_order() {
         }
     }
     agr.assert_within("geom_wire_order", 0);
+}
+
+/// Two edges there and back, and a third one that begins nowhere: it is another loop, and no distance to it is a number.
+#[test]
+fn an_edge_without_a_place_goes_to_the_end() {
+    let at = |x: f64, y: f64| XYZ::new(x, y, 0.0);
+    let mut wo = WireOrder::with_mode(true, 1e-6, false);
+    wo.add_3d(at(0.0, 0.0), at(1.0, 0.0));
+    wo.add_3d(at(1.0, 0.0), at(0.0, 0.0));
+    wo.add_3d(at(f64::NAN, 0.0), at(5.0, 5.0));
+    wo.perform(true);
+    assert!(wo.is_done());
+    assert_eq!([1, 2, 3].map(|i| wo.ordered(i)), [1, 2, 3]);
 }

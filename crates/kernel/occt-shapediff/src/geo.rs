@@ -14,6 +14,10 @@
 
 use crate::params::{self, Params};
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
+use occt_brepadaptor::SurfaceAdaptor;
+use occt_extrema2::ext_ps::ExtPS;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_geom::SurfaceType::{Cone, Cylinder, Plane, Sphere, Torus};
 use occt_geom::{GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::Pnt;
 use occt_topo::brep::tool as bt;
@@ -429,9 +433,10 @@ pub fn dist_point_face(p: P3, f: &FaceGeo, edges: &[&EdgeGeo]) -> f64 {
     let Some(surf) = &f.surf else { return best };
     let (u0, u1, v0, v1) = f.uv;
     let mut done = false;
-    if let Some(a) = &f.adaptor {
-        let pp = Pnt::new(p[0], p[1], p[2]);
-        if let Ok(x) = occt_extrema::ext_ps::ExtPS::with_bounds(&pp, a, u0, u1, v0, v1, 1e-9, 1e-9) {
+    // The surfaces with a formula; on the others the descent from the seeds is faster.
+    if let Some(a) = f.adaptor.as_ref().filter(|a| matches!(a.get_type(), Plane | Cylinder | Cone | Sphere | Torus)) {
+        let (pp, a) = (Pnt::new(p[0], p[1], p[2]), SurfaceAdaptor::Geom(a.clone()));
+        if let Ok(x) = ExtPS::with_bounds(&pp, &a, u0, u1, v0, v1, 1e-9, 1e-9, ExtFlag::MinMax, ExtAlgo::Grad) {
             if x.is_done() {
                 done = true;
                 for i in 1..=x.nb_ext().unwrap_or(0) {
@@ -452,7 +457,7 @@ pub fn dist_point_face(p: P3, f: &FaceGeo, edges: &[&EdgeGeo]) -> f64 {
             let d = dist(p, sd.2);
             if d < near[2].0 {
                 near[2] = (d, i);
-                near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
         }
         for &(d, k) in &near {

@@ -84,7 +84,7 @@ static void cases(Writer &w, const V &a) {
 
 // Parameters: angles where glibc's sincos differs from sin/cos (the evaluators call sincos), the poles of the
 // sphere and torus seams, and large values.
-static std::vector<double> sens;
+static const std::vector<double> sens = gpo::sincosSensitive();
 static double param(Rng &r) {
   switch (r.next() % 7) {
     case 0: return angle(r);
@@ -96,18 +96,6 @@ static double param(Rng &r) {
 }
 
 int main() {
-  Rng g(0x51C05u);
-  volatile double vx;
-  while (sens.size() < 64) {
-    vx = g.uniform(-10, 10);
-    double x = vx, s, c;
-    sincos(x, &s, &c);
-    vx = x;
-    double s1 = std::sin(vx);
-    vx = x;
-    double c1 = std::cos(vx);
-    if (s != s1 || c != c1) sens.push_back(x);
-  }
   Writer w("geom_elem");
   Rng r(0xE1E3u);
   for (int n = 0; n < 1000; ++n) {

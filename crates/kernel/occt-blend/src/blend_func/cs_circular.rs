@@ -1,31 +1,27 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Copyright (c) 1995-1999 Matra Datavision
+// Copyright (c) 1993-1999 Matra Datavision
 // Copyright (c) 1999-2026 Open CASCADE SAS
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/BlendFunc/BlendFunc_CSCircular.{hxx,cxx}`.
+//! Port of `BlendFunc_CSCircular`. A circular section between a curve and a surface.
 
 use std::f64::consts::PI;
 
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
+use occt_geomfill::geom_fill_circle;
 use occt_geomfill::law::{LawFunc, LawFunction};
-use occt_gp::{Ax2, Circ, Dir, Pnt, Pnt2d, Vec2d, Vec3};
-use occt_math::{FunctionSet, FunctionSetWithDerivatives, Gauss, Matrix, Vector};
+use occt_gp::{elclib, precision, Ax2, Circ, Dir, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_math::{Gauss, Matrix, Vector};
 
-use crate::blend::{BlendAppFunction, BlendCSFunction, BlendPoint};
-use crate::blend_func::const_rad_inv::{set_linear_form_3, set_linear_form_4};
-use crate::blend_func::corde::set_linear_form_2;
-use crate::blend_func::geom_fill_circle;
+use crate::blend::BlendPoint;
 use crate::blend_func::{get_minimal_weights, get_shape, next_shape, SectionShape};
 use crate::error::{Error, Result};
+use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, linear3_plus, std_min, Unit};
 
-const EPS: f64 = 1.0e-15;
-
-/// Port of `BlendFunc_CSCircular`.
-#[derive(Clone)]
+/// A circular section between a curve and a surface.
 pub struct BlendFuncCSCircular {
     surf: SurfaceAdaptor,
     curv: CurveAdaptor,
@@ -50,28 +46,24 @@ pub struct BlendFuncCSCircular {
     minang: f64,
     my_s_shape: SectionShape,
     my_t_conv: ParameterisationType,
+    error: Option<Error>,
 }
 
 impl BlendFuncCSCircular {
-    pub fn new(
-        surf: SurfaceAdaptor,
-        curv: CurveAdaptor,
-        guide: CurveAdaptor,
-        law: LawFunc,
-    ) -> Self {
+    pub fn new(s: SurfaceAdaptor, c: CurveAdaptor, c_guide: CurveAdaptor, l: LawFunc) -> Self {
         Self {
-            surf,
-            curv,
-            guide,
-            law,
+            surf: s.clone(),
+            curv: c.clone(),
+            guide: c_guide.clone(),
+            law: l.clone(),
             pts: Pnt::default(),
             ptc: Pnt::default(),
-            pt2d: Pnt2d::new(0.0, 0.0),
+            pt2d: Pnt2d::default(),
             prmc: 0.0,
             dprmc: 0.0,
             istangent: true,
             tgs: Vec3::default(),
-            tg2d: Vec2d::new(0.0, 0.0),
+            tg2d: Vec2d::default(),
             tgc: Vec3::default(),
             ray: 0.0,
             choix: 0,
@@ -83,251 +75,135 @@ impl BlendFuncCSCircular {
             minang: f64::MAX,
             my_s_shape: SectionShape::Rational,
             my_t_conv: ParameterisationType::TgtThetaOver2,
+            error: None,
         }
+    }
+
+    pub fn nb_variables(&self) -> i32 {
+        2
+    }
+
+    pub fn nb_equations(&self) -> i32 {
+        2
     }
 
     pub fn set(&mut self, radius: f64, choix: i32) {
         self.choix = choix;
-        self.ray = match choix {
-            3 | 4 => radius.abs(),
-            _ => -radius.abs(),
-        };
+        match choix {
+            3 | 4 => {
+                self.ray = radius.abs();
+            }
+            _ => {
+                self.ray = -radius.abs();
+            }
+        }
     }
 
     pub fn set_section_shape(&mut self, type_section: SectionShape) {
         self.my_s_shape = type_section;
     }
 
-    pub fn section_circ(&mut self, param: f64, u: f64, v: f64, w: f64) -> (f64, f64, Circ) {
-        let occt_geom::CurveD1 { p: _ptgui, d1: d1gui } = self.guide.d1(param).unwrap();
-        self.d1gui = d1gui;
-        self.nplan = self.d1gui.normalized().unwrap();
-        let occt_geom::SurfD1 { p: pts, d1u: d1u1, d1v: d1v1 } = self.surf.d1(u, v).unwrap();
-        self.pts = pts;
-        self.ptc = self.curv.value(w).unwrap();
-        let ns = d1u1.crossed(&d1v1);
-        let norm = self.nplan.crossed(&ns).magnitude();
-        let mut ns = set_linear_form_2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
-        let center = Pnt::from_xyz(self.pts.xyz().added(ns.xyz().multiplied(self.ray)));
-        if self.ray > 0.0 {
-            ns.reverse();
-        }
-        let n_dir = if self.choix % 2 == 0 {
-            self.nplan
-        } else {
-            self.nplan.reversed()
-        };
-        let ax2 = Ax2::new(
-            center,
-            Dir::from_vec(n_dir).unwrap(),
-            Dir::from_vec(ns).unwrap(),
-        )
-        .unwrap();
-        let c = Circ::new(ax2, self.ray.abs()).unwrap();
-        let pfin = occt_gp::elclib::circle_parameter(c.position(), &self.ptc);
-        (0.0, pfin, c)
-    }
-
-    pub fn tangent_s(&self, u: f64, v: f64) -> (Vec3, Vec3) {
-        let occt_geom::SurfD1 { p: _, d1u, d1v } = self.surf.d1(u, v).unwrap();
-        let ns = d1u.crossed(&d1v);
-        let nm_s = ns;
-        let norm = self.nplan.crossed(&ns).magnitude();
-        let mut ns = set_linear_form_2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
-        if self.ray > 0.0 {
-            ns.reverse();
-        }
-        let mut tg_s = self.nplan.crossed(&ns);
-        if self.choix % 2 == 1 {
-            tg_s.reverse();
-        }
-        (tg_s, nm_s)
-    }
-}
-
-impl FunctionSet for BlendFuncCSCircular {
-    fn nb_variables(&self) -> i32 {
-        2
-    }
-    fn nb_equations(&self) -> i32 {
-        2
-    }
-    fn value(&mut self, x: &Vector, f: &mut Vector) -> bool {
-        let occt_geom::SurfD1 { p: pts, d1u: d1u1, d1v: d1v1 } = self.surf.d1(x.value(1), x.value(2)).unwrap();
-        let occt_geom::CurveD1 { p: ptc, d1: _d1c } = self.curv.d1(self.prmc).unwrap();
-        self.pts = pts;
-        self.ptc = ptc;
-        *f.value_mut(1) = self
-            .nplan
-            .xyz()
-            .dot(self.pts.xyz().subtracted(self.ptc.xyz()));
-        let ns = d1u1.crossed(&d1v1);
-        let mut norm = self.nplan.crossed(&ns).magnitude();
-        if norm < EPS {
-            norm = 1.0;
-        }
-        let ns = set_linear_form_2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
-        let vref = set_linear_form_2(self.ray, ns, 1.0, Vec3::from_points(&self.ptc, &self.pts));
-        *f.value_mut(2) = vref.square_magnitude() - self.ray * self.ray;
-        self.pt2d = Pnt2d::new(x.value(1), x.value(2));
-        true
-    }
-}
-
-impl FunctionSetWithDerivatives for BlendFuncCSCircular {
-    fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> bool {
-        let mut f = Vector::new(1, 2);
-        self.values(x, &mut f, d)
-    }
-    fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> bool {
-        let occt_geom::SurfD2 { p: pts, d1u: d1u1, d1v: d1v1, d2u: d2u1, d2v: d2v1, d2uv: d2uv1 } = self.surf.d2(x.value(1), x.value(2)).unwrap();
-        let occt_geom::CurveD1 { p: ptc, d1: _d1c } = self.curv.d1(self.prmc).unwrap();
-        self.pts = pts;
-        self.ptc = ptc;
-
-        let ns = d1u1.crossed(&d1v1);
-        let ncrossns = self.nplan.crossed(&ns);
-        let mut norm = ncrossns.magnitude();
-        if norm < EPS {
-            norm = 1.0;
-        }
-        let ndotns = self.nplan.dot(&ns);
-        let nsov = set_linear_form_2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-        let vref = set_linear_form_2(self.ray, nsov, 1.0, Vec3::from_points(&self.ptc, &self.pts));
-
-        *f.value_mut(1) = self
-            .nplan
-            .xyz()
-            .dot(self.pts.xyz().subtracted(self.ptc.xyz()));
-        *f.value_mut(2) = vref.square_magnitude() - self.ray * self.ray;
-
-        *d.value_mut(1, 1) = self.nplan.dot(&d1u1);
-        *d.value_mut(1, 2) = self.nplan.dot(&d1v1);
-
-        let temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
-        let grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-        let resul = set_linear_form_4(
-            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
-            self.nplan,
-            self.ray * grosterme / norm,
-            ns,
-            -self.ray / norm,
-            temp,
-            d1u1,
-        );
-        *d.value_mut(2, 1) = 2.0 * resul.dot(&vref);
-
-        let temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
-        let grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-        let resul = set_linear_form_4(
-            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
-            self.nplan,
-            self.ray * grosterme / norm,
-            ns,
-            -self.ray / norm,
-            temp,
-            d1v1,
-        );
-        *d.value_mut(2, 2) = 2.0 * resul.dot(&vref);
-        self.pt2d = Pnt2d::new(x.value(1), x.value(2));
-        true
-    }
-}
-
-impl BlendAppFunction for BlendFuncCSCircular {
-    fn set_param(&mut self, param: f64) {
-        let occt_geom::CurveD2 { p: _ptgui, d1, d2 } = self.guide.d2(param).unwrap();
-        self.d1gui = d1;
-        self.d2gui = d2;
-        let (prmc, dprmc) = self.law.d1(param).unwrap();
-        self.prmc = prmc;
-        self.dprmc = dprmc;
+    pub fn set_param(&mut self, param: f64) -> Result<()> {
+        let r = self.guide.d2(param)?;
+        self.d1gui = r.d1;
+        self.d2gui = r.d2;
+        (self.prmc, self.dprmc) = self.law.d1(param)?;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized().unwrap();
+        self.nplan = self.d1gui.unit();
+        Ok(())
     }
-    fn set_bounds(&mut self, _first: f64, _last: f64) {
-        panic!("NotImplemented: BlendFunc_CSCircular::Set(First, Last)");
+
+    pub fn set_bounds(&mut self, _a0: f64, _a1: f64) -> Result<()> {
+        Err(Error::NotImplemented("BlendFunc_CSCircular::Set"))
     }
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) {
-        *tolerance.value_mut(1) = self.surf.u_resolution(tol).unwrap_or(0.0);
-        *tolerance.value_mut(2) = self.surf.v_resolution(tol).unwrap_or(0.0);
+
+    pub fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()> {
+        tolerance[1] = self.surf.u_resolution(tol)?;
+        tolerance[2] = self.surf.v_resolution(tol)?;
+        Ok(())
     }
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) {
-        *inf_bound.value_mut(1) = self.surf.first_u_parameter();
-        *inf_bound.value_mut(2) = self.surf.first_v_parameter();
-        *sup_bound.value_mut(1) = self.surf.last_u_parameter();
-        *sup_bound.value_mut(2) = self.surf.last_v_parameter();
-        for i in 1..=2 {
-            let inf = inf_bound.value(i);
-            let sup = sup_bound.value(i);
-            if !occt_gp::precision::is_infinite(inf) && !occt_gp::precision::is_infinite(sup) {
-                let range = sup - inf;
-                *inf_bound.value_mut(i) = inf - range;
-                *sup_bound.value_mut(i) = sup + range;
-            }
+
+    pub fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()> {
+        inf_bound[1] = self.surf.first_u_parameter();
+        inf_bound[2] = self.surf.first_v_parameter();
+        sup_bound[1] = self.surf.last_u_parameter();
+        sup_bound[2] = self.surf.last_v_parameter();
+        if !precision::is_infinite(inf_bound[1]) && !precision::is_infinite(sup_bound[1]) {
+            let range = sup_bound[1] - inf_bound[1];
+            inf_bound[1] -= range;
+            sup_bound[1] += range;
         }
+        if !precision::is_infinite(inf_bound[2]) && !precision::is_infinite(sup_bound[2]) {
+            let range = sup_bound[2] - inf_bound[2];
+            inf_bound[2] -= range;
+            sup_bound[2] += range;
+        }
+        Ok(())
     }
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool {
+
+    pub fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool> {
         let mut valsol = Vector::new(1, 2);
         let mut secmember = Vector::new(1, 2);
         let mut gradsol = Matrix::new(1, 2, 1, 2);
-        self.values(sol, &mut valsol, &mut gradsol);
-        if valsol.value(1).abs() <= tol && valsol.value(2).abs() <= tol * tol {
-            self.pt2d = Pnt2d::new(sol.value(1), sol.value(2));
-            let occt_geom::SurfD1 { p: pts, d1u: d1u1, d1v: d1v1 } = self.surf.d1(sol.value(1), sol.value(2)).unwrap();
-            let occt_geom::CurveD2 { p: ptc, d1: d1c, d2: _d2c } = self.curv.d2(self.prmc).unwrap();
-            self.pts = pts;
-            self.ptc = ptc;
-            let dnplan = set_linear_form_2(
+        self.values(sol, &mut valsol, &mut gradsol)?;
+        if valsol[1].abs() <= tol && valsol[2].abs() <= tol * tol {
+            // Tangents
+            self.pt2d = Pnt2d::new(sol[1], sol[2]);
+            let r = self.surf.d1(sol[1], sol[2])?;
+            self.pts = r.p;
+            let d1u1 = r.d1u;
+            let d1v1 = r.d1v;
+            let r = self.curv.d2(self.prmc)?;
+            self.ptc = r.p;
+            let d1c = r.d1;
+            let dnplan = linear2(
                 1.0 / self.normtg,
                 self.d2gui,
-                -(1.0 / self.normtg) * self.nplan.dot(&self.d2gui),
+                -1.0 / self.normtg * (self.nplan.dot(&self.d2gui)),
                 self.nplan,
             );
-            let ns = d1u1.crossed(&d1v1);
+            let mut ns = d1u1.crossed(&d1v1);
             let ncrossns = self.nplan.crossed(&ns);
             let ndotns = self.nplan.dot(&ns);
             let mut norm = ncrossns.magnitude();
-            if norm < EPS {
+            if norm < 1.0e-15 {
                 norm = 1.0;
             }
-            let temp = Vec3::from_xyz(self.pts.xyz().subtracted(self.ptc.xyz()));
-            *secmember.value_mut(1) = self.dprmc * self.nplan.dot(&d1c) - dnplan.dot(&temp);
-
+            let mut temp = Vec3::default();
+            temp.set_xyz(self.pts.xyz() - self.ptc.xyz());
+            secmember[1] = self.dprmc * (self.nplan.dot(&d1c)) - dnplan.dot(&temp);
             let grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
-            let temp = set_linear_form_3(
+            temp = linear3(
                 self.ray / norm * (dnplan.dot(&ns) - grosterme * ndotns),
                 self.nplan,
                 self.ray * ndotns / norm,
                 dnplan,
                 self.ray * grosterme / norm,
                 ns,
-            )
-            .subtracted(&d1c.multiplied(self.dprmc));
-
-            let mut ns = set_linear_form_2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-            let resul = set_linear_form_2(self.ray, ns, 1.0, Vec3::from_points(&self.ptc, &self.pts));
-            *secmember.value_mut(2) = -2.0 * resul.dot(&temp);
-
-            self.istangent = true;
-            if let Ok(resol) = Gauss::new(&gradsol, 1.0e-14) {
-                if resol.is_done() {
-                    let mut ans = Vector::new(1, secmember.length());
-                    if resol.solve(&secmember, &mut ans).is_ok() {
-                        self.tgs = set_linear_form_2(ans.value(1), d1u1, ans.value(2), d1v1);
-                        self.tgc = d1c.multiplied(self.dprmc);
-                        self.tg2d = Vec2d::new(ans.value(1), ans.value(2));
-                        self.istangent = false;
-                    }
-                }
+            );
+            temp -= d1c * self.dprmc;
+            ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
+            let resul = linear1_plus(self.ray, ns, Vec3::from_points(&self.ptc, &self.pts));
+            secmember[2] = -2.0 * (resul.dot(&temp));
+            let resol = Gauss::new(&gradsol, 1.0e-20)?;
+            if resol.is_done() {
+                resol.solve_in_place(&mut secmember)?;
+                self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
+                self.tgc = d1c * self.dprmc;
+                self.tg2d.set_coord(secmember[1], secmember[2]);
+                self.istangent = false;
+            } else {
+                self.istangent = true;
             }
+            // Update of the greatest angle
             if self.ray > 0.0 {
                 ns.reverse();
             }
-            let nc = resul.normalized().unwrap().reversed();
+            let nc = -resul.unit();
             let cosa = ns.dot(&nc);
             let mut sina = self.nplan.dot(&ns.crossed(&nc));
             if self.choix % 2 != 0 {
+                // The normal of the plane is turned over.
                 sina = -sina;
             }
             let mut angle = cosa.acos();
@@ -340,105 +216,479 @@ impl BlendAppFunction for BlendFuncCSCircular {
             if angle < self.minang {
                 self.minang = angle;
             }
-            return true;
+            return Ok(true);
         }
         self.istangent = true;
-        false
+        Ok(false)
     }
-    fn get_minimal_distance(&self) -> Result<f64> {
-        Err(Error::NotImplemented("Blend_CSFunction::GetMinimalDistance"))
+
+    pub fn value(&mut self, x: &Vector, f: &mut Vector) -> Result<bool> {
+        let r = self.surf.d1(x[1], x[2])?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let r = self.curv.d1(self.prmc)?;
+        self.ptc = r.p;
+        f[1] = self.nplan.xyz().dot(self.pts.xyz() - self.ptc.xyz());
+        let mut ns = d1u1.crossed(&d1v1);
+        let mut norm = self.nplan.crossed(&ns).magnitude();
+        if norm < 1.0e-15 {
+            norm = 1.0;
+        }
+        ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
+        let vref = linear1_plus(self.ray, ns, Vec3::from_points(&self.ptc, &self.pts));
+        f[2] = vref.square_magnitude() - self.ray * self.ray;
+        self.pt2d = Pnt2d::new(x[1], x[2]);
+        Ok(true)
     }
-    fn pnt1(&self) -> &Pnt {
-        &self.pts
+
+    pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
+        let r = self.surf.d2(x[1], x[2])?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
+        let r = self.curv.d1(self.prmc)?;
+        self.ptc = r.p;
+        d[(1, 1)] = self.nplan.dot(&d1u1);
+        d[(1, 2)] = self.nplan.dot(&d1v1);
+        let ns = d1u1.crossed(&d1v1);
+        let ncrossns = self.nplan.crossed(&ns);
+        let mut norm = ncrossns.magnitude();
+        if norm < 1.0e-15 {
+            norm = 1.0;
+        }
+        let ndotns = self.nplan.dot(&ns);
+        let nsov = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
+        let vref = linear1_plus(self.ray, nsov, Vec3::from_points(&self.ptc, &self.pts));
+        // Derivative of Ps + ray * ns by u
+        let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
+        let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+        let mut resul = linear3_plus(
+            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
+            self.nplan,
+            self.ray * grosterme / norm,
+            ns,
+            -self.ray / norm,
+            temp,
+            d1u1,
+        );
+        d[(2, 1)] = 2.0 * (resul.dot(&vref));
+        // Derivative by v
+        temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
+        grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+        resul = linear3_plus(
+            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
+            self.nplan,
+            self.ray * grosterme / norm,
+            ns,
+            -self.ray / norm,
+            temp,
+            d1v1,
+        );
+        d[(2, 2)] = 2.0 * (resul.dot(&vref));
+        self.pt2d = Pnt2d::new(x[1], x[2]);
+        Ok(true)
     }
-    fn pnt2(&self) -> &Pnt {
-        &self.ptc
+
+    pub fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
+        let r = self.surf.d2(x[1], x[2])?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
+        let r = self.curv.d1(self.prmc)?;
+        self.ptc = r.p;
+        let ns = d1u1.crossed(&d1v1);
+        let ncrossns = self.nplan.crossed(&ns);
+        let mut norm = ncrossns.magnitude();
+        if norm < 1.0e-15 {
+            norm = 1.0;
+        }
+        let ndotns = self.nplan.dot(&ns);
+        let nsov = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
+        let vref = linear1_plus(self.ray, nsov, Vec3::from_points(&self.ptc, &self.pts));
+        f[1] = self.nplan.xyz().dot(self.pts.xyz() - self.ptc.xyz());
+        f[2] = vref.square_magnitude() - self.ray * self.ray;
+        d[(1, 1)] = self.nplan.dot(&d1u1);
+        d[(1, 2)] = self.nplan.dot(&d1v1);
+        // Derivative by u
+        let mut temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
+        let mut grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+        let mut resul = linear3_plus(
+            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
+            self.nplan,
+            self.ray * grosterme / norm,
+            ns,
+            -self.ray / norm,
+            temp,
+            d1u1,
+        );
+        d[(2, 1)] = 2.0 * (resul.dot(&vref));
+        // Derivative by v
+        temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
+        grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+        resul = linear3_plus(
+            -self.ray / norm * (grosterme * ndotns - self.nplan.dot(&temp)),
+            self.nplan,
+            self.ray * grosterme / norm,
+            ns,
+            -self.ray / norm,
+            temp,
+            d1v1,
+        );
+        d[(2, 2)] = 2.0 * (resul.dot(&vref));
+        self.pt2d = Pnt2d::new(x[1], x[2]);
+        Ok(true)
     }
-    fn is_rational(&self) -> bool {
+
+    pub fn point_on_s(&self) -> Pnt {
+        self.pts
+    }
+
+    pub fn point_on_c(&self) -> Pnt {
+        self.ptc
+    }
+
+    pub fn pnt2d(&self) -> Pnt2d {
+        self.pt2d
+    }
+
+    pub fn parameter_on_c(&self) -> f64 {
+        self.prmc
+    }
+
+    pub fn is_tangency_point(&self) -> bool {
+        self.istangent
+    }
+
+    pub fn tangent_on_s(&self) -> Result<Vec3> {
+        if self.istangent {
+            return Err(Error::DomainError("BlendFunc_CSCircular::TangentOnS"));
+        }
+        Ok(self.tgs)
+    }
+
+    pub fn tangent_on_c(&self) -> Result<Vec3> {
+        if self.istangent {
+            return Err(Error::DomainError("BlendFunc_CSCircular::TangentOnC"));
+        }
+        Ok(self.tgc)
+    }
+
+    pub fn tangent_2d(&self) -> Result<Vec2d> {
+        if self.istangent {
+            return Err(Error::DomainError("BlendFunc_CSCircular::Tangent2d"));
+        }
+        Ok(self.tg2d)
+    }
+
+    pub fn tangent(&self, u: f64, v: f64) -> Result<(Vec3, Vec3)> {
+        let r = self.surf.d1(u, v)?;
+        let d1u = r.d1u;
+        let d1v = r.d1v;
+        let mut ns = d1u.crossed(&d1v);
+        let nm_s = ns;
+        let norm = self.nplan.crossed(&ns).magnitude();
+        ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
+        if self.ray > 0.0 {
+            ns.reverse();
+        }
+        let mut tg_s = self.nplan.crossed(&ns);
+        if self.choix % 2 == 1 {
+            tg_s.reverse();
+        }
+        Ok((tg_s, nm_s))
+    }
+
+    pub fn section_circ(&mut self, param: f64, u: f64, v: f64, w: f64) -> Result<(f64, f64, Circ)> {
+        let r = self.guide.d1(param)?;
+        self.d1gui = r.d1;
+        self.nplan = self.d1gui.unit();
+        let r = self.surf.d1(u, v)?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        self.ptc = self.curv.value(w)?;
+        let mut ns = d1u1.crossed(&d1v1);
+        let norm = self.nplan.crossed(&ns).magnitude();
+        ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
+        let mut center = Pnt::default();
+        center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
+        let mut c = Circ::default();
+        c.set_radius(self.ray.abs())?;
+        if self.ray > 0.0 {
+            ns.reverse();
+        }
+        if self.choix % 2 == 0 {
+            c.set_position(Ax2::new(center, Dir::from_vec(self.nplan)?, Dir::from_vec(ns)?)?);
+        } else {
+            c.set_position(Ax2::new(
+                center,
+                Dir::from_vec(self.nplan.reversed())?,
+                Dir::from_vec(ns)?,
+            )?);
+        }
+        let pdeb = 0.0;
+        let pfin = elclib::circle_parameter(c.position(), &self.ptc);
+        Ok((pdeb, pfin, c))
+    }
+
+    pub fn section_d2(
+        &mut self,
+        _p: &BlendPoint,
+        _poles: &mut [Pnt],
+        _d_poles: &mut [Vec3],
+        _d2poles: &mut [Vec3],
+        _poles2d: &mut [Pnt2d],
+        _d_poles2d: &mut [Vec2d],
+        _d2poles2d: &mut [Vec2d],
+        _weigths: &mut [f64],
+        _d_weigths: &mut [f64],
+        _d2weigths: &mut [f64],
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub fn get_section(
+        &mut self,
+        param: f64,
+        u: f64,
+        v: f64,
+        _a3: f64,
+        tab_p: &mut [Pnt],
+        tab_v: &mut [Vec3],
+    ) -> Result<bool> {
+        let nb_point = tab_p.len() as i32;
+        if nb_point != (tab_v.len() as i32) || nb_point < 2 {
+            return Err(Error::Failure("BlendFunc_CSCircular::GetSection"));
+        }
+        let lowp = 1;
+        let lowv = 1;
+        let mut angle = 0.0;
+        let mut dangle = 0.0;
+        let mut sol = Vector::new(1, 2);
+        let mut valsol = Vector::new(1, 2);
+        let mut secmember = Vector::new(1, 2);
+        let mut gradsol = Matrix::new(1, 2, 1, 2);
+        self.set_param(param)?;
+        let mut dnplan = linear2(
+            1.0 / self.normtg,
+            self.d2gui,
+            -1.0 / self.normtg * (self.nplan.dot(&self.d2gui)),
+            self.nplan,
+        );
+        let r = self.curv.d2(self.prmc)?;
+        self.ptc = r.p;
+        let d1c = r.d1;
+        let r = self.surf.d2(u, v)?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
+        let mut ns = d1u1.crossed(&d1v1);
+        let ncrossns = self.nplan.crossed(&ns);
+        let ndotns = self.nplan.dot(&ns);
+        let mut norm = ncrossns.magnitude();
+        let mut temp = Vec3::default();
+        temp.set_xyz(self.pts.xyz() - self.ptc.xyz());
+        secmember[1] = self.dprmc * (self.nplan.dot(&d1c)) - dnplan.dot(&temp);
+        let mut ns2 = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
+        // Derivative of n1 by w, the parameter of the guide
+        let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
+        let mut dnw = linear3(
+            (dnplan.dot(&ns) - grosterme * ndotns) / norm,
+            self.nplan,
+            ndotns / norm,
+            dnplan,
+            grosterme / norm,
+            ns,
+        );
+        temp = linear2(self.ray, dnw, -self.dprmc, d1c);
+        let resul = linear1_plus(self.ray, ns2, Vec3::from_points(&self.ptc, &self.pts));
+        secmember[2] = -2.0 * (resul.dot(&temp));
+        sol[1] = u;
+        sol[2] = v;
+        self.values(&sol, &mut valsol, &mut gradsol)?;
+        let resol = Gauss::new(&gradsol, 1.0e-20)?;
+        if resol.is_done() {
+            resol.solve_in_place(&mut secmember)?;
+            self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
+            self.tgc = d1c * self.dprmc;
+            // Derivative of n1 by u1
+            temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
+            grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+            let resulu = linear3(
+                -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
+                self.nplan,
+                grosterme / norm,
+                ns,
+                -1.0 / norm,
+                temp,
+            );
+            // Derivative of n1 by v1
+            temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
+            grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+            let resulv = linear3(
+                -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
+                self.nplan,
+                grosterme / norm,
+                ns,
+                -1.0 / norm,
+                temp,
+            );
+            dnw = linear2_plus(secmember[1], resulu, secmember[2], resulv, dnw);
+            ns = ns2;
+            let mut dn2w = linear2_plus(self.ray, dnw, -1.0, self.tgc, self.tgs);
+            norm = resul.magnitude();
+            dn2w.divide(norm);
+            ns2 = -resul.unit();
+            dn2w = linear2(ns2.dot(&dn2w), ns2, -1.0, dn2w);
+            if self.ray > 0.0 {
+                ns.reverse();
+                dnw.reverse();
+            }
+            if self.choix % 2 != 0 {
+                self.nplan.reverse();
+                dnplan.reverse();
+            }
+            tab_p[(lowp - 1) as usize] = self.pts;
+            tab_p[((lowp + nb_point) - 2) as usize] = self.ptc;
+            tab_v[(lowv - 1) as usize] = self.tgs;
+            tab_v[((lowv + nb_point) - 2) as usize] = self.tgc;
+            let mut ncrn = Vec3::default();
+            let mut dncrn = Vec3::default();
+            let mut cosa: f64;
+            let mut sina: f64;
+            if nb_point > 2 {
+                cosa = ns.dot(&ns2);
+                sina = self.nplan.dot(&ns.crossed(&ns2));
+                angle = cosa.acos();
+                if sina < 0.0 {
+                    angle = 2.0 * PI - angle;
+                }
+                dangle = -(dnw.dot(&ns2) + ns.dot(&dn2w)) / sina;
+                ncrn = self.nplan.crossed(&ns);
+                dncrn = dnplan.crossed(&ns).added(&self.nplan.crossed(&dnw));
+            }
+            let _i: i32;
+            for i in 2..=nb_point - 1 {
+                let lambda = f64::from(i - 1) / f64::from(nb_point - 1);
+                cosa = (lambda * angle).cos();
+                sina = (lambda * angle).sin();
+                (tab_p[((lowp + i) - 2) as usize])
+                    .set_xyz(self.pts.xyz() + ((ns.xyz() * (cosa - 1.0) + (ncrn.xyz() * sina)) * self.ray.abs()));
+                temp = linear2(-sina, ns, cosa, ncrn);
+                temp.multiply(lambda * dangle);
+                temp += (dnw * (cosa - 1.0)).added(&(dncrn * sina));
+                temp.multiply(self.ray.abs());
+                temp += self.tgs;
+                tab_v[((lowv + i) - 2) as usize] = temp;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn is_rational(&self) -> bool {
         self.my_s_shape == SectionShape::Rational || self.my_s_shape == SectionShape::QuasiAngular
     }
-    fn get_section_size(&self) -> f64 {
-        self.maxang * self.ray.abs()
+
+    pub fn get_section_size(&self) -> Result<f64> {
+        Ok(self.maxang * self.ray.abs())
     }
-    fn get_minimal_weight(&self, weights: &mut [f64]) {
-        get_minimal_weights(
-            self.my_s_shape,
-            get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3,
-            self.minang,
-            self.maxang,
-            weights,
-        );
+
+    pub fn get_minimal_weight(&self, weigths: &mut [f64]) -> Result<()> {
+        get_minimal_weights(self.my_s_shape, self.my_t_conv, self.minang, self.maxang, weigths)?;
+        Ok(())
     }
-    fn nb_intervals(&self, s: GeomAbsShape) -> i32 {
-        self.curv.nb_intervals(next_shape(s)).unwrap_or(1)
+
+    pub fn nb_intervals(&self, s: GeomAbsShape) -> Result<i32> {
+        Ok(self.curv.nb_intervals(next_shape(s))?)
     }
-    fn intervals(&self, t: &mut [f64], s: GeomAbsShape) {
-        if let Ok(iv) = self.curv.intervals(next_shape(s)) { let n = t.len().min(iv.len()); t[..n].copy_from_slice(&iv[..n]); }
+
+    pub fn intervals(&self, t: &mut [f64], s: GeomAbsShape) -> Result<()> {
+        copy_into(t, &self.curv.intervals(next_shape(s))?);
+        Ok(())
     }
-    fn get_shape(&self) -> (i32, i32, i32, i32) {
-        let (np, nk, deg, _) = get_shape(self.my_s_shape, self.maxang, self.my_t_conv);
-        (np, nk, deg, 1)
+
+    pub fn get_shape(&mut self) -> Result<(i32, i32, i32, i32)> {
+        let nb_poles: i32;
+        let nb_knots: i32;
+        let degree: i32;
+        let nb_poles2d = 1;
+        (nb_poles, nb_knots, degree, self.my_t_conv) = get_shape(self.my_s_shape, self.maxang, self.my_t_conv);
+        Ok((nb_poles, nb_knots, degree, nb_poles2d))
     }
-    fn get_tolerance_uv(
+
+    pub fn get_tolerance_uv(
         &self,
         bound_tol: f64,
         surf_tol: f64,
         angle_tol: f64,
-        tol_3d: &mut Vector,
-    ) {
-        let low = tol_3d.lower();
-        let up = tol_3d.upper();
-        // Faithful OCCT quirk (BlendFunc_CSCircular.cxx:766): passes signed `ray`.
-        let tol = geom_fill_circle::get_tolerance(
-            get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3,
-            self.minang,
-            self.ray,
-            angle_tol,
-            surf_tol,
-        );
-        for i in low..=up {
-            *tol_3d.value_mut(i) = surf_tol;
-        }
-        let inner = tol.min(surf_tol);
-        *tol_3d.value_mut(low + 1) = inner;
-        *tol_3d.value_mut(up - 1) = inner;
-        let bound = tol.min(bound_tol);
-        *tol_3d.value_mut(low) = bound;
-        *tol_3d.value_mut(up) = bound;
+        tol3d: &mut Vector,
+        tol1d: &mut Vector,
+    ) -> Result<()> {
+        let low = tol3d.lower();
+        let up = tol3d.upper();
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray, angle_tol, surf_tol)?;
+        tol1d.init(surf_tol);
+        tol3d.init(surf_tol);
+        tol3d[up - 1] = std_min(tol, surf_tol);
+        tol3d[low + 1] = tol3d[up - 1];
+        tol3d[up] = std_min(tol, bound_tol);
+        tol3d[low] = tol3d[up];
+        Ok(())
     }
-    fn knots(&self, t_knots: &mut [f64]) {
-        geom_fill_circle::knots(get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3, t_knots);
+
+    pub fn knots(&mut self, t_knots: &mut [f64]) -> Result<()> {
+        geom_fill_circle::knots(self.my_t_conv, t_knots);
+        Ok(())
     }
-    fn mults(&self, t_mults: &mut [i32]) {
-        geom_fill_circle::mults(get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3, t_mults);
+
+    pub fn mults(&mut self, t_mults: &mut [i32]) -> Result<()> {
+        geom_fill_circle::mults(self.my_t_conv, t_mults);
+        Ok(())
     }
-    fn section_d0(
+
+    pub fn section_d0(
         &mut self,
         p: &BlendPoint,
         poles: &mut [Pnt],
-        poles_2d: &mut [Pnt2d],
+        poles2d: &mut [Pnt2d],
         weights: &mut [f64],
-    ) {
+    ) -> Result<()> {
         let prm = p.parameter();
+        let low = 0;
         let upp = poles.len() - 1;
-        self.set_param(prm);
-        let (u1, v1) = p.parameters_on_s().unwrap();
-        let occt_geom::SurfD1 { p: pts, d1u: d1u1, d1v: d1v1 } = self.surf.d1(u1, v1).unwrap();
-        self.pts = pts;
-        self.ptc = self.curv.value(self.prmc).unwrap();
-        poles_2d[0] = Pnt2d::new(u1, v1);
+        self.set_param(prm)?;
+        let (u1, v1) = p.parameters_on_s()?;
+        let r = self.surf.d1(u1, v1)?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        self.ptc = self.curv.value(self.prmc)?;
+        poles2d[0].set_coord(u1, v1);
+        // Linear case
         if self.my_s_shape == SectionShape::Linear {
-            poles[0] = self.pts;
+            poles[low] = self.pts;
             poles[upp] = self.ptc;
-            weights[0] = 1.0;
+            weights[low] = 1.0;
             weights[upp] = 1.0;
-            return;
+            return Ok(());
         }
-        let ns = d1u1.crossed(&d1v1);
+        let mut ns = d1u1.crossed(&d1v1);
         let norm = self.nplan.crossed(&ns).magnitude();
-        let mut ns = set_linear_form_2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
-        let center = Pnt::from_xyz(self.pts.xyz().added(ns.xyz().multiplied(self.ray)));
-        let ns2 = Vec3::from_points(&center, &self.ptc).normalized().unwrap();
+        ns = linear2(self.nplan.dot(&ns) / norm, self.nplan, -1.0 / norm, ns);
+        let mut center = Pnt::default();
+        center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
+        let ns2 = Vec3::from_points(&center, &self.ptc).unit();
         if self.ray > 0.0 {
             ns.reverse();
         }
@@ -446,7 +696,7 @@ impl BlendAppFunction for BlendFuncCSCircular {
             self.nplan.reverse();
         }
         geom_fill_circle::get_circle(
-            get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3,
+            self.my_t_conv,
             &ns,
             &ns2,
             &self.nplan,
@@ -456,50 +706,59 @@ impl BlendAppFunction for BlendFuncCSCircular {
             &center,
             poles,
             weights,
-        );
+        )?;
+        Ok(())
     }
-    fn section_d1(
+
+    pub fn section_d1(
         &mut self,
         p: &BlendPoint,
         poles: &mut [Pnt],
-        dp_oles: &mut [Vec3],
-        poles_2d: &mut [Pnt2d],
-        dp_oles_2d: &mut [Vec2d],
+        d_poles: &mut [Vec3],
+        poles2d: &mut [Pnt2d],
+        d_poles2d: &mut [Vec2d],
         weights: &mut [f64],
         d_weights: &mut [f64],
-    ) -> bool {
+    ) -> Result<bool> {
+        let mut dn2w = Vec3::default();
+        let mut tgct = Vec3::default();
         let mut sol = Vector::new(1, 2);
         let mut valsol = Vector::new(1, 2);
         let mut secmember = Vector::new(1, 2);
         let mut gradsol = Matrix::new(1, 2, 1, 2);
         let prm = p.parameter();
+        let low = 0;
         let upp = poles.len() - 1;
-
-        self.set_param(prm);
-        let mut dnplan = set_linear_form_2(
+        let istgt: bool;
+        self.set_param(prm)?;
+        let mut dnplan = linear2(
             1.0 / self.normtg,
             self.d2gui,
-            -(1.0 / self.normtg) * self.nplan.dot(&self.d2gui),
+            -1.0 / self.normtg * (self.nplan.dot(&self.d2gui)),
             self.nplan,
         );
-        let occt_geom::CurveD2 { p: ptc, d1, d2: _d2 } = self.curv.d2(self.prmc).unwrap();
-        self.ptc = ptc;
-        let (u1, v1) = p.parameters_on_s().unwrap();
-        *sol.value_mut(1) = u1;
-        *sol.value_mut(2) = v1;
-        let occt_geom::SurfD2 { p: pts, d1u: d1u1, d1v: d1v1, d2u: d2u1, d2v: d2v1, d2uv: d2uv1 } = self.surf.d2(u1, v1).unwrap();
-        self.pts = pts;
-
-        let ns = d1u1.crossed(&d1v1);
+        let r = self.curv.d2(self.prmc)?;
+        self.ptc = r.p;
+        let d1 = r.d1;
+        (sol[1], sol[2]) = p.parameters_on_s()?;
+        let r = self.surf.d2(sol[1], sol[2])?;
+        self.pts = r.p;
+        let d1u1 = r.d1u;
+        let d1v1 = r.d1v;
+        let d2u1 = r.d2u;
+        let d2v1 = r.d2v;
+        let d2uv1 = r.d2uv;
+        let mut ns = d1u1.crossed(&d1v1);
         let ncrossns = self.nplan.crossed(&ns);
         let ndotns = self.nplan.dot(&ns);
-        let norm = ncrossns.magnitude();
-        let mut ns2 = set_linear_form_2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-        let temp = Vec3::from_xyz(self.pts.xyz().subtracted(self.ptc.xyz()));
-        *secmember.value_mut(1) = self.dprmc * self.nplan.dot(&d1) - dnplan.dot(&temp);
-
-        let grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
-        let mut dnw = set_linear_form_3(
+        let mut norm = ncrossns.magnitude();
+        let mut ns2 = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
+        let mut temp = Vec3::default();
+        temp.set_xyz(self.pts.xyz() - self.ptc.xyz());
+        secmember[1] = self.dprmc * (self.nplan.dot(&d1)) - dnplan.dot(&temp);
+        // Derivative of n1 by w
+        let mut grosterme = ncrossns.dot(&dnplan.crossed(&ns)) / norm / norm;
+        let mut dnw = linear3(
             (dnplan.dot(&ns) - grosterme * ndotns) / norm,
             self.nplan,
             ndotns / norm,
@@ -507,90 +766,76 @@ impl BlendAppFunction for BlendFuncCSCircular {
             grosterme / norm,
             ns,
         );
-        let temp = set_linear_form_2(self.ray, dnw, -self.dprmc, d1);
-        let resul = set_linear_form_2(self.ray, ns2, 1.0, Vec3::from_points(&self.ptc, &self.pts));
-        *secmember.value_mut(2) = -2.0 * resul.dot(&temp);
-
-        self.values(&sol, &mut valsol, &mut gradsol);
-        let mut istgt = true;
-        let mut ns_out = ns2;
-        let mut dn2w = Vec3::default();
-
-        if let Ok(resol) = Gauss::new(&gradsol, 1.0e-14) {
-            if resol.is_done() {
-                let mut ans = Vector::new(1, secmember.length());
-                    if resol.solve(&secmember, &mut ans).is_ok() {
-                    secmember = ans;
-                    self.tgs = set_linear_form_2(secmember.value(1), d1u1, secmember.value(2), d1v1);
-                    self.tgc = d1.multiplied(self.dprmc);
-
-                    let temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
-                    let grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-                    let resulu = set_linear_form_3(
-                        -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
-                        self.nplan,
-                        grosterme / norm,
-                        ns,
-                        -1.0 / norm,
-                        temp,
-                    );
-                    let temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
-                    let grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
-                    let resulv = set_linear_form_3(
-                        -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
-                        self.nplan,
-                        grosterme / norm,
-                        ns,
-                        -1.0 / norm,
-                        temp,
-                    );
-                    dnw = set_linear_form_3(
-                        secmember.value(1),
-                        resulu,
-                        secmember.value(2),
-                        resulv,
-                        1.0,
-                        dnw,
-                    );
-                    ns_out = ns2;
-                    let d2 = set_linear_form_3(self.ray, dnw, -1.0, self.tgc, 1.0, self.tgs)
-                        .divided(resul.magnitude())
-                        ;
-                    ns2 = resul.normalized().unwrap().reversed();
-                    dn2w = set_linear_form_2(ns2.dot(&d2), ns2, -1.0, d2);
-                    istgt = false;
-                }
-            }
+        temp = linear2(self.ray, dnw, -self.dprmc, d1);
+        let resul = linear1_plus(self.ray, ns2, Vec3::from_points(&self.ptc, &self.pts));
+        secmember[2] = -2.0 * (resul.dot(&temp));
+        self.values(&sol, &mut valsol, &mut gradsol)?;
+        let resol = Gauss::new(&gradsol, 1.0e-20)?;
+        if resol.is_done() {
+            resol.solve_in_place(&mut secmember)?;
+            self.tgs = linear2(secmember[1], d1u1, secmember[2], d1v1);
+            self.tgc = d1 * self.dprmc;
+            // Derivative of n1 by u1
+            temp = d2u1.crossed(&d1v1).added(&d1u1.crossed(&d2uv1));
+            grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+            let resulu = linear3(
+                -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
+                self.nplan,
+                grosterme / norm,
+                ns,
+                -1.0 / norm,
+                temp,
+            );
+            // Derivative of n1 by v1
+            temp = d2uv1.crossed(&d1v1).added(&d1u1.crossed(&d2v1));
+            grosterme = ncrossns.dot(&self.nplan.crossed(&temp)) / norm / norm;
+            let resulv = linear3(
+                -(grosterme * ndotns - self.nplan.dot(&temp)) / norm,
+                self.nplan,
+                grosterme / norm,
+                ns,
+                -1.0 / norm,
+                temp,
+            );
+            dnw = linear2_plus(secmember[1], resulu, secmember[2], resulv, dnw);
+            ns = ns2;
+            dn2w = linear2_plus(self.ray, dnw, -1.0, self.tgc, self.tgs);
+            norm = resul.magnitude();
+            dn2w.divide(norm);
+            ns2 = -resul.unit();
+            dn2w = linear2(ns2.dot(&dn2w), ns2, -1.0, dn2w);
+            istgt = false;
+        } else {
+            ns = linear2(ndotns / norm, self.nplan, -1.0 / norm, ns);
+            ns2 = -resul.unit();
+            istgt = true;
         }
-        if istgt {
-            ns_out = set_linear_form_2(ndotns / norm, self.nplan, -1.0 / norm, ns);
-            ns2 = resul.normalized().unwrap().reversed();
-        }
-        poles_2d[0] = Pnt2d::new(u1, v1);
+        // 2D poles
+        poles2d[0].set_coord(sol[1], sol[2]);
         if !istgt {
-            dp_oles_2d[0] = Vec2d::new(secmember.value(1), secmember.value(2));
+            d_poles2d[0].set_coord(secmember[1], secmember[2]);
         }
         if self.my_s_shape == SectionShape::Linear {
-            poles[0] = self.pts;
+            poles[low] = self.pts;
             poles[upp] = self.ptc;
-            weights[0] = 1.0;
+            weights[low] = 1.0;
             weights[upp] = 1.0;
             if !istgt {
-                dp_oles[0] = self.tgs;
-                dp_oles[upp] = self.tgc;
-                d_weights[0] = 0.0;
+                d_poles[low] = self.tgs;
+                d_poles[upp] = self.tgc;
+                d_weights[low] = 0.0;
                 d_weights[upp] = 0.0;
             }
-            return !istgt;
+            return Ok(!istgt);
         }
-        let center = Pnt::from_xyz(self.pts.xyz().added(ns_out.xyz().multiplied(self.ray)));
-        let tgct = if !istgt {
-            self.tgs.added(&dnw.multiplied(self.ray))
-        } else {
-            Vec3::default()
-        };
+        // Case of the circle
+        let mut center = Pnt::default();
+        center.set_xyz(self.pts.xyz() + (ns.xyz() * self.ray));
+        if !istgt {
+            tgct = self.tgs.added(&(dnw * self.ray));
+        }
         if self.ray > 0.0 {
-            ns_out.reverse();
+            ns.reverse();
             if !istgt {
                 dnw.reverse();
             }
@@ -600,9 +845,9 @@ impl BlendAppFunction for BlendFuncCSCircular {
             dnplan.reverse();
         }
         if !istgt {
-            geom_fill_circle::get_circle_d1(
-                get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3,
-                &ns_out,
+            return Ok(geom_fill_circle::get_circle_d1(
+                self.my_t_conv,
+                &ns,
                 &ns2,
                 &dnw,
                 &dn2w,
@@ -617,14 +862,14 @@ impl BlendAppFunction for BlendFuncCSCircular {
                 &center,
                 &tgct,
                 poles,
-                dp_oles,
+                d_poles,
                 weights,
                 d_weights,
-            )
+            )?);
         } else {
             geom_fill_circle::get_circle(
-                get_shape(self.my_s_shape, self.maxang, self.my_t_conv).3,
-                &ns_out,
+                self.my_t_conv,
+                &ns,
                 &ns2,
                 &self.nplan,
                 &self.pts,
@@ -633,51 +878,33 @@ impl BlendAppFunction for BlendFuncCSCircular {
                 &center,
                 poles,
                 weights,
-            );
-            false
+            )?;
+            return Ok(false);
         }
     }
-    fn resolution(&self, _ic2d: i32, tol: f64) -> (f64, f64) {
-        (self.surf.u_resolution(tol).unwrap_or(0.0), self.surf.v_resolution(tol).unwrap_or(0.0))
+
+    pub fn resolution(&self, _a0: i32, tol: f64) -> Result<(f64, f64)> {
+        let tol_u = self.surf.u_resolution(tol)?;
+        let tol_v = self.surf.v_resolution(tol)?;
+        Ok((tol_u, tol_v))
+    }
+
+    /// `Blend_CSFunction::Pnt1`.
+    pub fn pnt1(&self) -> Pnt {
+        self.point_on_c()
+    }
+
+    /// `Blend_CSFunction::Pnt2`.
+    pub fn pnt2(&self) -> Pnt {
+        self.point_on_s()
+    }
+
+    /// `Blend_CSFunction::GetMinimalDistance`.
+    pub fn get_minimal_distance(&self) -> Result<f64> {
+        Err(Error::NotImplemented("Blend_CSFunction::GetMinimalDistance"))
     }
 }
 
-impl BlendCSFunction for BlendFuncCSCircular {
-    fn point_on_s(&self) -> &Pnt {
-        &self.pts
-    }
-    fn point_on_c(&self) -> &Pnt {
-        &self.ptc
-    }
-    fn pnt2d(&self) -> &Pnt2d {
-        &self.pt2d
-    }
-    fn parameter_on_c(&self) -> f64 {
-        self.prmc
-    }
-    fn is_tangency_point(&self) -> bool {
-        self.istangent
-    }
-    fn tangent_on_s(&self) -> Result<&Vec3> {
-        if self.istangent {
-            return Err(Error::DomainError("BlendFunc_CSCircular::TangentOnS"));
-        }
-        Ok(&self.tgs)
-    }
-    fn tangent_2d(&self) -> Result<&Vec2d> {
-        if self.istangent {
-            return Err(Error::DomainError("BlendFunc_CSCircular::Tangent2d"));
-        }
-        Ok(&self.tg2d)
-    }
-    fn tangent_on_c(&self) -> Result<&Vec3> {
-        if self.istangent {
-            return Err(Error::DomainError("BlendFunc_CSCircular::TangentOnC"));
-        }
-        Ok(&self.tgc)
-    }
-    fn tangent(&self, u: f64, v: f64, _w: f64) -> (Vec3, Vec3, Vec3) {
-        let (tgs, nms) = self.tangent_s(u, v);
-        (tgs, self.tgc, nms)
-    }
-}
+crate::blend_function_set!(BlendFuncCSCircular);
+crate::blend_app_function!(BlendFuncCSCircular);
+crate::blend_cs_function!(BlendFuncCSCircular);

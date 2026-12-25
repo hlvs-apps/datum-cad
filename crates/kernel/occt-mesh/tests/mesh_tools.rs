@@ -13,10 +13,10 @@ use occt_brepbuilder::make_face::MakeFace;
 use occt_geom::{
     ConicalSurface, CylindricalSurface, Plane, SphericalSurface, Surface, ToroidalSurface,
 };
-use occt_gp::{precision, Ax3, Dir, Pnt, Pnt2d, XY};
+use occt_gp::{precision, Ax3, Dir, Pnt, Pnt2d, XY, XYZ};
 use occt_mesh::{
-    int_lin_lin, int_seg_seg, normal, square_deflection_of_segment, CircleTool, Classifier,
-    DegreeOfFreedom, Delaun, IntFlag, MeshVertex,
+    int_lin_lin, int_seg_seg, mesh_tool, normal, square_deflection_of_segment, CircleTool, Classifier, DegreeOfFreedom,
+    Delaun, IntFlag, MeshVertex, Triangulator,
 };
 use occt_testkit::{f, fa, golden, Agreement};
 use occt_topo::top_abs::{Orientation, State};
@@ -213,7 +213,7 @@ fn test_classifier() {
                     Pnt2d::new(xy[0], xy[1])
                 })
                 .collect();
-            cls.register_wire(&pts, (tol[0], tol[1]), (ru[0], ru[1]), (rv[0], rv[1]));
+            cls.register_wire(&pts, (tol[0], tol[1]), (ru[0], ru[1]), (rv[0], rv[1])).unwrap();
         }
         let queries = c["queries"].as_array().unwrap();
         let states = c["states"].as_array().unwrap();
@@ -253,12 +253,12 @@ fn test_delaun_2d() {
                 MeshVertex::new(XY::new(xy[0], xy[1]), i as i32, DegreeOfFreedom::Free)
             })
             .collect();
-        let d = Delaun::from_vertices(&pts);
+        let d = Delaun::from_vertices(&pts).unwrap();
         let got_tris: BTreeSet<[usize; 3]> = d
             .mesh_data
             .elements_of_domain()
             .iter()
-            .map(|&tid| {
+            .map(|tid| {
                 let e = d.mesh_data.get_element(tid);
                 d.mesh_data.element_nodes(e)
             })
@@ -301,4 +301,63 @@ fn test_delaun_2d() {
     }
     println!("delaun2d cases={cases} tris={total_tris} exact match");
     assert!(cases > 0);
+}
+
+fn triangles(v: &serde_json::Value) -> Option<Vec<[usize; 3]>> {
+    let all = v.as_array()?;
+    Some(all.iter().map(|t| [0, 1, 2].map(|k| t[k].as_u64().unwrap() as usize)).collect())
+}
+
+/// Rows of points in a plane: BRepMesh_Triangulator. Answers from oracle/mesh_triangulator.cpp.
+#[test]
+fn triangulator() {
+    occt_mesh::AS_OCCT.store(true, std::sync::atomic::Ordering::Relaxed);
+    for (i, c) in golden("mesh_triangulator").iter().enumerate().filter(|(_, c)| c["op"] == "polygon") {
+        let points: Vec<XYZ> = c["points"].as_array().unwrap().iter().map(fa::<3>).map(|[x, y, z]| XYZ::new(x, y, z)).collect();
+        let wires: Vec<Vec<usize>> = c["wires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as usize).collect())
+            .collect();
+        let [x, y, z] = fa(&c["norm"]);
+        let ours = Triangulator::new(&points, &wires, Dir::new(x, y, z).unwrap()).perform();
+        assert_eq!(ours.ok(), triangles(&c["triangles"]), "case {i}");
+    }
+}
+
+/// BRepMesh_MeshTool and BRepMesh_Delaun::RemoveVertex, one after the other on the same mesh.
+#[test]
+fn mesh_tool() {
+    for (i, c) in golden("mesh_triangulator").iter().enumerate().filter(|(_, c)| c["op"] == "tool") {
+        let vertices: Vec<MeshVertex> = c["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let [x, y] = fa(p);
+                MeshVertex::new(XY::new(x, y), i as i32 + 1, DegreeOfFreedom::Free)
+            })
+            .collect();
+        let mut d = Delaun::from_vertices(&vertices).unwrap();
+        let check = |d: &Delaun, what: &str| {
+            let ds = &d.mesh_data;
+            let ours: Vec<_> = ds.elements_of_domain().iter().map(|t| ds.element_nodes(ds.get_element(t))).collect();
+            assert_eq!(Some(ours), triangles(&c[what]), "case {i}, {what}");
+        };
+        check(&d, "mesh");
+        let mut link = 1;
+        while link <= d.mesh_data.nb_links() {
+            mesh_tool::legalize(&mut d.mesh_data, link).unwrap();
+            link += 3;
+        }
+        check(&d, "legal");
+        mesh_tool::erase_items_connected_to(&mut d.mesh_data, 1 + vertices.len() / 2);
+        check(&d, "erased");
+        d.remove_vertex(&vertices[1]).unwrap();
+        check(&d, "removed");
+        mesh_tool::clean_frontier_links(&mut d.mesh_data);
+        check(&d, "cleaned");
+    }
 }

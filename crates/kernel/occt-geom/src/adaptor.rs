@@ -891,6 +891,12 @@ pub(crate) fn bspl_intervals(
         let lower = knots[0];
         let upper = knots[knots.len() - 1];
         period = upper - lower;
+        // Other than OCCT (DEPARTURES.md), which turns round for ever, or fills the memory with the intervals.
+        const MAX_PERIODS: f64 = 1.0e6;
+        let periods = (last.max(upper) - first.min(lower)) / period;
+        if !(periods <= MAX_PERIODS) {
+            return Err(Error::Range("BSplCLib::Intervals"));
+        }
         while cur_first < lower {
             cur_first += period;
             first_period -= 1;

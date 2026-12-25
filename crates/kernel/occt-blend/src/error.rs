@@ -20,6 +20,12 @@ pub enum Error {
     NotImplemented(&'static str),
     DimensionMismatch(&'static str),
     NullObject(&'static str),
+    /// `Standard_Failure`.
+    Failure(&'static str),
+    /// `StdFail_NotDone`.
+    NotDone(&'static str),
+    /// An error of a crate that `occt-blend` does not know.
+    Other(String),
     Gp(String),
     Math(String),
     Geom(String),
@@ -31,6 +37,9 @@ pub enum Error {
     IntAna(String),
 }
 
+/// A handle of the C++ that is still null where it is used.
+pub const NULL: Error = Error::NullObject("Standard_NullObject: a handle was not set");
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -41,6 +50,9 @@ impl fmt::Display for Error {
             Error::NotImplemented(s) => write!(f, "NotImplemented: {s}"),
             Error::DimensionMismatch(s) => write!(f, "DimensionMismatch: {s}"),
             Error::NullObject(s) => write!(f, "NullObject: {s}"),
+            Error::Failure(s) => write!(f, "Failure: {s}"),
+            Error::NotDone(s) => write!(f, "NotDone: {s}"),
+            Error::Other(s) => write!(f, "{s}"),
             Error::Gp(s) => write!(f, "gp: {s}"),
             Error::Math(s) => write!(f, "math: {s}"),
             Error::Geom(s) => write!(f, "geom: {s}"),
@@ -74,4 +86,14 @@ from_err!(occt_brepadaptor::Error, BRepAdaptor);
 from_err!(occt_brepbuilder2::Error, BRepBuilder);
 from_err!(occt_topo::Error, Topo);
 from_err!(occt_extrema::Error, Extrema);
+from_err!(occt_projapprox::Error, Extrema);
 from_err!(occt_intana::Error, IntAna);
+
+impl From<occt_topopebrep::Error> for Error {
+    fn from(e: occt_topopebrep::Error) -> Self {
+        match e {
+            occt_topopebrep::Error::NotImplemented(s) => Error::NotImplemented(s),
+            e => Error::Topo(e.to_string()),
+        }
+    }
+}

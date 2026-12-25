@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2d (TKG2d): the 2D curves. [`GeomCurve2d`] is the virtual interface of Geom2d_Curve (Geom2d_Curve.hxx/.cxx,
-//! Geom2d_Geometry.cxx for the moves); [`Curve2d`] the closed enum of the concrete kinds.
+//! Geom2d_Geometry.cxx for the moves); [`Curve2d`] the enum of the concrete kinds; classes of higher packages go into its last one
+//! ([`OtherCurve2d`]).
 
 use std::sync::Arc;
 
@@ -14,12 +15,14 @@ pub mod bezier;
 pub mod bspline;
 pub mod trimmed;
 pub mod offset;
+pub mod other;
 
 pub use bezier::BezierCurve2d;
 pub use bspline::BSplineCurve2d;
 pub use conic::{Circle2d, Ellipse2d, Hyperbola2d, Parabola2d};
 pub use line::Line2d;
 pub use offset::OffsetCurve2d;
+pub use other::{OtherCurve2d, OtherGeomCurve2d};
 pub use trimmed::TrimmedCurve2d;
 
 /// The virtual interface of Geom2d_Curve.
@@ -101,6 +104,8 @@ pub enum Curve2d {
     BSpline(BSplineCurve2d),
     Trimmed(TrimmedCurve2d),
     Offset(OffsetCurve2d),
+    /// A class of a higher package.
+    Other(OtherCurve2d),
 }
 
 /// `Handle(Geom2d_Curve)`.
@@ -118,8 +123,20 @@ macro_rules! dispatch {
             Curve2d::BSpline($c) => $e,
             Curve2d::Trimmed($c) => $e,
             Curve2d::Offset($c) => $e,
+            Curve2d::Other($c) => $e,
         }
     };
+}
+
+impl Curve2d {
+    /// Geom2d_Geometry::Copy: a curve that shares nothing with this one. (`clone` shares the basis curve.)
+    pub fn copy(&self) -> Curve2d {
+        match self {
+            Curve2d::Trimmed(c) => c.copy().into(),
+            Curve2d::Offset(c) => c.copy().into(),
+            _ => self.clone(),
+        }
+    }
 }
 
 impl GeomCurve2d for Curve2d {
@@ -203,6 +220,7 @@ impl Curve2d {
             Curve2d::BSpline(_) => "Geom2d_BSplineCurve",
             Curve2d::Trimmed(_) => "Geom2d_TrimmedCurve",
             Curve2d::Offset(_) => "Geom2d_OffsetCurve",
+            Curve2d::Other(c) => c.type_name(),
         }
     }
 }
@@ -226,5 +244,6 @@ from_kind!(
     Bezier(BezierCurve2d),
     BSpline(BSplineCurve2d),
     Trimmed(TrimmedCurve2d),
-    Offset(OffsetCurve2d)
+    Offset(OffsetCurve2d),
+    Other(OtherCurve2d)
 );

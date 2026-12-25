@@ -4,13 +4,16 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use occt_topo::nc_map::{IntMap, IntSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_inttools::Context;
 use occt_topo::{Shape, ShapeEnum};
 
 use crate::bopalgo::algo::{Algo, PISteps};
-use crate::bopalgo::options::{AlertKind, Options};
+use crate::bopalgo::alerts::{AlertKind, Report};
+use crate::bopalgo::options::Options;
+use crate::error::Result;
 use crate::bopds::{Iterator as BOPDSIterator, Pair, DS};
 
 /// Gluing mode (`BOPAlgo_GlueEnum`).
@@ -75,14 +78,18 @@ pub struct PaveFiller {
     pub(crate) iterator: Option<BOPDSIterator>,
     pub(crate) context: Context,
     pub(crate) section_attribute: SectionAttribute,
-    pub(crate) fpb_done: HashMap<i32, HashSet<u64>>,
-    pub(crate) increased_ss: BTreeSet<i32>,
-    pub(crate) verts_to_avoid_extension: BTreeSet<i32>,
+    pub(crate) fpb_done: IntMap<HashSet<u64>>,
+    pub(crate) increased_ss: IntSet,
+    pub(crate) verts_to_avoid_extension: IntSet,
     pub(crate) distances: HashMap<Pair, Vec<EdgeRangeDistance>>,
     pub(crate) non_destructive: bool,
     pub(crate) is_primary: bool,
     pub(crate) avoid_build_pcurve: bool,
     pub(crate) glue: GlueEnum,
+    /// The level of check of `BOPAlgo_CheckerSI`, when this is its base.
+    pub(crate) self_check: Option<i32>,
+    /// The step that failed and why, when `IntersectionFailed` was added.
+    failure: Option<String>,
 }
 
 impl Default for PaveFiller {
@@ -100,14 +107,16 @@ impl PaveFiller {
             iterator: None,
             context: Context::new(),
             section_attribute: SectionAttribute::default(),
-            fpb_done: HashMap::new(),
-            increased_ss: BTreeSet::new(),
-            verts_to_avoid_extension: BTreeSet::new(),
+            fpb_done: IntMap::new(),
+            increased_ss: IntSet::new(),
+            verts_to_avoid_extension: IntSet::new(),
             distances: HashMap::new(),
             non_destructive: false,
             is_primary: true,
             avoid_build_pcurve: false,
             glue: GlueEnum::Off,
+            self_check: None,
+            failure: None,
         }
     }
 
@@ -175,6 +184,10 @@ impl PaveFiller {
         self.options.set_use_obb(flag);
     }
 
+    pub fn use_obb(&self) -> bool {
+        self.options.use_obb()
+    }
+
     pub fn has_errors(&self) -> bool {
         self.options.has_errors()
     }
@@ -183,8 +196,14 @@ impl PaveFiller {
         self.options.has_warnings()
     }
 
+    /// Why the filler ended with `IntersectionFailed`.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
     pub fn clear(&mut self) {
         self.options.clear();
+        self.failure = None;
         self.iterator = None;
         self.ds = None;
         self.fpb_done.clear();
@@ -205,6 +224,10 @@ impl PaveFiller {
         self.ds.as_mut().expect("PaveFiller DS not initialized")
     }
 
+    pub fn report(&self) -> &Report {
+        self.options.report()
+    }
+
     pub fn context(&self) -> &Context {
         &self.context
     }
@@ -213,15 +236,18 @@ impl PaveFiller {
         &mut self.context
     }
 
-    pub(crate) fn init(&mut self) {
+    pub(crate) fn init(&mut self) -> Result<()> {
+        if let Some(level) = self.self_check {
+            return self.init_self_check(level);
+        }
         if self.arguments.is_empty() {
             self.options.add_error(AlertKind::TooFewArguments);
-            return;
+            return Ok(());
         }
         for s in &self.arguments {
             if s.is_null() {
                 self.options.add_error(AlertKind::NullInputShapes);
-                return;
+                return Ok(());
             }
         }
         self.clear();
@@ -229,18 +255,19 @@ impl PaveFiller {
         let fuzz = self.options.fuzzy_value();
         let mut ds = DS::new();
         ds.set_arguments(self.arguments.clone());
-        ds.init_with(fuzz, self.options.run_parallel());
+        ds.init_with(fuzz, self.options.run_parallel())?;
 
         self.context = Context::new();
 
         let mut iter = BOPDSIterator::new();
         iter.set_run_parallel(self.options.run_parallel());
-        iter.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz);
+        iter.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz)?;
 
         self.ds = Some(ds);
         self.iterator = Some(iter);
 
         self.set_non_destructive_auto();
+        Ok(())
     }
 
     pub fn perform(&mut self) {
@@ -248,140 +275,72 @@ impl PaveFiller {
     }
 
     pub(crate) fn perform_internal(&mut self) {
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t_all = std::time::Instant::now();
-        let mut t = std::time::Instant::now();
-        let mark = |name: &str, t: &mut std::time::Instant| {
-            if prof {
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                if ms >= 0.05 {
-                    eprintln!("  [PF] {name:<24} {ms:7.3} ms");
+        self.perform_watched(&mut |_, _| {});
+    }
+
+    /// `PerformInternal`, which calls `watch` with the name of each step after it.
+    pub fn perform_watched(&mut self, watch: &mut dyn FnMut(&'static str, &Self)) {
+        /// The steps with what OCCT does right after them; the first one with an error ends the work. A step that
+        /// fails gives the error that OCCT's `Perform` gives for an exception.
+        type Step = (&'static str, fn(&mut PaveFiller) -> Result<()>);
+        const STEPS: [Step; 18] = [
+            ("init", |f| f.init()),
+            ("prepare", |f| f.prepare()),
+            ("vv", |f| f.perform_vv()),
+            ("ve", |f| f.then_update_sd(PaveFiller::perform_ve)),
+            ("ee", |f| f.then_update_sd(PaveFiller::perform_ee)),
+            ("vf", |f| f.then_update_sd(PaveFiller::perform_vf)),
+            ("ef", |f| {
+                f.then_update_sd(PaveFiller::perform_ef)?;
+                if !f.has_errors() {
+                    f.update_interfs_with_sd_vertices();
                 }
-                *t = std::time::Instant::now();
+                Ok(())
+            }),
+            ("repeat", |f| f.repeat_intersection()),
+            ("force_ee", |f| f.force_interf_ee()),
+            ("force_ef", |f| f.force_interf_ef()),
+            ("ff", |f| f.perform_ff()),
+            ("shared", |f| {
+                f.update_blocks_with_shared_vertices()?;
+                f.ds_mut().refine_face_info_in();
+                Ok(())
+            }),
+            ("split_edges", |f| f.then_update_sd(PaveFiller::make_split_edges)),
+            ("blocks", |f| f.make_blocks()),
+            ("release", |f| {
+                f.check_self_interference();
+                f.update_interfs_with_sd_vertices();
+                f.ds_mut().release_pave_blocks();
+                f.ds_mut().refine_face_info_on();
+                Ok(())
+            }),
+            ("micro", |f| f.remove_micro_edges()),
+            ("pcurves", |f| f.make_pcurves()),
+            ("de", |f| f.process_de()),
+        ];
+        for (name, step) in STEPS {
+            if let Err(e) = step(self) {
+                self.failure = Some(format!("{name}: {e}"));
+                self.options.add_error(AlertKind::IntersectionFailed);
             }
-        };
-
-        self.init();
-        mark("init", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.prepare();
-        mark("prepare", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 00: Vertex/Vertex
-        self.perform_vv();
-        mark("perform_vv", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 01: Vertex/Edge
-        self.perform_ve();
-        mark("perform_ve", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 11: Edge/Edge
-        self.perform_ee();
-        mark("perform_ee", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 02: Vertex/Face
-        self.perform_vf();
-        mark("perform_vf", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 12: Edge/Face
-        self.perform_ef();
-        mark("perform_ef", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-        self.update_interfs_with_sd_vertices();
-
-        // Repeat intersections with increased vertices
-        self.repeat_intersection();
-        mark("repeat_intersection", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // Force intersections after vertex tolerance increases
-        self.force_interf_ee();
-        mark("force_interf_ee", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.force_interf_ef();
-        mark("force_interf_ef", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 22: Face/Face
-        self.perform_ff();
-        mark("perform_ff", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.update_blocks_with_shared_vertices();
-        self.ds_mut().refine_face_info_in();
-        mark("upd_blocks+refine_in", &mut t);
-
-        self.make_split_edges();
-        mark("make_split_edges", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        self.make_blocks();
-        mark("make_blocks", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.check_self_interference();
-        mark("check_self_interf", &mut t);
-
-        self.update_interfs_with_sd_vertices();
-        self.ds_mut().release_pave_blocks();
-        self.ds_mut().refine_face_info_on();
-        mark("release_pb+refine_on", &mut t);
-
-        self.remove_micro_edges();
-        mark("remove_micro_edges", &mut t);
-
-        self.make_pcurves();
-        mark("make_pcurves", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.process_de();
-        mark("process_de", &mut t);
-        if prof {
-            eprintln!("  [PF] TOTAL                    {:7.3} ms", t_all.elapsed().as_secs_f64() * 1e3);
+            if self.has_errors() {
+                return;
+            }
+            watch(name, self);
         }
     }
 
-    pub(crate) fn repeat_intersection(&mut self) {
-        let mut extra_interf: BTreeSet<i32> = BTreeSet::new();
+    fn then_update_sd(&mut self, step: fn(&mut Self) -> Result<()>) -> Result<()> {
+        step(self)?;
+        if !self.has_errors() {
+            self.update_pave_blocks_with_sd_vertices();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn repeat_intersection(&mut self) -> Result<()> {
+        let mut extra_interf: IntSet = IntSet::new();
         {
             let ds = self.ds();
             let nb_s = ds.nb_source_shapes() as i32;
@@ -401,36 +360,44 @@ impl PaveFiller {
             }
         }
         if extra_interf.is_empty() {
-            return;
+            return Ok(());
         }
 
         if let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) {
-            iter.intersect_ext(ds, &extra_interf);
+            iter.intersect_ext(ds, &extra_interf)?;
         }
 
-        self.perform_vv();
+        self.perform_vv()?;
         if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        self.perform_ve();
-        if self.has_errors() {
-            return;
+            return Ok(());
         }
         self.update_pave_blocks_with_sd_vertices();
 
-        self.perform_vf();
+        self.perform_ve()?;
         if self.has_errors() {
-            return;
+            return Ok(());
+        }
+        self.update_pave_blocks_with_sd_vertices();
+
+        self.perform_vf()?;
+        if self.has_errors() {
+            return Ok(());
         }
         self.update_pave_blocks_with_sd_vertices();
         self.update_interfs_with_sd_vertices();
+        Ok(())
     }
 
-    pub(crate) fn add_intersection_failed_warning(&mut self) {
-        self.options
-            .add_warning(AlertKind::IntersectionOfPairOfShapesFailed);
+    /// `AddIntersectionFailedWarning`.
+    pub(crate) fn add_intersection_failed_warning(&mut self, s1: &Shape, s2: &Shape) {
+        self.options.report_mut().add_warning_with_shapes(AlertKind::IntersectionOfPairOfShapesFailed, &[s1, s2]);
+    }
+
+    /// A warning about two shapes of the DS.
+    pub(crate) fn warn_of_pair(&mut self, kind: AlertKind, n1: i32, n2: i32) {
+        if let Some(ds) = &self.ds {
+            self.options.report_mut().add_warning_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)]);
+        }
     }
 }
 

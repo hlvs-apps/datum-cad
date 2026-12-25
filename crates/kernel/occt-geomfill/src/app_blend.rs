@@ -2,10 +2,11 @@
 //! Port of `AppBlend_Approx.hxx`, `AppBlend_AppSurf.gxx`, `AppBlend_AppSurf.lxx`,
 //! `GeomFill_AppSurf_0.cxx`, and `GeomFill_AppSweep_0.cxx`.
 
-use occt_approx::app_par_curves::{Constraint, MultiBSpCurve};
+use occt_approx::app_par_curves::{Constraint, ConstraintCouple, MultiBSpCurve};
 use occt_approx::bspl_compute_line::{BSplComputeLine, ParametrizationType};
 use occt_approx::compute_line::{mcurves_to_bspcurve, ComputeLine};
 use occt_approx::line_tool::{MultiLine, MultiPointConstraint};
+use occt_approx2::variational::Variational;
 use occt_bspl::bsplclib;
 use occt_geom::Shape;
 use occt_gp::precision::{REAL_FIRST, REAL_LAST, REAL_SMALL};
@@ -260,7 +261,7 @@ impl AppSurf {
             let mut mp = MultiPointConstraint::from_points(p3, p2);
             if with_deriv {
                 for j in 0..nb_poles_2d {
-                    mp.set_tang2d((j + 1) as i32, [tab_v2d[j].x(), tab_v2d[j].y()])?;
+                    mp.set_tang2d((nb_u_poles + j + 1) as i32, [tab_v2d[j].x(), tab_v2d[j].y()])?;
                 }
                 for j in 0..nb_u_poles {
                     let mut new_dv = XYZ::default();
@@ -271,7 +272,7 @@ impl AppSurf {
                         tab_app_v[j].xyz(),
                     );
                     mp.set_tang((j + 1) as i32, [new_dv.x(), new_dv.y(), new_dv.z()])?;
-                    mp.set_tang2d((nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
+                    mp.set_tang2d((nb_u_poles + nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
                 }
             }
             Ok(mp)
@@ -375,8 +376,8 @@ impl AppSurf {
                 self.paramtype,
                 use_squares,
             );
+            // For C0 the C++ sets 0 first and 3 then.
             let cont = match self.continuity {
-                Shape::C0 => 0,
                 Shape::C1 => 1,
                 Shape::C2 => 2,
                 _ => 3,
@@ -410,9 +411,32 @@ impl AppSurf {
             self.tol2d_reached = mytol2d;
             theapprox.value().clone()
         } else {
-            return Err(Error::NotImplemented(
-                "AppBlend_AppSurf::PerformSmoothing (AppDef_Variational not ported)",
-            ));
+            let of = |i: usize| match i {
+                1 => cfirst,
+                i if i == nb_point => clast,
+                _ => Constraint::NoConstraint,
+            };
+            let couples: Vec<ConstraintCouple> = (1..=nb_point).map(|i| ConstraintCouple::new(i as i32, of(i))).collect();
+            let mut variation = Variational::new(&mult_l, &couples)?;
+            variation.set_max_degree(self.dmax)?;
+            variation.set_continuity(self.continuity)?;
+            variation.set_max_segment(1000);
+            variation.set_tolerance(self.tol3d)?;
+            variation.set_with_min_max(false)?;
+            variation.set_with_cutting(true)?;
+            variation.set_nb_iterations(self.nbit);
+            variation.set_criterium_weight(self.critweights)?;
+            if !variation.is_created() || variation.is_over_constrained() {
+                return Ok(());
+            }
+            match variation.approximate() {
+                Err(e) if e.is_not_implemented() => return Err(e.into()),
+                Err(_) => return Ok(()),
+                Ok(()) => {}
+            }
+            self.tol3d_reached = variation.max_error()?;
+            self.tol2d_reached = 0.;
+            variation.value()?.clone()
         };
 
         self.store_result(&mult_c, nb_u_poles, nb_poles_2d, lin, f, self.knownp && !use_smoothing, None);
@@ -567,7 +591,7 @@ impl AppSurf {
                 let mut mp = MultiPointConstraint::from_points(p3, p2);
                 if wd {
                     for j in 0..nb_poles_2d {
-                        mp.set_tang2d((j + 1) as i32, [dx2d[j] * tab_v2d[j].x(), dy2d[j] * tab_v2d[j].y()])?;
+                        mp.set_tang2d((nb_u_poles + j + 1) as i32, [dx2d[j] * tab_v2d[j].x(), dy2d[j] * tab_v2d[j].y()])?;
                     }
                     for j in 0..nb_u_poles {
                         let mut new_dv = XYZ::default();
@@ -578,7 +602,7 @@ impl AppSurf {
                             tab_app_v[j].xyz(),
                         );
                         mp.set_tang((j + 1) as i32, [dx * new_dv.x(), dy * new_dv.y(), dz * new_dv.z()])?;
-                        mp.set_tang2d((nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
+                        mp.set_tang2d((nb_u_poles + nb_poles_2d + j + 1) as i32, [tab_dw[j], 0.0])?;
                     }
                     if i == 1 { cfirst = Constraint::TangencyPoint; }
                     else if i == nb_point { clast = Constraint::TangencyPoint; }
@@ -625,9 +649,9 @@ impl AppSurf {
                 for j in 1..=nb_u_poles as i32 {
                     mucu.transform(j, -x_min / dx, 1.0 / dx, -y_min / dy, 1.0 / dy, -z_min / dz, 1.0 / dz)?;
                 }
-                for j in 1..=nb_poles_2d {
+                for j in 0..nb_poles_2d {
                     mucu.transform2d(
-                        (j + nb_u_poles) as i32,
+                        (j + 1 + nb_u_poles) as i32,
                         -x2d[j] / dx2d[j],
                         1.0 / dx2d[j],
                         -y2d[j] / dy2d[j],

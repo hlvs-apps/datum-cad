@@ -12,7 +12,6 @@
 
 pub mod bnd_surface;
 pub mod brep_bnd;
-pub mod brep_extrema;
 pub mod curve;
 pub mod error;
 pub mod ext_cc;
@@ -21,16 +20,13 @@ pub mod ext_cs;
 pub mod ext_elc;
 pub mod ext_elc2d;
 pub mod ext_elcs;
-pub(crate) mod pso;
 pub mod ext_pc2d;
 pub mod extrema2d;
+pub mod locate_ext_cc;
 pub mod locate_ext_pc;
 pub mod ext_ps;
 pub mod ext_ss;
 pub mod func_ps;
-pub mod gcpnts;
-#[doc(hidden)]
-pub mod gcpnts_td;
 pub mod gen_ext_cc;
 pub mod gen_ext_ps;
 pub mod gen_ext_cs;

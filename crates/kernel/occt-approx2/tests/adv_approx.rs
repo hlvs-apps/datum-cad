@@ -95,7 +95,8 @@ struct FnEval {
 }
 
 impl EvaluatorFunction for FnEval {
-    fn evaluate(&mut self, dimension: i32, _se: [f64; 2], parameter: f64, deriv: i32, result: &mut [f64]) -> occt_approx2::Result<i32> {
+    type Error = occt_geom::Error;
+    fn evaluate(&mut self, dimension: i32, _se: [f64; 2], parameter: f64, deriv: i32, result: &mut [f64]) -> occt_geom::Result<i32> {
         self.calls += 1;
         for (r, f) in result.iter_mut().zip(&self.fns).take(dimension as usize) {
             match f.eval(parameter, deriv) {

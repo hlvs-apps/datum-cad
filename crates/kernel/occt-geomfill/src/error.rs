@@ -22,6 +22,8 @@ pub enum Error {
     NullObject(&'static str),
     /// `Standard_Failure`
     Failure(&'static str),
+    /// An error of a caller's function.
+    Other(String),
     /// `gp` error
     Gp(occt_gp::Error),
     /// `math` error
@@ -42,6 +44,7 @@ pub enum Error {
     ProjApprox(occt_projapprox::Error),
     /// `BRepBuilder2` error
     BRepBuilder2(occt_brepbuilder2::Error),
+    BRepAdaptor(occt_brepadaptor::Error),
 }
 
 impl fmt::Display for Error {
@@ -55,6 +58,7 @@ impl fmt::Display for Error {
             Error::NotImplemented(s) => write!(f, "NotImplemented: {s}"),
             Error::NullObject(s) => write!(f, "NullObject: {s}"),
             Error::Failure(s) => write!(f, "Failure: {s}"),
+            Error::Other(s) => write!(f, "{s}"),
             Error::Gp(e) => write!(f, "gp: {e}"),
             Error::Math(e) => write!(f, "math: {e}"),
             Error::Bspl(e) => write!(f, "bspl: {e}"),
@@ -65,6 +69,7 @@ impl fmt::Display for Error {
             Error::Extrema2(e) => write!(f, "extrema2: {e}"),
             Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
             Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
+            Error::BRepAdaptor(e) => write!(f, "brepadaptor: {e}"),
         }
     }
 }
@@ -119,6 +124,11 @@ impl From<occt_projapprox::Error> for Error {
 impl From<occt_brepbuilder2::Error> for Error {
     fn from(e: occt_brepbuilder2::Error) -> Self {
         Error::BRepBuilder2(e)
+    }
+}
+impl From<occt_brepadaptor::Error> for Error {
+    fn from(e: occt_brepadaptor::Error) -> Self {
+        Error::BRepAdaptor(e)
     }
 }
 

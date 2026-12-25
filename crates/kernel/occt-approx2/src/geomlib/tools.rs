@@ -3,6 +3,7 @@
 //! (RemovePointsFromArray, DensifyArray1OfReal, FuseIntervals) and the deviation measures
 //! (EvalMaxParametricDistance, EvalMaxDistanceAlongParameter).
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
 use crate::approx_curve_on_surface::{build_c3d_on_iso_line, is_iso_line};
 use crate::error::{Error, Result};
@@ -19,23 +20,6 @@ use occt_geom::{
 use occt_gp::{elclib, precision, Ax2, Pnt, Trsf2d, Vec2d};
 use std::sync::Arc;
 
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-
 /// GeomLib::To3d(Position, Curve2d): the 2D curve placed in the plane of Position.
 pub fn to3d(position: &Ax2, curve2d: &Curve2d) -> Result<Curve> {
     Ok(match curve2d {
@@ -48,6 +32,7 @@ pub fn to3d(position: &Ax2, curve2d: &Curve2d) -> Result<Curve> {
             let cc = to3d(position, co.basis_curve())?;
             Curve::Offset(OffsetCurve::new(Arc::new(cc), co.offset(), *position.direction(), false)?)
         }
+        Curve2d::Other(_) => return Err(Error::NotImplemented("GeomLib::To3d")),
         Curve2d::Bezier(b) => {
             let poles: Vec<Pnt> = b.poles().iter().map(|p| elclib::to3d_pnt(position, p)).collect();
             match b.weights_opt() {
@@ -162,6 +147,7 @@ struct CosEvaluator<'a> {
 }
 
 impl EvaluatorFunction for CosEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _dimension: i32, se: [f64; 2], parameter: f64, deriv: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         if se[0] != self.first || se[1] != self.last {
@@ -212,7 +198,7 @@ pub fn build_curve3d(
     max_segment: i32,
 ) -> Result<BuildCurve3d> {
     let mut out = BuildCurve3d { curve: None, max_deviation: 0., average_deviation: 0., path: 3 };
-    if let (Some(Curve2dAdaptor::Geom(gc)), Some(SurfaceAdaptor::Geom(gs))) = (curve.get_curve(), curve.get_surface()) {
+    if let (Some(gc), Some(SurfaceAdaptor::Geom(gs))) = (curve.get_curve().and_then(Curve2dAdaptor::as_geom), curve.get_surface()) {
         let s = gs.surface().ok_or(Error::NullObject("GeomLib::BuildCurve3d"))?;
         let plane = match s.as_ref() {
             Surface::RectangularTrimmed(rt) => match rt.basis_surface().as_ref() {

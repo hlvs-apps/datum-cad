@@ -1,0 +1,33 @@
+[package]
+name = "occt-fillet2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OCCT 8.0.2 ModelingAlgorithms/TKFillet/ChFi2d and BRepFilletAPI_MakeFillet2d: fillets and chamfers on plane outlines"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
+occt-intana = { path = "../occt-intana" }
+occt-int2d = { path = "../occt-int2d" }
+occt-gcc = { path = "../occt-gcc" }
+occt-gce = { path = "../occt-gce" }
+occt-projapprox = { path = "../occt-projapprox" }
+occt-shapeanalysis = { path = "../occt-shapeanalysis" }
+
+[dev-dependencies]
+occt-check = { path = "../occt-check" }
+occt-gprop = { path = "../occt-gprop" }
+occt-shapediff = { path = "../occt-shapediff" }
+occt-testkit = { path = "../occt-testkit" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

@@ -96,3 +96,26 @@ fn samep() {
     eprintln!("brepb2_samep: {order_dependent} results differ only in vertex tolerances OCCT sets in hash order");
     t.finish("brepb2_samep");
 }
+
+/// Edges whose pcurve is a B-spline with corners (oracle/brepb2_c0samep.cpp).
+fn corners(name: &str) {
+    let mut t = Tally::default();
+    for (ci, case) in golden(name).iter().enumerate() {
+        for op in case["ops"].as_array().unwrap() {
+            t.check(ci, op, run(case["in"].as_str().unwrap(), op["o"].as_str().unwrap(), &fs(&op["a"])));
+        }
+    }
+    t.finish(name);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn some_corners() {
+    corners("brepb2_c0samep_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn all_corners() {
+    corners("brepb2_c0samep");
+}

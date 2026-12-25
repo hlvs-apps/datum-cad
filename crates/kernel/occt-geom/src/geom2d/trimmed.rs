@@ -19,15 +19,20 @@ pub struct TrimmedCurve2d {
 }
 
 impl TrimmedCurve2d {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        TrimmedCurve2d { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom2d_TrimmedCurve2d(C, U1, U2, Sense = true, theAdjustPeriodic = true).
     ///
-    /// A trimmed basis is replaced by its own basis (OCCT "kills trimmed basis curves"). OCCT copies the basis
-    /// (`C->Copy()`); here the basis is shared immutably and copied on write.
+    /// A trimmed basis is replaced by its own basis (OCCT "kills trimmed basis curves"). The basis is a copy, as in
+    /// OCCT (`C->Copy()`): a curve taken back out of it is not the same handle as the curve that went in.
     pub fn new(c: Arc<Curve2d>, u1: f64, u2: f64, sense: bool, adjust_periodic: bool) -> Result<TrimmedCurve2d> {
         let basis = match &*c {
             Curve2d::Trimmed(t) => t.basis.clone(),
             _ => c,
         };
+        let basis = Arc::new(Arc::unwrap_or_clone(basis));
         let mut tc = TrimmedCurve2d { basis, u_trim1: u1, u_trim2: u2 };
         tc.set_trim(u1, u2, sense, adjust_periodic)?;
         Ok(tc)
@@ -72,9 +77,22 @@ impl TrimmedCurve2d {
             }
         }
         if !same_sense {
-            self.reverse();
+            self.try_reverse()?;
         }
         Ok(())
+    }
+
+    /// Geom2d_TrimmedCurve::Reverse. The final SetTrim can fail: two parameters that are a bit apart may have the same
+    /// counterpart on the reversed curve, and a spline that is not clamped may have a reversed range that is not the
+    /// mirror of its range (Standard_ConstructionError in OCCT).
+    pub fn try_reverse(&mut self) -> Result<()> {
+        if matches!(&*self.basis, Curve2d::Other(c) if !c.can_reverse()) {
+            return Err(Error::NotImplemented("Geom2d_Curve::Reverse"));
+        }
+        let u1 = self.basis.reversed_parameter(self.u_trim2);
+        let u2 = self.basis.reversed_parameter(self.u_trim1);
+        Arc::make_mut(&mut self.basis).reverse();
+        self.set_trim(u1, u2, true, false)
     }
 
     /// Geom2d_TrimmedCurve::BasisCurve.
@@ -166,12 +184,10 @@ impl GeomCurve2d for TrimmedCurve2d {
     fn parametric_transformation(&self, t: &Trsf2d) -> f64 {
         self.basis.parametric_transformation(t)
     }
+    /// Infallible form of [`TrimmedCurve2d::try_reverse`]: when OCCT would raise, the basis is left reversed and the
+    /// trims unchanged (OCCT's state after the exception).
     fn reverse(&mut self) {
-        let u1 = self.basis.reversed_parameter(self.u_trim2);
-        let u2 = self.basis.reversed_parameter(self.u_trim1);
-        Arc::make_mut(&mut self.basis).reverse();
-        // SetTrim(U1, U2, true, false) on reversed parameters of a valid trim cannot fail.
-        let _ = self.set_trim(u1, u2, true, false);
+        let _ = self.try_reverse();
     }
     fn transform(&mut self, t: &Trsf2d) -> Result<()> {
         Arc::make_mut(&mut self.basis).transform(t)?;

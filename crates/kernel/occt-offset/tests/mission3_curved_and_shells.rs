@@ -7,6 +7,8 @@
 //! - 2 spherical polytope Arc offsets (Reuleaux tetrahedron, Meissner body)
 //! - 3 shell cases (box-walls-meeting, frustum-too-thick-to-hollow, l-tray-with-a-rounded-floor)
 
+mod by_formula;
+
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI, TAU};
 use std::sync::Arc;
 
@@ -23,6 +25,8 @@ use occt_prim::revol::MakeRevol;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisSurface;
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, State};
+
+use by_formula::judge;
 
 fn vol_area(s: &Shape) -> (f64, f64) {
     let v = brep_gprop::volume_properties(s, false, false)
@@ -41,8 +45,7 @@ fn check_va(label: &str, s: &Shape, exp_v: f64, exp_a: f64, tol: f64) {
     println!(
         "{label:42}: V={v:10.4} (exp {exp_v:10.4}, rel={ve:.2e}) A={a:9.4} (exp {exp_a:9.4}, rel={ae:.2e})"
     );
-    assert!(ve < tol, "{label}: volume mismatch {v} vs {exp_v} (rel={ve:.2e})");
-    assert!(ae < tol, "{label}: area mismatch {a} vs {exp_a} (rel={ae:.2e})");
+    judge(label, ve < tol && ae < tol, &format!("volume {v} vs {exp_v}, area {a} vs {exp_a}"));
 }
 
 fn unwrap_single_solid(shape: Shape) -> Shape {
@@ -65,9 +68,9 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
     while exp.more() {
         if let Ok(f) = Face::try_from(exp.current().clone()) {
             if let Ok(Some(surf)) = bt::surface_transformed(&f) {
-                let mut sas = ShapeAnalysisSurface::new(surf);
-                let uv = sas.value_of_uv(pt, 1e-6);
-                if sas.value(uv.x(), uv.y()).distance(&pt) < 1e-4 {
+                let mut sas = ShapeAnalysisSurface::new(surf).unwrap();
+                let uv = sas.value_of_uv(pt, 1e-6).unwrap();
+                if sas.value(uv.x(), uv.y()).unwrap().distance(&pt) < 1e-4 {
                     let mut fc = FaceClassifier::new();
                     if fc.perform(&f, &uv, 1e-4, false, 0.1).is_ok()
                         && matches!(fc.state(), State::In | State::On)
@@ -86,12 +89,11 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
 
 fn run_offset(s: &Shape, d: f64, join: JoinType) -> Shape {
     let mut mo = MakeOffsetShape::new();
-    mo.perform_by_join(s, d, 1e-7, OffsetMode::Skin, true, false, join, false);
-    assert!(
-        mo.is_done() && !mo.shape().is_null(),
-        "MakeOffsetShape declined d={d} join={join:?} err={:?}",
-        mo.make_offset().error()
-    );
+    let r = mo.perform_by_join(s, d, 1e-7, OffsetMode::Skin, true, false, join, false);
+    if r.is_err() || !mo.is_done() || mo.shape().is_null() {
+        println!("no shape: d={d} join={join:?} {r:?} {:?}", mo.make_offset().error());
+        return Shape::default();
+    }
     mo.shape().clone()
 }
 
@@ -426,7 +428,7 @@ fn test_cluster_d_3_concave_round_offsets() {
     let r_l = run_offset(&lblock, 5.0, JoinType::Arc);
     let (vl, al) = vol_area(&r_l);
     println!("l_block_rounded_inside_grown_past_round: V={vl:.4} A={al:.4}");
-    assert!(vl > 6000.0 && al > 1900.0);
+    judge("l_block_rounded_inside_grown_past_round", vl > 6000.0 && al > 1900.0, &format!("volume {vl}, area {al}"));
 
     // 2. windowed_plate_grown_past_its_corners:
     // Plate [-20,20]x[-15,15]x[0,4], window [-10,10]x[-7,7] corner R=2, g=3.
@@ -578,7 +580,7 @@ fn test_cluster_f_3_shell_cases() {
     let bx = MakeBox::new(10.0, 8.0, 6.0).solid().unwrap().into_shape();
     let top = face_through(&bx, Pnt::new(5.0, 4.0, 6.0));
     let mut ts1 = MakeThickSolid::new();
-    ts1.make_thick_solid_by_join(&bx, &[top], -4.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts1.make_thick_solid_by_join(&bx, &[top], -4.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts1.is_done(), "box_walls_meeting must succeed");
     check_va("shell_box_walls_meeting", ts1.shape(), 480.0, 376.0, 1e-6);
 
@@ -586,7 +588,7 @@ fn test_cluster_f_3_shell_cases() {
     let frust = MakeOneAxis::cone(6.0, 3.0, 4.0).unwrap().solid().unwrap().into_shape();
     let ftop = face_through(&frust, Pnt::new(1.0, 1.0, 4.0));
     let mut ts2 = MakeThickSolid::new();
-    ts2.make_thick_solid_by_join(&frust, &[ftop], -3.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false);
+    ts2.make_thick_solid_by_join(&frust, &[ftop], -3.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false).unwrap();
     assert!(ts2.is_done(), "frustum_too_thick_to_hollow must succeed");
     check_va("shell_frustum_too_thick", ts2.shape(), 84.0 * PI, 90.0 * PI, 1e-6);
 
@@ -601,7 +603,7 @@ fn test_cluster_f_3_shell_cases() {
     let outer_l = build_test_l_tray_rounded_floor();
     let ltop = face_through(&outer_l, Pnt::new(10.0, 10.0, 20.0));
     let mut ts3 = MakeThickSolid::new();
-    ts3.make_thick_solid_by_join(&outer_l, &[ltop], -2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts3.make_thick_solid_by_join(&outer_l, &[ltop], -2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts3.is_done(), "l_tray_with_a_rounded_floor must succeed");
     check_va("shell_l_tray_rounded_floor", ts3.shape(), 9191.538755721554, 9561.597745124458, 1e-4);
 }

@@ -4,8 +4,9 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use occt_bnd::BndBox;
 use occt_extrema2::brep_bnd;
@@ -17,65 +18,70 @@ use occt_topo::brep::tool as bt;
 use occt_topo::Builder;
 use occt_topo::{Edge, Explorer, Face, Orientation, ShapeEnum};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::AlgoToolsBOP;
 use crate::bopds::{CommonBlockHandle, Pair, PaveBlockHandle, ShapeInfo};
+use occt_brepbuilder2::brep_lib::missing_pcurve_on_plane;
+
 use crate::boptools::parallel::{is_simple_edge, is_simple_face};
 use crate::boptools::{AlgoTools, AlgoTools2D};
+use crate::error::{Error, Result};
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::Prepare`.
-    pub(crate) fn prepare(&mut self) {
+    pub(crate) fn prepare(&mut self) -> Result<()> {
         if self.non_destructive {
-            return;
+            return Ok(());
         }
         let types = [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face];
         let mut mf_ids: Vec<i32> = Vec::new();
-        let mut seen: HashSet<i32> = HashSet::new();
+        let mut seen: IntSet = IntSet::new();
         for t in types {
             let pairs = {
                 let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) else {
-                    return;
+                    return Ok(());
                 };
                 iter.collect_pairs(ds, t, ShapeEnum::Face)
             };
             for (_, nf) in pairs {
                 if seen.insert(nf) {
-                    if let Some(f) = self.ds().shape(nf).as_face() {
-                        if is_based_on_plane(&f) {
-                            mf_ids.push(nf);
-                        }
+                    if is_based_on_plane(&self.face(nf)?) {
+                        mf_ids.push(nf);
                     }
                 }
             }
         }
         if mf_ids.is_empty() {
-            return;
+            return Ok(());
         }
 
+        // All curves first, then the edges: a curve on a plane that is computed on the way is not stored.
+        let mut made: Vec<(Edge, Face, HCurve2d)> = Vec::new();
         for nf in mf_ids {
-            let Some(f) = self.ds().shape(nf).as_face() else {
-                continue;
-            };
+            let f = self.face(nf)?;
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
                 if let Some(e) = exp.current().as_edge() {
-                    if !AlgoTools2D::has_curve_on_surface(&e, &f) {
-                        let _ = AlgoTools2D::build_pcurve_for_edge_on_face(&e, &f, &mut self.context);
+                    if let Some(c) = missing_pcurve_on_plane(&e, &f) {
+                        made.push((e, f.clone(), c));
                     }
                 }
                 exp.next();
             }
         }
+        for (e, f, c) in made {
+            Builder.update_edge_pcurve_face(&e, Some(c), &f, bt::tolerance_edge(&e))?;
+        }
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::MakeSplitEdges`.
-    pub(crate) fn make_split_edges(&mut self) {
+    pub(crate) fn make_split_edges(&mut self) -> Result<()> {
         if self.ds().pave_blocks_pool().is_empty() {
-            return;
+            return Ok(());
         }
-        self.update_common_blocks_with_sd_vertices();
+        self.update_common_blocks_with_sd_vertices()?;
 
         struct SplitTask {
             pb: PaveBlockHandle,
@@ -88,7 +94,6 @@ impl PaveFiller {
         }
         let mut tasks: Vec<SplitTask> = Vec::new();
         let mut mcb: HashSet<u64> = HashSet::new();
-        let mut direct_tol_updates: Vec<(i32, CommonBlockHandle)> = Vec::new();
 
         let nb_pbp = self.ds().pave_blocks_pool().len();
         for i in 0..nb_pbp {
@@ -119,7 +124,8 @@ impl PaveFiller {
                             let ne_single = single_pb.borrow().original_edge();
                             cb.borrow_mut().set_real_pave_block(single_pb);
                             cb.borrow_mut().set_edge(ne_single);
-                            direct_tol_updates.push((ne_single, cb.clone()));
+                            let tol = self.tolerance_of_cb(cb)?;
+                            self.update_edge_tolerance(ne_single, tol)?;
                             continue;
                         }
                     } else if lpb_len == 1 {
@@ -136,13 +142,7 @@ impl PaveFiller {
                     nv2 = v2;
                 }
                 let (t1, t2) = pb.borrow().range();
-                let (Some(mut e), Some(mut v1), Some(mut v2)) = (
-                    self.ds().shape(ne).as_edge(),
-                    self.ds().shape(nv1).as_vertex(),
-                    self.ds().shape(nv2).as_vertex(),
-                ) else {
-                    continue;
-                };
+                let (mut e, mut v1, mut v2) = (self.edge(ne)?, self.vertex(nv1)?, self.vertex(nv2)?);
                 e.set_orientation(Orientation::Forward);
                 v1.set_orientation(Orientation::Forward);
                 v2.set_orientation(Orientation::Reversed);
@@ -158,36 +158,16 @@ impl PaveFiller {
             }
         }
 
-        for (ne, cb) in direct_tol_updates {
-            let tol = if let Some(ds) = self.ds.as_ref() {
-                AlgoToolsBOP::compute_tolerance_of_cb(&cb, ds, &mut self.context)
-            } else {
-                0.0
-            };
-            self.update_edge_tolerance(ne, tol);
-        }
-
-        for task in tasks {
-            let tol = if let Some(ref cb) = task.cb {
-                if let Some(ds) = self.ds.as_ref() {
-                    AlgoToolsBOP::compute_tolerance_of_cb(cb, ds, &mut self.context)
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            let Ok(sp) = AlgoTools::make_split_edge(
-                &task.e,
-                Some(&task.v1),
-                task.t1,
-                Some(&task.v2),
-                task.t2,
-            ) else {
-                continue;
-            };
+        // All are split before the first edge or vertex gets a larger tolerance.
+        let mut split: Vec<(Edge, BndBox, f64)> = Vec::with_capacity(tasks.len());
+        for t in &tasks {
+            let tol = t.cb.as_ref().map_or(Ok(0.0), |cb| self.tolerance_of_cb(cb))?;
+            let sp = AlgoTools::make_split_edge(&t.e, Some(&t.v1), t.t1, Some(&t.v2), t.t2)?;
             let mut bx = BndBox::new();
-            let _ = brep_bnd::add(sp.as_shape(), &mut bx);
+            brep_bnd::add(sp.as_shape(), &mut bx)?;
+            split.push((sp, bx, tol));
+        }
+        for (task, (sp, mut bx, tol)) in tasks.into_iter().zip(split) {
             let gap = bx.get_gap();
             bx.set_gap(gap + precision::confusion());
 
@@ -200,62 +180,52 @@ impl PaveFiller {
             let n_sp = self.ds_mut().append_shape_info(si);
 
             if let Some(cb) = task.cb {
-                self.update_edge_tolerance(n_sp, tol);
+                self.update_edge_tolerance(n_sp, tol)?;
                 cb.borrow_mut().set_edge(n_sp);
             } else {
                 task.pb.borrow_mut().set_edge(n_sp);
             }
         }
+        Ok(())
+    }
+
+    fn tolerance_of_cb(&mut self, cb: &CommonBlockHandle) -> Result<f64> {
+        self.ds.as_ref().map_or(Ok(0.0), |ds| AlgoToolsBOP::compute_tolerance_of_cb(cb, ds, &mut self.context))
     }
 
     /// `BOPAlgo_PaveFiller::SplitEdge`.
-    #[allow(dead_code)]
-    pub(crate) fn split_edge(&mut self, ne: i32, nv1: i32, t1: f64, nv2: i32, t2: f64) -> Option<i32> {
-        let (Some(mut e), Some(mut v1), Some(mut v2)) = (
-            self.ds().shape(ne).as_edge(),
-            self.ds().shape(nv1).as_vertex(),
-            self.ds().shape(nv2).as_vertex(),
-        ) else {
-            return None;
-        };
+    pub(crate) fn split_edge(&mut self, ne: i32, nv1: i32, t1: f64, nv2: i32, t2: f64) -> Result<i32> {
+        let (mut e, mut v1, mut v2) = (self.edge(ne)?, self.vertex(nv1)?, self.vertex(nv2)?);
         e.set_orientation(Orientation::Forward);
         v1.set_orientation(Orientation::Forward);
         v2.set_orientation(Orientation::Reversed);
-        let sp = AlgoTools::make_split_edge(&e, Some(&v1), t1, Some(&v2), t2).ok()?;
+        let sp = AlgoTools::make_split_edge(&e, Some(&v1), t1, Some(&v2), t2)?;
         let mut bx = BndBox::new();
-        let _ = brep_bnd::add(sp.as_shape(), &mut bx);
+        brep_bnd::add(sp.as_shape(), &mut bx)?;
         let gap = bx.get_gap();
         bx.set_gap(gap + precision::confusion());
         let mut si = ShapeInfo::new();
         si.set_shape_type(ShapeEnum::Edge);
         si.set_shape(sp.into_shape());
         si.set_box(bx);
-        Some(self.ds_mut().append_shape_info(si))
+        Ok(self.ds_mut().append_shape_info(si))
     }
 
     /// `BOPAlgo_PaveFiller::MakePCurves`.
-    pub(crate) fn make_pcurves(&mut self) {
+    pub(crate) fn make_pcurves(&mut self) -> Result<()> {
         if self.avoid_build_pcurve
             || (!self.section_attribute.pcurve_on_s1 && !self.section_attribute.pcurve_on_s2)
         {
-            return;
+            return Ok(());
         }
 
-        struct MpcTask {
-            e: Edge,
-            f: Face,
-            ez: Option<(Edge, occt_topo::Vertex, f64, occt_topo::Vertex, f64)>,
-            update_verts: bool,
-        }
         let mut tasks: Vec<MpcTask> = Vec::new();
 
         {
             let ds = self.ds();
             for fi in ds.face_info_pool() {
                 let nf1 = fi.index();
-                let Some(mut f1f) = ds.shape(nf1).as_face() else {
-                    continue;
-                };
+                let mut f1f = self.face(nf1)?;
                 f1f.set_orientation(Orientation::Forward);
 
                 for pb in fi.pave_blocks_in().iter() {
@@ -263,14 +233,7 @@ impl PaveFiller {
                     if ne < 0 {
                         continue;
                     }
-                    if let Some(e) = ds.shape(ne).as_edge() {
-                        tasks.push(MpcTask {
-                            e,
-                            f: f1f.clone(),
-                            ez: None,
-                            update_verts: false,
-                        });
-                    }
+                    tasks.push(MpcTask { e: self.edge(ne)?, f: f1f.clone(), ez: None, update_verts: false });
                 }
 
                 for pb in fi.pave_blocks_on().iter() {
@@ -278,9 +241,7 @@ impl PaveFiller {
                     if ne < 0 {
                         continue;
                     }
-                    let Some(e) = ds.shape(ne).as_edge() else {
-                        continue;
-                    };
+                    let e = self.edge(ne)?;
                     if AlgoTools2D::has_curve_on_surface(&e, &f1f) {
                         continue;
                     }
@@ -292,10 +253,7 @@ impl PaveFiller {
                                 if pbx == *pb {
                                     continue;
                                 }
-                                let nex = pbx.borrow().original_edge();
-                                let Some(ex) = ds.shape(nex).as_edge() else {
-                                    continue;
-                                };
+                                let ex = self.edge(pbx.borrow().original_edge())?;
                                 if !AlgoTools2D::has_curve_on_surface(&ex, &f1f) {
                                     continue;
                                 }
@@ -303,15 +261,11 @@ impl PaveFiller {
                                 ez.set_orientation(Orientation::Forward);
                                 let (v1x, v2x) = pbx.borrow().indices();
                                 let (t1x, t2x) = pbx.borrow().range();
-                                if let (Some(mut av1), Some(mut av2)) = (
-                                    ds.shape(v1x).as_vertex(),
-                                    ds.shape(v2x).as_vertex(),
-                                ) {
-                                    av1.set_orientation(Orientation::Forward);
-                                    av2.set_orientation(Orientation::Reversed);
-                                    ez_opt = Some((ez, av1, t1x, av2, t2x));
-                                    break;
-                                }
+                                let (mut av1, mut av2) = (self.vertex(v1x)?, self.vertex(v2x)?);
+                                av1.set_orientation(Orientation::Forward);
+                                av2.set_orientation(Orientation::Reversed);
+                                ez_opt = Some((ez, av1, t1x, av2, t2x));
+                                break;
                             }
                         }
                     }
@@ -337,12 +291,7 @@ impl PaveFiller {
                     }
                     let (nf0, nf1) = ff.indices();
                     let nfs = [nf0, nf1];
-                    let (Some(mut f0), Some(mut f1)) = (
-                        ds.shape(nf0).as_face(),
-                        ds.shape(nf1).as_face(),
-                    ) else {
-                        continue;
-                    };
+                    let (mut f0, mut f1) = (self.face(nf0)?, self.face(nf1)?);
                     f0.set_orientation(Orientation::Forward);
                     f1.set_orientation(Orientation::Forward);
                     let ffs = [f0, f1];
@@ -352,9 +301,7 @@ impl PaveFiller {
                             if ne < 0 {
                                 continue;
                             }
-                            let Some(e) = ds.shape(ne).as_edge() else {
-                                continue;
-                            };
+                            let e = self.edge(ne)?;
                             for m in 0..2 {
                                 if bpc[m] && ef_pairs.insert(Pair::from_indices(ne, nfs[m])) {
                                     tasks.push(MpcTask {
@@ -371,141 +318,98 @@ impl PaveFiller {
             }
         }
 
-        // To work out the new curves takes nearly all of the time. They depend on each other only through the tolerance of an
-        // edge, which each of its curves may raise, so the edges are shared among the threads and each one gets its curves in
-        // turn. Below, everything is attached in the order of the tasks.
-        let mut edges: Vec<Vec<usize>> = Vec::new();
-        let mut place: HashMap<_, usize> = HashMap::new();
-        for (i, task) in tasks.iter().enumerate() {
-            let Some(shared) = task.e.as_shape().tshape() else {
-                continue;
-            };
-            if task.ez.is_none() && bt::curve_on_surface(&task.e, &task.f).0.is_none() {
-                let at = *place.entry(std::sync::Arc::as_ptr(shared)).or_insert(edges.len());
-                if at == edges.len() {
-                    edges.push(Vec::new());
+        // Each curve is worked out on a copy of its edge, so the order of the tasks does not matter. Below, everything
+        // is attached in that order.
+        let simple = |t: &MpcTask| is_simple_edge(&t.e) && is_simple_face(&t.f);
+        let long = !tasks.iter().all(simple);
+        let mut made = occt_parallel::map_mut(
+            self.options.run_parallel(),
+            long,
+            &mut tasks,
+            &mut self.context,
+            Context::new,
+            |ctx, _, task| task.perform(ctx),
+        );
+        for (task, made) in tasks.iter().zip(&mut made) {
+            if let (true, Ok((copy, _))) = (task.update_verts, &*made) {
+                if let Err(e) = update_vertices_on_face(copy, &task.f) {
+                    *made = Err(e);
                 }
-                edges[at].push(i);
             }
         }
-        /// A curve, if there is one, and its tolerance, for an edge that has the tolerance `edge_tol` by then.
-        struct Made {
-            edge_tol: f64,
-            curve: Option<(HCurve2d, f64)>,
-        }
-        let run_parallel = self.options.run_parallel();
-        let simple = |i: &usize| is_simple_edge(&tasks[*i].e) && is_simple_face(&tasks[*i].f);
-        let long = !edges.iter().flatten().all(simple);
-        let made = occt_parallel::map_mut(run_parallel, long, &mut edges, &mut self.context, Context::new, |ctx, _, edge| {
-            let mut tol = bt::tolerance_edge(&tasks[edge[0]].e);
-            let mut made = Vec::with_capacity(edge.len());
-            for &i in edge.iter() {
-                let curve = AlgoTools2D::make_2d_with_tol(&tasks[i].e, &tasks[i].f, tol, ctx).ok().map(|c| (c.0, c.3));
-                let edge_tol = tol;
-                tol = curve.as_ref().map_or(tol, |c| tol.max(c.1));
-                made.push((i, Made { edge_tol, curve }));
-            }
-            made
-        });
-        let mut made: HashMap<usize, Made> = made.into_iter().flatten().collect();
-
-        for (i, task) in tasks.into_iter().enumerate() {
-            let (c2d_opt, f_r, l_r, _) = bt::curve_on_surface(&task.e, &task.f);
-            let mut failed = false;
-            if c2d_opt.is_none() {
-                let mut i_err = 1;
-                if let Some((ref ez, ref v1, t1, ref v2, t2)) = task.ez {
-                    if let Ok(spz) = AlgoTools::make_split_edge(ez, Some(v1), t1, Some(v2), t2) {
-                        i_err = AlgoTools2D::attach_existing_pcurve(
-                            &spz,
-                            &task.e,
-                            &task.f,
-                            &mut self.context,
-                        )
-                        .unwrap_or(1);
-                    }
+        for (task, made) in tasks.into_iter().zip(made) {
+            match made {
+                Err(_) => self
+                    .options
+                    .report_mut()
+                    .add_warning_with_shapes(AlertKind::BuildingPCurveFailed, &[task.e.as_shape(), task.f.as_shape()]),
+                Ok((_, None)) => {}
+                Ok((_, Some((c2d, tol)))) => {
+                    Builder.update_edge_pcurve_face(&task.e, Some(c2d), &task.f, tol)?;
                 }
-                if i_err != 0 {
-                    match made.remove(&i) {
-                        Some(m) if m.edge_tol.to_bits() == bt::tolerance_edge(&task.e).to_bits() => {
-                            if let Some((c2d, tol)) = m.curve {
-                                let _ = AlgoTools2D::attach_new_pcurve(&task.e, &task.f, c2d, tol);
-                            }
-                        }
-                        _ => {
-                            let _ = AlgoTools2D::build_pcurve_for_edge_on_face(
-                                &task.e,
-                                &task.f,
-                                &mut self.context,
-                            );
-                        }
-                    }
-                }
-                let (c2d_new, _, _, _) = bt::curve_on_surface(&task.e, &task.f);
-                if c2d_new.is_none() {
-                    failed = true;
-                }
-            } else if let Some(c2d) = c2d_opt {
-                if let Ok(bas) = self.context.surface_adaptor(&task.f) {
-                    let is_per = bas.is_u_periodic() || bas.is_v_periodic();
-                    if is_per {
-                        let bas_c = bas.clone();
-                        if let Ok(c2d_adj) =
-                            AlgoTools2D::adjust_pcurve_on_surf(&bas_c, f_r, l_r, &c2d)
-                        {
-                            if !std::sync::Arc::ptr_eq(&c2d_adj, &c2d) {
-                                let tol_e = bt::tolerance_edge(&task.e);
-                                let _ = Builder.update_edge_pcurve_face(
-                                    &task.e,
-                                    Some(c2d_adj),
-                                    &task.f,
-                                    tol_e,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-
-            if failed {
-                self.options.add_warning(AlertKind::BuildingPCurveFailed);
-            } else if task.update_verts {
-                update_vertices_on_face(&task.e, &task.f);
             }
         }
+        Ok(())
     }
 }
 
-fn update_vertices_on_face(e: &Edge, f: &Face) {
-    let mut ef = e.clone();
-    ef.set_orientation(Orientation::Forward);
-    let Some((v0, v1)) = crate::boptools::algo_tools::edge_vertices(&ef) else {
-        return;
-    };
-    let Ok(Some(s)) = bt::surface_transformed(f) else {
-        return;
-    };
-    let Ok((Some(c3d), t0, t1)) = bt::curve_transformed(&ef) else {
-        return;
-    };
-    let (Some(c2d), _, _, _) = bt::curve_on_surface(&ef, f) else {
-        return;
-    };
-    let vs = [v0, v1];
-    let ts = [t0, t1];
-    for j in 0..2 {
-        let tol_v = bt::tolerance_vertex(&vs[j]);
-        let tol_v2 = tol_v * tol_v;
-        if let (Ok(p3d), Ok(p2d)) = (c3d.value(ts[j]), c2d.value(ts[j])) {
-            if let Ok(p3dx) = s.value(p2d.x(), p2d.y()) {
-                let d2 = p3d.square_distance(&p3dx);
-                if d2 > tol_v2 {
-                    let _ = Builder
-                        .update_vertex_tol(&vs[j], d2.sqrt() + AlgoTools::d_tolerance());
-                }
+/// `BOPAlgo_MPC`: an edge that needs a curve on a face, and another edge that may have it already.
+struct MpcTask {
+    e: Edge,
+    f: Face,
+    ez: Option<(Edge, occt_topo::Vertex, f64, occt_topo::Vertex, f64)>,
+    update_verts: bool,
+}
+
+impl MpcTask {
+    /// `BOPAlgo_MPC::Perform`: the edge or a copy of it that has the curve, and the curve if it is new.
+    fn perform(&self, ctx: &mut Context) -> Result<(Edge, Option<(HCurve2d, f64)>)> {
+        let (c2d, f, l, _) = bt::curve_on_surface(&self.e, &self.f);
+        let Some(c2d) = c2d else {
+            let copy = AlgoTools::copy_edge(&self.e)?;
+            let mut attached = false;
+            if let Some((ez, v1, t1, v2, t2)) = &self.ez {
+                let sp = AlgoTools::make_split_edge(ez, Some(v1), *t1, Some(v2), *t2)?;
+                attached = AlgoTools2D::attach_existing_pcurve(&sp, &copy, &self.f, ctx)? == 0;
+            }
+            if !attached {
+                AlgoTools2D::build_pcurve_for_edge_on_face(&copy, &self.f, ctx)?;
+            }
+            let c2d = bt::curve_on_surface(&copy, &self.f).0.ok_or(Error::NoSuchObject("BOPAlgo_MPC: no curve"))?;
+            let tol = bt::tolerance_edge(&copy);
+            return Ok((copy, Some((c2d, tol))));
+        };
+        // On a periodic surface the curve is moved into the range of the face.
+        let bas = ctx.surface_adaptor(&self.f)?;
+        if bas.is_u_periodic() || bas.is_v_periodic() {
+            let adjusted = AlgoTools2D::adjust_pcurve_on_surf(&bas.clone(), f, l, &c2d)?;
+            if !std::sync::Arc::ptr_eq(&adjusted, &c2d) {
+                return Ok((self.e.clone(), Some((adjusted, bt::tolerance_edge(&self.e)))));
             }
         }
+        Ok((self.e.clone(), None))
     }
+}
+
+/// `UpdateVertices`: the tolerance of a vertex covers how far the edge's curve on the face is away from the edge there.
+fn update_vertices_on_face(e: &Edge, f: &Face) -> Result<()> {
+    let mut ef = e.clone();
+    ef.set_orientation(Orientation::Forward);
+    let (v0, v1) = occt_topo::top_exp::vertices(&ef, false);
+    let null = Error::NoSuchObject("BOPAlgo_PaveFiller, UpdateVertices");
+    let s = bt::surface_transformed(f)?.ok_or(null.clone())?;
+    let (c3d, _, _) = bt::curve_transformed(&ef)?;
+    let (c2d, t0, t1, _) = bt::curve_on_surface(&ef, f);
+    let (Some(c3d), Some(c2d)) = (c3d, c2d) else { return Err(null) };
+    for (v, t) in [(v0, t0), (v1, t1)] {
+        let tol = bt::tolerance_vertex(&v);
+        let p2d = c2d.value(t)?;
+        let d2 = c3d.value(t)?.square_distance(&s.value(p2d.x(), p2d.y())?);
+        if d2 > tol * tol {
+            Builder.update_vertex_tol(&v, d2.sqrt() + AlgoTools::d_tolerance())?;
+        }
+    }
+    Ok(())
 }
 
 fn is_based_on_plane(f: &Face) -> bool {

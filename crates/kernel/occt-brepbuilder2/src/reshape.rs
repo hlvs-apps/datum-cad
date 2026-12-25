@@ -1,7 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_ReShape (TKBRep/BRepTools/BRepTools_ReShape.cxx): recorded replace / remove / merge requests on
-//! sub-shapes, then applied to a shape by rebuilding every container above a changed sub-shape. Not ported:
-//! History() (BRepTools_History is not ported).
+//! sub-shapes, then applied to a shape by rebuilding every container above a changed sub-shape.
 //!
 //! The replacement map is OCCT's DataMap keyed by IsSame (TShape and location); only History iterates it, so its
 //! order does not show here.
@@ -14,6 +13,7 @@ use occt_topo::topods::Iterator as TIter;
 use occt_topo::{Builder, Face, IndexedDataMapOfShape, Location, MapOfShape, Orientation, Shape, ShapeEnum, Vertex};
 use occt_gp::Pnt;
 
+use crate::history::History;
 use crate::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +135,45 @@ impl Default for ReShape {
     }
 }
 
+/// Status, with the Apply of the class that asks: it is virtual in C++.
+pub fn status_by<E>(
+    ashape: &Shape,
+    last: bool,
+    consider_location: bool,
+    recorded: Option<Shape>,
+    apply: impl FnOnce(&Shape) -> std::result::Result<Shape, E>,
+) -> std::result::Result<(i32, Shape), E> {
+    if ashape.is_null() {
+        return Ok((0, Shape::default()));
+    }
+    let loc_sh = ashape.location().clone();
+    let shape = if consider_location { ashape.located(Location::default()) } else { ashape.clone() };
+    let (mut newsh, mut res) = match recorded {
+        None => (shape.clone(), 0),
+        Some(r) => (r, 1),
+    };
+    if res > 0 {
+        if newsh.is_null() {
+            res = -1;
+        } else if newsh.is_equal(&shape) {
+            res = 0;
+        } else if last && ((consider_location && !newsh.is_partner(&shape)) || (!consider_location && !newsh.is_same(&shape))) {
+            newsh = apply(&shape)?;
+            if newsh.is_null() {
+                res = -1;
+            }
+            if newsh.is_equal(&shape) {
+                res = 0;
+            }
+        }
+    }
+    if consider_location && !newsh.is_null() {
+        let l = if res > 0 && !newsh.location().is_identity() { loc_sh.multiplied(newsh.location()) } else { loc_sh };
+        newsh.set_location(l);
+    }
+    Ok((res, newsh))
+}
+
 impl ReShape {
     pub fn new() -> Self {
         Self::default()
@@ -194,6 +233,11 @@ impl ReShape {
             }
         }
         self.new_shapes.add(&newshape);
+    }
+
+    /// All shapes that were replaced, and what they were replaced by.
+    pub fn recorded(&self) -> impl Iterator<Item = &Shape> {
+        self.map.iter().flat_map(|(old, new)| [old, &new.result])
     }
 
     pub fn is_recorded(&self, ashape: &Shape) -> bool {
@@ -258,40 +302,16 @@ impl ReShape {
         }
     }
 
+    /// What is recorded for a shape itself, without its orientation and location.
+    pub fn recorded_result(&self, ashape: &Shape) -> Option<Shape> {
+        let key = if self.consider_location { ashape.located(Location::default()) } else { ashape.clone() };
+        self.map.seek(&key).map(Replacement::result)
+    }
+
     /// Status(shape, newsh, last): (status, new shape).
     pub fn status(&mut self, ashape: &Shape, last: bool) -> Result<(i32, Shape)> {
-        if ashape.is_null() {
-            return Ok((0, Shape::default()));
-        }
-        let mut shape = ashape.clone();
-        let loc_sh = shape.location().clone();
-        if self.consider_location {
-            shape.set_location(Location::default());
-        }
-        let (mut newsh, mut res) = match self.map.seek(&shape) {
-            None => (shape.clone(), 0),
-            Some(r) => (r.result(), 1),
-        };
-        if res > 0 {
-            if newsh.is_null() {
-                res = -1;
-            } else if newsh.is_equal(&shape) {
-                res = 0;
-            } else if last && ((self.consider_location && !newsh.is_partner(&shape)) || (!self.consider_location && !newsh.is_same(&shape))) {
-                newsh = self.apply(&shape, ShapeEnum::Shape)?;
-                if newsh.is_null() {
-                    res = -1;
-                }
-                if newsh.is_equal(&shape) {
-                    res = 0;
-                }
-            }
-        }
-        if self.consider_location && !newsh.is_null() {
-            let l = if res > 0 && !newsh.location().is_identity() { loc_sh.multiplied(newsh.location()) } else { loc_sh };
-            newsh.set_location(l);
-        }
-        Ok((res, newsh))
+        let recorded = self.recorded_result(ashape);
+        status_by(ashape, last, self.consider_location, recorded, |s| self.apply(s, ShapeEnum::Shape))
     }
 
     /// Apply(shape, until).
@@ -415,6 +435,47 @@ impl ReShape {
 
     pub fn is_new_shape(&self, s: &Shape) -> bool {
         self.new_shapes.contains(s)
+    }
+
+    /// History(): each recorded shape with what its chain of replacements ends in.
+    pub fn history(&self) -> History {
+        /// Adds the shape, or the parts of a wire, a shell or a compsolid.
+        fn add(map: &mut Vec<Shape>, s: &Shape) {
+            let mut one = |x: &Shape| {
+                if !map.iter().any(|y| y.is_equal(x)) {
+                    map.push(x.clone());
+                }
+            };
+            if matches!(s.shape_type(), ShapeEnum::Wire | ShapeEnum::Shell | ShapeEnum::CompSolid) {
+                TIter::of(s).for_each(|x| one(&x));
+            } else {
+                one(s);
+            }
+        }
+        let mut history = History::new();
+        for (shape, _) in self.map.iter() {
+            if !History::is_supported_type(shape) || self.new_shapes.contains(shape) {
+                continue;
+            }
+            let mut intermediates = vec![shape.clone()];
+            let mut modified = Vec::new();
+            let mut i = 0;
+            while i < intermediates.len() {
+                match self.map.seek(&intermediates[i]) {
+                    None => add(&mut modified, &intermediates[i]),
+                    Some(r) if r.kind != Kind::Remove && !r.result.is_null() => add(&mut intermediates, &r.result),
+                    _ => {}
+                }
+                i += 1;
+            }
+            if modified.is_empty() {
+                history.remove(shape);
+            }
+            for m in &modified {
+                history.add_modified(shape, m);
+            }
+        }
+        history
     }
 }
 

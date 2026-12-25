@@ -1,65 +1,41 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_RemoveFeatures.{hxx,cxx}`.
-//!
-//! Removes specified feature faces (holes, bores, countersinks, slots, notches,
-//! keyways, bosses, steps, bevels, rounds/fillets, corner blends, grooves, flats,
-//! etc.) from a solid or compound of solids and heals the remaining boundary by
-//! extending and re-intersecting the kept support surfaces into a closed manifold
-//! solid.
-//!
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_RemoveFeatures.{hxx,cxx}`: takes features (holes, bosses, rounds, bevels)
+//! away from solids. The faces beside a feature are extended and cut with each other and with their own borders; from
+//! these and the other faces the solids are built anew. A feature that cannot be taken away stays, with a warning.
 
-use std::collections::HashSet;
-use std::f64::consts::{FRAC_PI_2, TAU};
-use std::sync::Arc;
-
-use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_brepbuilder::MakeFace;
-use occt_classify::brep_class::FaceClassifier;
-use occt_classify::brep_class3d::SolidClassifier;
-use occt_geom::{
-    Curve, CylindricalSurface, GeomSurface, HSurface, Plane, Surface,
-};
-use occt_gp::{Ax3, Dir, Pnt, Pnt2d, Vec3};
-use occt_gprop::volume_properties;
-use occt_inttools::Context;
+use occt_bnd::BndBox;
+use occt_bopds::{GlueEnum, ShapeSet};
+use occt_brepbuilder2::brep_lib::extend_face;
+use occt_shapeupgrade::UnifySameDomain;
 use occt_topo::brep::tool as bt;
+use occt_topo::top_exp::{map_shapes, map_shapes_all, map_shapes_and_ancestors};
 use occt_topo::{
-    Builder as BRepBuilder, Explorer, Face, Orientation, Shape, ShapeEnum, State,
+    topods, Builder as BRepBuilder, Edge, Explorer, Face, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape,
+    IndexedMapOfShape, MapOfShape, Orientation, Shape, ShapeEnum,
 };
 
-use crate::bopalgo::builder::Builder as BopBuilder;
+use crate::bopalgo::builder::Builder;
 use crate::bopalgo::builder_shape::BuilderShapeState;
 use crate::bopalgo::builder_solid::BuilderSolid;
-use crate::brepalgoapi::fuse::Fuse;
-use crate::error::{BopAlertKind, BopReport};
+use crate::bopalgo::maker_volume::MakerVolume;
+use crate::error::{BopAlertKind, BopReport, Error, Result};
 use crate::history::History;
-use crate::shape_ext::{ShapeExt, ShapeKey};
+use crate::tools;
 
-const DEFEAT_TOL: f64 = 1.0e-6;
-
-/// Target support surface retained after removing feature faces.
-#[derive(Clone)]
-enum TargetSupport {
-    /// Analytic surface (Plane, Cylinder, Cone, Sphere, Torus) with outward orientation sign (+1/-1).
-    Analytic { surf: HSurface, orient_sign: f64 },
-    /// Untouched non-analytic face (e.g. BSpline) preserved verbatim in the arrangement.
-    PreservedFace { face: Face, surf: HSurface, orient_sign: f64 },
-}
-
-/// Feature removal algorithm (`BOPAlgo_RemoveFeatures`).
-///
-/// Removes a user-specified set of faces from a solid (or compound of solids)
-/// and heals the resulting gaps by extending and re-intersecting the remaining
-/// bounding surfaces.
+/// `BOPAlgo_RemoveFeatures`
 pub struct RemoveFeatures {
     input_shape: Shape,
     faces_to_remove: Vec<Shape>,
     run_parallel: bool,
-    fuzzy_value: f64,
-    use_obb: bool,
     report: BopReport,
+    /// The result; its history is kept even when none is wanted.
     shape_state: BuilderShapeState,
+    /// The connected blocks of the faces to remove.
+    features: Vec<Shape>,
+    /// All shapes of the input.
+    inputs_map: IndexedMapOfShape,
+    /// All shapes of the result before it is simplified.
+    map_shape: IndexedMapOfShape,
 }
 
 impl Default for RemoveFeatures {
@@ -69,1066 +45,836 @@ impl Default for RemoveFeatures {
 }
 
 impl RemoveFeatures {
-    /// Creates an empty `RemoveFeatures` algorithm instance.
     pub fn new() -> Self {
         Self {
             input_shape: Shape::default(),
             faces_to_remove: Vec::new(),
             run_parallel: occt_bopds::bopalgo::Options::get_parallel_mode(),
-            fuzzy_value: 0.0,
-            use_obb: false,
             report: BopReport::new(),
             shape_state: BuilderShapeState::new(),
+            features: Vec::new(),
+            inputs_map: IndexedMapOfShape::new(),
+            map_shape: IndexedMapOfShape::new(),
         }
     }
 
-    /// Clears input faces, result, history, and report.
     pub fn clear(&mut self) {
-        self.input_shape = Shape::default();
-        self.faces_to_remove.clear();
         self.report.clear();
         self.shape_state.clear();
+        self.input_shape = Shape::default();
+        self.faces_to_remove.clear();
+        self.features.clear();
+        self.inputs_map.clear();
+        self.map_shape.clear();
     }
 
-    /// Sets the input shape (solid or compound of solids) to defeature.
+    /// The shape to work on: a solid, a compsolid or a compound of solids.
     pub fn set_shape(&mut self, shape: Shape) {
         self.input_shape = shape;
     }
 
-    /// Returns the input shape.
     pub fn input_shape(&self) -> &Shape {
         &self.input_shape
     }
 
-    /// Adds a face (or compound/shell of faces) to remove from the input shape.
+    /// Adds a face to remove, or a shape whose faces are to be removed.
     pub fn add_face_to_remove(&mut self, face: impl Into<Shape>) {
         self.faces_to_remove.push(face.into());
     }
 
-    /// Adds multiple faces to remove from the input shape.
-    pub fn add_faces_to_remove<I, S>(&mut self, faces: I)
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<Shape>,
-    {
-        for f in faces {
-            self.faces_to_remove.push(f.into());
-        }
+    pub fn add_faces_to_remove<S: Into<Shape>>(&mut self, faces: impl IntoIterator<Item = S>) {
+        self.faces_to_remove.extend(faces.into_iter().map(Into::into));
     }
 
-    /// Returns the registered shapes/faces to remove.
     pub fn faces_to_remove(&self) -> &[Shape] {
         &self.faces_to_remove
     }
 
-    /// Enables or disables parallel execution.
     pub fn set_run_parallel(&mut self, flag: bool) {
         self.run_parallel = flag;
     }
 
-    /// Returns whether parallel execution is enabled.
     pub fn run_parallel(&self) -> bool {
         self.run_parallel
     }
 
-    /// Sets the additional fuzzy tolerance used during Boolean reconstruction.
-    pub fn set_fuzzy_value(&mut self, fuzz: f64) {
-        self.fuzzy_value = fuzz.max(0.0);
-    }
-
-    /// Returns the fuzzy tolerance.
-    pub fn fuzzy_value(&self) -> f64 {
-        self.fuzzy_value
-    }
-
-    /// Enables or disables oriented bounding boxes in Boolean intersections.
-    pub fn set_use_obb(&mut self, use_obb: bool) {
-        self.use_obb = use_obb;
-    }
-
-    /// Enables or disables topological history tracking (default `true`).
     pub fn set_to_fill_history(&mut self, flag: bool) {
         self.shape_state.fill_history = flag;
     }
 
-    /// Returns whether history tracking is enabled.
     pub fn has_history(&self) -> bool {
         self.shape_state.fill_history
     }
 
-    /// Returns the defeatured result shape.
     pub fn shape(&self) -> &Shape {
         &self.shape_state.shape
     }
 
-    /// Returns the diagnostic report.
     pub fn report(&self) -> &BopReport {
         &self.report
     }
 
-    /// Returns `true` if any error was recorded during `perform()`.
     pub fn has_errors(&self) -> bool {
         self.report.has_errors()
     }
 
-    /// Returns `true` if any warning was recorded during `perform()`.
     pub fn has_warnings(&self) -> bool {
         self.report.has_warnings()
     }
 
-    /// Returns result shapes modified from input shape `s`.
     pub fn modified(&self, s: &Shape) -> &[Shape] {
         self.shape_state.modified(s)
     }
 
-    /// Returns result shapes generated from input shape `s`.
     pub fn generated(&self, s: &Shape) -> &[Shape] {
         self.shape_state.generated(s)
     }
 
-    /// Returns `true` if input shape `s` was deleted.
     pub fn is_deleted(&self, s: &Shape) -> bool {
         self.shape_state.is_deleted(s)
     }
 
-    /// Returns `true` if any shape was modified.
     pub fn has_modified(&self) -> bool {
         self.shape_state.has_modified()
     }
 
-    /// Returns `true` if any shape was generated.
     pub fn has_generated(&self) -> bool {
         self.shape_state.has_generated()
     }
 
-    /// Returns `true` if any shape was deleted.
     pub fn has_deleted(&self) -> bool {
         self.shape_state.has_deleted()
     }
 
-    /// Returns the collected topological `History`, if enabled.
     pub fn history(&self) -> Option<&History> {
-        self.shape_state.history.as_ref()
+        self.shape_state.history.as_ref().filter(|_| self.shape_state.fill_history)
     }
 
-    /// Executes feature removal.
+    /// The history of what was done so far. It is kept in any case: the next feature needs to know what became of the
+    /// solids and of the faces beside it.
+    fn own_history(&mut self) -> &mut History {
+        self.shape_state.history.get_or_insert_with(History::new)
+    }
+
     pub fn perform(&mut self) {
-        self.report.clear();
-        self.shape_state.shape = Shape::default();
-        self.shape_state.history = None;
-
-        if self.input_shape.is_null() {
-            self.report.add_error(BopAlertKind::NullInputShapes);
-            return;
+        if self.perform_steps().is_err() {
+            self.report.add_error(BopAlertKind::RemoveFeaturesFailed);
         }
-
-        // Flatten all faces to remove into a deduplicated set.
-        let mut remove_set: HashSet<ShapeKey> = HashSet::new();
-        for s in &self.faces_to_remove {
-            if s.is_null() {
-                continue;
-            }
-            if s.shape_type() == ShapeEnum::Face {
-                remove_set.insert(ShapeKey(s.clone()));
-            } else {
-                let mut exp = Explorer::find(s, ShapeEnum::Face);
-                while exp.more() {
-                    remove_set.insert(ShapeKey(exp.current().clone()));
-                    exp.next();
-                }
-            }
-        }
-
-        if remove_set.is_empty() {
-            self.shape_state.shape = self.input_shape.clone();
-            if self.shape_state.fill_history {
-                self.shape_state.history = Some(History::new());
-            }
-            return;
-        }
-
-        // Collect all solids in the input shape.
-        let mut solids: Vec<Shape> = Vec::new();
-        let mut seen_solids: HashSet<ShapeKey> = HashSet::new();
-        let mut exp_s = Explorer::find(&self.input_shape, ShapeEnum::Solid);
-        while exp_s.more() {
-            let s = exp_s.current().clone();
-            if seen_solids.insert(ShapeKey(s.clone())) {
-                solids.push(s);
-            }
-            exp_s.next();
-        }
-
-        if solids.is_empty() {
-            self.report.add_error(BopAlertKind::UnsupportedType);
-            return;
-        }
-
-        let mut hist = if self.shape_state.fill_history {
-            Some(History::new())
-        } else {
-            None
-        };
-
-        let mut results: Vec<Shape> = Vec::with_capacity(solids.len());
-        for solid in &solids {
-            let orig_faces = collect_faces(solid);
-            let touches_solid = orig_faces
-                .iter()
-                .any(|f| remove_set.contains(&ShapeKey(f.as_shape().clone())));
-            if !touches_solid {
-                results.push(solid.clone());
-                continue;
-            }
-
-            match self.remove_from_solid(solid, &orig_faces, &remove_set, hist.as_mut()) {
-                Ok(healed) => results.push(healed),
-                Err(kind) => {
-                    self.report.add_error(kind);
-                    return;
-                }
-            }
-        }
-
-        self.shape_state.shape = if self.input_shape.shape_type() == ShapeEnum::Solid
-            && results.len() == 1
-        {
-            results.into_iter().next().unwrap()
-        } else {
-            let bb = BRepBuilder;
-            let comp = bb.make_compound().into_shape();
-            for s in &results {
-                let _ = bb.add(&comp, s);
-            }
-            comp
-        };
-        self.shape_state.history = hist;
     }
 
-    fn remove_from_solid(
-        &self,
-        orig_solid_raw: &Shape,
-        orig_faces: &[Face],
-        remove_set: &HashSet<ShapeKey>,
-        mut hist: Option<&mut History>,
-    ) -> Result<Shape, BopAlertKind> {
-        let orig_neg = volume_properties(orig_solid_raw, false, false)
-            .map(|gp| gp.mass() < 0.0)
-            .unwrap_or(false);
-        let solid = if orig_neg {
-            orig_solid_raw.reversed()
-        } else {
-            orig_solid_raw.clone()
-        };
-        let work_faces = if orig_neg {
-            collect_faces(&solid)
-        } else {
-            orig_faces.to_vec()
-        };
-
-        let mut bbox = BndBox::new();
-        let _ = brep_bnd_lib::add(&solid, &mut bbox, false);
-
-        let mut face_surfs: Vec<Option<(HSurface, f64)>> = Vec::with_capacity(work_faces.len());
-        let mut face_edges: Vec<Vec<Shape>> = Vec::with_capacity(work_faces.len());
-        let mut is_deleted: Vec<bool> = Vec::with_capacity(work_faces.len());
-
-        for f in &work_faces {
-            is_deleted.push(remove_set.contains(&ShapeKey(f.as_shape().clone())));
-            let orient_sign = if f.as_shape().orientation() == Orientation::Reversed {
-                -1.0
-            } else {
-                1.0
-            };
-            let surf_opt = bt::surface_transformed(f)
-                .ok()
-                .flatten()
-                .map(|s| (canonize_surface(s), orient_sign));
-            face_surfs.push(surf_opt);
-
-            let mut es = Vec::new();
-            let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
-            while exp.more() {
-                es.push(exp.current().clone());
-                exp.next();
-            }
-            face_edges.push(es);
+    fn perform_steps(&mut self) -> Result<()> {
+        if self.has_history() {
+            self.shape_state.history = Some(History::new());
         }
-
-        // Propagate deletion across edge-adjacent split seam/sliver patches that lie on
-        // the exact same coincident oriented curved surface (e.g. multi-patch torus/cylinder
-        // rounds split across a periodic seam by filleting).
-        loop {
-            let mut changed = false;
-            for i in 0..work_faces.len() {
-                if !is_deleted[i] {
-                    continue;
-                }
-                let Some((ref si, sgn_i)) = face_surfs[i] else {
-                    continue;
-                };
-                if matches!(unwrap_surface(si.as_ref()), Surface::Plane(_)) {
-                    continue;
-                }
-                for j in 0..work_faces.len() {
-                    if is_deleted[j] {
-                        continue;
-                    }
-                    let Some((ref sj, sgn_j)) = face_surfs[j] else {
-                        continue;
-                    };
-                    if !surfaces_coincident(si.as_ref(), sgn_i, sj.as_ref(), sgn_j) {
-                        continue;
-                    }
-                    let shares_edge = face_edges[i]
-                        .iter()
-                        .any(|ei| face_edges[j].iter().any(|ej| ei.is_same(ej)));
-                    if shares_edge {
-                        is_deleted[j] = true;
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
+        let steps: [fn(&mut Self) -> Result<()>; 6] = [
+            Self::check_data,
+            Self::prepare_features,
+            Self::remove_features,
+            Self::update_history,
+            Self::simplify_result,
+            Self::post_treat,
+        ];
+        for step in steps {
+            step(self)?;
+            if self.has_errors() {
                 break;
             }
         }
-
-        // Deduplicate kept support surfaces.
-        let mut targets: Vec<TargetSupport> = Vec::new();
-        for (fi, f) in work_faces.iter().enumerate() {
-            if is_deleted[fi] {
-                continue;
-            }
-            let Some((surf, orient_sign)) = face_surfs[fi].clone() else {
-                continue;
-            };
-            if is_analytic_surface(surf.as_ref()) {
-                let already = targets.iter().any(|t| match t {
-                    TargetSupport::Analytic {
-                        surf: es,
-                        orient_sign: esign,
-                    } => surfaces_coincident(es.as_ref(), *esign, surf.as_ref(), orient_sign),
-                    TargetSupport::PreservedFace { .. } => false,
-                });
-                if !already {
-                    targets.push(TargetSupport::Analytic { surf, orient_sign });
-                }
-            } else {
-                targets.push(TargetSupport::PreservedFace {
-                    face: f.clone(),
-                    surf,
-                    orient_sign,
-                });
-            }
-        }
-
-        if targets.is_empty() {
-            return Err(BopAlertKind::BuilderFailed);
-        }
-
-        // Special case: a single closed sphere remaining (e.g. removing a flat cut from a ball).
-        if targets.len() == 1 {
-            if let TargetSupport::Analytic { ref surf, .. } = targets[0] {
-                if let Surface::Sphere(_) = unwrap_surface(surf.as_ref()) {
-                    let result = build_closed_sphere_solid(surf, DEFEAT_TOL)
-                        .ok_or(BopAlertKind::BuilderFailed)?;
-                    let result = if orig_neg { result.reversed() } else { result };
-                    if let Some(ref mut h) = hist {
-                        record_history(h, orig_solid_raw, orig_faces, &is_deleted, &face_surfs, &result);
-                    }
-                    return Ok(result);
-                }
-            }
-        }
-
-        // Build enlarged support faces and split them via General Fuse.
-        let mut gf = BopBuilder::new();
-        gf.set_run_parallel(self.run_parallel);
-        gf.set_fuzzy_value(self.fuzzy_value);
-        gf.set_use_obb(self.use_obb);
-
-        for target in &targets {
-            match target {
-                TargetSupport::Analytic { surf, .. } => {
-                    let ef = make_enlarged_face(surf, &bbox, DEFEAT_TOL)
-                        .ok_or(BopAlertKind::BuilderFailed)?;
-                    gf.add_argument(ef.as_shape().clone());
-                }
-                TargetSupport::PreservedFace { face, .. } => {
-                    gf.add_argument(face.as_shape().clone());
-                }
-            }
-        }
-
-        gf.perform();
-        if gf.has_errors() || gf.shape().is_null() {
-            return Err(BopAlertKind::IntersectionFailed);
-        }
-
-        let mut split_faces: Vec<Shape> = Vec::new();
-        let mut exp = Explorer::find(gf.shape(), ShapeEnum::Face);
-        while exp.more() {
-            split_faces.push(exp.current().clone());
-            exp.next();
-        }
-        if split_faces.is_empty() {
-            return Err(BopAlertKind::BuilderFailed);
-        }
-
-        let healed = self.select_and_fuse_cells(&solid, split_faces, &targets)?;
-        let result = if orig_neg { healed.reversed() } else { healed };
-
-        if let Some(ref mut h) = hist {
-            record_history(h, orig_solid_raw, orig_faces, &is_deleted, &face_surfs, &result);
-        }
-        Ok(result)
+        Ok(())
     }
 
-    fn select_and_fuse_cells(
-        &self,
-        orig_solid: &Shape,
-        split_faces: Vec<Shape>,
-        targets: &[TargetSupport],
-    ) -> Result<Shape, BopAlertKind> {
-        let mut oriented_faces: Vec<Shape> = Vec::with_capacity(split_faces.len() * 2);
-        for f in split_faces {
-            oriented_faces.push(f.oriented_shape(Orientation::Forward));
-            oriented_faces.push(f.oriented_shape(Orientation::Reversed));
+    fn check_data(&mut self) -> Result<()> {
+        if self.input_shape.is_null() {
+            return Err(Error::InvalidInput("BOPAlgo_RemoveFeatures: a null shape"));
         }
-
-        let mut bs = BuilderSolid::new();
-        bs.set_shapes(oriented_faces);
-        bs.set_avoid_internal_shapes(true);
-        bs.set_run_parallel(self.run_parallel);
-        bs.perform();
-        if bs.has_errors() || bs.areas().is_empty() {
-            return Err(BopAlertKind::SolidBuilderFailed);
+        self.shape_state.shape = self.input_shape.clone();
+        match self.input_shape.shape_type() {
+            ShapeEnum::Solid | ShapeEnum::CompSolid => return Ok(()),
+            ShapeEnum::Compound => {}
+            _ => {
+                self.report.add_error(BopAlertKind::TooFewArguments);
+                return Ok(());
+            }
         }
+        let mut shapes = Vec::new();
+        tools::treat_compound(&self.input_shape, &mut shapes, Some(&mut Default::default()));
+        if shapes.is_empty() {
+            self.report.add_error_with_shape(BopAlertKind::EmptyShape, self.input_shape.clone());
+            return Ok(());
+        }
+        let (solids, others): (Vec<Shape>, Vec<Shape>) =
+            shapes.into_iter().partition(|s| matches!(s.shape_type(), ShapeEnum::Solid | ShapeEnum::CompSolid));
+        if solids.is_empty() {
+            self.report.add_error(BopAlertKind::TooFewArguments);
+        } else if !others.is_empty() {
+            for s in &others {
+                self.report.add_warning_with_shape(BopAlertKind::UnsupportedType, s.clone());
+            }
+            self.shape_state.shape = compound(&solids)?;
+            if self.has_history() {
+                make_removed(&others, self.own_history(), &IndexedMapOfShape::new());
+            }
+        }
+        Ok(())
+    }
 
-        let mut orig_clf =
-            SolidClassifier::new(orig_solid).map_err(|_| BopAlertKind::BuilderFailed)?;
-        let mut ctx = Context::new();
-        let mut kept_cells: Vec<Shape> = Vec::new();
+    /// Finds the features: the blocks of faces to remove that hang together by edges.
+    fn prepare_features(&mut self) -> Result<()> {
+        map_shapes_all(&self.input_shape, &mut self.inputs_map, true, true);
+        let faces: Vec<Shape> = self
+            .faces_to_remove
+            .iter()
+            .flat_map(|s| Explorer::find(s, ShapeEnum::Face))
+            .filter(|f| self.inputs_map.contains(f))
+            .collect();
+        if faces.is_empty() {
+            self.report.add_error(BopAlertKind::NoFacesToRemove);
+            return Ok(());
+        }
+        self.features.extend(tools::make_connexity_blocks_compounds(&compound(&faces)?, ShapeEnum::Edge, ShapeEnum::Face));
+        Ok(())
+    }
 
-        for cell in bs.areas() {
-            let Ok(gp) = volume_properties(cell, false, false) else {
-                continue;
+    fn remove_features(&mut self) -> Result<()> {
+        let mut ef_map = IndexedDataMapOfShapeListOfShape::new();
+        map_shapes_and_ancestors(&self.input_shape, ShapeEnum::Edge, ShapeEnum::Face, &mut ef_map);
+        let mut fs_map = IndexedDataMapOfShapeListOfShape::new();
+        map_shapes_and_ancestors(&self.input_shape, ShapeEnum::Face, ShapeEnum::Solid, &mut fs_map);
+
+        let run_parallel = self.run_parallel;
+        let mut gaps: Vec<FillGap> = self.features.iter().map(|f| FillGap::new(f, run_parallel)).collect();
+        occt_parallel::map_mut(run_parallel, true, &mut gaps, &mut (), || (), |_, _, g| g.perform(&ef_map, &fs_map));
+
+        // One by one, so that a feature that cannot be removed does not keep the others.
+        self.own_history();
+        let nb = gaps.len();
+        for (i, gap) in gaps.iter().enumerate() {
+            let solids_history_needed = self.has_history() || i + 1 < nb;
+            self.remove_feature(gap, solids_history_needed)?;
+        }
+        Ok(())
+    }
+
+    fn remove_feature(&mut self, gap: &FillGap, solids_history_needed: bool) -> Result<()> {
+        if gap.faces.is_empty() && gap.has_adjacent_faces {
+            self.unable_to_remove(gap);
+            return Ok(());
+        }
+        // Without faces beside it the feature is an inner part of the shape: nothing has to be intersected.
+        let fuse_shapes = !gap.faces.is_empty();
+
+        let mut orig = self.original_faces(gap);
+        let orig_faces = compound(orig.to_be_kept.keys())?;
+
+        let mut mv = MakerVolume::new();
+        mv.builder.set_run_parallel(self.run_parallel);
+        mv.set_avoid_internal_shapes(true);
+        mv.set_intersect(fuse_shapes);
+        mv.builder.set_non_destructive(true);
+        mv.builder.add_argument(orig_faces.clone());
+        for (f_or, lfa) in gap.faces.iter() {
+            // The images of one face are not intersected with each other.
+            let arg = match &lfa[..] {
+                [fa] => fa.clone(),
+                _ => compound(lfa)?,
             };
-            // Negative-volume areas are unbounded exterior complement shells, not finite cells.
-            if gp.mass() <= 1.0e-9 {
+            mv.builder.add_argument(arg.clone());
+            orig.to_be_kept.add(&arg);
+            if self.has_history() {
+                find_internals(f_or, &mut orig.internal_shapes);
+            }
+        }
+        mv.perform();
+        if mv.builder.has_errors() || !Explorer::find(mv.builder.shape(), ShapeEnum::Solid).more() {
+            self.unable_to_remove(gap);
+            return Ok(());
+        }
+
+        // Every face to be kept must have left something in the result, but for those that earlier features have split.
+        let mut adj_faces_splits = MapOfShape::new();
+        for f in gap.faces.keys() {
+            let images = self.own_history().modified(f);
+            if images.is_empty() {
+                adj_faces_splits.add(f);
+            }
+            for f_im in images {
+                adj_faces_splits.add(f_im);
+            }
+        }
+        let valid = orig.to_be_kept.iter().all(|s| {
+            adj_faces_splits.contains(s) || Explorer::find(s, ShapeEnum::Face).any(|f| !mv.builder.is_deleted(&f))
+        });
+        if !valid {
+            self.unable_to_remove(gap);
+            return Ok(());
+        }
+
+        let nb_solids = gap.solids.extent();
+        let mut removed_shapes = Vec::new();
+        let mut lsr = get_valid_solids(&mut mv.builder, &orig, &orig_faces, nb_solids, &mut removed_shapes)?;
+        if lsr.len() != nb_solids {
+            self.unable_to_remove(gap);
+            return Ok(());
+        }
+        remove_internal_wires(&lsr, &mut orig.internal_shapes)?;
+
+        let has_history = self.has_history();
+        let history = self.own_history();
+        history.merge(&gap.history);
+        if let Some(h) = mv.builder.history() {
+            history.merge(h);
+        }
+        if has_history {
+            let mut in_result = IndexedMapOfShape::new();
+            lsr.iter().for_each(|s| map_shapes_all(s, &mut in_result, true, true));
+            let mut removed = History::new();
+            orig.internal_shapes.extend(removed_shapes);
+            make_removed(&orig.internal_shapes, &mut removed, &in_result);
+            history.merge(&removed);
+        }
+        if solids_history_needed {
+            let h = solids_history(&orig.solids_to_rebuild, &mut lsr, &gap.faces, &mut mv.builder);
+            history.merge(&h);
+        }
+
+        lsr.extend(orig.untouched_solids);
+        self.shape_state.shape = compound(&lsr)?;
+        Ok(())
+    }
+
+    fn unable_to_remove(&mut self, gap: &FillGap) {
+        self.report.add_warning_with_shape(BopAlertKind::UnableToRemoveTheFeature, gap.feature.clone());
+    }
+
+    /// `GetOriginalFaces`: only the solids that the feature or the faces beside it belong to are built anew.
+    fn original_faces(&self, gap: &FillGap) -> OriginalFaces {
+        let none = History::new();
+        let history = self.shape_state.history.as_ref().unwrap_or(&none);
+        let mut o = OriginalFaces::default();
+        for sol in gap.solids.iter() {
+            // What earlier features have left of it.
+            o.solids_to_rebuild.add(history.modified(sol).first().unwrap_or(sol));
+        }
+        let mut feature_faces_splits = MapOfShape::new();
+        for f in gap.feature_faces.iter() {
+            let images = history.modified(f);
+            if images.is_empty() {
+                feature_faces_splits.add(f);
+            }
+            for f_im in images {
+                feature_faces_splits.add(f_im);
+            }
+        }
+        for sol in Explorer::find(&self.shape_state.shape, ShapeEnum::Solid) {
+            if !o.solids_to_rebuild.contains(&sol) {
+                o.untouched_solids.push(sol);
                 continue;
             }
-            let mut cbb = BndBox::new();
-            let _ = brep_bnd_lib::add(cell, &mut cbb, false);
-            let cell_diag = cbb
-                .get()
-                .map(|(x0, y0, z0, x1, y1, z1)| {
-                    ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt()
-                })
-                .unwrap_or(1.0);
-            let Ok(mut cell_clf) = SolidClassifier::new(cell) else {
-                continue;
-            };
-
-            let mut accept = true;
-            for cf in collect_faces(cell) {
-                let samples = cell_face_interior_samples(&mut cell_clf, cell_diag, &cf, &mut ctx);
-                let Some((q, n_cf)) = samples.first().copied() else {
+            for sh in topods::Iterator::of(&sol) {
+                if sh.shape_type() != ShapeEnum::Shell {
+                    o.internal_shapes.push(sh);
                     continue;
-                };
-
-                let mut best_match: Option<(f64, f64)> = None; // (|sd|, dot)
-                for target in targets {
-                    match target {
-                        TargetSupport::Analytic { surf, orient_sign } => {
-                            if let Some((sd, n_t)) =
-                                surface_dist_and_normal(surf.as_ref(), *orient_sign, q)
-                            {
-                                let dot = n_cf.dot(&n_t);
-                                if sd.abs() < 1.0e-2 && dot.abs() > 0.95 {
-                                    if best_match.is_none_or(|b| sd.abs() < b.0) {
-                                        best_match = Some((sd.abs(), dot));
-                                    }
-                                }
-                            }
-                        }
-                        TargetSupport::PreservedFace {
-                            surf, orient_sign, ..
-                        } => {
-                            if let Some(cf_surf) = bt::surface_transformed(&cf).ok().flatten() {
-                                if Arc::ptr_eq(&cf_surf, surf) {
-                                    let cf_sign =
-                                        if cf.as_shape().orientation() == Orientation::Reversed {
-                                            -1.0
-                                        } else {
-                                            1.0
-                                        };
-                                    let dot = cf_sign * orient_sign;
-                                    best_match = Some((0.0, dot));
-                                }
-                            }
-                        }
-                    }
                 }
-
-                if let Some((_, dot)) = best_match {
-                    if dot < 0.0 {
-                        // Cell lies on the air side of this target surface: allowed ONLY
-                        // if this face is an internal partition strictly inside the original solid.
-                        let primary_in = orig_clf.perform(&q, 1.0e-4).is_ok()
-                            && orig_clf.state() == State::In;
-                        if !primary_in {
-                            accept = false;
-                            break;
-                        }
-                        // Also guard against a single sample landing inside a concave fillet
-                        // when the face extends into exterior air.
-                        let any_out = samples[1..].iter().any(|&(sq, _)| {
-                            orig_clf.perform(&sq, 1.0e-4).is_ok()
-                                && orig_clf.state() == State::Out
-                        });
-                        if any_out {
-                            accept = false;
-                            break;
-                        }
+                for f in topods::Iterator::of(&sh) {
+                    if feature_faces_splits.contains(&f) || gap.faces.contains(&f) {
+                        continue;
+                    }
+                    if f.orientation() == Orientation::Internal {
+                        o.internal_shapes.push(sh.clone());
+                        continue;
+                    }
+                    o.to_be_kept.add(&f);
+                    if !o.to_check_ori.add(&f) {
+                        o.to_check_ori.remove(&f);
+                        o.shared_faces.push(f);
                     }
                 }
             }
-
-            if accept {
-                kept_cells.push(cell.clone());
-            }
         }
+        o
+    }
 
-        if kept_cells.is_empty() {
-            return Err(BopAlertKind::BuilderFailed);
+    /// What is neither in the result nor has an image there was removed.
+    fn update_history(&mut self) -> Result<()> {
+        if !self.has_history() {
+            return Ok(());
         }
-
-        let mut combined = kept_cells.remove(0);
-        for c in kept_cells {
-            let mut fuse_op = Fuse::empty();
-            fuse_op.inner_mut().set_arguments(vec![combined]);
-            fuse_op.inner_mut().set_tools(vec![c]);
-            fuse_op.inner_mut().set_run_parallel(self.run_parallel);
-            fuse_op.inner_mut().set_fuzzy_value(self.fuzzy_value);
-            fuse_op.inner_mut().set_use_obb(self.use_obb);
-            fuse_op.build();
-            if !fuse_op.is_done() || fuse_op.shape().is_null() {
-                return Err(BopAlertKind::BuilderFailed);
-            }
-            // Unwrap single solid from Fuse compound if possible.
-            combined = unwrap_single_solid(fuse_op.shape());
-        }
-
-        let combined = ensure_positive_solid(combined);
-        // Validate non-zero positive volume and closed shell topology.
-        let vol = volume_properties(&combined, false, false)
-            .map(|gp| gp.mass())
-            .unwrap_or(0.0);
-        if !(vol > 1.0e-12) {
-            return Err(BopAlertKind::BuilderFailed);
-        }
-        Ok(combined)
-    }
-}
-
-fn unwrap_single_solid(shape: &Shape) -> Shape {
-    if shape.shape_type() == ShapeEnum::Solid {
-        return shape.clone();
-    }
-    let mut solids = Vec::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Solid);
-    while exp.more() {
-        solids.push(exp.current().clone());
-        exp.next();
-    }
-    if solids.len() == 1 {
-        solids.into_iter().next().unwrap()
-    } else {
-        shape.clone()
-    }
-}
-
-fn collect_faces(shape: &Shape) -> Vec<Face> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<ShapeKey> = HashSet::new();
-    let mut exp = Explorer::find(shape, ShapeEnum::Face);
-    while exp.more() {
-        let s = exp.current().clone();
-        if seen.insert(ShapeKey(s.clone())) {
-            if let Some(f) = s.as_face() {
-                out.push(f);
-            }
-        }
-        exp.next();
-    }
-    out
-}
-
-fn ensure_positive_solid(shape: Shape) -> Shape {
-    if let Ok(gp) = volume_properties(&shape, false, false) {
-        if gp.mass() < 0.0 {
-            return shape.reversed();
-        }
-    }
-    shape
-}
-
-fn unwrap_surface(surf: &Surface) -> &Surface {
-    match surf {
-        Surface::RectangularTrimmed(rt) => unwrap_surface(rt.basis_surface().as_ref()),
-        other => other,
-    }
-}
-
-fn canonize_surface(surf: HSurface) -> HSurface {
-    match unwrap_surface(surf.as_ref()) {
-        Surface::LinearExtrusion(les) => {
-            let mut basis = les.basis_curve().as_ref();
-            while let Curve::Trimmed(tc) = basis {
-                basis = tc.basis_curve().as_ref();
-            }
-            let dir = *les.direction();
-            match basis {
-                Curve::Circle(circ) => {
-                    if circ.position().direction().is_parallel(&dir, 1.0e-7) {
-                        let ax = Ax3::from_pnt_dir(*circ.location(), dir);
-                        if let Ok(cyl) = CylindricalSurface::new(ax, circ.radius()) {
-                            return Arc::new(Surface::Cylinder(cyl));
-                        }
-                    }
+        self.map_shape.clear();
+        map_shapes_all(&self.shape_state.shape, &mut self.map_shape, true, true);
+        let mut h = History::new();
+        if let Some(own) = &self.shape_state.history {
+            for s in self.inputs_map.iter() {
+                if !History::is_supported_type(s) || own.is_removed(s) {
+                    continue;
                 }
-                Curve::Line(line) => {
-                    let b_dir = *line.position().direction();
-                    let n_vec = Vec3::from_dir(&b_dir).crossed(&Vec3::from_dir(&dir));
-                    if let Ok(n_dir) = Dir::from_vec(n_vec) {
-                        let ax = Ax3::from_pnt_dir(*line.position().location(), n_dir);
-                        return Arc::new(Surface::Plane(Plane::new(ax)));
-                    }
+                let images = own.modified(s);
+                if images.is_empty() && !self.map_shape.contains(s) {
+                    h.remove(s);
                 }
-                _ => {}
+                images.iter().filter(|i| !self.map_shape.contains(i)).for_each(|i| h.remove(i));
             }
-            surf
         }
-        Surface::Revolution(rs) => {
-            let mut basis = rs.basis_curve().as_ref();
-            while let Curve::Trimmed(tc) = basis {
-                basis = tc.basis_curve().as_ref();
-            }
-            if let Curve::Line(line) = basis {
-                let dir = *rs.axis().direction();
-                let b_dir = *line.position().direction();
-                if b_dir.is_parallel(&dir, 1.0e-7) {
-                    let loc = *rs.axis().location();
-                    let r = line.lin().distance(&loc);
-                    if r > 1.0e-9 {
-                        let ax = Ax3::from_pnt_dir(loc, dir);
-                        if let Ok(cyl) = CylindricalSurface::new(ax, r) {
-                            return Arc::new(Surface::Cylinder(cyl));
-                        }
-                    }
-                }
-            }
-            surf
-        }
-        _ => surf,
-    }
-}
-
-fn is_analytic_surface(surf: &Surface) -> bool {
-    matches!(
-        unwrap_surface(surf),
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
-}
-
-fn build_closed_sphere_solid(surf: &HSurface, tol: f64) -> Option<Shape> {
-    let face = MakeFace::surface_bounds(surf, 0.0, TAU, -FRAC_PI_2, FRAC_PI_2, tol)
-        .ok()?
-        .face_result()
-        .ok()?
-        .clone();
-    let bb = BRepBuilder;
-    let shell = bb.make_shell().into_shape();
-    let _ = bb.add(&shell, face.as_shape());
-    shell.set_closed(true);
-    let solid = bb.make_solid().into_shape();
-    let _ = bb.add(&solid, &shell);
-    Some(ensure_positive_solid(solid))
-}
-
-fn surface_dist_and_normal(surf: &Surface, orient_sign: f64, p: Pnt) -> Option<(f64, Vec3)> {
-    match unwrap_surface(surf) {
-        Surface::Plane(pl) => {
-            let ax = pl.position();
-            let n = Vec3::from_dir(ax.x_direction())
-                .crossed(&Vec3::from_dir(ax.y_direction()))
-                .multiplied(orient_sign);
-            let sd = Vec3::from_points(ax.location(), &p).dot(&n);
-            Some((sd, n))
-        }
-        Surface::Cylinder(cyl) => {
-            let ax = cyl.position();
-            let z_dir = Vec3::from_dir(ax.direction());
-            let v = Vec3::from_points(ax.location(), &p);
-            let rad = v.subtracted(&z_dir.multiplied(v.dot(&z_dir)));
-            let r = rad.magnitude();
-            if r < 1.0e-12 {
-                return None;
-            }
-            let e_r = rad.multiplied(1.0 / r);
-            let sgn = orient_sign * if ax.direct() { 1.0 } else { -1.0 };
-            Some(((r - cyl.radius()) * sgn, e_r.multiplied(sgn)))
-        }
-        Surface::Cone(cone) => {
-            let ax = cone.position();
-            let z_dir = Vec3::from_dir(ax.direction());
-            let v = Vec3::from_points(ax.location(), &p);
-            let z = v.dot(&z_dir);
-            let rad = v.subtracted(&z_dir.multiplied(z));
-            let r = rad.magnitude();
-            if r < 1.0e-12 {
-                return None;
-            }
-            let e_r = rad.multiplied(1.0 / r);
-            let a = cone.semi_angle();
-            let sgn = orient_sign * if ax.direct() { 1.0 } else { -1.0 };
-            let n = e_r
-                .multiplied(a.cos())
-                .subtracted(&z_dir.multiplied(a.sin()))
-                .multiplied(sgn);
-            let sd = ((r - cone.ref_radius()) * a.cos() - z * a.sin()) * sgn;
-            Some((sd, n))
-        }
-        Surface::Sphere(sph) => {
-            let ax = sph.position();
-            let v = Vec3::from_points(ax.location(), &p);
-            let r = v.magnitude();
-            if r < 1.0e-12 {
-                return None;
-            }
-            let e_r = v.multiplied(1.0 / r);
-            let sgn = orient_sign * if ax.direct() { 1.0 } else { -1.0 };
-            Some(((r - sph.radius()) * sgn, e_r.multiplied(sgn)))
-        }
-        Surface::Torus(tor) => {
-            let ax = tor.position();
-            let z_dir = Vec3::from_dir(ax.direction());
-            let v = Vec3::from_points(ax.location(), &p);
-            let z = v.dot(&z_dir);
-            let rad = v.subtracted(&z_dir.multiplied(z));
-            let r = rad.magnitude();
-            if r < 1.0e-12 {
-                return None;
-            }
-            let e_r = rad.multiplied(1.0 / r);
-            let tube = e_r
-                .multiplied(r - tor.major_radius())
-                .added(&z_dir.multiplied(z));
-            let tr = tube.magnitude();
-            if tr < 1.0e-12 {
-                return None;
-            }
-            let e_t = tube.multiplied(1.0 / tr);
-            let sgn = orient_sign * if ax.direct() { 1.0 } else { -1.0 };
-            Some(((tr - tor.minor_radius()) * sgn, e_t.multiplied(sgn)))
-        }
-        _ => None,
-    }
-}
-
-fn surfaces_coincident(a: &Surface, sa: f64, b: &Surface, sb: f64) -> bool {
-    match (unwrap_surface(a), unwrap_surface(b)) {
-        (Surface::Plane(p1), Surface::Plane(p2)) => {
-            let n1 = Vec3::from_dir(p1.position().x_direction())
-                .crossed(&Vec3::from_dir(p1.position().y_direction()))
-                .multiplied(sa);
-            let n2 = Vec3::from_dir(p2.position().x_direction())
-                .crossed(&Vec3::from_dir(p2.position().y_direction()))
-                .multiplied(sb);
-            n1.dot(&n2) > 1.0 - 1.0e-6
-                && Vec3::from_points(p1.location(), p2.location())
-                    .dot(&n1)
-                    .abs()
-                    < 1.0e-5
-        }
-        (Surface::Cylinder(c1), Surface::Cylinder(c2)) => {
-            let d1 = Vec3::from_dir(c1.position().direction());
-            let d2 = Vec3::from_dir(c2.position().direction());
-            let s1 = sa * if c1.position().direct() { 1.0 } else { -1.0 };
-            let s2 = sb * if c2.position().direct() { 1.0 } else { -1.0 };
-            if (c1.radius() - c2.radius()).abs() > 1.0e-5 || (s1 - s2).abs() > 1.0e-5 {
-                return false;
-            }
-            if d1.dot(&d2).abs() < 1.0 - 1.0e-6 {
-                return false;
-            }
-            let dv = Vec3::from_points(c1.location(), c2.location());
-            dv.subtracted(&d1.multiplied(dv.dot(&d1))).magnitude() < 1.0e-5
-        }
-        (Surface::Cone(c1), Surface::Cone(c2)) => {
-            let a1 = c1.semi_angle();
-            let a2 = c2.semi_angle();
-            if (a1.abs() - a2.abs()).abs() > 1.0e-5 || a1.sin().abs() < 1.0e-9 {
-                return false;
-            }
-            let d1 = Vec3::from_dir(c1.position().direction());
-            let d2 = Vec3::from_dir(c2.position().direction());
-            let apex1 = c1
-                .location()
-                .translated(&d1.multiplied(-c1.ref_radius() / a1.tan()));
-            let apex2 = c2
-                .location()
-                .translated(&d2.multiplied(-c2.ref_radius() / a2.tan()));
-            let exp1 = if a1 >= 0.0 { d1 } else { d1.multiplied(-1.0) };
-            let exp2 = if a2 >= 0.0 { d2 } else { d2.multiplied(-1.0) };
-            let s1 = sa * if c1.position().direct() { 1.0 } else { -1.0 };
-            let s2 = sb * if c2.position().direct() { 1.0 } else { -1.0 };
-            apex1.distance(&apex2) < 1.0e-4
-                && exp1.dot(&exp2) > 1.0 - 1.0e-6
-                && (s1 - s2).abs() < 1.0e-5
-        }
-        (Surface::Sphere(s1), Surface::Sphere(s2)) => {
-            let sg1 = sa * if s1.position().direct() { 1.0 } else { -1.0 };
-            let sg2 = sb * if s2.position().direct() { 1.0 } else { -1.0 };
-            s1.location().distance(s2.location()) < 1.0e-5
-                && (s1.radius() - s2.radius()).abs() < 1.0e-5
-                && (sg1 - sg2).abs() < 1.0e-5
-        }
-        (Surface::Torus(t1), Surface::Torus(t2)) => {
-            let d1 = Vec3::from_dir(t1.position().direction());
-            let d2 = Vec3::from_dir(t2.position().direction());
-            let sg1 = sa * if t1.position().direct() { 1.0 } else { -1.0 };
-            let sg2 = sb * if t2.position().direct() { 1.0 } else { -1.0 };
-            t1.location().distance(t2.location()) < 1.0e-5
-                && d1.dot(&d2).abs() > 1.0 - 1.0e-6
-                && (t1.major_radius() - t2.major_radius()).abs() < 1.0e-5
-                && (t1.minor_radius() - t2.minor_radius()).abs() < 1.0e-5
-                && (sg1 - sg2).abs() < 1.0e-5
-        }
-        _ => false,
-    }
-}
-
-fn make_enlarged_face(surf: &HSurface, bbox: &BndBox, tol: f64) -> Option<Face> {
-    let (xmin, ymin, zmin, xmax, ymax, zmax) = bbox.get().ok()?;
-    let diag = ((xmax - xmin).powi(2) + (ymax - ymin).powi(2) + (zmax - zmin).powi(2)).sqrt();
-    let span = diag + 10.0;
-    let center = Pnt::new(
-        0.5 * (xmin + xmax),
-        0.5 * (ymin + ymax),
-        0.5 * (zmin + zmax),
-    );
-
-    match unwrap_surface(surf.as_ref()) {
-        Surface::Plane(pl) => {
-            let ax = pl.position();
-            let v = Vec3::from_points(ax.location(), &center);
-            let uc = v.dot(&Vec3::from_dir(ax.x_direction()));
-            let vc = v.dot(&Vec3::from_dir(ax.y_direction()));
-            MakeFace::surface_bounds(surf, uc - span, uc + span, vc - span, vc + span, tol)
-                .ok()?
-                .face_result()
-                .ok()
-                .cloned()
-        }
-        Surface::Cylinder(cyl) => {
-            let ax = cyl.position();
-            let v = Vec3::from_points(ax.location(), &center);
-            let vc = v.dot(&Vec3::from_dir(ax.direction()));
-            MakeFace::surface_bounds(surf, 0.0, TAU, vc - span, vc + span, tol)
-                .ok()?
-                .face_result()
-                .ok()
-                .cloned()
-        }
-        Surface::Cone(cone) => {
-            let ax = cone.position();
-            let a = cone.semi_angle();
-            let v = Vec3::from_points(ax.location(), &center);
-            let vc = v.dot(&Vec3::from_dir(ax.direction())) / a.cos();
-            let mut v0 = vc - span;
-            let mut v1 = vc + span;
-            if a.sin().abs() > 1.0e-9 {
-                let v_apex = -cone.ref_radius() / a.sin();
-                if a.sin() > 0.0 {
-                    v0 = v0.max(v_apex);
-                } else {
-                    v1 = v1.min(v_apex);
-                }
-            }
-            MakeFace::surface_bounds(surf, 0.0, TAU, v0, v1, tol)
-                .ok()?
-                .face_result()
-                .ok()
-                .cloned()
-        }
-        Surface::Sphere(_) => {
-            MakeFace::surface_bounds(surf, 0.0, TAU, -FRAC_PI_2, FRAC_PI_2, tol)
-                .ok()?
-                .face_result()
-                .ok()
-                .cloned()
-        }
-        Surface::Torus(_) => MakeFace::surface_bounds(surf, 0.0, TAU, 0.0, TAU, tol)
-            .ok()?
-            .face_result()
-            .ok()
-            .cloned(),
-        _ => None,
-    }
-}
-
-fn cell_face_interior_samples(
-    cell_clf: &mut SolidClassifier,
-    cell_diag: f64,
-    f: &Face,
-    ctx: &mut Context,
-) -> Vec<(Pnt, Vec3)> {
-    let mut out = Vec::new();
-    let Some(surf) = bt::surface_transformed(f).ok().flatten() else {
-        return out;
-    };
-    let Ok((u1, u2, v1, v2)) = ctx.uv_bounds(f) else {
-        return out;
-    };
-    if !u1.is_finite() || !u2.is_finite() || !v1.is_finite() || !v2.is_finite() {
-        return out;
+        self.own_history().merge(&h);
+        Ok(())
     }
 
-    let mut fc = FaceClassifier::new();
-    let mut uvs: Vec<(f64, f64)> = Vec::new();
-    let um = 0.5 * (u1 + u2);
-    let vm = 0.5 * (v1 + v2);
-    if fc.perform(f, &Pnt2d::new(um, vm), 1.0e-5, false, 1.0e-5).is_ok()
-        && fc.state() == State::In
-    {
-        uvs.push((um, vm));
-    }
-
-    // Also sample a light interior grid (up to 4 extra well-spaced points) so concave-fillet
-    // air cells cannot slip past a single-point test.
-    'grid: for &(fi, fj) in &[
-        (2.0, 2.0),
-        (6.0, 2.0),
-        (2.0, 6.0),
-        (6.0, 6.0),
-        (4.0, 2.0),
-        (4.0, 6.0),
-        (2.0, 4.0),
-        (6.0, 4.0),
-    ] {
-        let u = u1 + (u2 - u1) * fi / 8.0;
-        let v = v1 + (v2 - v1) * fj / 8.0;
-        if fc.perform(f, &Pnt2d::new(u, v), 1.0e-5, false, 1.0e-5).is_ok()
-            && fc.state() == State::In
-        {
-            uvs.push((u, v));
-            if uvs.len() >= 5 {
-                break 'grid;
-            }
+    /// Joins faces and edges that the cutting has split, but not those of the input.
+    fn simplify_result(&mut self) -> Result<()> {
+        if self.shape_state.shape.is_same(&self.input_shape) {
+            return Ok(());
         }
-    }
-
-    if uvs.is_empty() {
-        // Finer search when face is thin/curved and coarse points missed.
-        'fine: for i in 1..=7 {
-            let u = u1 + (u2 - u1) * (i as f64) / 8.0;
-            for j in 1..=7 {
-                let v = v1 + (v2 - v1) * (j as f64) / 8.0;
-                if fc.perform(f, &Pnt2d::new(u, v), 1.0e-5, false, 1.0e-5).is_ok()
-                    && fc.state() == State::In
-                {
-                    uvs.push((u, v));
-                    break 'fine;
-                }
-            }
+        let mut unifier = UnifySameDomain::from_shape(self.shape_state.shape.clone(), true, true, false);
+        unifier.allow_internal_edges(false);
+        if self.map_shape.is_empty() {
+            map_shapes_all(&self.shape_state.shape, &mut self.map_shape, true, true);
         }
-    }
-    if uvs.is_empty() {
-        uvs.push((um, vm));
+        self.inputs_map.iter().filter(|s| self.map_shape.contains(s)).for_each(|s| unifier.keep_shape(s));
+        unifier.build()?;
+        self.shape_state.shape = unifier.shape().clone();
+        if self.has_history() {
+            self.own_history().merge(unifier.history());
+        }
+        Ok(())
     }
 
-    let eps = (cell_diag * 2.0e-3).clamp(1.0e-4, 0.05);
-    for (u, v) in uvs {
-        let Ok(d1) = surf.d1(u, v) else {
-            continue;
+    /// The result gets the type of the input.
+    fn post_treat(&mut self) -> Result<()> {
+        let input_type = self.input_shape.shape_type();
+        if self.shape_state.shape.shape_type() == input_type {
+            return Ok(());
+        }
+        let mut solids = Explorer::find(&self.shape_state.shape, ShapeEnum::Solid);
+        self.shape_state.shape = if input_type == ShapeEnum::Solid {
+            Iterator::next(&mut solids).ok_or(Error::Failed("BOPAlgo_RemoveFeatures: no solid is left"))?
+        } else {
+            let res = tools::make_container(input_type);
+            solids.try_for_each(|s| BRepBuilder.add(&res, &s))?;
+            res
         };
-        let mut n = d1.d1u.crossed(&d1.d1v);
-        if n.normalize().is_err() {
-            continue;
-        }
-        if f.as_shape().orientation() == Orientation::Reversed {
-            n.reverse();
-        }
-        let p_out = d1.p.translated(&n.multiplied(eps));
-        let p_in = d1.p.translated(&n.multiplied(-eps));
-        if cell_clf.perform(&p_out, 1.0e-5).is_ok()
-            && cell_clf.state() == State::In
-            && cell_clf.perform(&p_in, 1.0e-5).is_ok()
-            && cell_clf.state() == State::Out
-        {
-            n.reverse();
-        }
-        out.push((d1.p, n));
+        Ok(())
     }
-    out
 }
 
-fn record_history(
-    hist: &mut History,
-    orig_solid: &Shape,
-    orig_faces: &[Face],
-    is_deleted: &[bool],
-    orig_surfs: &[Option<(HSurface, f64)>],
-    result_solid: &Shape,
-) {
-    hist.add_modified(orig_solid, result_solid);
-    let res_faces = collect_faces(result_solid);
-    let res_surfs: Vec<Option<(HSurface, f64)>> = res_faces
-        .iter()
-        .map(|rf| {
-            let sgn = if rf.as_shape().orientation() == Orientation::Reversed {
-                -1.0
-            } else {
-                1.0
-            };
-            bt::surface_transformed(rf)
-                .ok()
-                .flatten()
-                .map(|s| (canonize_surface(s), sgn))
-        })
-        .collect();
+/// What `GetOriginalFaces` finds in the solids.
+#[derive(Default)]
+struct OriginalFaces {
+    /// The faces that must have a trace in the result.
+    to_be_kept: IndexedMapOfShape,
+    internal_shapes: Vec<Shape>,
+    /// The faces with one solid only, whose orientation tells a valid solid.
+    to_check_ori: MapOfShape,
+    solids_to_rebuild: IndexedMapOfShape,
+    /// Faces between two solids.
+    shared_faces: Vec<Shape>,
+    untouched_solids: Vec<Shape>,
+}
 
-    for (i, orig_f) in orig_faces.iter().enumerate() {
-        if is_deleted[i] {
-            hist.remove(orig_f.as_shape());
-            continue;
+/// Makes the faces that fill the gap which one feature leaves (`FillGap`).
+struct FillGap {
+    run_parallel: bool,
+    feature: Shape,
+    feature_faces: MapOfShape,
+    has_adjacent_faces: bool,
+    /// The solids that the feature and the faces beside it belong to.
+    solids: IndexedMapOfShape,
+    /// The faces beside the feature, and what takes their place.
+    faces: IndexedDataMapOfShapeListOfShape,
+    history: History,
+}
+
+impl FillGap {
+    fn new(feature: &Shape, run_parallel: bool) -> FillGap {
+        FillGap {
+            run_parallel,
+            feature: feature.clone(),
+            feature_faces: MapOfShape::new(),
+            has_adjacent_faces: false,
+            solids: IndexedMapOfShape::new(),
+            faces: IndexedDataMapOfShapeListOfShape::new(),
+            history: History::new(),
         }
-        let Some((ref os, osgn)) = orig_surfs[i] else {
-            continue;
+    }
+
+    fn perform(&mut self, ef_map: &IndexedDataMapOfShapeListOfShape, fs_map: &IndexedDataMapOfShapeListOfShape) {
+        if self.perform_steps(ef_map, fs_map).is_err() {
+            // Faces beside the feature without images: the feature gets its warning.
+            self.has_adjacent_faces = true;
+            self.faces.clear();
+        }
+    }
+
+    fn perform_steps(
+        &mut self,
+        ef_map: &IndexedDataMapOfShapeListOfShape,
+        fs_map: &IndexedDataMapOfShapeListOfShape,
+    ) -> Result<()> {
+        let adjacent = self.find_adjacent_faces(ef_map, fs_map);
+        self.has_adjacent_faces = !adjacent.is_empty();
+        if self.has_adjacent_faces {
+            let extended = self.extend_adjacent_faces(&adjacent)?;
+            self.trim_extended_faces(&extended)?;
+        }
+        Ok(())
+    }
+
+    fn find_adjacent_faces(
+        &mut self,
+        ef_map: &IndexedDataMapOfShapeListOfShape,
+        fs_map: &IndexedDataMapOfShapeListOfShape,
+    ) -> IndexedMapOfShape {
+        fn ancestors<'a>(map: &'a IndexedDataMapOfShapeListOfShape, s: &Shape) -> &'a [Shape] {
+            map.seek(s).map_or(&[], Vec::as_slice)
+        }
+        let mut adjacent = IndexedMapOfShape::new();
+        for f in topods::Iterator::of(&self.feature) {
+            self.feature_faces.add(&f);
+        }
+        for f in topods::Iterator::of(&self.feature) {
+            for e in Explorer::find(&f, ShapeEnum::Edge) {
+                ancestors(ef_map, &e).iter().filter(|af| !self.feature_faces.contains(af)).for_each(|af| {
+                    adjacent.add(af);
+                });
+            }
+            ancestors(fs_map, &f).iter().for_each(|s| {
+                self.solids.add(s);
+            });
+        }
+        // The solids that only touch the faces beside the feature.
+        for fa in adjacent.iter() {
+            for e in Explorer::find(fa, ShapeEnum::Edge) {
+                for faa in ancestors(ef_map, &e) {
+                    ancestors(fs_map, faa).iter().for_each(|s| {
+                        self.solids.add(s);
+                    });
+                }
+            }
+        }
+        adjacent
+    }
+
+    /// The faces grow on each side by the diagonal of the box of the feature.
+    fn extend_adjacent_faces(&mut self, adjacent: &IndexedMapOfShape) -> Result<IndexedDataMapOfShape<Face>> {
+        let mut feature_box = BndBox::new();
+        occt_bnd::brep_bnd_lib::add(&self.feature, &mut feature_box, true)
+            .map_err(|_| Error::Failed("BRepBndLib::Add"))?;
+        let length = feature_box.square_extent().sqrt();
+        let mut extended = IndexedDataMapOfShape::new();
+        for f in adjacent.iter() {
+            let f_ext = extend_face(&Face::try_from(f.clone())?, length, [true; 4])?;
+            self.history.add_modified(f, &f_ext);
+            extended.add(f, f_ext);
+        }
+        Ok(extended)
+    }
+
+    /// Cuts the extended faces with each other, and then each with the borders of its original face.
+    fn trim_extended_faces(&mut self, extended: &IndexedDataMapOfShape<Face>) -> Result<()> {
+        let mut gf_inter = Builder::new();
+        extended.values().iter().for_each(|f| gf_inter.add_argument(f.as_shape().clone()));
+        gf_inter.set_run_parallel(self.run_parallel);
+        let int_result = if gf_inter.arguments().len() > 1 {
+            gf_inter.perform();
+            if gf_inter.has_errors() {
+                return Ok(());
+            }
+            if let Some(h) = gf_inter.history() {
+                self.history.merge(h);
+            }
+            gf_inter.shape().clone()
+        } else {
+            gf_inter.arguments().first().cloned().unwrap_or_default()
         };
-        let mut matched = false;
-        for (j, rf) in res_faces.iter().enumerate() {
-            let Some((ref rs, rsgn)) = res_surfs[j] else {
+        let mut ef_ext_map = IndexedDataMapOfShapeListOfShape::new();
+        map_shapes_and_ancestors(&int_result, ShapeEnum::Edge, ShapeEnum::Face, &mut ef_ext_map);
+        let mut feature_edges = IndexedMapOfShape::new();
+        map_shapes(&self.feature, ShapeEnum::Edge, &mut feature_edges);
+        for (f_original, f_ext) in extended.iter() {
+            self.trim_face(f_ext, &Face::try_from(f_original.clone())?, &feature_edges, &ef_ext_map, &gf_inter)?;
+        }
+        Ok(())
+    }
+
+    fn trim_face(
+        &mut self,
+        f_ext: &Face,
+        f_original: &Face,
+        feature_edges: &IndexedMapOfShape,
+        ef_ext_map: &IndexedDataMapOfShapeListOfShape,
+        gf_inter: &Builder,
+    ) -> Result<()> {
+        // The outer border of the extended face. Pieces of the face that reach it are not wanted.
+        let mut ext_edges = MapOfShape::new();
+        for e in edges(f_ext.as_shape())? {
+            if bt::degenerated(&e) || bt::is_closed_on_face(&e, f_ext) {
                 continue;
-            };
-            let same = Arc::ptr_eq(os, rs) && (osgn - rsgn).abs() < 1.0e-5
-                || surfaces_coincident(os.as_ref(), osgn, rs.as_ref(), rsgn);
-            if same {
-                if !rf.as_shape().is_same(orig_f.as_shape()) {
-                    hist.add_modified(orig_f.as_shape(), rf.as_shape());
+            }
+            for e_im in take_modified(e.as_shape(), gf_inter) {
+                let faces = ef_ext_map.seek(&e_im).ok_or(Error::Failed("BOPAlgo_RemoveFeatures: an edge without a face"))?;
+                if faces.len() == 1 {
+                    ext_edges.add(&e_im);
                 }
-                matched = true;
             }
         }
-        if !matched {
-            hist.remove(orig_f.as_shape());
+
+        let mut gf_trim = Builder::new();
+        gf_trim.set_arguments(take_modified(f_ext.as_shape(), gf_inter));
+        let mut edges_to_check_ori = MapOfShape::new();
+        for e in edges(f_original.as_shape())? {
+            if feature_edges.contains(e.as_shape()) {
+                continue;
+            }
+            gf_trim.add_argument(e.as_shape().clone());
+            if !bt::degenerated(&e)
+                && !bt::is_closed_on_face(&e, f_original)
+                && !edges_to_check_ori.add(e.as_shape())
+            {
+                edges_to_check_ori.remove(e.as_shape());
+            }
+        }
+        // The faces are not cut with each other again.
+        gf_trim.set_glue(GlueEnum::Shift);
+        gf_trim.set_run_parallel(self.run_parallel);
+        gf_trim.set_non_destructive(true);
+        gf_trim.perform();
+        if gf_trim.has_errors() {
+            return Ok(());
+        }
+
+        let splits = gf_trim.shape().clone();
+        let mut trimmed: Vec<Shape> = Explorer::find(&splits, ShapeEnum::Face)
+            .filter(|sp| !Explorer::find(sp, ShapeEnum::Edge).any(|e| ext_edges.contains(&e)))
+            .collect();
+        if trimmed.len() > 1 {
+            let mut ef_map = IndexedDataMapOfShapeListOfShape::new();
+            for f in &trimmed {
+                map_shapes_and_ancestors(f, ShapeEnum::Edge, ShapeEnum::Face, &mut ef_map);
+            }
+            let (mut to_avoid, valid) = find_extra_shapes(&ef_map, &edges_to_check_ori, &mut gf_trim)?;
+            if trimmed.len() as i64 - to_avoid.extent() as i64 > 1 {
+                // Of blocks that do not hang together only those with a valid face are taken.
+                let left: Vec<Shape> = trimmed.iter().filter(|f| !to_avoid.contains(f)).cloned().collect();
+                let blocks = tools::make_connexity_blocks_compounds(&compound(&left)?, ShapeEnum::Edge, ShapeEnum::Face);
+                if blocks.len() > 1 {
+                    for cb in blocks.iter().filter(|cb| !topods::Iterator::of(cb).any(|f| valid.contains(&f))) {
+                        topods::Iterator::of(cb).for_each(|f| {
+                            to_avoid.add(&f);
+                        });
+                    }
+                }
+            }
+            trimmed.retain(|f| !to_avoid.contains(f));
+        } else if trimmed.is_empty() {
+            trimmed = Explorer::find(&splits, ShapeEnum::Face).collect();
+        }
+        if !trimmed.is_empty() {
+            remove_internal_wires(&trimmed, &mut Vec::new())?;
+            self.faces.add(f_original.as_shape(), trimmed.clone());
+        }
+
+        if let Some(h) = gf_trim.history() {
+            self.history.merge(h);
+        }
+        let mut in_result = IndexedMapOfShape::new();
+        trimmed.iter().for_each(|f| map_shapes_all(f, &mut in_result, true, true));
+        let mut removed = History::new();
+        make_removed(&[splits], &mut removed, &in_result);
+        self.history.merge(&removed);
+        Ok(())
+    }
+}
+
+fn compound(shapes: &[Shape]) -> Result<Shape> {
+    let c = BRepBuilder.make_compound().into_shape();
+    shapes.iter().try_for_each(|s| BRepBuilder.add(&c, s))?;
+    Ok(c)
+}
+
+fn edges(s: &Shape) -> Result<Vec<Edge>> {
+    Explorer::find(s, ShapeEnum::Edge).map(|e| Ok(Edge::try_from(e)?)).collect()
+}
+
+/// `MakeRemoved`: all shapes of the list are removed in the history, but for those of `keep`.
+fn make_removed(shapes: &[Shape], history: &mut History, keep: &IndexedMapOfShape) {
+    let mut m = IndexedMapOfShape::new();
+    shapes.iter().for_each(|s| map_shapes_all(s, &mut m, true, true));
+    for s in m.iter().filter(|s| !keep.contains(s) && History::is_supported_type(s)) {
+        history.remove(s);
+    }
+}
+
+/// `FindInternals`: the internal shapes of a face or a solid, and the parts of it that have some.
+fn find_internals(s: &Shape, internals: &mut Vec<Shape>) {
+    let is_internal = |s: &Shape| s.orientation() == Orientation::Internal;
+    internals.extend(topods::Iterator::of(s).filter(|ss| is_internal(ss) || topods::Iterator::of(ss).any(|x| is_internal(&x))));
+}
+
+fn remove_internal_wires(shapes: &[Shape], removed: &mut Vec<Shape>) -> Result<()> {
+    for f in shapes.iter().flat_map(|s| Explorer::find(s, ShapeEnum::Face)) {
+        let mut wires = Vec::new();
+        find_internals(&f, &mut wires);
+        if !wires.is_empty() {
+            f.set_free(true);
+            wires.iter().try_for_each(|w| BRepBuilder.remove(&f, w))?;
+            f.set_free(false);
+            removed.extend(wires);
         }
     }
+    Ok(())
+}
+
+/// `GetValidSolids`: the solids of the result without those that fill holes of the original shape or that consist of
+/// faces beside the feature only.
+fn get_valid_solids(
+    mv: &mut Builder,
+    orig: &OriginalFaces,
+    orig_faces: &Shape,
+    nb_sol: usize,
+    removed_shapes: &mut Vec<Shape>,
+) -> Result<Vec<Shape>> {
+    let mut lsr: Vec<Shape> = Explorer::find(mv.shape(), ShapeEnum::Solid).collect();
+    if lsr.len() > nb_sol {
+        let mut fs_map = IndexedDataMapOfShapeListOfShape::new();
+        map_shapes_and_ancestors(mv.shape(), ShapeEnum::Face, ShapeEnum::Solid, &mut fs_map);
+        let (to_avoid, _) = find_extra_shapes(&fs_map, &orig.to_check_ori, mv)?;
+        lsr.retain(|s| !to_avoid.contains(s));
+    }
+    if lsr.len() > nb_sol {
+        avoid_extra_shared_faces(&mut lsr, &orig.shared_faces, mv, removed_shapes);
+    }
+    if lsr.len() > nb_sol {
+        let mut orig_faces_res = MapOfShape::new();
+        for f in Explorer::find(orig_faces, ShapeEnum::Face) {
+            take_modified(&f, mv).iter().for_each(|s| {
+                orig_faces_res.add(s);
+            });
+        }
+        lsr.retain(|s| {
+            let of_original = Explorer::find(s, ShapeEnum::Face).any(|f| orig_faces_res.contains(&f));
+            if !of_original {
+                removed_shapes.push(s.clone());
+            }
+            of_original
+        });
+    }
+    Ok(lsr)
+}
+
+/// `FindExtraShapes`: looks which shapes hold the images of the shapes to check in the wrong orientation, and so may fill
+/// a hole of the original shape. Gives those to avoid and the valid ones.
+fn find_extra_shapes(
+    connections: &IndexedDataMapOfShapeListOfShape,
+    to_check_ori: &MapOfShape,
+    builder: &mut Builder,
+) -> Result<(MapOfShape, MapOfShape)> {
+    let (mut to_avoid, mut valid) = (MapOfShape::new(), MapOfShape::new());
+    for s in to_check_ori.iter() {
+        for s_im in take_modified(s, builder) {
+            for to_validate in connections.seek(&s_im).map_or(&[][..], Vec::as_slice) {
+                if valid.contains(to_validate) {
+                    continue;
+                }
+                let in_shape = Explorer::find(to_validate, s_im.shape_type())
+                    .find(|x| x.is_same(&s_im))
+                    .ok_or(Error::Failed("BOPAlgo_RemoveFeatures: FindShape"))?;
+                if tools::is_split_to_reverse(&in_shape, s, &mut builder.context).0 {
+                    to_avoid.add(to_validate);
+                } else {
+                    valid.add(to_validate);
+                }
+            }
+        }
+    }
+    valid.iter().for_each(|s| {
+        to_avoid.remove(s);
+    });
+    Ok((to_avoid, valid))
+}
+
+/// `AvoidExtraSharedFaces`: faces between two solids that were not there before are left out, and the solids are built
+/// without them.
+fn avoid_extra_shared_faces(solids: &mut Vec<Shape>, shared: &[Shape], builder: &Builder, extra_faces: &mut Vec<Shape>) {
+    let mut shared_splits = MapOfShape::new();
+    for s in shared.iter().flat_map(|s| take_modified(s, builder)) {
+        shared_splits.add(&s);
+    }
+    let mut fs_map = IndexedDataMapOfShapeListOfShape::new();
+    for s in solids.iter() {
+        map_shapes_and_ancestors(s, ShapeEnum::Face, ShapeEnum::Solid, &mut fs_map);
+    }
+    let (arguments, extra): (Vec<Shape>, Vec<Shape>) = solids
+        .iter()
+        .flat_map(|s| Explorer::find(s, ShapeEnum::Face))
+        .partition(|f| fs_map.seek(f).is_none_or(|l| l.len() != 2) || shared_splits.contains(f));
+    if extra.is_empty() {
+        return;
+    }
+    let mut bs = BuilderSolid::new();
+    bs.set_avoid_internal_shapes(true);
+    bs.set_shapes(arguments);
+    bs.perform();
+    if !bs.has_errors() {
+        *solids = bs.areas().to_vec();
+        extra_faces.extend(extra);
+    }
+}
+
+/// `FillSolidsHistory`: what became of the solids. A solid that has kept all its faces takes its place in the result again.
+fn solids_history(
+    sol_in: &IndexedMapOfShape,
+    solids: &mut [Shape],
+    adj_faces: &IndexedDataMapOfShapeListOfShape,
+    builder: &mut Builder,
+) -> History {
+    let mut h = History::new();
+    for s_in in sol_in.iter() {
+        let Some(k) = find_solid(s_in, solids, adj_faces, builder) else {
+            h.remove(s_in);
+            continue;
+        };
+        let (mut st_in, mut st_out) = (ShapeSet::new(), ShapeSet::new());
+        st_in.add(s_in, ShapeEnum::Face);
+        st_out.add(&solids[k], ShapeEnum::Face);
+        if st_in.is_equal(&st_out) {
+            // The first of the same solids.
+            let first = solids.iter().position(|s| s.is_same(&solids[k])).unwrap_or(k);
+            solids[first] = s_in.clone();
+        } else {
+            h.add_modified(s_in, &solids[k]);
+        }
+    }
+    h
+}
+
+/// `TakeModified`: the images of a shape, or the shape when it is as it was.
+fn take_modified(s: &Shape, builder: &Builder) -> Vec<Shape> {
+    let modified = builder.modified(s);
+    if modified.is_empty() && !builder.is_deleted(s) {
+        vec![s.clone()]
+    } else {
+        modified.to_vec()
+    }
+}
+
+/// `FindSolid`: which of the solids is the image of `s_in`. It has an image of one of its faces, turned the same way.
+fn find_solid(
+    s_in: &Shape,
+    solids: &[Shape],
+    adj_faces: &IndexedDataMapOfShapeListOfShape,
+    builder: &mut Builder,
+) -> Option<usize> {
+    for fs in Explorer::find(s_in, ShapeEnum::Face) {
+        let mut images = MapOfShape::new();
+        let of_face = adj_faces.seek(&fs).map_or(std::slice::from_ref(&fs), Vec::as_slice);
+        for f in of_face.iter().flat_map(|f| take_modified(f, builder)) {
+            images.add(&f);
+        }
+        for (k, sol) in solids.iter().enumerate() {
+            for f in Explorer::find(sol, ShapeEnum::Face).filter(|f| images.contains(f)) {
+                if !tools::is_split_to_reverse(&f, &fs, &mut builder.context).0 {
+                    return Some(k);
+                }
+            }
+        }
+    }
+    None
 }

@@ -5613,6 +5613,33 @@ mod tests {
         let _ = std::fs::remove_file(&stl);
     }
 
+    /// Ruled walls between turned copies of the profile: half way between two of them each corner lies in the middle of
+    /// a chord, so the section there is the profile times cos(turn / 2) (Simpson's rule is exact for the volume).
+    #[test]
+    fn a_twisted_gear_with_many_teeth_has_the_volume_of_its_sections() {
+        let profile = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians());
+        let next = profile.iter().skip(1).chain(&profile[..1]);
+        let area = profile
+            .iter()
+            .zip(next)
+            .map(|(p, q)| p.0 * q.1 - p.1 * q.0)
+            .sum::<f64>()
+            .abs()
+            / 2.0;
+        for (height, twist) in [(10.0, 0.55), (20.0, -1.1), (6.0, 0.3)] {
+            let sections = (f64::abs(twist) / 0.12).ceil().max(2.0);
+            let middle = area * (twist / sections / 2.0).cos().powi(2);
+            let right = height / 6.0 * (2.0 * area + 4.0 * middle);
+            let mut b = OcctBackend::new();
+            let gear = b.gear_prism(&profile, height, twist).unwrap();
+            let got = b.volume(gear).unwrap();
+            assert!(
+                (got - right).abs() < 1e-6 * right,
+                "twist {twist}: volume {got}, right is {right}"
+            );
+        }
+    }
+
     #[test]
     fn gear_prism_rejects_a_degenerate_profile_not_crashing() {
         let mut b = OcctBackend::new();

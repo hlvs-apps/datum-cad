@@ -384,10 +384,10 @@ impl VinertGK {
         };
         while is_more {
             match &mut dom {
-                None => surf.load_iso(false, IsoType::IsoU),
+                None => surf.load_iso(false, IsoType::IsoU)?,
                 Some(d) => {
                     // OCCT ignores the result of Load(edge) here.
-                    let _ = surf.load_edge(&d.value());
+                    let _ = surf.load_edge(&d.value())?;
                 }
             }
             let t_min = surf.first_parameter();

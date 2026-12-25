@@ -7,6 +7,7 @@ use occt_geom::geom2d::{Circle2d, Curve2d};
 use occt_geom::{BSplineSurface, Surface};
 use occt_gp::{Ax2d, Dir2d, Pnt, Pnt2d};
 use occt_mesh::{IncrementalMesh, Parameters, STATUS_FAILURE};
+use occt_topo::brep_tools;
 
 fn make_curved_bicubic_bspline_face(
     scale: f64,
@@ -185,6 +186,8 @@ fn occt_issue_1906_coarse_bspline_face_triangulation() {
     for (label, face) in &cases {
         for &ang in &[0.5, 1.0, 2.0] {
             for &defl in &[0.1, 1.0, 2.0, 5.0, 10.0, 50.0] {
+                // Else the mesh of the last round would do for this one.
+                brep_tools::clean(face, false).unwrap();
                 let mesher = IncrementalMesh::new(face.as_shape(), defl, false, ang);
                 assert!(mesher.is_done(), "{label} defl={defl} ang={ang}: is_done() must be true");
                 let status = mesher.status_flags();
@@ -219,6 +222,7 @@ fn occt_issue_1906_coarse_bspline_face_triangulation() {
                 relative: true,
                 ..Parameters::default()
             };
+            brep_tools::clean(face, false).unwrap();
             let mesher = IncrementalMesh::with_parameters(face.as_shape(), params);
             let status = mesher.status_flags();
             let tri = mesher.result().triangulation_for_face(face);
@@ -272,4 +276,62 @@ fn spindle_torus_patch_at_the_axis_meshes_quickly() {
     println!("spindle patch: {took:?}, status {status}, {nt} triangles");
     assert_eq!(status & STATUS_FAILURE, 0, "status={status}");
     assert!(nt > 0, "the patch is meshed");
+}
+
+/// Half a ring that lies on a plate: two arcs of the circle where they touch are edges inside of the lower half, and meet
+/// at its seam. OCCT gives that face no nodes but those on its edges (datum's #159).
+#[test]
+fn arcs_inside_of_a_torus_are_no_border() {
+    use occt_geom::geom2d::Line2d;
+    use occt_geom::ToroidalSurface;
+    use occt_topo::{Builder, Orientation};
+    let (big_r, r) = (3.0, 2.0);
+    let ring = Arc::new(Surface::Torus(ToroidalSurface::new(occt_gp::Ax3::default(), big_r, r).unwrap()));
+    let face = MakeFace::surface_bounds(&ring, 0.0, 2.0 * PI, PI, 2.0 * PI, 1e-7).unwrap().face_result().unwrap().clone();
+    let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(0.0, 1.5 * PI), Dir2d::DX)));
+    let mut wire = MakeWire::new();
+    for (from, to) in [(0.0, 0.5 * PI), (1.5 * PI, 2.0 * PI)] {
+        let e = MakeEdge::pcurve_params(&line, &ring, from, to).unwrap().edge().unwrap().clone();
+        occt_brepbuilder2::brep_lib::curves::build_curves3d(&e, 1e-6, occt_topo::brep::Continuity::C1, 14, 16).unwrap();
+        wire.add_edge(&e).unwrap();
+    }
+    Builder.add(&face, &wire.wire().unwrap().oriented(Orientation::Internal)).unwrap();
+    let deflection = 0.005;
+    let params = Parameters {
+        deflection,
+        enable_control_surface_deflection_all_surfaces: true,
+        ..Parameters::default()
+    };
+    let mesher = IncrementalMesh::with_parameters(&face, params);
+    assert_eq!(mesher.status_flags() & STATUS_FAILURE, 0);
+    let t = mesher.result().triangulation_for_face(&face).unwrap();
+    let area: f64 = t
+        .triangles
+        .iter()
+        .map(|n| {
+            let [a, b, c] = n.map(|i| t.nodes[i - 1].xyz());
+            b.subtracted(a).crossed(c.subtracted(a)).modulus() / 2.0
+        })
+        .sum();
+    // The integral of (R + r cos v) r over u in 0 .. 2 pi and v in pi .. 2 pi.
+    let exact = 2.0 * PI * PI * big_r * r;
+    assert!((area - exact).abs() < 0.01 * exact, "area {area} for {exact}");
+    // Every node lies on the ring.
+    for p in &t.nodes {
+        let off = (p.x().hypot(p.y()) - big_r).hypot(p.z()) - r;
+        assert!(off.abs() < 1e-9, "{off}");
+    }
+}
+
+/// A needle of a cone, whose seam would get more than a million points: no mesh, and it says so.
+#[test]
+fn a_cone_that_needs_too_many_points_is_a_failure() {
+    let cone = occt_prim::api::MakeOneAxis::cone(1e-3, 2e-3, 1e6).unwrap().solid().unwrap().into_shape();
+    let mesh = IncrementalMesh::perform(&cone, Parameters { deflection: 1e-4, ..Parameters::default() }).unwrap();
+    assert_eq!(mesh.status_flags(), STATUS_FAILURE);
+    let triangles = |f| occt_topo::brep::tool::triangulation(&f).0.map_or(0, |t| t.read().nb_triangles());
+    let faces: Vec<usize> = occt_topo::Explorer::new(&cone, occt_topo::ShapeEnum::Face, occt_topo::ShapeEnum::Shape)
+        .map(|f| triangles(occt_topo::Face::from_shape_unchecked(f)))
+        .collect();
+    assert!(faces[0] == 0 && faces[1] > 5 && faces[2] > 5, "{faces:?}");
 }

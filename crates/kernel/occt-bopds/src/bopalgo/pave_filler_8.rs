@@ -3,9 +3,8 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use crate::shape_ext::ShapeExt;
-use occt_extrema::geom_api::ProjectPointOnCurve;
-use occt_brepadaptor::curve::CurveAdaptor;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
+use occt_geom::geom2d::GeomCurve2d;
 use occt_gp::precision;
 use occt_int2d::GInter;
 use occt_topo::brep::tool as bt;
@@ -13,56 +12,48 @@ use occt_topo::{Edge, Face, Orientation, ShapeEnum, Vertex};
 
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{Pave, PaveBlockHandle, ShapeInfo};
+use crate::error::{Error, Result};
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::ProcessDE`.
-    pub(crate) fn process_de(&mut self) {
+    pub(crate) fn process_de(&mut self) -> Result<()> {
         let nb_s = self.ds().nb_source_shapes() as i32;
         for edge_idx in 0..nb_s {
-            let (shape_type, has_flag, nf, sub_first) = {
-                let si = self.ds().shape_info(edge_idx);
-                let (hf, fl) = si.has_flag_out();
-                let sf = si.sub_shapes().first().copied().unwrap_or(-1);
-                (si.shape_type(), hf, fl, sf)
-            };
-            if shape_type != ShapeEnum::Edge || !has_flag || sub_first < 0 {
+            let si = self.ds().shape_info(edge_idx);
+            let (has_flag, nf) = si.has_flag_out();
+            if si.shape_type() != ShapeEnum::Edge || !has_flag {
                 continue;
             }
+            let first = *si.sub_shapes().first().ok_or(Error::NoSuchObject("BOPAlgo_PaveFiller::ProcessDE: no vertex"))?;
             let nf_type = self.ds().shape_info(nf).shape_type();
-            let nv = self.ds().get_same_domain_index(sub_first);
+            let nv = self.ds().get_same_domain_index(first);
 
             if nf_type == ShapeEnum::Face {
                 let lpb_out = self.find_pave_blocks(nv, nf);
                 if !lpb_out.is_empty() {
-                    let pbd_opt = self.ds_mut().change_pave_blocks(edge_idx).first().cloned();
-                    if let Some(pbd) = pbd_opt {
-                        self.fill_paves_de(nv, edge_idx, nf, &lpb_out, &pbd);
-                        self.ds_mut().update_pave_block(&pbd);
-                    }
+                    let Some(pbd) = self.ds_mut().change_pave_blocks(edge_idx)?.first().cloned() else {
+                        continue;
+                    };
+                    self.fill_paves_de(nv, edge_idx, nf, &lpb_out, &pbd)?;
+                    self.ds_mut().update_pave_block(&pbd);
                 }
-                self.make_split_edge_de(edge_idx, nf);
+                self.make_split_edge_de(edge_idx, nf)?;
             } else if nf_type == ShapeEnum::Edge {
-                let Some(de) = self.ds().shape(edge_idx).as_edge() else {
-                    continue;
-                };
-                let Some(vn) = self.ds().shape(nv).as_vertex() else {
-                    continue;
-                };
-                let e_shape = de.as_shape().empty_copied();
-                let e = e_shape.as_edge().unwrap().clone();
+                let e = Edge::from_shape_unchecked(self.ds().shape(edge_idx).empty_copied());
                 let bb = occt_topo::Builder;
-                let _ = bb.add(e.as_shape(), vn.as_shape());
-                let _ = bb.degenerated(&e, true);
-                let _ = bb.update_edge_tol(&e, precision::confusion());
+                bb.add(e.as_shape(), self.vertex(nv)?.as_shape())?;
+                bb.degenerated(&e, true)?;
+                bb.update_edge_tol(&e, precision::confusion())?;
                 let mut si = ShapeInfo::new();
                 si.set_shape_type(ShapeEnum::Edge);
                 si.set_shape(e.into_shape());
                 let n_en = self.ds_mut().append_shape_info(si);
-                if let Some(pbd) = self.ds_mut().change_pave_blocks(edge_idx).first() {
+                if let Some(pbd) = self.ds_mut().change_pave_blocks(edge_idx)?.first() {
                     pbd.borrow_mut().set_edge(n_en);
                 }
             }
         }
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::FindPaveBlocks`.
@@ -81,34 +72,21 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_PaveFiller::MakeSplitEdge(nDE, nDF)`.
-    pub(crate) fn make_split_edge_de(&mut self, n_de: i32, n_df: i32) {
-        let Some(mut de) = self.ds().shape(n_de).as_edge() else {
-            return;
-        };
+    pub(crate) fn make_split_edge_de(&mut self, n_de: i32, n_df: i32) -> Result<()> {
+        let mut de = self.edge(n_de)?;
         de.set_orientation(Orientation::Forward);
-        let Some(df) = self.ds().shape(n_df).as_face() else {
-            return;
-        };
+        let df = self.face(n_df)?;
 
-        let pbs: Vec<PaveBlockHandle> = self.ds_mut().change_pave_blocks(n_de).to_vec();
+        let pbs: Vec<PaveBlockHandle> = self.ds_mut().change_pave_blocks(n_de)?.to_vec();
         let nb_pb = pbs.len();
-        if nb_pb == 0 {
-            self.ds_mut().change_shape_info(n_de).set_reference(-1);
-            return;
-        }
         for pb in pbs {
             let (nv1, t1) = pb.borrow().pave1().contents();
             let (nv2, t2) = pb.borrow().pave2().contents();
             if self.ds().is_new_shape(nv1) || nb_pb > 1 {
-                let (Some(mut v1), Some(mut v2)) = (
-                    self.ds().shape(nv1).as_vertex(),
-                    self.ds().shape(nv2).as_vertex(),
-                ) else {
-                    continue;
-                };
+                let (mut v1, mut v2) = (self.vertex(nv1)?, self.vertex(nv2)?);
                 v1.set_orientation(Orientation::Forward);
                 v2.set_orientation(Orientation::Reversed);
-                let sp = make_split_edge_1(&de, &df, &v1, t1, &v2, t2);
+                let sp = make_split_edge_1(&de, &df, &v1, t1, &v2, t2)?;
                 let mut si = ShapeInfo::new();
                 si.set_shape_type(ShapeEnum::Edge);
                 si.set_shape(sp.into_shape());
@@ -117,11 +95,12 @@ impl PaveFiller {
             } else {
                 // Clear before resetting reference: `change_pave_blocks` allocates a new
                 // pool entry if `reference < 0` (unlike C++'s cached `aLPB` reference).
-                self.ds_mut().change_pave_blocks(n_de).clear();
+                self.ds_mut().change_pave_blocks(n_de)?.clear();
                 self.ds_mut().change_shape_info(n_de).set_reference(-1);
                 break;
             }
         }
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::FillPaves`.
@@ -132,85 +111,69 @@ impl PaveFiller {
         n_fd: i32,
         lpb_out: &[PaveBlockHandle],
         pbd: &PaveBlockHandle,
-    ) {
-        let (Some(dv), Some(de), Some(df)) = (
-            self.ds().shape(n_vd).as_vertex(),
-            self.ds().shape(n_ed).as_edge(),
-            self.ds().shape(n_fd).as_face(),
-        ) else {
-            return;
-        };
+    ) -> Result<()> {
+        let (dv, de, df) = (self.vertex(n_vd)?, self.edge(n_ed)?, self.face(n_fd)?);
         let tol_v = bt::tolerance_vertex(&dv);
-        let Ok(bas) = self.context.surface_adaptor(&df) else {
-            return;
-        };
+        let bas = self.context.surface_adaptor(&df)?;
         let u_res = bas.u_resolution(tol_v);
         let v_res = bas.v_resolution(tol_v);
         let tol_int = precision::p_confusion().max(u_res.max(v_res));
 
         let (Some(c2d_de), td1, td2, _) = bt::curve_on_surface(&de, &df) else {
-            return;
+            return Ok(());
         };
-        let (Ok(p1), Ok(p2)) = (
-            occt_geom::geom2d::GeomCurve2d::value(c2d_de.as_ref(), td1),
-            occt_geom::geom2d::GeomCurve2d::value(c2d_de.as_ref(), td2),
-        ) else {
-            return;
-        };
+        let (p1, p2) = (c2d_de.value(td1)?, c2d_de.value(td2)?);
         let u_dir = (p1.y() - p2.y()).abs() < precision::p_confusion();
         let tol_cmp = precision::p_confusion().max(if u_dir { u_res } else { v_res });
 
-        let Ok(gac1) = occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d_de, td1, td2) else {
-            return;
-        };
+        let gac1 = occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d_de, td1, td2)?;
 
         for pb in lpb_out {
             let ne = pb.borrow().edge();
             if ne < 0 {
                 continue;
             }
-            let Some(e) = self.ds().shape(ne).as_edge() else {
-                continue;
-            };
+            let e = self.edge(ne)?;
             let (Some(c2d), t1, t2, _) = bt::curve_on_surface(&e, &df) else {
                 continue;
             };
-            let gac2_res = if matches!(c2d.as_ref(), occt_geom::geom2d::Curve2d::Line(_)) {
-                occt_geom::Geom2dAdaptorCurve::new(&c2d)
+            let gac2 = if matches!(c2d.as_ref(), occt_geom::geom2d::Curve2d::Line(_)) {
+                occt_geom::Geom2dAdaptorCurve::new(&c2d)?
             } else {
-                occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d, t1, t2)
-            };
-            let Ok(gac2) = gac2_res else {
-                continue;
+                occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d, t1, t2)?
             };
             let mut gi = GInter::new();
-            if gi.perform(&gac1, &gac2, tol_int, tol_int).is_ok() {
-                if gi.is_done() {
-                    let n_pts = gi.nb_points().unwrap_or(0);
-                    for i in 1..=n_pts {
-                        if let Ok(pt) = gi.point(i) {
-                            add_split_point(pbd, Pave::from(n_vd, pt.param_on_first()), tol_cmp);
-                        }
-                    }
-                    continue;
+            gi.perform(&gac1, &gac2, tol_int, tol_int)?;
+            let nb_points = if gi.is_done() { gi.nb_points()? } else { 0 };
+            for i in 1..=nb_points {
+                add_split_point(pbd, Pave::from(n_vd, gi.point(i)?.param_on_first()), tol_cmp);
+            }
+            if nb_points == 0 {
+                // The end of the edge, brought onto the degenerated edge.
+                let t = if n_vd == pb.borrow().pave1().index() {
+                    pb.borrow().pave1().parameter()
+                } else {
+                    pb.borrow().pave2().parameter()
+                };
+                let nearest = ProjectPointOnCurve2d::init(&c2d.value(t)?, &c2d_de, td1, td2)?;
+                if nearest.nb_points() > 0 {
+                    add_split_point(pbd, Pave::from(n_vd, nearest.lower_distance_parameter()?), tol_cmp);
                 }
             }
-            let _ = std::any::TypeId::of::<CurveAdaptor>();
-            let _ = std::any::TypeId::of::<ProjectPointOnCurve>();
         }
+        Ok(())
     }
 }
 
-fn make_split_edge_1(e_in: &Edge, f: &Face, v1: &Vertex, p1: f64, v2: &Vertex, p2: f64) -> Edge {
-    let e_shape = e_in.as_shape().empty_copied();
-    let e = e_shape.as_edge().unwrap().clone();
+fn make_split_edge_1(e_in: &Edge, f: &Face, v1: &Vertex, p1: f64, v2: &Vertex, p2: f64) -> Result<Edge> {
+    let e = Edge::from_shape_unchecked(e_in.as_shape().empty_copied());
     let bb = occt_topo::Builder;
-    let _ = bb.add(e.as_shape(), v1.as_shape());
-    let _ = bb.add(e.as_shape(), v2.as_shape());
-    let _ = bb.range_face(&e, f, p1, p2);
-    let _ = bb.degenerated(&e, true);
-    let _ = bb.update_edge_tol(&e, 1.0e-7);
-    e
+    bb.add(e.as_shape(), v1.as_shape())?;
+    bb.add(e.as_shape(), v2.as_shape())?;
+    bb.range_face(&e, f, p1, p2)?;
+    bb.degenerated(&e, true)?;
+    bb.update_edge_tol(&e, 1.0e-7)?;
+    Ok(e)
 }
 
 fn add_split_point(pbd: &PaveBlockHandle, pave: Pave, tol: f64) -> bool {

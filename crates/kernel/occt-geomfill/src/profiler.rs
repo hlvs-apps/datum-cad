@@ -171,6 +171,10 @@ impl GeomFillProfiler {
         } else {
             unify_by_setting_middle_knots(&mut self.sequence)?;
         }
+        // OCCT reads beyond the end of the shorter curves then.
+        if self.sequence.iter().any(|c| c.nb_poles() != self.sequence[0].nb_poles()) {
+            return Err(Error::Construction("GeomFill_Profiler::Perform: the sections have different numbers of poles"));
+        }
         self.is_done = true;
         Ok(())
     }
@@ -369,7 +373,8 @@ impl SectionGenerator for GeomFillSectionGenerator {
         _poles2d: &mut [Pnt2d],
         weights: &mut [f64],
     ) -> Result<()> {
-        let c = &self.profiler.sequence[(p - 1) as usize];
+        let c = usize::try_from(p - 1).ok().and_then(|i| self.profiler.sequence.get(i));
+        let c = c.ok_or(Error::OutOfRange("GeomFill_SectionGenerator::Section: more parameters than sections"))?;
         poles.copy_from_slice(c.poles());
         weights.copy_from_slice(&c.weights());
         Ok(())

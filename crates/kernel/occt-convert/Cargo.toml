@@ -8,11 +8,13 @@ description = "Port of OCCT 8.0.2 Convert, GeomConvert and Geom2dConvert: conics
 
 [dependencies]
 occt-gp = { path = "../occt-gp" }
+occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
+occt-topo = { path = "../occt-topo" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]

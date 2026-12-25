@@ -17,7 +17,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, Explorer, Face, Orientation, ShapeEnum, State, Wire};
 
 use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 
 /// Port of `IntTools_FClass2d`: classifies 2D points against a face's wire boundaries.
 pub struct FClass2d {

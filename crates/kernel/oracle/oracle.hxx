@@ -2,10 +2,15 @@
 // parsing them gets the very bits OCCT computed. Non-finite values are written as strings "inf", "-inf", "nan".
 #pragma once
 #include <cmath>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace oracle {
 inline std::string num(double v) {
@@ -28,13 +33,29 @@ inline std::string arr(const std::vector<double> &v) {
 }
 inline std::string str(const std::string &v) { return "\"" + v + "\""; }
 
-/// Deterministic inputs: splitmix64, so every run (and every machine) gets the same cases.
+/// Deterministic inputs: splitmix64, so every run (and every machine) gets the same cases. SEED=<number> gives others.
 struct Rng {
   uint64_t s;
-  explicit Rng(uint64_t seed) : s(seed) {}
+  explicit Rng(uint64_t seed) : s(seed + (std::getenv("SEED") ? std::strtoull(std::getenv("SEED"), nullptr, 10) * 1000003 : 0)) {}
   uint64_t next() { uint64_t z = (s += 0x9E3779B97F4A7C15ull); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
   double uniform(double a, double b) { return a + (b - a) * ((next() >> 11) * (1.0 / 9007199254740992.0)); }
 };
+
+/// Whether the call takes OCCT more than some seconds of computing: tried in a process of its own, which is stopped then.
+/// Some inputs keep it busy for minutes or hours; such a case is left out of the answers.
+template <class F> bool tooSlow(F call, int seconds = 5) {
+  std::fflush(nullptr);
+  const pid_t child = fork();
+  if (child == 0) {
+    const itimerval limit = {{0, 0}, {seconds, 0}};
+    setitimer(ITIMER_VIRTUAL, &limit, nullptr);
+    try { call(); } catch (...) {}
+    _exit(0);
+  }
+  int status = 0;
+  if (child > 0) waitpid(child, &status, 0);
+  return WIFSIGNALED(status) && WTERMSIG(status) == SIGVTALRM;
+}
 
 /// Streams `{"cases":[{...},{...}]}`: call begin(), case_(json) per case, end().
 struct Out {

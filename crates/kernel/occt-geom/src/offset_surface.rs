@@ -7,12 +7,11 @@
 //! Reverse and Transform clear it (OCCT does not recompute it), so a transformed copy evaluates through the
 //! generic offset formulas.
 //!
-//! Not ported: the Geom_OsculatingSurface branch (B-spline/Bezier bases with a degenerate boundary; the generic
-//! singular-point handling is used instead) and the AdvApprox approximation of UIso/VIso when there is no
-//! equivalent surface and the basis is not an extrusion (those return Error::NotImplemented).
+//! Not ported: the AdvApprox approximation of UIso/VIso when there is no equivalent surface and the basis is not an
+//! extrusion (those return Error::NotImplemented; `occt_approx2::geomlib::{u_iso, v_iso}` have it).
 
-mod cslib;
 pub(crate) mod eval;
+pub(crate) mod osculating;
 
 use std::sync::Arc;
 
@@ -21,6 +20,8 @@ use occt_gp::{gp, precision, sin_cos, GTrsf2d, Pnt, Trsf, Vec3};
 use crate::{
     Curve, Error, GeomCurve, GeomSurface, Result, Shape, SurfD1, SurfD2, SurfD3, Surface,
 };
+use osculating::OsculatingSurface;
+
 use crate::{ConicalSurface, CylindricalSurface, RectangularTrimmedSurface, SphericalSurface, ToroidalSurface};
 
 /// Geom_OffsetSurface.
@@ -31,53 +32,8 @@ pub struct OffsetSurface {
     basis_continuity: Shape,
     /// The Full evaluation representation (GeomEval_RepSurfaceDesc::Full), when set.
     rep: Option<Arc<Surface>>,
-    /// OCCT would build a Geom_OsculatingSurface with a degenerate boundary (B-spline/Bezier basis): singular
-    /// points then go through it, which is not ported (evaluation there returns Error::NotImplemented).
-    osculating: bool,
-}
-
-/// Geom_OsculatingSurface::isQPunctual: the iso at `param` has |D1| <= tol_max at 11 samples (TolMin = 0).
-fn is_q_punctual(s: &Surface, param: f64, iso_v: bool, tol_min: f64, tol_max: f64) -> Result<bool> {
-    let (u1, u2, v1, v2) = s.bounds();
-    let mut along = true;
-    let mut d1_norm_max: f64 = 0.;
-    if iso_v {
-        let step = (u2 - u1) / 10.;
-        let mut t = u1;
-        while t <= u2 {
-            let d = s.d1(t, param)?;
-            d1_norm_max = d1_norm_max.max(d.d1u.magnitude());
-            t += step;
-        }
-    } else {
-        let step = (v2 - v1) / 10.;
-        let mut t = v1;
-        while t <= v2 {
-            let d = s.d1(param, t)?;
-            d1_norm_max = d1_norm_max.max(d.d1v.magnitude());
-            t += step;
-        }
-    }
-    if d1_norm_max > tol_max || d1_norm_max < tol_min {
-        along = false;
-    }
-    Ok(along)
-}
-
-/// Whether Geom_OsculatingSurface::Init finds a degenerate boundary to build osculating surfaces along.
-fn has_osculating_boundary(s: &Surface) -> Result<bool> {
-    if !matches!(s, Surface::BSpline(_) | Surface::Bezier(_)) {
-        return Ok(false);
-    }
-    let tol = precision::confusion();
-    let (u1, u2, v1, v2) = s.bounds();
-    let a0 = is_q_punctual(s, v1, true, 0., tol)?;
-    let a1 = is_q_punctual(s, v2, true, 0., tol)?;
-    let a2 = is_q_punctual(s, u1, false, 0., tol)?;
-    let a3 = is_q_punctual(s, u2, false, 0., tol)?;
-    let along_u = a0 || a1;
-    let along_v = a2 || a3;
-    Ok((along_u || along_v) && !(along_u && along_v))
+    /// Geom_OsculatingSurface, when a side of a B-spline or Bezier basis is a point.
+    osculating: Option<Arc<OsculatingSurface>>,
 }
 
 /// MyAngularToleranceForG1 = Precision::Angular().
@@ -88,6 +44,10 @@ fn is_elementary(s: &Surface) -> bool {
 }
 
 impl OffsetSurface {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetSurface { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_OffsetSurface(S, Offset, isNotCheckC0 = false).
     pub fn new(s: Arc<Surface>, offset: f64, is_not_check_c0: bool) -> Result<OffsetSurface> {
         let mut o = OffsetSurface {
@@ -95,7 +55,7 @@ impl OffsetSurface {
             offset_value: offset,
             basis_continuity: Shape::C0,
             rep: None,
-            osculating: false,
+            osculating: None,
         };
         o.set_basis_surface(s, is_not_check_c0)?;
         Ok(o)
@@ -170,7 +130,7 @@ impl OffsetSurface {
             checking
         };
         self.rep = self.surface()?.map(Arc::new);
-        self.osculating = has_osculating_boundary(&checking_for_osc)?;
+        self.osculating = OsculatingSurface::new(&checking_for_osc, precision::confusion())?.map(Arc::new);
         Ok(())
     }
 
@@ -284,10 +244,8 @@ impl OffsetSurface {
         })
     }
 
-    /// True when OCCT would hold an osculating surface for a degenerate boundary of the basis (its evaluation at
-    /// singular points is not ported and returns Error::NotImplemented).
-    pub fn has_osculating_surface(&self) -> bool {
-        self.osculating
+    pub(crate) fn osculating_surface(&self) -> Option<&Arc<OsculatingSurface>> {
+        self.osculating.as_ref()
     }
 }
 
@@ -296,25 +254,25 @@ impl GeomSurface for OffsetSurface {
         if let Some(r) = &self.rep {
             return r.d0(u, v);
         }
-        eval::evaluate_d0(u, v, &self.basis, self.offset_value, self.osculating)?.ok_or(Error::UndefinedValue)
+        eval::evaluate_d0(u, v, &self.basis, self.offset_value, self.osculating.as_deref())?.ok_or(Error::UndefinedValue)
     }
     fn d1(&self, u: f64, v: f64) -> Result<SurfD1> {
         if let Some(r) = &self.rep {
             return r.d1(u, v);
         }
-        eval::evaluate_d1(u, v, &self.basis, self.offset_value, self.osculating)?.ok_or(Error::UndefinedDerivative)
+        eval::evaluate_d1(u, v, &self.basis, self.offset_value, self.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
     }
     fn d2(&self, u: f64, v: f64) -> Result<SurfD2> {
         if let Some(r) = &self.rep {
             return r.d2(u, v);
         }
-        eval::evaluate_d2(u, v, &self.basis, self.offset_value, self.osculating)?.ok_or(Error::UndefinedDerivative)
+        eval::evaluate_d2(u, v, &self.basis, self.offset_value, self.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
     }
     fn d3(&self, u: f64, v: f64) -> Result<SurfD3> {
         if let Some(r) = &self.rep {
             return r.d3(u, v);
         }
-        eval::evaluate_d3(u, v, &self.basis, self.offset_value, self.osculating)?.ok_or(Error::UndefinedDerivative)
+        eval::evaluate_d3(u, v, &self.basis, self.offset_value, self.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
     }
     fn dn(&self, u: f64, v: f64, nu: i32, nv: i32) -> Result<Vec3> {
         if nu + nv < 1 || nu < 0 || nv < 0 {
@@ -323,7 +281,7 @@ impl GeomSurface for OffsetSurface {
         if let Some(r) = &self.rep {
             return r.dn(u, v, nu, nv);
         }
-        eval::evaluate_dn(u, v, nu, nv, &self.basis, self.offset_value, self.osculating)?.ok_or(Error::UndefinedDerivative)
+        eval::evaluate_dn(u, v, nu, nv, &self.basis, self.offset_value, self.osculating.as_deref())?.ok_or(Error::UndefinedDerivative)
     }
     fn bounds(&self) -> (f64, f64, f64, f64) {
         self.basis.bounds()

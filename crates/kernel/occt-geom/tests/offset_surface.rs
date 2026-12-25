@@ -114,3 +114,15 @@ fn ops(op: &str, i: &mut In) -> R {
 fn offset_surface() {
     run("geom_offset_surface", ops, |_| 0);
 }
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn some_osculating() {
+    run("geom_osculating_small", ops, |_| 0);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn osculating() {
+    run("geom_osculating", ops, |_| 0);
+}

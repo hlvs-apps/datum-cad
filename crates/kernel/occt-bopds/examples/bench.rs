@@ -75,10 +75,10 @@ fn main() {
     bench("DS::Init+Iter::Prepare", 200, |i| {
         let mut ds = DS::new();
         ds.set_arguments(vec![box_a.clone(), box_bs[i % M].clone()]);
-        ds.init(precision::confusion());
+        ds.init(precision::confusion()).unwrap();
         let mut it = BOPDSIterator::new();
         let mut ctx = Context::new();
-        it.prepare(&ds, Some(&mut ctx), false, 0.0);
+        it.prepare(&ds, Some(&mut ctx), false, 0.0).unwrap();
         let pairs = it.collect_pairs(&ds, ShapeEnum::Face, ShapeEnum::Face);
         (ds.nb_source_shapes() + pairs.len()) as f64
     });
@@ -123,7 +123,7 @@ fn main() {
         })
         .collect();
     bench("Tools::IntersectVertices", 200, |_| {
-        let chains = AlgoToolsBOP::intersect_vertices(&mv, 0.0);
+        let chains = AlgoToolsBOP::intersect_vertices(&mv, 0.0).unwrap();
         chains.len() as f64
     });
 }

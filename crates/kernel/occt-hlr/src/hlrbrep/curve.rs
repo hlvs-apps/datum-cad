@@ -1,406 +1,463 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `HLRBRep_Curve.{hxx,lxx,cxx}`.
+//! Port of `HLRBRep_Curve`, with `HLRBRep_CurveTool` and `HLRBRep_CLPropsATool`: an edge as the projector sees it, a
+//! curve in the plane. A line and an ellipse have a parameter of their own there (`parameter_2d`); every evaluation
+//! takes the parameter of the edge.
 
-use crate::hlralgo::{update_min_max, Projector};
+use crate::hlralgo::{minmax, Projector};
 use crate::{Error, Result};
-use occt_brepadaptor::brep::BRepAdaptorCurve;
-use occt_geom::CurveType;
-use occt_gp::{gp, precision, Ax1, Ax22d, Circ2d, Dir, Dir2d, Elips2d, Lin, Lin2d, Pnt, Pnt2d, Vec2d, Vec3};
-use occt_topo::topods::Edge;
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_classify::lprop::{CLPropsBase2d, LPropCurve2d};
+use occt_extrema::proj_lib::{project_plane, Elementary};
+use occt_geom::{BSplineCurve, CurveType, GeomAdaptorCurve, Shape as Continuity};
+use occt_gp::{gp, precision, Ax2d, Circ2d, Dir, Dir2d, Elips2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_int2d::ginter::Conic2d;
+use occt_int2d::{proj_find_parameter, InterCurve, ParCurve};
+use occt_topo::Edge;
+use std::sync::Arc;
 
-/// `HLRBRep_Curve`: 3D edge curve projected into 2D by an [`HLRAlgo_Projector`].
-#[derive(Clone, Debug)]
+/// HLRBRep_Curve
+#[derive(Clone)]
 pub struct HlrCurve {
-    pub my_curve: Option<BRepAdaptorCurve>,
-    pub my_type: CurveType,
-    pub my_proj: Projector,
-    pub my_ox: f64,
-    pub my_oz: f64,
-    pub my_vx: f64,
-    pub my_vz: f64,
-    pub my_of: f64,
+    curve: BRepAdaptorCurve,
+    typ: CurveType,
+    proj: Arc<Projector>,
+    ox: f64,
+    oz: f64,
+    vx: f64,
+    vz: f64,
+    of: f64,
 }
 
 impl Default for HlrCurve {
     fn default() -> Self {
-        Self::new()
+        HlrCurve {
+            curve: BRepAdaptorCurve::default(),
+            typ: CurveType::OtherCurve,
+            proj: Arc::new(Projector::default()),
+            ox: 0.0,
+            oz: 0.0,
+            vx: 0.0,
+            vz: 0.0,
+            of: 0.0,
+        }
     }
 }
 
 impl HlrCurve {
-    pub fn new() -> Self {
-        Self {
-            my_curve: None,
-            my_type: CurveType::OtherCurve,
-            my_proj: Projector::default(),
-            my_ox: 0.0,
-            my_oz: 0.0,
-            my_vx: 0.0,
-            my_vz: 0.0,
-            my_of: 0.0,
-        }
+    /// Projector(Proj)
+    pub fn set_projector(&mut self, p: &Arc<Projector>) {
+        self.proj = p.clone();
     }
-
-    pub fn set_projector(&mut self, p: Projector) { self.my_proj = p; }
-
+    /// Curve(E)
     pub fn set_edge(&mut self, e: &Edge) -> Result<()> {
-        self.my_curve = Some(BRepAdaptorCurve::new(e)?);
-        Ok(())
+        Ok(self.curve.initialize(e)?)
+    }
+    /// Curve(), GetCurve()
+    pub fn curve(&self) -> &BRepAdaptorCurve {
+        &self.curve
+    }
+    pub fn get_type(&self) -> CurveType {
+        self.typ
     }
 
-    #[inline] pub fn get_type(&self) -> CurveType { self.my_type }
-
-    #[inline]
-    pub fn first_parameter(&self) -> f64 {
-        let Some(c) = self.my_curve.as_ref() else { return 0.0 };
-        self.parameter_2d(c.first_parameter())
+    fn focus(&self) -> f64 {
+        self.proj.focus().unwrap_or(0.0)
     }
 
-    #[inline]
-    pub fn last_parameter(&self) -> f64 {
-        let Some(c) = self.my_curve.as_ref() else { return 0.0 };
-        self.parameter_2d(c.last_parameter())
-    }
-
-    #[inline]
-    pub fn first_parameter_3d(&self) -> f64 {
-        self.my_curve.as_ref().map_or(0.0, |c| c.first_parameter())
-    }
-
-    #[inline]
-    pub fn last_parameter_3d(&self) -> f64 {
-        self.my_curve.as_ref().map_or(0.0, |c| c.last_parameter())
-    }
-
+    /// Parameter2d(P3d)
     pub fn parameter_2d(&self, p3d: f64) -> f64 {
-        match self.my_type {
-            CurveType::Line => {
-                if self.my_proj.perspective() {
-                    let fm_oz = self.my_of - self.my_oz;
-                    self.my_of * p3d * (self.my_vx * fm_oz + self.my_ox * self.my_vz)
-                        / (fm_oz * (fm_oz - p3d * self.my_vz))
-                } else {
-                    p3d * self.my_vx
-                }
+        match self.typ {
+            CurveType::Line if self.proj.perspective() => {
+                let fm_oz = self.of - self.oz;
+                self.of * p3d * (self.vx * fm_oz + self.ox * self.vz) / (fm_oz * (fm_oz - p3d * self.vz))
             }
-            CurveType::Ellipse => p3d + self.my_ox,
+            CurveType::Line => p3d * self.vx,
+            CurveType::Ellipse => p3d + self.ox,
             _ => p3d,
         }
     }
 
+    /// Parameter3d(P2d)
     pub fn parameter_3d(&self, p2d: f64) -> f64 {
-        if self.my_type == CurveType::Line {
-            if self.my_proj.perspective() {
-                let fm_oz = self.my_of - self.my_oz;
-                p2d * fm_oz * fm_oz
-                    / (fm_oz * (self.my_of * self.my_vx + p2d * self.my_vz)
-                        + self.my_of * self.my_ox * self.my_vz)
-            } else if self.my_vx <= gp::resolution() {
-                p2d
-            } else {
-                p2d / self.my_vx
+        match self.typ {
+            CurveType::Line if self.proj.perspective() => {
+                let fm_oz = self.of - self.oz;
+                p2d * fm_oz * fm_oz / (fm_oz * (self.of * self.vx + p2d * self.vz) + self.of * self.ox * self.vz)
             }
-        } else if self.my_type == CurveType::Ellipse {
-            p2d - self.my_ox
-        } else {
-            p2d
+            CurveType::Line if self.vx <= gp::resolution() => p2d,
+            CurveType::Line => p2d / self.vx,
+            CurveType::Ellipse => p2d - self.ox,
+            _ => p2d,
         }
     }
 
+    /// Update(TotMin, TotMax): finds what the edge looks like from the projector and adds it to the boxes. Returns
+    /// how far the curve may bulge out of the points taken for them.
     pub fn update(&mut self, tot_min: &mut [f64; 16], tot_max: &mut [f64; 16]) -> Result<f64> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Update"))?;
-        let typ = curve.get_type();
-        self.my_type = CurveType::OtherCurve;
-        let dz = Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, 1.0));
-
+        let typ = self.curve.get_type();
+        self.typ = CurveType::OtherCurve;
+        let persp = self.proj.perspective();
+        let trsf = *self.proj.transformation();
         match typ {
-            CurveType::Line => self.my_type = CurveType::Line,
-            CurveType::Circle => {
-                if !self.my_proj.perspective() {
-                    let circ = curve.circle()?;
-                    let mut d1 = *circ.axis().direction();
-                    d1.transform(self.my_proj.transformation());
-                    if d1.is_parallel(&dz, precision::angular()) {
-                        self.my_type = CurveType::Circle;
-                    } else if d1.dot(&dz).abs() < precision::angular() * 10.0 {
-                        self.my_type = CurveType::OtherCurve;
-                    } else {
-                        self.my_type = CurveType::Ellipse;
-                        let d3 = d1.crossed(&dz)?;
-                        let xax = circ.x_axis();
-                        let mut d2 = *xax.direction();
-                        d2.transform(self.my_proj.transformation());
-                        self.my_ox = d3.angle_with_ref(&d2, &d1);
-                    }
+            CurveType::Line => self.typ = typ,
+            CurveType::Circle if !persp => {
+                let circle = self.curve.circle()?;
+                let d1 = circle.axis().direction().transformed(&trsf);
+                if d1.is_parallel(&Dir::DZ, precision::angular()) {
+                    self.typ = CurveType::Circle;
+                } else if d1.dot(&Dir::DZ).abs() < precision::angular() * 10.0 {
+                    // The minor radius of an ellipse should not be too small.
+                    self.typ = CurveType::OtherCurve;
+                } else {
+                    self.typ = CurveType::Ellipse;
+                    let d3 = d1.crossed(&Dir::DZ)?;
+                    let d2 = circle.x_axis().direction().transformed(&trsf);
+                    self.ox = d3.angle_with_ref(&d2, &d1);
                 }
             }
-            CurveType::Ellipse => {
-                if !self.my_proj.perspective() {
-                    let elips = curve.ellipse()?;
-                    let mut d1 = *elips.axis().direction();
-                    d1.transform(self.my_proj.transformation());
-                    if d1.is_parallel(&dz, precision::angular()) {
-                        self.my_ox = 0.0;
-                        self.my_type = CurveType::Ellipse;
-                    }
+            CurveType::Ellipse if !persp => {
+                let d1 = self.curve.ellipse()?.axis().direction().transformed(&trsf);
+                if d1.is_parallel(&Dir::DZ, precision::angular()) {
+                    self.ox = 0.0;
+                    self.typ = CurveType::Ellipse;
                 }
             }
             CurveType::BezierCurve => {
-                if curve.degree().unwrap_or(0) == 1 {
-                    self.my_type = CurveType::Line;
-                } else if !self.my_proj.perspective() {
-                    self.my_type = typ;
+                if self.curve.degree()? == 1 {
+                    self.typ = CurveType::Line;
+                } else if !persp {
+                    self.typ = typ;
                 }
             }
-            CurveType::BSplineCurve if !self.my_proj.perspective() => {
-                self.my_type = typ;
-            }
+            CurveType::BSplineCurve if !persp => self.typ = typ,
             _ => {}
         }
-
-        if self.my_type == CurveType::Line {
+        if self.typ == CurveType::Line {
+            // The length of the 3D Bezier curve.
             let mut l3d = 1.0;
-            let l = if curve.get_type() == CurveType::Line {
-                curve.line()?
+            let l = if typ == CurveType::Line {
+                self.curve.line()?
             } else {
-                let d1 = curve.d1(0.0)?;
-                l3d = d1.p.distance(&curve.d0(1.0)?);
-                Lin::new(Ax1::new(d1.p, Dir::from_xyz(d1.d1.xyz())?))
+                let c = self.curve.d1(0.0)?;
+                l3d = c.p.distance(&self.curve.d0(1.0)?);
+                Lin::from_pnt_dir(c.p, Dir::from_vec(c.d1)?)
             };
-            let mut p = *l.location();
+            let p = l.location().transformed(&trsf);
             let mut v = Vec3::from_dir(l.direction());
-            p.transform(self.my_proj.transformation());
-            v.transform(self.my_proj.transformation());
-            if self.my_proj.perspective() {
-                let (mut f, mut vfx) = self.d1_raw(0.0)?;
-                let _ = vfx.normalize();
-                self.my_vx = (vfx.x() * v.x() + vfx.y() * v.y()) * l3d;
-                let ll = -(vfx.x() * f.x() + vfx.y() * f.y());
-                f = Pnt2d::new(f.x() + vfx.x() * ll, f.y() + vfx.y() * ll);
-                self.my_ox = vfx.x() * (p.x() - f.x()) + vfx.y() * (p.y() - f.y());
-                let focus = self.my_proj.focus()?;
-                let mut vfz = Vec3::new(-f.x(), -f.y(), focus);
-                self.my_of = vfz.magnitude();
-                vfz.divide(self.my_of);
-                self.my_vz = vfz.dot(&v) * l3d;
-                self.my_oz = vfz.dot(&Vec3::new(p.x() - f.x(), p.y() - f.y(), p.z()));
+            v.transform(&trsf);
+            if persp {
+                let (mut f, mut vfx) = self.d1_2d(0.0)?;
+                // A line that points at the eye has no direction in the plane: the numbers of it are NaN, as in OCCT, and
+                // HlrData::update takes the edge for a point.
+                vfx.divide(vfx.magnitude());
+                self.vx = (vfx.x() * v.x() + vfx.y() * v.y()) * l3d;
+                let l = -(vfx.x() * f.x() + vfx.y() * f.y());
+                f = Pnt2d::new(f.x() + vfx.x() * l, f.y() + vfx.y() * l);
+                self.ox = vfx.x() * (p.x() - f.x()) + vfx.y() * (p.y() - f.y());
+                let mut vfz = Vec3::new(-f.x(), -f.y(), self.focus());
+                self.of = vfz.magnitude();
+                vfz.divide(self.of);
+                self.vz = vfz.dot(&v);
+                self.vz *= l3d;
+                self.oz = vfz.dot(&Vec3::new(p.x() - f.x(), p.y() - f.y(), p.z()));
             } else {
-                self.my_vx = (v.x() * v.x() + v.y() * v.y()).sqrt() * l3d;
+                self.vx = (v.x() * v.x() + v.y() * v.y()).sqrt() * l3d;
             }
         }
         self.update_min_max(tot_min, tot_max)
     }
 
+    /// UpdateMinMax(TotMin, TotMax)
     pub fn update_min_max(&self, tot_min: &mut [f64; 16], tot_max: &mut [f64; 16]) -> Result<f64> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::UpdateMinMax"))?;
-        let mut a = curve.first_parameter();
-        let b = curve.last_parameter();
+        const NB_PNT: i32 = 30;
+        let mut a = self.curve.first_parameter();
+        let b = self.curve.last_parameter();
         let mut tol_min_max = 0.0;
-        let (mut x, mut y, mut z) = self.my_proj.project_xyz(&curve.d0(a)?);
-        update_min_max(x, y, z, tot_min, tot_max);
-
-        if self.my_type != CurveType::Line {
-            let nb_pnt = 30usize;
-            let step = (b - a) / (nb_pnt + 1) as f64;
-            let (mut xb, mut yb, mut zb) = (0.0, 0.0, 0.0);
-            for i in 1..=nb_pnt {
+        let mut take = |u: f64| -> Result<[f64; 3]> {
+            let (x, y, z) = self.proj.project_xyz(&self.value_3d(u)?);
+            minmax::update_min_max(x, y, z, tot_min, tot_max);
+            Ok([x, y, z])
+        };
+        let mut p = take(a)?;
+        if self.typ != CurveType::Line {
+            let step = (b - a) / (NB_PNT + 1) as f64;
+            let mut pb = [0.0; 3];
+            for i in 1..=NB_PNT {
                 a += step;
-                let (xa, ya, za) = (xb, yb, zb);
-                xb = x;
-                yb = y;
-                zb = z;
-                let p = self.my_proj.project_xyz(&curve.d0(a)?);
-                x = p.0;
-                y = p.1;
-                z = p.2;
-                update_min_max(x, y, z, tot_min, tot_max);
-                if i >= 2 {
-                    let mut dx1 = x - xa;
-                    let mut dy1 = y - ya;
-                    let mut dz1 = z - za;
-                    let dd1 = (dx1 * dx1 + dy1 * dy1 + dz1 * dz1).sqrt();
-                    if dd1 > 0.0 {
-                        let dx2 = xb - xa;
-                        let dy2 = yb - ya;
-                        let dz2 = zb - za;
-                        let dd2 = (dx2 * dx2 + dy2 * dy2 + dz2 * dz2).sqrt();
-                        if dd2 > 0.0 {
-                            let p_proj = (dx1 * dx2 + dy1 * dy2 + dz1 * dz2) / (dd1 * dd2);
-                            dx1 = xa + p_proj * dx1 - xb;
-                            dy1 = ya + p_proj * dy1 - yb;
-                            dz1 = za + p_proj * dz1 - zb;
-                            let d = (dx1 * dx1 + dy1 * dy1 + dz1 * dz1).sqrt();
-                            if d > tol_min_max {
-                                tol_min_max = d;
-                            }
-                        }
+                let pa = pb;
+                pb = p;
+                p = take(a)?;
+                if i < 2 {
+                    continue;
+                }
+                let length = |d: [f64; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let d1 = [0, 1, 2].map(|k| p[k] - pa[k]);
+                let d2 = [0, 1, 2].map(|k| pb[k] - pa[k]);
+                let (dd1, dd2) = (length(d1), length(d2));
+                if dd1 > 0.0 && dd2 > 0.0 {
+                    let q = (d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]) / (dd1 * dd2);
+                    let dd1 = length([0, 1, 2].map(|k| pa[k] + q * d1[k] - pb[k]));
+                    if dd1 > tol_min_max {
+                        tol_min_max = dd1;
                     }
                 }
             }
         }
-        let (x2, y2, z2) = self.my_proj.project_xyz(&curve.d0(b)?);
-        update_min_max(x2, y2, z2, tot_min, tot_max);
+        take(b)?;
         Ok(tol_min_max)
     }
 
-    #[inline]
-    pub fn value_3d(&self, u: f64) -> Result<Pnt> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Value3D"))?;
-        Ok(curve.d0(u)?)
-    }
-
-    #[inline]
+    /// Z(U)
     pub fn z(&self, u: f64) -> Result<f64> {
-        let mut p = self.value_3d(u)?;
-        p.transform(self.my_proj.transformation());
-        Ok(p.z())
+        Ok(self.curve.d0(u)?.transformed(self.proj.transformation()).z())
     }
 
-    #[inline]
-    pub fn d0(&self, u: f64) -> Result<Pnt2d> {
-        let p3d = self.value_3d(u)?;
-        Ok(self.my_proj.project_2d(&p3d))
-    }
-
-    pub fn d1_raw(&self, u: f64) -> Result<(Pnt2d, Vec2d)> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::D1"))?;
-        let d = curve.d1(u)?;
-        let (mut p3d, mut v13d) = (d.p, d.d1);
-        if self.my_proj.perspective() {
-            p3d.transform(self.my_proj.transformation());
-            v13d.transform(self.my_proj.transformation());
-            let f = self.my_proj.focus()?;
-            let r = 1.0 - p3d.z() / f;
-            let e = v13d.z() / (f * r * r);
-            Ok((
-                Pnt2d::new(p3d.x() / r, p3d.y() / r),
-                Vec2d::new(v13d.x() / r + p3d.x() * e, v13d.y() / r + p3d.y() * e),
-            ))
-        } else {
-            Ok(self.my_proj.project_d1(&p3d, &v13d))
-        }
-    }
-
-    pub fn d2_raw(&self, u: f64) -> Result<(Pnt2d, Vec2d, Vec2d)> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::D2"))?;
-        let d = curve.d2(u)?;
-        let (mut p3d, mut v13d, mut v23d) = (d.p, d.d1, d.d2);
-        p3d.transform(self.my_proj.transformation());
-        v13d.transform(self.my_proj.transformation());
-        v23d.transform(self.my_proj.transformation());
-        if self.my_proj.perspective() {
-            let f = self.my_proj.focus()?;
-            let r = 1.0 - p3d.z() / f;
-            let q = f * r * r;
-            let e = v13d.z() / q;
-            let c = e * v13d.z() / (f * r);
-            Ok((
-                Pnt2d::new(p3d.x() / r, p3d.y() / r),
-                Vec2d::new(v13d.x() / r + p3d.x() * e, v13d.y() / r + p3d.y() * e),
-                Vec2d::new(
-                    v23d.x() / r + 2.0 * v13d.x() * e + p3d.x() * v23d.z() / q + 2.0 * p3d.x() * c,
-                    v23d.y() / r + 2.0 * v13d.y() * e + p3d.y() * v23d.z() / q + 2.0 * p3d.y() * c,
-                ),
-            ))
-        } else {
-            Ok((
-                Pnt2d::new(p3d.x(), p3d.y()),
-                Vec2d::new(v13d.x(), v13d.y()),
-                Vec2d::new(v23d.x(), v23d.y()),
-            ))
-        }
-    }
-
-    pub fn resolution(&self, tol3d: f64) -> f64 {
-        self.my_curve.as_ref().map_or(tol3d, |c| c.resolution(tol3d).unwrap_or(tol3d))
-    }
-
-    pub fn line(&self) -> Result<Lin2d> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Line"))?;
-        let (p3d, d3d) = if curve.get_type() == CurveType::Line {
-            let l = curve.line()?;
-            (*l.location(), Vec3::from_dir(l.direction()))
-        } else {
-            let d = curve.d1(0.0)?;
-            (d.p, d.d1)
-        };
-        let (p2d, v2d) = self.my_proj.project_d1(&p3d, &d3d);
-        let dir2d = Dir2d::new(v2d.x(), v2d.y())?;
-        Ok(Lin2d::new(p2d, dir2d))
-    }
-
-    pub fn circle(&self) -> Result<Circ2d> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Circle"))?;
-        let c3d = curve.circle()?;
-        let mut p = *c3d.location();
-        p.transform(self.my_proj.transformation());
-        let xax = c3d.x_axis();
-        let yax = c3d.y_axis();
-        let mut xdir = Vec3::from_dir(xax.direction());
-        xdir.transform(self.my_proj.transformation());
-        let mut ydir = Vec3::from_dir(yax.direction());
-        ydir.transform(self.my_proj.transformation());
-        let ax = Ax22d::new(
-            Pnt2d::new(p.x(), p.y()),
-            Dir2d::new(xdir.x(), xdir.y())?,
-            Dir2d::new(ydir.x(), ydir.y())?,
-        );
-        Ok(Circ2d::from_ax22d(&ax, c3d.radius())?)
-    }
-
-    pub fn ellipse(&self) -> Result<Elips2d> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Ellipse"))?;
-        match curve.get_type() {
-            CurveType::Circle => {
-                let c3d = curve.circle()?;
-                let mut p = *c3d.location();
-                p.transform(self.my_proj.transformation());
-                let mut d1 = *c3d.axis().direction();
-                d1.transform(self.my_proj.transformation());
-                let dz = Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, 1.0));
-                let d3 = d1.crossed(&dz)?;
-                let x_axis_2d = Dir2d::new(d3.x(), d3.y())?;
-                let y_vec = d1.crossed(&d3)?;
-                let y_axis_2d = Dir2d::new(y_vec.x(), y_vec.y())?;
-                let maj = c3d.radius();
-                let min = maj * d1.dot(&dz).abs();
-                let ax = Ax22d::new(Pnt2d::new(p.x(), p.y()), x_axis_2d, y_axis_2d);
-                Ok(Elips2d::from_ax22d(&ax, maj, min)?)
-            }
-            CurveType::Ellipse => {
-                let e3d = curve.ellipse()?;
-                let mut p = *e3d.location();
-                p.transform(self.my_proj.transformation());
-                let xax = e3d.x_axis();
-                let yax = e3d.y_axis();
-                let mut xdir = Vec3::from_dir(xax.direction());
-                xdir.transform(self.my_proj.transformation());
-                let mut ydir = Vec3::from_dir(yax.direction());
-                ydir.transform(self.my_proj.transformation());
-                let ax = Ax22d::new(
-                    Pnt2d::new(p.x(), p.y()),
-                    Dir2d::new(xdir.x(), xdir.y())?,
-                    Dir2d::new(ydir.x(), ydir.y())?,
-                );
-                Ok(Elips2d::from_ax22d(&ax, e3d.major_radius(), e3d.minor_radius())?)
-            }
-            _ => Err(Error::DomainError("HLRBRep_Curve::Ellipse")),
-        }
-    }
-
+    /// Tangent(AtStart, P, D)
     pub fn tangent(&self, at_start: bool) -> Result<(Pnt2d, Dir2d)> {
-        let curve = self.my_curve.as_ref().ok_or(Error::DomainError("HLRBRep_Curve::Tangent"))?;
-        let u = if at_start { curve.first_parameter() } else { curve.last_parameter() };
-        let (p, v1) = self.d1_raw(u)?;
-        if v1.magnitude() > gp::resolution() {
-            Ok((p, Dir2d::new(v1.x(), v1.y())?))
-        } else {
-            let (_, _, v2) = self.d2_raw(u)?;
-            if v2.magnitude() > gp::resolution() {
-                Ok((p, Dir2d::new(v2.x(), v2.y())?))
-            } else {
-                Err(Error::DomainError("HLRBRep_Curve::Tangent"))
-            }
+        let u = if at_start { self.curve.first_parameter() } else { self.curve.last_parameter() };
+        let p = self.value_2d(u)?;
+        let mut clp = CLPropsBase2d::new(2, occt_math::epsilon(1.0));
+        clp.set_parameter(self, u)?;
+        Ok((p, clp.tangent(self)?))
+    }
+
+    /// Value3D(U)
+    pub fn value_3d(&self, u: f64) -> Result<Pnt> {
+        Ok(self.curve.d0(u)?)
+    }
+    /// D1(U, P, V) in space
+    pub fn d1_3d(&self, u: f64) -> Result<(Pnt, Vec3)> {
+        let d = self.curve.d1(u)?;
+        Ok((d.p, d.d1))
+    }
+    /// D0(U, P)
+    pub fn value_2d(&self, u: f64) -> Result<Pnt2d> {
+        Ok(self.proj.project_2d(&self.curve.d0(u)?))
+    }
+
+    /// D1(U, P, V)
+    pub fn d1_2d(&self, u: f64) -> Result<(Pnt2d, Vec2d)> {
+        let d = self.curve.d1(u)?;
+        if !self.proj.perspective() {
+            return Ok(self.proj.project_d1(&d.p, &d.d1));
         }
+        let t = self.proj.transformation();
+        let p = d.p.transformed(t);
+        let mut v = d.d1;
+        v.transform(t);
+        let f = self.focus();
+        let r = 1.0 - p.z() / f;
+        let e = v.z() / (f * r * r);
+        Ok((Pnt2d::new(p.x() / r, p.y() / r), Vec2d::new(v.x() / r + p.x() * e, v.y() / r + p.y() * e)))
+    }
+
+    /// D2(U, P, V1, V2)
+    pub fn d2_2d(&self, u: f64) -> Result<(Pnt2d, Vec2d, Vec2d)> {
+        let d = self.curve.d2(u)?;
+        let t = self.proj.transformation();
+        let p = d.p.transformed(t);
+        let (mut v1, mut v2) = (d.d1, d.d2);
+        v1.transform(t);
+        v2.transform(t);
+        if !self.proj.perspective() {
+            return Ok((Pnt2d::new(p.x(), p.y()), Vec2d::new(v1.x(), v1.y()), Vec2d::new(v2.x(), v2.y())));
+        }
+        let f = self.focus();
+        let r = 1.0 - p.z() / f;
+        let q = f * r * r;
+        let e = v1.z() / q;
+        let c = e * v1.z() / (f * r);
+        Ok((
+            Pnt2d::new(p.x() / r, p.y() / r),
+            Vec2d::new(v1.x() / r + p.x() * e, v1.y() / r + p.y() * e),
+            Vec2d::new(
+                v2.x() / r + 2.0 * v1.x() * e + p.x() * v2.z() / q + 2.0 * p.x() * c,
+                v2.y() / r + 2.0 * v1.y() * e + p.y() * v2.z() / q + 2.0 * p.y() * c,
+            ),
+        ))
+    }
+
+    /// FirstParameter(), in the plane
+    pub fn first_parameter_2d(&self) -> f64 {
+        self.parameter_2d(self.curve.first_parameter())
+    }
+    /// LastParameter(), in the plane
+    pub fn last_parameter_2d(&self) -> f64 {
+        self.parameter_2d(self.curve.last_parameter())
+    }
+
+    /// Line()
+    pub fn line(&self) -> Result<Lin2d> {
+        let (p, v) = self.d1_2d(0.0)?;
+        Ok(Lin2d::new(p, Dir2d::from_vec(&v)?))
+    }
+
+    /// Circle()
+    pub fn circle(&self) -> Result<Circ2d> {
+        let c = self.curve.circle()?.transformed(self.proj.transformation());
+        Ok(project_plane(&Pln::default(), &Elementary::Circle(c))?.circle()?)
+    }
+
+    /// Ellipse()
+    pub fn ellipse(&self) -> Result<Elips2d> {
+        let t = self.proj.transformation();
+        if self.curve.get_type() == CurveType::Ellipse {
+            let e = self.curve.ellipse()?.transformed(t);
+            return Ok(project_plane(&Pln::default(), &Elementary::Ellipse(e))?.ellipse()?);
+        }
+        let c = self.curve.circle()?.transformed(t);
+        let d1 = *c.axis().direction();
+        let d3 = d1.crossed(&Dir::DZ)?;
+        let d2 = d1.crossed(&d3)?;
+        let rap = (d2.x() * d2.x() + d2.y() * d2.y()).sqrt();
+        let d = Dir2d::new(d1.y(), -d1.x())?;
+        let p = Pnt2d::new(c.location().x(), c.location().y());
+        let mut el = Elips2d::new(&Ax2d::new(p, d), c.radius(), c.radius() * rap, true)?;
+        if d1.z() < 0.0 {
+            el.reverse();
+        }
+        Ok(el)
+    }
+
+    /// Poles(TP), PolesAndWeights(TP, TW) for a Bezier or B-spline curve of the edge.
+    pub fn poles_and_weights(&self) -> Result<(Vec<Pnt2d>, Option<Vec<f64>>)> {
+        if self.curve.get_type() == CurveType::BSplineCurve {
+            Ok(self.bspline_poles_and_weights(&self.curve.bspline()?))
+        } else {
+            let b = self.curve.bezier()?;
+            Ok((self.transform_poles(b.poles()), b.is_rational().then(|| b.weights())))
+        }
+    }
+    /// Poles(aCurve, TP), PolesAndWeights(aCurve, TP, TW)
+    pub fn bspline_poles_and_weights(&self, b: &BSplineCurve) -> (Vec<Pnt2d>, Option<Vec<f64>>) {
+        (self.transform_poles(b.poles()), b.is_rational().then(|| b.weights()))
+    }
+    fn transform_poles(&self, poles: &[Pnt]) -> Vec<Pnt2d> {
+        let t = self.proj.transformation();
+        poles.iter().map(|p| p.transformed(t)).map(|p| Pnt2d::new(p.x(), p.y())).collect()
+    }
+}
+
+fn int2d(e: Error) -> occt_int2d::Error {
+    match e {
+        Error::Int2d(e) => e,
+        Error::Geom(e) => occt_int2d::Error::Geom(e),
+        Error::Gp(e) => occt_int2d::Error::Gp(e),
+        Error::BRepAdaptor(occt_brepadaptor::Error::Geom(e)) => occt_int2d::Error::Geom(e),
+        _ => occt_int2d::Error::Construction("HLRBRep_Curve"),
+    }
+}
+
+/// HLRBRep_CurveTool with HLRBRep_TheProjPCurOfCInter
+impl ParCurve for HlrCurve {
+    fn value(&self, u: f64) -> occt_int2d::Result<Pnt2d> {
+        self.value_2d(u).map_err(int2d)
+    }
+    fn d1(&self, u: f64) -> occt_int2d::Result<(Pnt2d, Vec2d)> {
+        self.d1_2d(u).map_err(int2d)
+    }
+    fn d2(&self, u: f64, norm: &mut Vec2d) -> occt_int2d::Result<(Pnt2d, Vec2d)> {
+        let (p, t, n) = self.d2_2d(u).map_err(int2d)?;
+        *norm = n;
+        Ok((p, t))
+    }
+    fn eps_x(&self) -> f64 {
+        1.0e-10
+    }
+    /// NbSamples(C, u1, u2)
+    fn nb_samples(&self, u1: f64, u2: f64) -> occt_int2d::Result<i32> {
+        let mut nbs = self.plain_nb_samples()?;
+        if self.typ == CurveType::BSplineCurve {
+            let c = self.curve.geom_curve().curve().ok_or(occt_int2d::Error::Construction("HLRBRep_Curve: no 3D curve"))?;
+            let c = GeomAdaptorCurve::with_bounds(c, u1, u2)?;
+            nbs = (c.nb_intervals(Continuity::CN)? + 1) * self.degree()?;
+        }
+        Ok(nbs.clamp(2, 50))
+    }
+    fn find_parameter(&self, p: &Pnt2d, _tol: f64) -> occt_int2d::Result<f64> {
+        proj_find_parameter(self, p, self.first_parameter_2d(), self.last_parameter_2d())
+    }
+    fn find_parameter_in(&self, p: &Pnt2d, lo: f64, hi: f64, _tol: f64) -> occt_int2d::Result<f64> {
+        proj_find_parameter(self, p, lo, hi)
+    }
+}
+
+impl HlrCurve {
+    fn degree(&self) -> occt_int2d::Result<i32> {
+        self.curve.degree().map_err(|e| int2d(e.into()))
+    }
+    fn plain_nb_samples(&self) -> occt_int2d::Result<i32> {
+        let err = |e: occt_brepadaptor::Error| int2d(e.into());
+        Ok(match self.typ {
+            CurveType::Line => 2,
+            CurveType::BezierCurve => 3 + self.curve.nb_poles().map_err(err)?,
+            CurveType::BSplineCurve => self.curve.nb_knots().map_err(err)? * self.degree()?,
+            _ => 10,
+        })
+    }
+}
+
+impl InterCurve for HlrCurve {
+    fn get_type(&self) -> CurveType {
+        self.typ
+    }
+    fn first_parameter(&self) -> f64 {
+        self.first_parameter_2d()
+    }
+    fn last_parameter(&self) -> f64 {
+        self.last_parameter_2d()
+    }
+    fn nb_intervals(&self) -> occt_int2d::Result<i32> {
+        self.curve.nb_intervals(Continuity::C1).map_err(|e| int2d(e.into()))
+    }
+    fn intervals(&self) -> occt_int2d::Result<Vec<f64>> {
+        self.curve.intervals(Continuity::C1).map_err(|e| int2d(e.into()))
+    }
+    /// NbSamples(C)
+    fn nb_samples_all(&self) -> occt_int2d::Result<i32> {
+        Ok(self.plain_nb_samples()?.clamp(2, 50))
+    }
+    /// HLRBRep_Curve::DN gives a null vector.
+    fn dn(&self, _u: f64, _n: i32) -> occt_int2d::Result<Vec2d> {
+        Ok(Vec2d::default())
+    }
+    /// A parabola or hyperbola is never recognised: such an edge is an OtherCurve.
+    fn conic(&self) -> occt_int2d::Result<Option<Conic2d>> {
+        Ok(match self.typ {
+            CurveType::Line => Some(Conic2d::Lin(self.line().map_err(int2d)?)),
+            CurveType::Circle => Some(Conic2d::Circ(self.circle().map_err(int2d)?)),
+            CurveType::Ellipse => Some(Conic2d::Elips(self.ellipse().map_err(int2d)?)),
+            _ => None,
+        })
+    }
+}
+
+/// HLRBRep_CLPropsATool. HLRBRep_Curve::D3 is empty, so a third derivative leaves everything as it was.
+impl LPropCurve2d for HlrCurve {
+    fn first_parameter(&self) -> f64 {
+        self.first_parameter_2d()
+    }
+    fn last_parameter(&self) -> f64 {
+        self.last_parameter_2d()
+    }
+    fn d0(&self, u: f64) -> occt_classify::Result<Pnt2d> {
+        self.value_2d(u).map_err(classify)
+    }
+    fn derive(&self, u: f64, order: i32, pnt: &mut Pnt2d, deriv: &mut [Vec2d; 3]) -> occt_classify::Result<()> {
+        match order {
+            0 => *pnt = self.value_2d(u).map_err(classify)?,
+            1 => (*pnt, deriv[0]) = self.d1_2d(u).map_err(classify)?,
+            2 => (*pnt, deriv[0], deriv[1]) = self.d2_2d(u).map_err(classify)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn classify(e: Error) -> occt_classify::Error {
+    match e {
+        Error::Classify(e) => e,
+        Error::Geom(e) => occt_classify::Error::Geom(e),
+        _ => occt_classify::Error::LPropNotDefined,
     }
 }

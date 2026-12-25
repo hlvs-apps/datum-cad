@@ -7,7 +7,7 @@
 
 pub mod error;
 pub mod intres2d;
-mod tool;
+pub mod tool;
 mod all_roots;
 pub mod pconic;
 pub mod imp_par;
@@ -19,7 +19,9 @@ pub mod ginter;
 mod poly_poly;
 
 pub use conic_conic::IntConicConic;
+pub use curve_tool::{proj_find_parameter, InterCurve};
 pub use error::{Error, Result};
 pub use ginter::{Conic2d, GInter, IntConicCurve, InterCurveCurve};
 pub use imp_par::ImpParIntersector;
+pub use pconic::ParCurve;
 pub use intres2d::{Domain, Intersection, IntersectionPoint, IntersectionSegment, Position, Situation, Transition, TypeTrans};

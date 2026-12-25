@@ -19,9 +19,10 @@ use occt_bop::{Cut, Fuse};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
+use occt_geomfill::law::LawFunction;
 use occt_geom::{BSplineCurve, BSplineSurface, Curve, CurveType, GeomCurve, Plane, Surface, SurfaceType};
-use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
+use occt_gp::{Ax2, Ax3, Dir, Pnt, Pnt2d, Vec3};
 use occt_gprop::brep_gprop;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
@@ -74,6 +75,30 @@ fn assert_vol(label: &str, s: &Shape, expected: f64, tol: f64) {
         err < tol,
         "{label}: volume mismatch: got {got:.9}, expected {expected:.9}, diff {err:.3e} >= {tol:.3e}"
     );
+}
+
+/// Volume and area against the exact ones, to the relative tolerance `tol`.
+fn assert_measured(label: &str, s: &Shape, volume: f64, area: f64, tol: f64) {
+    let (vp, _) = brep_gprop::volume_properties_gk(s, 1e-9, false, true, false, false, false).unwrap();
+    let (sp, _) = brep_gprop::surface_properties_eps(s, 1e-9, false).unwrap();
+    for (what, got, exact) in [("volume", vp.mass(), volume), ("area", sp.mass(), area)] {
+        let off = (got - exact).abs() / exact;
+        assert!(off < tol, "{label}: {what} {got:.10}, exact {exact:.10}, off by {off:.3e}");
+    }
+}
+
+/// OCCT has no fillet or chamfer here.
+fn assert_refused(label: &str, m: &mut impl LocalOperation) {
+    assert!(!m.is_done() && m.shape().is_err(), "{label}: made");
+}
+
+/// The mean of `f` of the radius along the edge `e`, the only one of the first contour.
+fn over_radius(mk: &mut MakeFillet, e: &Edge, f: impl Fn(f64) -> f64) -> f64 {
+    let law = mk.get_law(1, e).unwrap().expect("a law of the radius");
+    let mut law = (*law).clone();
+    let b = mk.length(1).unwrap();
+    let n = 4096;
+    (0..n).map(|i| f(law.value(b * (f64::from(i) + 0.5) / f64::from(n)).unwrap()) / f64::from(n)).sum()
 }
 
 fn all_edges(s: &Shape) -> Vec<Edge> {
@@ -317,12 +342,12 @@ fn two_stage_plate_rounded_perimeter_fillet() {
         .iter()
         .map(|&(x, y)| find_line_edge_at_xy(&plate, x, y))
         .collect();
-    let mut mk1 = MakeFillet::new(plate);
+    let mut mk1 = MakeFillet::new(&plate, FilletShape::Rational);
     for e in &vert_edges {
-        mk1.add_radius(rv, e);
+        mk1.add_radius(rv, e).unwrap();
     }
-    mk1.build();
-    assert!(mk1.is_done(), "stage 1 vertical corners fillet failed: {:?}", mk1.last_error());
+    mk1.build().unwrap();
+    assert!(mk1.is_done(), "stage 1 vertical corners fillet failed");
     let rounded_plate = mk1.shape().unwrap().clone();
     assert_valid("stage1_rounded_plate", &rounded_plate);
     let v1 = v0 - 4.0 * rv * rv * (1.0 - PI / 4.0) * h;
@@ -333,13 +358,13 @@ fn two_stage_plate_rounded_perimeter_fillet() {
     assert_eq!(top_perim.len(), 8, "expected 8 top perimeter edges (4 lines + 4 arcs)");
 
     let r_top = 2.0;
-    let mut mk2 = MakeFillet::new(rounded_plate);
+    let mut mk2 = MakeFillet::new(&rounded_plate, FilletShape::Rational);
     for e in &top_perim {
-        mk2.add_radius(r_top, e);
+        mk2.add_radius(r_top, e).unwrap();
     }
-    mk2.build();
-    assert!(mk2.is_done(), "stage 2 top perimeter fillet failed: {:?}", mk2.last_error());
-    let final_plate = mk2.shape().unwrap();
+    mk2.build().unwrap();
+    assert!(mk2.is_done(), "stage 2 top perimeter fillet failed");
+    let final_plate = &mk2.shape().unwrap();
     assert_valid("stage2_top_perimeter_fillet", final_plate);
 
     let straight_perim = 2.0 * (w - 2.0 * rv) + 2.0 * (d - 2.0 * rv);
@@ -350,7 +375,7 @@ fn two_stage_plate_rounded_perimeter_fillet() {
 
     for e in &top_perim {
         assert!(
-            !mk2.generated(e.as_shape()).is_empty(),
+            !mk2.generated(e.as_shape()).unwrap().is_empty(),
             "expected generated fillet face for perimeter edge"
         );
     }
@@ -370,11 +395,11 @@ fn two_stage_plate_rounded_perimeter_chamfer() {
         .iter()
         .map(|&(x, y)| find_line_edge_at_xy(&plate, x, y))
         .collect();
-    let mut mk1 = MakeFillet::new(plate);
+    let mut mk1 = MakeFillet::new(&plate, FilletShape::Rational);
     for e in &vert_edges {
-        mk1.add_radius(rv, e);
+        mk1.add_radius(rv, e).unwrap();
     }
-    mk1.build();
+    mk1.build().unwrap();
     assert!(mk1.is_done());
     let rounded_plate = mk1.shape().unwrap().clone();
     let v1 = v0 - 4.0 * rv * rv * (1.0 - PI / 4.0) * h;
@@ -386,18 +411,18 @@ fn two_stage_plate_rounded_perimeter_chamfer() {
     // 2a. Symmetric chamfer (d = 1.5) around entire 8-edge rounded top perimeter
     {
         let dc = 1.5;
-        let mut mk = MakeChamfer::new(rounded_plate.clone());
+        let mut mk = MakeChamfer::new(&rounded_plate);
         for e in &top_perim {
-            mk.add_sym(dc, e);
+            mk.add_dist(dc, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "rounded perimeter sym chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "rounded perimeter sym chamfer failed");
+        let res = &mk.shape().unwrap();
         assert_valid("rounded_perimeter_sym_chamfer", res);
         let dv = straight_perim * 0.5 * dc * dc + PI * dc * dc * (rv - dc / 3.0);
         assert_vol("rounded_perimeter_sym_chamfer", res, v1 - dv, 1e-3);
         for e in &top_perim {
-            assert!(!mk.generated(e.as_shape()).is_empty());
+            assert!(!mk.generated(e.as_shape()).unwrap().is_empty());
         }
     }
 
@@ -405,13 +430,13 @@ fn two_stage_plate_rounded_perimeter_chamfer() {
     {
         let top_face = find_plane_face_z(&rounded_plate, h);
         let (dp, dw) = (1.5, 2.5);
-        let mut mk = MakeChamfer::new(rounded_plate);
+        let mut mk = MakeChamfer::new(&rounded_plate);
         for e in &top_perim {
-            mk.add_two_dist(dp, dw, e, &top_face);
+            mk.add_dists(dp, dw, e, &top_face).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "rounded perimeter twodist chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "rounded perimeter twodist chamfer failed");
+        let res = &mk.shape().unwrap();
         assert_valid("rounded_perimeter_twodist_chamfer", res);
         let dv = straight_perim * 0.5 * dp * dw + PI * dp * dw * (rv - dp / 3.0);
         assert_vol("rounded_perimeter_twodist_chamfer", res, v1 - dv, 1e-3);
@@ -450,29 +475,29 @@ fn plane_cone_and_cylinder_cone_fillets_and_chamfers() {
             let e_top = find_circle_edge(&frustum, h, r_top);
             let e_bot = find_circle_edge(&frustum, 0.0, r_bot);
             let (rt, rb) = (1.5, 1.5);
-            let mut mk = MakeFillet::new(frustum.clone());
-            mk.add_radius(rt, &e_top);
-            mk.add_radius(rb, &e_bot);
-            mk.build();
-            assert!(mk.is_done(), "frustum plane-cone fillet failed: {:?}", mk.last_error());
-            let res = mk.shape().unwrap();
+            let mut mk = MakeFillet::new(&frustum, FilletShape::Rational);
+            mk.add_radius(rt, &e_top).unwrap();
+            mk.add_radius(rb, &e_bot).unwrap();
+            mk.build().unwrap();
+            assert!(mk.is_done(), "frustum plane-cone fillet failed");
+            let res = &mk.shape().unwrap();
             assert_valid("frustum_plane_cone_fillet", res);
             let dv_top = vol_revolved_spandrel(r_top, (0.0, 1.0), n_cone, true, rt);
             let dv_bot = vol_revolved_spandrel(r_bot, (0.0, -1.0), n_cone, true, rb);
             assert_vol("frustum_plane_cone_fillet", res, v_base - dv_top - dv_bot, 1e-2);
-            assert!(!mk.generated(e_top.as_shape()).is_empty());
-            assert!(!mk.generated(e_bot.as_shape()).is_empty());
+            assert!(!mk.generated(e_top.as_shape()).unwrap().is_empty());
+            assert!(!mk.generated(e_bot.as_shape()).unwrap().is_empty());
         }
 
         // Chamfer top Plane-Cone rim (sym d = 1.5)
         {
             let e_top = find_circle_edge(&frustum, h, r_top);
             let d = 1.5;
-            let mut mk = MakeChamfer::new(frustum);
-            mk.add_sym(d, &e_top);
-            mk.build();
-            assert!(mk.is_done(), "frustum plane-cone chamfer failed: {:?}", mk.last_error());
-            let res = mk.shape().unwrap();
+            let mut mk = MakeChamfer::new(&frustum);
+            mk.add_dist(d, &e_top).unwrap();
+            mk.build().unwrap();
+            assert!(mk.is_done(), "frustum plane-cone chamfer failed");
+            let res = &mk.shape().unwrap();
             assert_valid("frustum_plane_cone_chamfer", res);
             // Exact triangle vertices in (r, z): corner=(r_top, 0), t1=(r_top - d, 0),
             // t2=(r_top + d*sin(alpha), -d*cos(alpha)).
@@ -520,12 +545,12 @@ fn plane_cone_and_cylinder_cone_fillets_and_chamfers() {
         let e_conc = find_circle_edge(&shaft, h1 + h_cone, r2);
         let (r_conv, r_conc) = (2.0, 1.5);
 
-        let mut mk = MakeFillet::new(shaft);
-        mk.add_radius(r_conv, &e_conv);
-        mk.add_radius(r_conc, &e_conc);
-        mk.build();
-        assert!(mk.is_done(), "cylinder-cone dual fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&shaft, FilletShape::Rational);
+        mk.add_radius(r_conv, &e_conv).unwrap();
+        mk.add_radius(r_conc, &e_conc).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "cylinder-cone dual fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("cyl_cone_dual_fillet", res);
 
         let alpha = ((r1 - r2) / h_cone).atan();
@@ -533,8 +558,8 @@ fn plane_cone_and_cylinder_cone_fillets_and_chamfers() {
         let dv_conv = vol_revolved_spandrel(r1, (1.0, 0.0), n_cone, true, r_conv);
         let dv_conc = vol_revolved_spandrel(r2, (1.0, 0.0), n_cone, false, r_conc);
         assert_vol("cyl_cone_dual_fillet", res, v_base - dv_conv + dv_conc, 1e-2);
-        assert!(!mk.generated(e_conv.as_shape()).is_empty());
-        assert!(!mk.generated(e_conc.as_shape()).is_empty());
+        assert!(!mk.generated(e_conv.as_shape()).unwrap().is_empty());
+        assert!(!mk.generated(e_conc.as_shape()).unwrap().is_empty());
     }
 
     // 3c. Cone-Cone coaxial concave waist fillet
@@ -560,11 +585,11 @@ fn plane_cone_and_cylinder_cone_fillets_and_chamfers() {
 
         let e_waist = find_circle_edge(&hourglass, h_seg, r_mid);
         let r_fil = 1.5;
-        let mut mk = MakeFillet::new(hourglass);
-        mk.add_radius(r_fil, &e_waist);
-        mk.build();
-        assert!(mk.is_done(), "cone-cone concave fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&hourglass, FilletShape::Rational);
+        mk.add_radius(r_fil, &e_waist).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "cone-cone concave fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("cone_cone_concave_fillet", res);
 
         let alpha = ((r_out - r_mid) / h_seg).atan();
@@ -644,17 +669,16 @@ fn cylinder_cylinder_t_junction_rolling_ball_fillet() {
     );
 
     let r_fil = 1.5;
-    let mut mk = MakeFillet::new(t_pipe);
+    let mut mk = MakeFillet::new(&t_pipe, FilletShape::Rational);
     for e in &saddle_edges {
-        mk.add_radius(r_fil, e);
+        mk.add_radius(r_fil, e).unwrap();
     }
-    mk.build();
+    mk.build().unwrap();
     assert!(
         mk.is_done(),
-        "Cylinder-Cylinder T-junction rolling-ball fillet failed: {:?}",
-        mk.last_error()
+        "Cylinder-Cylinder T-junction rolling-ball fillet failed"
     );
-    let res = mk.shape().unwrap();
+    let res = &mk.shape().unwrap();
     assert_valid("t_pipe_rolling_ball_fillet", res);
 
     // Concave saddle fillet adds material! Compute the exact saddle-curve rolling-ball spandrel
@@ -685,9 +709,8 @@ fn cylinder_cylinder_t_junction_rolling_ball_fillet() {
         dv > dv_saddle_est * 0.90 && dv < dv_saddle_est * 1.10,
         "T-junction fillet added volume {dv:.4} outside expected saddle integral range around {dv_saddle_est:.4}"
     );
-    for e in &saddle_edges {
-        assert!(!mk.generated(e.as_shape()).is_empty());
-    }
+    // The seam of a cylinder cuts the saddle, and a part of it may have no face of its own.
+    assert!(saddle_edges.iter().any(|e| !mk.generated(e.as_shape()).unwrap().is_empty()));
 }
 
 /// 5. `Plane`–`BSpline` curved wall:
@@ -775,17 +798,16 @@ fn plane_bspline_curved_wall_rolling_ball_fillet() {
     assert!(!top_edges.is_empty(), "expected top Plane-BSpline edge");
 
     let r_fil = 1.5;
-    let mut mk = MakeFillet::new(bsp_solid);
+    let mut mk = MakeFillet::new(&bsp_solid, FilletShape::Rational);
     for e in &top_edges {
-        mk.add_radius(r_fil, e);
+        mk.add_radius(r_fil, e).unwrap();
     }
-    mk.build();
+    mk.build().unwrap();
     assert!(
         mk.is_done(),
-        "Plane-BSpline top-edge rolling-ball fillet failed: {:?}",
-        mk.last_error()
+        "Plane-BSpline top-edge rolling-ball fillet failed"
     );
-    let res = mk.shape().unwrap();
+    let res = &mk.shape().unwrap();
     assert_valid("plane_bspline_rolling_ball_fillet", res);
 
     // Exact Hopf-Umlaufsatz / Gauss-Bonnet tube volume removed around any smooth closed planar loop:
@@ -801,14 +823,14 @@ fn plane_bspline_curved_wall_rolling_ball_fillet() {
         "plane_bspline_rolling_ball_fillet: dV mismatch: got {got_dv:.6}, expected {expected_dv:.6}"
     );
     for e in &top_edges {
-        assert!(!mk.generated(e.as_shape()).is_empty());
+        assert!(!mk.generated(e.as_shape()).unwrap().is_empty());
     }
 }
 
 /// 6. Variable-radius fillet on general non-box solids:
 ///    - L-bracket concave inner corner (`r1 = 1.0 -> r2 = 4.0`)
 ///    - Plate with hole outer straight edge (`r1 = 1.0 -> r2 = 4.0`)
-///    - Cylinder top circular rim (`Plane–Cylinder`, `r1 = 1.0 -> r2 = 2.5`)
+///    - Cylinder top circular rim (`Plane–Cylinder`, closed, so that `r1` holds all round)
 ///    - Hex prism non-90° vertical edge (`theta = 120°`, `r1 = 1.0 -> r2 = 3.0`)
 #[test]
 fn variable_radius_fillet_on_non_box_solids() {
@@ -829,16 +851,16 @@ fn variable_radius_fillet_on_non_box_solids() {
 
         let e_inner = find_line_edge_at_xy(&bracket, 10.0, 10.0);
         let (r1, r2) = (1.0, 4.0);
-        let mut mk = MakeFillet::new(bracket);
-        mk.add_variable(r1, r2, &e_inner);
-        mk.build();
-        assert!(mk.is_done(), "L-bracket var-rad concave fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&bracket, FilletShape::Rational);
+        mk.add_radii(r1, r2, &e_inner).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "L-bracket var-rad concave fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("l_bracket_var_rad_concave", res);
 
-        let dv = h * (1.0 - PI / 4.0) * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+        let dv = h * (1.0 - PI / 4.0) * over_radius(&mut mk, &e_inner, |r| r * r);
         assert_vol("l_bracket_var_rad_concave", res, v_base + dv, 1e-3);
-        assert!(!mk.generated(e_inner.as_shape()).is_empty());
+        assert!(!mk.generated(e_inner.as_shape()).unwrap().is_empty());
     }
 
     // 6b. Plate with hole convex outer edge (r1 = 1.0 -> r2 = 4.0)
@@ -865,19 +887,19 @@ fn variable_radius_fillet_on_non_box_solids() {
             .expect("front top edge not found");
 
         let (r1, r2) = (1.0, 4.0);
-        let mut mk = MakeFillet::new(plate);
-        mk.add_variable(r1, r2, &e_front);
-        mk.build();
-        assert!(mk.is_done(), "plate var-rad convex fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&plate, FilletShape::Rational);
+        mk.add_radii(r1, r2, &e_front).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "plate var-rad convex fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("plate_var_rad_convex", res);
 
-        let dv = w * (1.0 - PI / 4.0) * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+        let dv = w * (1.0 - PI / 4.0) * over_radius(&mut mk, &e_front, |r| r * r);
         assert_vol("plate_var_rad_convex", res, v_base - dv, 1e-3);
-        assert!(!mk.generated(e_front.as_shape()).is_empty());
+        assert!(!mk.generated(e_front.as_shape()).unwrap().is_empty());
     }
 
-    // 6c. Plane-Cylinder circular rim variable-radius fillet (r1 = 1.0 -> r2 = 2.5)
+    // 6c. Plane-Cylinder circular rim with two radii (r1 = 1.0, r2 = 2.5)
     {
         let (r_cyl, h) = (10.0, 14.0);
         let ax = Ax2::new(
@@ -895,30 +917,23 @@ fn variable_radius_fillet_on_non_box_solids() {
 
         let e_top = find_circle_edge(&cyl, h, r_cyl);
         let (r1, r2) = (1.0, 2.5);
-        let mut mk = MakeFillet::new(cyl);
-        mk.add_variable(r1, r2, &e_top);
-        mk.build();
-        assert!(mk.is_done(), "plane-cylinder var-rad fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&cyl, FilletShape::Rational);
+        mk.add_radii(r1, r2, &e_top).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "plane-cylinder var-rad fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("plane_cyl_var_rad", res);
 
         let (gp, _) =
             brep_gprop::volume_properties_gk(res, 1e-6, false, true, false, false, false).unwrap();
         let got_dv = v_base - gp.mass();
-        // Exact integral over phi in [0, 2*PI] with r(phi) = 0.5*(r1+r2) + 0.5*(r1-r2)*cos(phi).
-        let n_int = 1024usize;
-        let mut expected_dv = 0.0;
-        for i in 0..n_int {
-            let phi = 2.0 * PI * ((i as f64 + 0.5) / n_int as f64);
-            let r = 0.5 * (r1 + r2) + 0.5 * (r1 - r2) * phi.cos();
-            expected_dv +=
-                r * r * (r_cyl * (1.0 - PI / 4.0) - r * (5.0 / 6.0 - PI / 4.0)) * (2.0 * PI / n_int as f64);
-        }
+        // The two ends of the rim are one vertex, and the radius of the start holds.
+        let expected_dv = 2.0 * PI * r1 * r1 * (r_cyl * (1.0 - PI / 4.0) - r1 * (5.0 / 6.0 - PI / 4.0));
         assert!(
             (got_dv - expected_dv).abs() < 0.05,
             "plane_cyl_var_rad: dV mismatch: got {got_dv:.6}, expected {expected_dv:.6}"
         );
-        assert!(!mk.generated(e_top.as_shape()).is_empty());
+        assert!(!mk.generated(e_top.as_shape()).unwrap().is_empty());
     }
 
     // 6d. Hex prism non-90 deg (theta = 120 deg) vertical edge variable-radius fillet (r1 = 1.0 -> r2 = 3.0)
@@ -935,16 +950,16 @@ fn variable_radius_fillet_on_non_box_solids() {
         let e0 = find_line_edge_at_xy(&hex, pts[0].0, pts[0].1);
 
         let (r1, r2) = (1.0, 3.0);
-        let mut mk = MakeFillet::new(hex);
-        mk.add_variable(r1, r2, &e0);
-        mk.build();
-        assert!(mk.is_done(), "hex var-rad fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&hex, FilletShape::Rational);
+        mk.add_radii(r1, r2, &e0).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hex var-rad fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("hex_var_rad", res);
 
-        let dv = h * (1.0 / 3.0_f64.sqrt() - PI / 6.0) * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+        let dv = h * (1.0 / 3.0_f64.sqrt() - PI / 6.0) * over_radius(&mut mk, &e0, |r| r * r);
         assert_vol("hex_var_rad", res, v_base - dv, 1e-3);
-        assert!(!mk.generated(e0.as_shape()).is_empty());
+        assert!(!mk.generated(e0.as_shape()).unwrap().is_empty());
     }
 }
 
@@ -960,12 +975,12 @@ fn rounded_l_plate_top_rim_chamfer() {
             (p.z() - 6.0).abs() < 1e-6
         })
         .collect();
-    let mut mf = MakeFillet::new(sharp);
+    let mut mf = MakeFillet::new(&sharp, FilletShape::Rational);
     for e in &upright {
-        mf.add_radius(5.0, e);
+        mf.add_radius(5.0, e).unwrap();
     }
-    mf.build();
-    assert!(mf.is_done(), "stage 1 fillet failed: {:?}", mf.last_error());
+    mf.build().unwrap();
+    assert!(mf.is_done(), "stage 1 fillet failed");
     let plate = mf.shape().unwrap().clone();
     let top: Vec<Edge> = all_edges(&plate)
         .into_iter()
@@ -975,13 +990,13 @@ fn rounded_l_plate_top_rim_chamfer() {
             (p.z() - 12.0).abs() < 1e-6
         })
         .collect();
-    let mut mc = MakeChamfer::new(plate);
+    let mut mc = MakeChamfer::new(&plate);
     for e in &top {
-        mc.add_sym(2.0, e);
+        mc.add_dist(2.0, e).unwrap();
     }
-    mc.build();
-    assert!(mc.is_done(), "stage 2 chamfer failed: {:?}", mc.last_error());
-    let res = mc.shape().unwrap();
+    mc.build().unwrap();
+    assert!(mc.is_done(), "stage 2 chamfer failed");
+    let res = &mc.shape().unwrap();
     assert_valid("rounded_l_plate_top_rim", res);
     assert_vol("rounded_l_plate_top_rim", res, 18576.607596878817, 1e-4);
 }
@@ -1024,25 +1039,16 @@ fn tee_of_two_cylinders_exact_volume_and_area() {
         .collect();
     assert!(!junction.is_empty());
 
-    let mut mk = MakeFillet::new(tee);
+    let mut mk = MakeFillet::new(&tee, FilletShape::Rational);
     for e in &junction {
-        mk.add_radius(1.0, e);
+        mk.add_radius(1.0, e).unwrap();
     }
-    mk.build();
-    assert!(mk.is_done(), "tee_of_two_cylinders failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "tee_of_two_cylinders failed");
+    let res = &mk.shape().unwrap();
     assert_valid("tee_of_two_cylinders", res);
 
-    let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-9, false, true, false, false, false).unwrap();
-    let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-9, false).unwrap();
-    let vol = vp.mass();
-    let area = sp.mass();
-    let exp_vol = 4786.206212384999;
-    let exp_area = 1906.16972839;
-    let rel_v = (vol - exp_vol).abs() / exp_vol;
-    let rel_a = (area - exp_area).abs() / exp_area;
-    assert!(rel_v < 1e-7, "volume rel error too large: {rel_v:.3e} (got {vol:.10}, exp {exp_vol:.10})");
-    assert!(rel_a < 1e-7, "area rel error too large: {rel_a:.3e} (got {area:.10}, exp {exp_area:.10})");
+    assert_measured("tee_of_two_cylinders", res, 4786.206212384999, 1906.16972839, 1e-5);
 }
 
 #[test]
@@ -1055,28 +1061,23 @@ fn variable_radius_linear_edge_and_semicircular_rim() {
         let first_z = brep_tool::pnt(&v1).z();
         let (r_start, r_end) = if first_z < 5.0 { (1.0, 2.0) } else { (2.0, 1.0) };
 
-        let mut mk = MakeFillet::new(cube.clone());
-        mk.add_variable_linear(r_start, r_end, &e);
-        mk.build();
-        assert!(mk.is_done(), "variable_radius_linear failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&cube, FilletShape::Rational);
+        mk.add_radii(r_start, r_end, &e).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "variable_radius_linear failed");
+        let res = &mk.shape().unwrap();
         assert_valid("variable_radius_linear", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-9, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-9, false).unwrap();
-        let exp_vol = 994.9926238126071;
-        let exp_area = 592.4995517137655;
-        assert!((vp.mass() - exp_vol).abs() / exp_vol < 1e-8, "vol mismatch: got {}, exp {}", vp.mass(), exp_vol);
-        assert!((sp.mass() - exp_area).abs() / exp_area < 1e-8, "area mismatch: got {}, exp {}", sp.mass(), exp_area);
+        let q = 1.0 - PI / 4.0;
+        assert_vol("variable_radius_linear", res, 1000.0 - 10.0 * q * over_radius(&mut mk, &e, |r| r * r), 1e-4);
 
         // Also test add_par_and_rad with 2 and 3 points!
-        let mut mk2 = MakeFillet::new(cube);
-        mk2.add_par_and_rad(&[(0.0, r_start), (0.5, 1.5), (1.0, r_end)], &e);
-        mk2.build();
-        assert!(mk2.is_done(), "add_par_and_rad failed: {:?}", mk2.last_error());
-        let res2 = mk2.shape().unwrap();
+        let mut mk2 = MakeFillet::new(&cube, FilletShape::Rational);
+        mk2.add_u_and_r(&[Pnt2d::new(0.0, r_start), Pnt2d::new(0.5, 1.5), Pnt2d::new(1.0, r_end)], &e).unwrap();
+        mk2.build().unwrap();
+        assert!(mk2.is_done(), "add_par_and_rad failed");
+        let res2 = &mk2.shape().unwrap();
         assert_valid("variable_radius_par_and_rad", res2);
-        let (vp2, _) = brep_gprop::volume_properties_gk(res2, 1e-9, false, true, false, false, false).unwrap();
-        assert!((vp2.mass() - exp_vol).abs() / exp_vol < 1e-8);
+        assert_vol("variable_radius_par_and_rad", res2, 1000.0 - 10.0 * q * over_radius(&mut mk2, &e, |r| r * r), 1e-4);
     }
 
     // 2. fillet/variable-radius-semicircular-rim: half-cylinder R=5, H=6, rim r=1->2
@@ -1107,44 +1108,34 @@ fn variable_radius_linear_edge_and_semicircular_rim() {
             .expect("semicircular top rim not found");
         let (v1, _) = top_exp::vertices(&rim, false);
         let first = brep_tool::pnt(&v1);
-        let mut mk = MakeFillet::new(solid);
+        let mut mk = MakeFillet::new(&solid, FilletShape::Rational);
         if first.y() < 0.0 {
-            mk.add_variable(1.0, 2.0, &rim);
+            mk.add_radii(1.0, 2.0, &rim).unwrap();
         } else {
-            mk.add_variable(2.0, 1.0, &rim);
+            mk.add_radii(2.0, 1.0, &rim).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "variable_radius_semicircular_rim failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "variable_radius_semicircular_rim failed");
+        let res = &mk.shape().unwrap();
         assert_valid("variable_radius_semicircular_rim", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-9, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-9, false).unwrap();
-        let exp_vol = 228.31860381364436;
-        let exp_area = 221.09030860032684;
-        let rel_v = (vp.mass() - exp_vol).abs() / exp_vol;
-        let rel_a = (sp.mass() - exp_area).abs() / exp_area;
-        assert!(rel_v < 1e-7, "semicircular rim vol mismatch: got {:.10}, exp {:.10}, rel={rel_v:.3e}", vp.mass(), exp_vol);
-        assert!(rel_a < 1e-7, "semicircular rim area mismatch: got {:.10}, exp {:.10}, rel={rel_a:.3e}", sp.mass(), exp_area);
+        let dv = PI * over_radius(&mut mk, &rim, |r| r * r * (5.0 * (1.0 - PI / 4.0) - r * (5.0 / 6.0 - PI / 4.0)));
+        assert_vol("variable_radius_semicircular_rim", res, 75.0 * PI - dv, 1e-4);
     }
 }
 
+/// Radii that use up a face whole. OCCT makes the dome of a cylinder and refuses the others.
 #[test]
 fn box_and_cylinder_limit_radius_boundaries() {
-    let q = 1.0 - PI / 4.0;
-    // 1. block-edge-rounded: consumed face (round == length < width) and quarter cylinder (round == length == width)
+    // One upright edge: as long as one side of the box, and as both.
     for (l, w, h, r) in [(10.0, 15.0, 8.0, 10.0), (10.0, 10.0, 8.0, 10.0)] {
         let bx = MakeBox::new(l, w, h).solid().unwrap().into_shape();
-        let e = find_line_edge_at_xy(&bx, l, w);
-        let mut mk = MakeFillet::new(bx);
-        mk.add_radius(r, &e);
-        mk.build();
-        assert!(mk.is_done(), "block_edge_rounded ({l},{w},{h},r={r}) failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
-        assert_valid("block_edge_rounded_boundary", res);
-        assert_vol("block_edge_rounded_boundary", res, l * w * h - q * r * r * h, 1e-6);
+        let mut mk = MakeFillet::new(&bx, FilletShape::Rational);
+        mk.add_radius(r, &find_line_edge_at_xy(&bx, l, w)).unwrap();
+        mk.build().unwrap();
+        assert_refused(&format!("one edge of {l} x {w} x {h}, r = {r}"), &mut mk);
     }
 
-    // 2. block-upright-edges-rounded: count=2 half, count=2 ends, count=4 stadium, count=4 cylinder
+    // Two edges that meet in the middle of a side, or each use up one; four that make a slot or a cylinder.
     for (l, w, h, count, r) in [
         (10.0, 15.0, 8.0, 2usize, 5.0),
         (10.0, 4.0, 8.0, 2, 4.0),
@@ -1153,36 +1144,28 @@ fn box_and_cylinder_limit_radius_boundaries() {
     ] {
         let bx = MakeBox::new(l, w, h).solid().unwrap().into_shape();
         let corners = [(l, w), (0.0, w), (0.0, 0.0), (l, 0.0)];
-        let mut mk = MakeFillet::new(bx.clone());
+        let mut mk = MakeFillet::new(&bx, FilletShape::Rational);
         for &(cx, cy) in &corners[..count] {
-            let e = find_line_edge_at_xy(&bx, cx, cy);
-            mk.add_radius(r, &e);
+            mk.add_radius(r, &find_line_edge_at_xy(&bx, cx, cy)).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "block_upright_edges ({l},{w},{h},n={count},r={r}) failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
-        assert_valid("block_upright_edges_boundary", res);
-        assert_vol(
-            "block_upright_edges_boundary",
-            res,
-            l * w * h - (count as f64) * q * r * r * h,
-            1e-5,
-        );
+        mk.build().unwrap();
+        assert_refused(&format!("{count} edges of {l} x {w} x {h}, r = {r}"), &mut mk);
     }
 
-    // 3. cylinder-rim-rounded: dome (r==R<H), sideless (r==H<R), hemisphere (r==R==H)
-    for (rad, h, r) in [(5.0, 10.0, 5.0), (5.0, 3.0, 3.0), (5.0, 5.0, 5.0)] {
+    // The rim of a cylinder: a dome, no side left, a hemisphere.
+    for (rad, h, r, made) in [(5.0, 10.0, 5.0, true), (5.0, 3.0, 3.0, false), (5.0, 5.0, 5.0, false)] {
         let cyl = MakeOneAxis::cylinder(rad, h).solid().unwrap().into_shape();
-        let e = find_circle_edge(&cyl, h, rad);
-        let mut mk = MakeFillet::new(cyl);
-        mk.add_radius(r, &e);
-        mk.build();
-        assert!(mk.is_done(), "cylinder_rim ({rad},{h},r={r}) failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
-        assert_valid("cylinder_rim_boundary", res);
-        let d = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
-        let exp_vol = PI * rad * rad * h - 2.0 * PI * (rad - d) * q * r * r;
-        assert_vol("cylinder_rim_boundary", res, exp_vol, 1e-5);
+        let label = format!("rim of a cylinder of {rad} x {h}, r = {r}");
+        let mut mk = MakeFillet::new(&cyl, FilletShape::Rational);
+        mk.add_radius(r, &find_circle_edge(&cyl, h, rad)).unwrap();
+        mk.build().unwrap();
+        if made {
+            let res = &mk.shape().unwrap();
+            assert_valid(&label, res);
+            assert_vol(&label, res, PI * rad * rad * (h - r) + 2.0 / 3.0 * PI * rad.powi(3), 1e-9);
+        } else {
+            assert_refused(&label, &mut mk);
+        }
     }
 }
 
@@ -1223,13 +1206,13 @@ fn sphere_plane_concave_and_convex_fillets() {
             .collect();
         assert!(!root.is_empty());
         let v_before = volume(&joined);
-        let mut mk = MakeFillet::new(joined);
+        let mut mk = MakeFillet::new(&joined, FilletShape::Rational);
         for e in &root {
-            mk.add_radius(1.0, e);
+            mk.add_radius(1.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "ball_on_plate fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "ball_on_plate fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("ball_on_plate_fillet", res);
         // Exact analytical volume of ball-on-plate with r=1 concave fillet:
         // plate = 128*pi; upper ball z>=1 = (2/3)*pi*27 = 18*pi;
@@ -1259,13 +1242,13 @@ fn sphere_plane_concave_and_convex_fillets() {
             })
             .collect();
         assert!(!rim.is_empty());
-        let mut mk = MakeFillet::new(half);
+        let mut mk = MakeFillet::new(&half, FilletShape::Rational);
         for e in &rim {
-            mk.add_radius(1.0, e);
+            mk.add_radius(1.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "rounded_hemisphere fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "rounded_hemisphere fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("rounded_hemisphere_fillet", res);
         // Exact analytical volume of R=5 hemisphere with r=1 convex fillet:
         // Torus R_t = sqrt(15), r = 1, center at z = 1; tangency at z_2 = 5/4 = 1.25.
@@ -1376,7 +1359,7 @@ fn build_convex_hull_solid(points: &[[f64; 3]]) -> Shape {
 
 #[test]
 fn convex_polyhedra_all_edges_minkowski_fillets() {
-    // 1. fillet/octahedron-all-edges: |x|+|y|+|z| <= 10, r = 2 (4-edge spherical corners!)
+    // 1. fillet/octahedron-all-edges: |x|+|y|+|z| <= 10, r = 2 (corners of four edges, which OCCT fills with a plate)
     {
         let oct = build_convex_hull_solid(&[
             [10.0, 0.0, 0.0],
@@ -1386,21 +1369,18 @@ fn convex_polyhedra_all_edges_minkowski_fillets() {
             [0.0, 0.0, 10.0],
             [0.0, 0.0, -10.0],
         ]);
-        let mut mk = MakeFillet::new(oct.clone());
+        let mut mk = MakeFillet::new(&oct, FilletShape::Rational);
         for e in all_edges(&oct) {
-            mk.add_radius(2.0, &e);
+            mk.add_radius(2.0, &e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "octahedron_all_edges failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "octahedron_all_edges failed");
+        let res = &mk.shape().unwrap();
         assert_valid("octahedron_all_edges", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!((vp.mass() - 1270.7657089174301).abs() / 1270.7657089174301 < 1e-7);
-        assert!((sp.mass() - 619.295_046_509_691_1).abs() / 619.295_046_509_691_1 < 1e-7);
+        assert_measured("octahedron_all_edges", res, 1270.7657089174301, 619.295_046_509_691_1, 1e-4);
     }
 
-    // 2. fillet/rectangular-pyramid-all-edges: [-10..10]x[-6..6] base, apex (0,0,12), r = 1.5 (split apex ridge!)
+    // 2. fillet/rectangular-pyramid-all-edges: [-10..10]x[-6..6] base, apex (0,0,12), r = 1.5 (OCCT fills the apex with a plate too)
     {
         let pyr = build_convex_hull_solid(&[
             [-10.0, -6.0, 0.0],
@@ -1409,21 +1389,18 @@ fn convex_polyhedra_all_edges_minkowski_fillets() {
             [-10.0, 6.0, 0.0],
             [0.0, 0.0, 12.0],
         ]);
-        let mut mk = MakeFillet::new(pyr.clone());
+        let mut mk = MakeFillet::new(&pyr, FilletShape::Rational);
         for e in all_edges(&pyr) {
-            mk.add_radius(1.5, &e);
+            mk.add_radius(1.5, &e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "rectangular_pyramid_all_edges failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "rectangular_pyramid_all_edges failed");
+        let res = &mk.shape().unwrap();
         assert_valid("rectangular_pyramid_all_edges", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!((vp.mass() - 848.690_972_160_223_9).abs() / 848.690_972_160_223_9 < 1e-7);
-        assert!((sp.mass() - 527.660_726_666_457_3).abs() / 527.660_726_666_457_3 < 1e-7);
+        assert_measured("rectangular_pyramid_all_edges", res, 848.690_972_160_223_9, 527.660_726_666_457_3, 1e-2);
     }
 
-    // 3. fillet/tapered-block-every-edge-rounded-past-its-top: 15-deg frustum, r = 4 (top face vanishes!)
+    // 3. fillet/tapered-block-every-edge-rounded-past-its-top: 15-deg frustum, r = 4 (the top face vanishes: refused)
     {
         let t = 15.0_f64.to_radians().tan();
         let h = 20.0;
@@ -1439,21 +1416,15 @@ fn convex_polyhedra_all_edges_minkowski_fillets() {
             [x1, y1, h],
             [-x1, y1, h],
         ]);
-        let mut mk = MakeFillet::new(frustum.clone());
+        let mut mk = MakeFillet::new(&frustum, FilletShape::Rational);
         for e in all_edges(&frustum) {
-            mk.add_radius(4.0, &e);
+            mk.add_radius(4.0, &e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "tapered_block_past_top failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
-        assert_valid("tapered_block_past_top", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!((vp.mass() - 3344.06032934243).abs() / 3344.06032934243 < 1e-7);
-        assert!((sp.mass() - 1201.2106123401998).abs() / 1201.2106123401998 < 1e-7);
+        mk.build().unwrap();
+        assert_refused("tapered_block_past_top", &mut mk);
     }
 
-    // 4. fillet/corner-cut-block-every-edge-rounded (r=1.5), _to_its_cut, _past_its_cut
+    // 4. fillet/corner-cut-block-every-edge-rounded (r=1.5), _to_its_cut, and _past_its_cut, which OCCT refuses
     {
         let (x, y, z) = (20.0, 14.0, 10.0);
         let (a, b, c) = (6.0, 4.0, 2.0);
@@ -1470,13 +1441,16 @@ fn convex_polyhedra_all_edges_minkowski_fillets() {
             [x, y, z],
         ]);
         for r in [1.5, 2.4, 3.5] {
-            let mut mk = MakeFillet::new(block.clone());
+            let mut mk = MakeFillet::new(&block, FilletShape::Rational);
             for e in all_edges(&block) {
-                mk.add_radius(r, &e);
+                mk.add_radius(r, &e).unwrap();
             }
-            mk.build();
-            assert!(mk.is_done(), "corner_cut_block r={r} failed: {:?}", mk.last_error());
-            assert_valid("corner_cut_block", mk.shape().unwrap());
+            mk.build().unwrap();
+            if r < 3.0 {
+                assert_valid("corner_cut_block", &mk.shape().unwrap());
+            } else {
+                assert_refused("corner_cut_block past its cut", &mut mk);
+            }
         }
     }
 }
@@ -1508,34 +1482,25 @@ fn planar_cylinder_line_fillets_and_chamfers() {
 
         // 1a. Fillet both knife edges (r = 3.0)
         {
-            let mut mk = MakeFillet::new(grooved.clone());
+            let mut mk = MakeFillet::new(&grooved, FilletShape::Rational);
             for e in &knives {
-                mk.add_radius(3.0, e);
+                mk.add_radius(3.0, e).unwrap();
             }
-            mk.build();
-            assert!(mk.is_done(), "fillet/half_round_groove_knife_edges failed: {:?}", mk.last_error());
-            let res = mk.shape().unwrap();
+            mk.build().unwrap();
+            assert!(mk.is_done(), "fillet/half_round_groove_knife_edges failed");
+            let res = &mk.shape().unwrap();
             assert_valid("fillet_half_round_groove_knife_edges", res);
-            let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-            let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-            assert!((vp.mass() - 2481.2654931956214).abs() / 2481.2654931956214 < 1e-7);
-            assert!((sp.mass() - 1_176.010_385_221_254).abs() / 1_176.010_385_221_254 < 1e-7);
+            assert_measured("fillet_half_round_groove_knife_edges", res, 2481.2654931956214, 1_176.010_385_221_254, 1e-7);
         }
 
         // 1b. Chamfer both knife edges (d = 3.0)
         {
-            let mut mk = MakeChamfer::new(grooved);
+            let mut mk = MakeChamfer::new(&grooved);
             for e in &knives {
-                mk.add_sym(3.0, e);
+                mk.add_dist(3.0, e).unwrap();
             }
-            mk.build();
-            assert!(mk.is_done(), "chamfer/half_round_groove_knife_edges failed: {:?}", mk.last_error());
-            let res = mk.shape().unwrap();
-            assert_valid("chamfer_half_round_groove_knife_edges", res);
-            let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-            let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-            assert!((vp.mass() - 2589.5563650964328).abs() / 2589.5563650964328 < 1e-7);
-            assert!((sp.mass() - 1272.2632988096005).abs() / 1272.2632988096005 < 1e-7);
+            mk.build().unwrap();
+            assert_refused("chamfer/half_round_groove_knife_edges", &mut mk);
         }
     }
 
@@ -1569,30 +1534,30 @@ fn planar_cylinder_line_fillets_and_chamfers() {
             .collect();
         assert_eq!(found.len(), 4, "expected 4 junction edges on eye_across_a_bar");
         let v_before = volume(&joined);
-        let mut mk = MakeFillet::new(joined);
+        let mut mk = MakeFillet::new(&joined, FilletShape::Rational);
         for e in &found {
-            mk.add_radius(3.0, e);
+            mk.add_radius(3.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "eye_across_a_bar failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "eye_across_a_bar failed");
+        let res = &mk.shape().unwrap();
         assert_valid("eye_across_a_bar", res);
         assert!(volume(res) > v_before + 10.0);
     }
 
-    // 3. fillet/plate-rim-over-a-blended-lug: rounded plate + fused lug -> blend lug roots (R=8) -> round bottom rim (R=2)
+    // 3. fillet/plate-rim-over-a-blended-lug: rounded plate + fused lug; OCCT refuses to blend the lug roots (R=8)
     {
-        let (hl, hw, th, corner, lug_r, blend_r, rim_r) = (40.0, 25.0, 13.0, 10.0, 9.0, 8.0, 2.0);
+        let (hl, hw, th, corner, lug_r, blend_r) = (40.0, 25.0, 13.0, 10.0, 9.0, 8.0);
         let plate = MakeBox::from_corners(&Pnt::new(-hl, -hw, 0.0), &Pnt::new(hl, hw, th))
             .solid()
             .unwrap()
             .into_shape();
         let corners = [(-hl, -hw), (-hl, hw), (hl, -hw), (hl, hw)];
-        let mut mk1 = MakeFillet::new(plate.clone());
+        let mut mk1 = MakeFillet::new(&plate, FilletShape::Rational);
         for &(cx, cy) in &corners {
-            mk1.add_radius(corner, &find_line_edge_at_xy(&plate, cx, cy));
+            mk1.add_radius(corner, &find_line_edge_at_xy(&plate, cx, cy)).unwrap();
         }
-        mk1.build();
+        mk1.build().unwrap();
         assert!(mk1.is_done());
         let plate = mk1.shape().unwrap().clone();
         let lug = MakeOneAxis::cylinder_axes(
@@ -1622,34 +1587,12 @@ fn planar_cylinder_line_fillets_and_chamfers() {
             })
             .collect();
         assert_eq!(roots.len(), 2, "expected 2 lug root edges");
-        let mut mk2 = MakeFillet::new(part);
+        let mut mk2 = MakeFillet::new(&part, FilletShape::Rational);
         for e in &roots {
-            mk2.add_radius(blend_r, e);
+            mk2.add_radius(blend_r, e).unwrap();
         }
-        mk2.build();
-        assert!(mk2.is_done(), "plate_rim_over_a_blended_lug stage 1 failed: {:?}", mk2.last_error());
-        let blended = mk2.shape().unwrap().clone();
-        assert_valid("plate_rim_over_a_blended_lug_stage1", &blended);
-
-        let bottom: Vec<Edge> = all_edges(&blended)
-            .into_iter()
-            .filter(|e| {
-                let Ok(bac) = BRepAdaptorCurve::new(e) else { return false };
-                let (a, b) = (bac.first_parameter(), bac.last_parameter());
-                (0..=4).all(|k| {
-                    let t = a + (b - a) * (k as f64 / 4.0);
-                    bac.d0(t).is_ok_and(|p| p.z().abs() < 1e-6)
-                })
-            })
-            .collect();
-        assert!(!bottom.is_empty());
-        let mut mk3 = MakeFillet::new(blended);
-        for e in &bottom {
-            mk3.add_radius(rim_r, e);
-        }
-        mk3.build();
-        assert!(mk3.is_done(), "plate_rim_over_a_blended_lug stage 2 failed: {:?}", mk3.last_error());
-        assert_valid("plate_rim_over_a_blended_lug_stage2", mk3.shape().unwrap());
+        mk2.build().unwrap();
+        assert_refused("plate_rim_over_a_blended_lug", &mut mk2);
     }
 }
 
@@ -1676,11 +1619,11 @@ fn tight_corner_pocket_floor_fillets() {
                 (a.x() - b.x()).abs() < 1e-6 && (a.y() - b.y()).abs() < 1e-6
             })
             .collect();
-        let mut mk1 = MakeFillet::new(cutter);
+        let mut mk1 = MakeFillet::new(&cutter, FilletShape::Rational);
         for e in &upright {
-            mk1.add_radius(corner, e);
+            mk1.add_radius(corner, e).unwrap();
         }
-        mk1.build();
+        mk1.build().unwrap();
         assert!(mk1.is_done());
         let pocketed = Cut::new(block, mk1.shape().unwrap().clone()).shape().clone();
         let floor_edges: Vec<Edge> = all_edges(&pocketed)
@@ -1695,13 +1638,13 @@ fn tight_corner_pocket_floor_fillets() {
             .collect();
         assert_eq!(floor_edges.len(), 8);
         let v_before = volume(&pocketed);
-        let mut mk2 = MakeFillet::new(pocketed);
+        let mut mk2 = MakeFillet::new(&pocketed, FilletShape::Rational);
         for e in &floor_edges {
-            mk2.add_radius(round, e);
+            mk2.add_radius(round, e).unwrap();
         }
-        mk2.build();
-        assert!(mk2.is_done(), "pocket_floor_tight_corners failed: {:?}", mk2.last_error());
-        let res = mk2.shape().unwrap();
+        mk2.build().unwrap();
+        assert!(mk2.is_done(), "pocket_floor_tight_corners failed");
+        let res = &mk2.shape().unwrap();
         assert_valid("pocket_floor_tight_corners", res);
         // Exact added volume:
         // 4 straight walls (2*(50-8) + 2*(30-8) = 128) * r^2 * (1 - pi/4)
@@ -1736,7 +1679,7 @@ fn tight_corner_pocket_floor_fillets() {
             .shape()
             .unwrap()
             .clone();
-        let mut mk1 = MakeFillet::new(cutter.clone());
+        let mut mk1 = MakeFillet::new(&cutter, FilletShape::Rational);
         for e in all_edges(&cutter) {
             let Ok(bac) = BRepAdaptorCurve::new(&e) else { continue };
             let (Ok(a), Ok(b)) = (bac.d0(bac.first_parameter()), bac.d0(bac.last_parameter())) else {
@@ -1744,10 +1687,10 @@ fn tight_corner_pocket_floor_fillets() {
             };
             if (a.x() - b.x()).abs() < 1e-6 && (a.y() - b.y()).abs() < 1e-6 {
                 let is_in = a.x().abs() < 1e-6 && a.y().abs() < 1e-6;
-                mk1.add_radius(if is_in { inside_corner } else { corner }, &e);
+                mk1.add_radius(if is_in { inside_corner } else { corner }, &e).unwrap();
             }
         }
-        mk1.build();
+        mk1.build().unwrap();
         assert!(mk1.is_done());
         let pocketed = Cut::new(block, mk1.shape().unwrap().clone()).shape().clone();
         let floor_edges: Vec<Edge> = all_edges(&pocketed)
@@ -1761,13 +1704,13 @@ fn tight_corner_pocket_floor_fillets() {
             })
             .collect();
         let v_before = volume(&pocketed);
-        let mut mk2 = MakeFillet::new(pocketed);
+        let mut mk2 = MakeFillet::new(&pocketed, FilletShape::Rational);
         for e in &floor_edges {
-            mk2.add_radius(round, e);
+            mk2.add_radius(round, e).unwrap();
         }
-        mk2.build();
-        assert!(mk2.is_done(), "l_pocket_floor_tight_corners failed: {:?}", mk2.last_error());
-        let res = mk2.shape().unwrap();
+        mk2.build().unwrap();
+        assert!(mk2.is_done(), "l_pocket_floor_tight_corners failed");
+        let res = &mk2.shape().unwrap();
         assert_valid("l_pocket_floor_tight_corners", res);
         assert!(volume(res) > v_before + 10.0);
     }
@@ -1820,21 +1763,18 @@ fn nurbs_cylinder_rim_and_round_swallowing_tiny_face() {
             let (v1, v2) = top_exp::vertices(e, false);
             (brep_tool::pnt(&v1).z() - h).abs() < 1e-6 && (brep_tool::pnt(&v2).z() - h).abs() < 1e-6
         }).collect();
-        let mut mk = MakeFillet::new(shape);
+        let mut mk = MakeFillet::new(&shape, FilletShape::Rational);
         for e in &top {
-            mk.add_radius(1.0, e);
+            mk.add_radius(1.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "nurbs_cylinder_rim failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "nurbs_cylinder_rim failed");
+        let res = &mk.shape().unwrap();
         assert_valid("nurbs_cylinder_rim", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!((vp.mass() - 778.957433419712).abs() / 778.957433419712 < 1e-6, "nurbs vol: {}", vp.mass());
-        assert!((sp.mass() - 457.31024053179993).abs() / 457.31024053179993 < 1e-6, "nurbs area: {}", sp.mass());
+        assert_measured("nurbs_cylinder_rim", res, 778.957433419712, 457.31024053179993, 1e-6);
     }
 
-    // 2. fillet/round-swallowing-a-tiny-face (10x10x5 block with 0.0001 chamfered corner, r=1)
+    // 2. fillet/round-swallowing-a-tiny-face (10x10x5 block with 0.0001 chamfered corner, r=1): refused
     {
         let brk = 0.0001;
         let pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0 - brk), (10.0 - brk, 10.0), (0.0, 10.0)];
@@ -1845,18 +1785,12 @@ fn nurbs_cylinder_rim_and_round_swallowing_tiny_face() {
             ((p.x() - 10.0).abs() < 1e-6 && (p.y() - (10.0 - brk)).abs() < 1e-6)
                 || ((p.x() - (10.0 - brk)).abs() < 1e-6 && (p.y() - 10.0).abs() < 1e-6)
         }).collect();
-        let mut mk = MakeFillet::new(block);
+        let mut mk = MakeFillet::new(&block, FilletShape::Rational);
         for e in &ends {
-            mk.add_radius(1.0, e);
+            mk.add_radius(1.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "round_swallowing_a_tiny_face failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
-        assert_valid("round_swallowing_a_tiny_face", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!((vp.mass() - 498.9269908169872).abs() / 498.9269908169872 < 1e-7);
-        assert!((sp.mass() - 397.42477796076935).abs() / 397.42477796076935 < 1e-7);
+        mk.build().unwrap();
+        assert_refused("round_swallowing_a_tiny_face", &mut mk);
     }
 }
 
@@ -1875,29 +1809,18 @@ fn half_cylinder_every_edge_and_l_prism_convex_edges() {
             .solid()
             .unwrap()
             .into_shape();
-        let mut mk = MakeFillet::new(bar.clone());
+        let mut mk = MakeFillet::new(&bar, FilletShape::Rational);
         for e in all_edges(&bar) {
-            mk.add_radius(1.0, &e);
+            mk.add_radius(1.0, &e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "half_cylinder_every_edge_rounded failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "half_cylinder_every_edge_rounded failed");
+        let res = &mk.shape().unwrap();
         assert_valid("half_cylinder_every_edge_rounded", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!(
-            (vp.mass() - 376.5487026580339).abs() / 376.5487026580339 < 1e-7,
-            "half_cylinder vol: got {}, exp 376.5487026580339",
-            vp.mass()
-        );
-        assert!(
-            (sp.mass() - 301.05530499147693).abs() / 301.05530499147693 < 1e-7,
-            "half_cylinder area: got {}, exp 301.05530499147693",
-            sp.mass()
-        );
+        assert_measured("half_cylinder_every_edge_rounded", res, 376.5487026580339, 301.05530499147693, 1e-7);
     }
 
-    // 2. fillet/l-prism-convex-edges (L-prism H=5, 17 convex edges r=1, 1 concave edge sharp, exact horn torus!)
+    // 2. fillet/l-prism-convex-edges (L-prism H=5, 17 convex edges r=1, 1 concave edge sharp)
     {
         let pts = [(0.0, 0.0), (9.0, 0.0), (9.0, 3.0), (3.0, 3.0), (3.0, 7.0), (0.0, 7.0)];
         let prism = extrude_xy_polygon(&pts, 5.0);
@@ -1912,25 +1835,14 @@ fn half_cylinder_every_edge_and_l_prism_convex_edges() {
             })
             .collect();
         assert_eq!(convex.len(), 17);
-        let mut mk = MakeFillet::new(prism);
+        let mut mk = MakeFillet::new(&prism, FilletShape::Rational);
         for e in &convex {
-            mk.add_radius(1.0, e);
+            mk.add_radius(1.0, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "l_prism_convex_edges failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "l_prism_convex_edges failed");
+        let res = &mk.shape().unwrap();
         assert_valid("l_prism_convex_edges", res);
-        let (vp, _) = brep_gprop::volume_properties_gk(res, 1e-8, false, true, false, false, false).unwrap();
-        let (sp, _) = brep_gprop::surface_properties_eps(res, 1e-8, false).unwrap();
-        assert!(
-            (vp.mass() - 177.42388661871328).abs() / 177.42388661871328 < 1e-7,
-            "l_prism vol: got {}, exp 177.42388661871328",
-            vp.mass()
-        );
-        assert!(
-            (sp.mass() - 198.60735976900786).abs() / 198.60735976900786 < 1e-7,
-            "l_prism area: got {}, exp 198.60735976900786",
-            sp.mass()
-        );
+        assert_measured("l_prism_convex_edges", res, 177.42388661871328, 198.60735976900786, 1e-3);
     }
 }

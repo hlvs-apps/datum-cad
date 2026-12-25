@@ -3,6 +3,7 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::{IntMap, IntSet};
 use crate::shape_ext::ShapeExt;
 use occt_geom::GeomCurve;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,6 +17,7 @@ use occt_topo::Vertex;
 
 use crate::bopds::{CommonBlockHandle, PaveBlockHandle, DS};
 use crate::boptools::box_tree::BoxTree;
+use crate::error::{Error, Result};
 
 /// Deterministic insertion-ordered map keyed by `PaveBlockHandle` ID.
 #[derive(Debug, Clone)]
@@ -100,7 +102,7 @@ impl AlgoToolsBOP {
         n1: i32,
         n2: i32,
         order: &mut Vec<i32>,
-        map: &mut HashMap<i32, Vec<i32>>,
+        map: &mut IntMap<Vec<i32>>,
     ) {
         if let Some(v) = map.get_mut(&n1) {
             v.push(n2);
@@ -145,8 +147,8 @@ impl AlgoToolsBOP {
     }
 
     /// `BOPAlgo_Tools::MakeBlocks` for integer adjacency map.
-    pub fn make_blocks_int(order: &[i32], map: &HashMap<i32, Vec<i32>>) -> Vec<Vec<i32>> {
-        let mut fence: HashSet<i32> = HashSet::new();
+    pub fn make_blocks_int(order: &[i32], map: &IntMap<Vec<i32>>) -> Vec<Vec<i32>> {
+        let mut fence: IntSet = IntSet::new();
         let mut blocks: Vec<Vec<i32>> = Vec::new();
         for &n in order {
             if !fence.insert(n) {
@@ -175,16 +177,16 @@ impl AlgoToolsBOP {
         mpblpb: &OrderedPbMap<Vec<PaveBlockHandle>>,
         ds: &mut DS,
         ctx: &mut Context,
-    ) {
+    ) -> Result<()> {
         if mpblpb.is_empty() {
-            return;
+            return Ok(());
         }
         let blocks = Self::make_blocks_pb(mpblpb);
         for lpb in blocks {
             if lpb.len() < 2 {
                 continue;
             }
-            let mut mfaces: HashSet<i32> = HashSet::new();
+            let mut mfaces: IntSet = IntSet::new();
             let mut lfaces: Vec<i32> = Vec::new();
             let mut cb_opt: Option<CommonBlockHandle> = None;
 
@@ -210,9 +212,10 @@ impl AlgoToolsBOP {
             for pb in &lpb {
                 ds.set_common_block(pb, cb.clone());
             }
-            let tol_cb = Self::compute_tolerance_of_cb(&cb, ds, ctx);
+            let tol_cb = Self::compute_tolerance_of_cb(&cb, ds, ctx)?;
             cb.borrow_mut().set_tolerance(tol_cb);
         }
+        Ok(())
     }
 
     /// `BOPAlgo_Tools::PerformCommonBlocks(mpbli, ds, ctx)`.
@@ -220,7 +223,7 @@ impl AlgoToolsBOP {
         mpbli: &OrderedPbMap<Vec<i32>>,
         ds: &mut DS,
         ctx: &mut Context,
-    ) {
+    ) -> Result<()> {
         for (pb, li) in mpbli.iter() {
             let cb = if let Some(existing) = ds.common_block(pb) {
                 existing
@@ -241,9 +244,10 @@ impl AlgoToolsBOP {
                 cbm.append_faces(&mut new_faces);
             }
             ds.set_common_block(pb, cb.clone());
-            let tol_cb = Self::compute_tolerance_of_cb(&cb, ds, ctx);
+            let tol_cb = Self::compute_tolerance_of_cb(&cb, ds, ctx)?;
             cb.borrow_mut().set_tolerance(tol_cb);
         }
+        Ok(())
     }
 
     /// `BOPAlgo_Tools::ComputeToleranceOfCB`.
@@ -251,88 +255,71 @@ impl AlgoToolsBOP {
         cb: &CommonBlockHandle,
         ds: &DS,
         ctx: &mut Context,
-    ) -> f64 {
-        let pbr = cb.borrow().pave_block1().clone();
-        let n_e = pbr.borrow().original_edge();
-        let Some(e_or) = ds.shape(n_e).as_edge() else {
-            return 0.0;
+    ) -> Result<f64> {
+        const NO_CURVE: Error = Error::NoSuchObject("BOPAlgo_Tools::ComputeToleranceOfCB: an edge without a 3D curve");
+        let edge = |pb: &PaveBlockHandle| {
+            ds.shape(pb.borrow().original_edge()).as_edge().ok_or(Error::NoSuchObject("BOPDS_DS::Shape: no edge"))
         };
+        let pbr = cb.borrow().pave_block1().clone();
+        let e_or = edge(&pbr)?;
         let mut tol_max = bt::tolerance_edge(&e_or);
         let lpb: Vec<PaveBlockHandle> = cb.borrow().pave_blocks().to_vec();
         let lfi: Vec<i32> = cb.borrow().faces().to_vec();
         if lpb.len() < 2 && lfi.is_empty() {
-            return tol_max;
+            return Ok(tol_max);
         }
 
         const NB_PNT: usize = 11;
-        let Ok((Some(c3d), _, _)) = bt::curve_transformed(&e_or) else {
-            return tol_max;
-        };
+        let c3d = bt::curve_transformed(&e_or)?.0.ok_or(NO_CURVE)?;
         let (t1, t2) = pbr.borrow().range();
         let dt = (t2 - t1) / (NB_PNT + 1) as f64;
+        let mut points = Vec::with_capacity(NB_PNT);
+        let mut t = t1;
+        for _ in 1..=NB_PNT {
+            t += dt;
+            points.push(c3d.d0(t)?);
+        }
 
-        if lpb.len() > 1 {
-            for pb in &lpb {
-                if pb == &pbr {
-                    continue;
-                }
-                let ne2 = pb.borrow().original_edge();
-                let Some(e2) = ds.shape(ne2).as_edge() else {
-                    continue;
-                };
-                let tol = bt::tolerance_edge(&e2);
-                let Ok((Some(c2), f2, l2)) = bt::curve_transformed(&e2) else {
-                    continue;
-                };
-                let mut t = t1;
-                for _ in 1..=NB_PNT {
-                    t += dt;
-                    if let Ok(p) = c3d.d0(t) {
-                        if let Ok(proj) = ProjectPointOnCurve::with_range(&p, &c2, f2, l2) {
-                            if proj.nb_points() > 0 {
-                                if let Ok(d) = proj.lower_distance() {
-                                    let tol_new = tol + d;
-                                    if tol_new > tol_max {
-                                        tol_max = tol_new;
-                                    }
-                                }
-                            }
-                        }
+        for pb in lpb.iter().filter(|pb| **pb != pbr) {
+            let e2 = edge(pb)?;
+            let tol = bt::tolerance_edge(&e2);
+            let (c2, f2, l2) = bt::curve_transformed(&e2)?;
+            let c2 = c2.ok_or(NO_CURVE)?;
+            for p in &points {
+                let proj = ProjectPointOnCurve::with_range(p, &c2, f2, l2)?;
+                if proj.nb_points() > 0 {
+                    let tol_new = tol + proj.lower_distance()?;
+                    if tol_new > tol_max {
+                        tol_max = tol_new;
                     }
                 }
             }
         }
 
         for &nf in &lfi {
-            let Some(f) = ds.shape(nf).as_face() else {
-                continue;
-            };
+            let f = ds.shape(nf).as_face().ok_or(Error::NoSuchObject("BOPDS_DS::Shape: no face"))?;
             let tol = bt::tolerance_face(&f);
-            let mut t = t1;
-            for _ in 1..=NB_PNT {
-                t += dt;
-                if let Ok(p) = c3d.d0(t) {
-                    if let Ok(Some((_, _, d, _))) = ctx.project_point_on_face(&p, &f) {
-                        let tol_new = tol + d;
-                        if tol_new > tol_max {
-                            tol_max = tol_new;
-                        }
+            for p in &points {
+                if let Some((_, _, d, _)) = ctx.project_point_on_face(p, &f)? {
+                    let tol_new = tol + d;
+                    if tol_new > tol_max {
+                        tol_max = tol_new;
                     }
                 }
             }
         }
 
-        tol_max
+        Ok(tol_max)
     }
 
     /// `BOPAlgo_Tools::IntersectVertices` — builds chains of intersecting vertices.
     pub fn intersect_vertices(
         vertices: &[(Vertex, f64)],
         fuzzy_value: f64,
-    ) -> Vec<Vec<usize>> {
+    ) -> Result<Vec<Vec<usize>>> {
         let nb_v = vertices.len();
         if nb_v <= 1 {
-            return if nb_v == 1 { vec![vec![0]] } else { vec![] };
+            return Ok(if nb_v == 1 { vec![vec![0]] } else { vec![] });
         }
         let tol_add = fuzzy_value / 2.0;
         let mut tree = BoxTree::with_capacity(nb_v);
@@ -341,7 +328,7 @@ impl AlgoToolsBOP {
             let mut bx = BndBox::new();
             bx.add_pnt(&bt::pnt(v));
             bx.set_gap(tol + tol_add);
-            tree.add_bnd(i as i32, &bx);
+            tree.add_bnd(i as i32, &bx)?;
         }
         tree.build();
 
@@ -349,7 +336,7 @@ impl AlgoToolsBOP {
         BoxTree::select_pairs(&tree, &tree, true, &mut pairs);
 
         let mut order = Vec::new();
-        let mut mili: HashMap<i32, Vec<i32>> = HashMap::new();
+        let mut mili: IntMap<Vec<i32>> = IntMap::new();
         for (id1, id2) in pairs {
             let (v1, t1) = &vertices[id1 as usize];
             let (v2, t2) = &vertices[id2 as usize];
@@ -373,35 +360,23 @@ impl AlgoToolsBOP {
                 chains.push(vec![i]);
             }
         }
-        chains
+        Ok(chains)
     }
 
-    /// `BOPAlgo_Tools::TrsfToPoint`.
-    pub fn trsf_to_point(
-        box1: &BndBox,
-        box2: &BndBox,
-        point: &Pnt,
-        criteria: f64,
-    ) -> Option<Trsf> {
+    /// `BOPAlgo_Tools::TrsfToPoint` with OCCT's defaults: the move that brings two shapes to the origin if they are
+    /// small and 1e5 or more away from it.
+    pub fn trsf_to_point(box1: &BndBox, box2: &BndBox) -> Option<Trsf> {
+        const CRITERIA: f64 = 1.0e5;
         let mut bx = *box1;
         bx.add(box2);
-        let cmin = bx.corner_min().ok()?;
-        let cmax = bx.corner_max().ok()?;
-        let bc = Pnt::new(
-            (cmin.x() + cmax.x()) / 2.0,
-            (cmin.y() + cmax.y()) / 2.0,
-            (cmin.z() + cmax.z()) / 2.0,
-        );
-        let pb_dist = Vec3::from_points(&bc, point).magnitude();
-        if pb_dist < criteria {
-            return None;
-        }
-        let b_size = bx.square_extent().sqrt();
-        if (b_size / pb_dist) > (1.0 / criteria) {
+        let (cmin, cmax) = (bx.corner_min().ok()?, bx.corner_max().ok()?);
+        let center = (cmin.xyz() + cmax.xyz()).divided(2.0);
+        let dist = (Pnt::default().xyz() - center).modulus();
+        if dist < CRITERIA || bx.square_extent().sqrt() / dist > 1.0 / CRITERIA {
             return None;
         }
         let mut trsf = Trsf::default();
-        trsf.set_translation(&Vec3::from_points(&cmin, point));
+        trsf.set_translation(&Vec3::from_points(&cmin, &Pnt::default()));
         Some(trsf)
     }
 }
