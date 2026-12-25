@@ -234,6 +234,34 @@ fn dich_exact_bound(
     Ok(())
 }
 
+/// ProjLib_PrjResolve::Perform from (u0, v0) over the whole surface. A curve that runs along the border of a surface cut out
+/// of a periodic one can lie a little beyond it: when that is less than a hundredth of the largest distance, which is the
+/// tolerance the callers project with, the place on the border is taken. OCCT does so only within TolU and TolV, which do not
+/// grow with the tolerance on a surface of revolution, and then breaks the curve into pieces or never ends.
+fn project(prj: &mut PrjResolve<'_>, s: &SurfaceAdaptor, t: f64, start: Pnt2d, a_tol: Pnt2d, max_dist: f64, strict_inside: bool) -> Result<Option<Pnt2d>> {
+    let low = Pnt2d::new(s.first_u_parameter(), s.first_v_parameter());
+    let upp = Pnt2d::new(s.last_u_parameter(), s.last_v_parameter());
+    prj.perform(t, start.x(), start.y(), a_tol, low, upp, FUNC_TOL, strict_inside)?;
+    if prj.is_done() {
+        return Ok(Some(prj.solution()?));
+    }
+    let cut = [s.is_u_periodic()? && !has_seam(s, false)?, s.is_v_periodic()? && !has_seam(s, true)?];
+    if max_dist <= 0. || cut == [false; 2] {
+        return Ok(None);
+    }
+    let du = if cut[0] { 0.01 * (upp.x() - low.x()) } else { 0. };
+    let dv = if cut[1] { 0.01 * (upp.y() - low.y()) } else { 0. };
+    let (wide_low, wide_upp) = (Pnt2d::new(low.x() - du, low.y() - dv), Pnt2d::new(upp.x() + du, upp.y() + dv));
+    prj.perform(t, start.x(), start.y(), a_tol, wide_low, wide_upp, FUNC_TOL, strict_inside)?;
+    if !prj.is_done() {
+        return Ok(None);
+    }
+    let beyond = prj.solution()?;
+    let place = Pnt2d::new(cmin(cmax(beyond.x(), low.x()), upp.x()), cmin(cmax(beyond.y(), low.y()), upp.y()));
+    let off = s.d0(beyond.x(), beyond.y())?.distance(&s.d0(place.x(), place.y())?);
+    Ok((off <= 0.01 * max_dist).then_some(place))
+}
+
 fn initial_point(
     point: &Pnt,
     t: f64,
@@ -257,8 +285,8 @@ fn initial_point(
                 continue;
             }
             let (pu, pv) = ext.point(i)?.parameter();
-            prj.perform(t, pu, pv, Pnt2d::new(tol_u, tol_v), inf, sup, FUNC_TOL, true)?;
-            if prj.is_done() && (argmin == 0 || d2 < min_d2) {
+            let found = project(&mut prj, s, t, Pnt2d::new(pu, pv), Pnt2d::new(tol_u, tol_v), max_dist, true)?;
+            if found.is_some() && (argmin == 0 || d2 < min_d2) {
                 argmin = i;
                 min_d2 = d2;
             }
@@ -279,19 +307,33 @@ struct SplitSearch<'a> {
     splits: Vec<f64>,
 }
 
-/// BuildCurveSplits: the parameters at which the curve crosses the seams of the surface.
-fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_v: f64) -> Result<Vec<f64>> {
+/// Whether the surface meets itself in a seam in u, or in v. OCCT asks only whether it is periodic. When it is cut to less
+/// than its period, OCCT looks for crossings with its border, and a curve that ends at or runs near the border loses all
+/// but its first part.
+fn has_seam(s: &SurfaceAdaptor, in_v: bool) -> Result<bool> {
+    let (periodic, range) = if in_v {
+        (s.is_v_periodic()?, s.last_v_parameter() - s.first_v_parameter())
+    } else {
+        (s.is_u_periodic()?, s.last_u_parameter() - s.first_u_parameter())
+    };
+    Ok(periodic && range > if in_v { s.v_period()? } else { s.u_period()? } - precision::p_confusion())
+}
+
+/// The largest number of crossings with one seam. FindSplitPoint takes them to be at least a hundredth of the curve apart.
+/// A curve that runs along the seam and weaves about it has them everywhere, and OCCT's search does not end in any useful
+/// time.
+const MAX_SPLITS: usize = 100;
+
+/// BuildCurveSplits: the parameters at which the curve crosses the seam of the surface in u, or in v.
+fn build_curve_splits(curve: &CurveAdaptor, s: &SurfaceAdaptor, tol_u: f64, tol_v: f64, in_v: bool) -> Result<Vec<f64>> {
     let mut ext_ps = ExtPS::empty(s);
     ext_ps.initialize(s, s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), tol_u, tol_v)?;
     ext_ps.set_flag(ExtFlag::Min);
     let mut search = SplitSearch { curve, ad: AdCurve::new(curve.clone())?, ext_ps, splits: vec![] };
-    if s.is_u_periodic()? {
-        search.split_on_direction(s, false)?;
+    search.split_on_direction(s, in_v)?;
+    if search.splits.len() > MAX_SPLITS {
+        search.splits.clear();
     }
-    if s.is_v_periodic()? {
-        search.split_on_direction(s, true)?;
-    }
-    search.splits.sort_by(f64::total_cmp);
     Ok(search.splits)
 }
 
@@ -308,8 +350,12 @@ impl SplitSearch<'_> {
         self.find_split_point(&seam, last_2d, in_v, bounds, first, last)
     }
 
-    /// FindSplitPoint: the crossing nearest to the seam, then those on its two sides.
+    /// FindSplitPoint: the crossing nearest to the seam, then those on its two sides. More than [`MAX_SPLITS`] end the
+    /// search.
     fn find_split_point(&mut self, seam: &AdCurve, last_2d: f64, in_v: bool, bounds: (f64, f64), min_param: f64, max_param: f64) -> Result<()> {
+        if self.splits.len() > MAX_SPLITS {
+            return Ok(());
+        }
         let found = {
             let mut ext_cc = ExtCC::initialized(seam, &self.ad, 0., last_2d, min_param, max_param, 1.0e-10, 1.0e-10);
             ext_cc.set_single_solution_flag(true);
@@ -647,7 +693,15 @@ impl CompProjectedCurve {
         let mut triple = Pnt::default();
         let mut prev_triple;
         let is_par = c_ext.is_done() && c_ext.is_parallel()?;
-        let mut splits: Option<Vec<f64>> = None;
+        let mut splits: Vec<f64> = vec![];
+        // Whether a point so far lies off the seam in u and in v, and which seams have been searched for crossings.
+        let off = |x: f64, lo: f64, hi: f64, tol: f64| (x - lo).abs().min((x - hi).abs()) > cmax(tol, precision::p_confusion());
+        let (tol_u, tol_v) = (self.tol_u, self.tol_v);
+        let left = |before: [bool; 2], p: &Pnt| {
+            [before[0] || off(p.y(), low.x(), upp.x(), tol_u), before[1] || off(p.z(), low.y(), upp.y(), tol_v)]
+        };
+        let mut off_seam = [false; 2];
+        let mut seams_searched = [false; 2];
         let mut split_index = 0;
 
         while t <= last_u {
@@ -756,6 +810,7 @@ impl CompProjectedCurve {
             }
 
             self.sequence.push(vec![triple]);
+            off_seam = left(off_seam, &triple);
             self.nb_curves += 1;
             prev_triple = triple;
             if triple.x() == last_u {
@@ -783,92 +838,107 @@ impl CompProjectedCurve {
                 u0 = cmin(cmax(u0, low.x()), upp.x());
                 v0 = cmin(cmax(v0, low.y()), upp.y());
 
-                prj.perform(t, u0, v0, a_tol, low, upp, FUNC_TOL, true)?;
-                if !prj.is_done() {
-                    if step <= global_min_step {
-                        let mut tol = cmin(self.tol_u, self.tol_v);
-                        let d = eval_d1(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
-                        tol /= cmax(d.x().abs(), d.y().abs());
-                        if !exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)? {
-                            dich_exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)?;
+                match project(&mut prj, &self.surface, t, Pnt2d::new(u0, v0), a_tol, self.max_dist, true)? {
+                    None => {
+                        if step <= global_min_step {
+                            if t < triple.x() {
+                                // The walk went back to a crossing behind the last point and finds nothing there. OCCT tries
+                                // it again and again.
+                                split_index += 1;
+                            }
+                            let mut tol = cmin(self.tol_u, self.tol_v);
+                            let d = eval_d1(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
+                            tol /= cmax(d.x().abs(), d.y().abs());
+                            if !exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)? {
+                                dich_exact_bound(&mut triple, t, tol, self.tol_u, self.tol_v, &self.curve, &self.surface)?;
+                            }
+                            let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
+                            if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
+                                cur_seq.push(triple);
+                            }
+                            if (last_u - triple.x()) < tol {
+                                t = last_u + 1.0;
+                                break;
+                            }
+                            step = search_step;
+                            t = triple.x() + step;
+                            if t > (last_u - min_step / 2.0) {
+                                step = step + last_u - t;
+                                t = last_u;
+                            }
+                            new_part = false;
+                        } else {
+                            let save_step = step;
+                            step /= 2.0;
+                            t = triple.x() + step;
+                            if t > (last_u - min_step / 4.0) {
+                                step = step + last_u - t;
+                                if (step - save_step).abs() <= precision::p_confusion() {
+                                    step = global_min_step;
+                                }
+                                t = last_u;
+                            }
                         }
+                    }
+                    Some(p_sol) => {
+                        prev_triple = triple;
+                        prev_step = step;
+                        triple = Pnt::new(t, p_sol.x(), p_sol.y());
+                        self.update_triple_by_trap_criteria(&mut triple)?;
+
+                        // Once a point lies off a seam, the curve is known not to run along it. OCCT then searches the other
+                        // seam too, along which it can run.
+                        let searched_before = seams_searched != [false; 2];
+                        off_seam = left(off_seam, &triple);
+                        for in_v in [false, true] {
+                            let k = usize::from(in_v);
+                            if seams_searched[k] || !off_seam[k] {
+                                continue;
+                            }
+                            seams_searched[k] = true;
+                            if !has_seam(&self.surface, in_v)? {
+                                continue;
+                            }
+                            let mut found = build_curve_splits(&self.curve, &self.surface, self.tol_u, self.tol_v, in_v)?;
+                            if searched_before {
+                                found.retain(|param| *param > triple.x() - precision::p_confusion());
+                            }
+                            splits.extend(found);
+                            splits[split_index..].sort_by(f64::total_cmp);
+                        }
+
                         let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
                         if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
                             cur_seq.push(triple);
                         }
-                        if (last_u - triple.x()) < tol {
+                        if t == last_u {
                             t = last_u + 1.0;
                             break;
                         }
-                        step = search_step;
-                        t = triple.x() + step;
+                        let (d1, d2) = eval_d2_curv_on_surf(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
+                        let magn_d1 = d1.magnitude();
+                        let magn_d2 = d2.magnitude();
+                        let walk_step = if magn_d2 < precision::confusion() {
+                            max_step
+                        } else {
+                            cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
+                        };
+                        step = walk_step;
+                        t += step;
                         if t > (last_u - min_step / 2.0) {
                             step = step + last_u - t;
                             t = last_u;
                         }
-                        new_part = false;
-                    } else {
-                        let save_step = step;
-                        step /= 2.0;
-                        t = triple.x() + step;
-                        if t > (last_u - min_step / 4.0) {
-                            step = step + last_u - t;
-                            if (step - save_step).abs() <= precision::p_confusion() {
-                                step = global_min_step;
+                        // A part ends where the curve crosses a seam.
+                        for &param in splits.iter().skip(split_index) {
+                            if (param - triple.x()).abs() < precision::p_confusion() {
+                                new_part = false;
+                                split_index += 1;
+                                break;
+                            } else if param < t + precision::p_confusion() {
+                                t = param;
+                                step = t - prev_triple.x();
                             }
-                            t = last_u;
-                        }
-                    }
-                } else {
-                    prev_triple = triple;
-                    prev_step = step;
-                    let p_sol = prj.solution()?;
-                    triple = Pnt::new(t, p_sol.x(), p_sol.y());
-                    self.update_triple_by_trap_criteria(&mut triple)?;
-
-                    // Once a point lies off the seams, the curve is known not to run along one.
-                    if splits.is_none() {
-                        let off = |x: f64, lo: f64, hi: f64| {
-                            (x - lo).abs() > precision::p_confusion() && (x - hi).abs() > precision::p_confusion()
-                        };
-                        if (self.surface.is_u_periodic()? && off(triple.y(), low.x(), upp.x()))
-                            || (self.surface.is_v_periodic()? && off(triple.z(), low.y(), upp.y()))
-                        {
-                            splits = Some(build_curve_splits(&self.curve, &self.surface, self.tol_u, self.tol_v)?);
-                        }
-                    }
-
-                    let cur_seq = &mut self.sequence[(self.nb_curves - 1) as usize];
-                    if (triple.x() - cur_seq[cur_seq.len() - 1].x()) > 1.0e-10 {
-                        cur_seq.push(triple);
-                    }
-                    if t == last_u {
-                        t = last_u + 1.0;
-                        break;
-                    }
-                    let (d1, d2) = eval_d2_curv_on_surf(triple.x(), triple.y(), triple.z(), &self.curve, &self.surface)?;
-                    let magn_d1 = d1.magnitude();
-                    let magn_d2 = d2.magnitude();
-                    let walk_step = if magn_d2 < precision::confusion() {
-                        max_step
-                    } else {
-                        cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
-                    };
-                    step = walk_step;
-                    t += step;
-                    if t > (last_u - min_step / 2.0) {
-                        step = step + last_u - t;
-                        t = last_u;
-                    }
-                    // A part ends where the curve crosses a seam.
-                    for &param in splits.iter().flatten().skip(split_index) {
-                        if (param - triple.x()).abs() < precision::p_confusion() {
-                            new_part = false;
-                            split_index += 1;
-                            break;
-                        } else if param < t + precision::p_confusion() {
-                            t = param;
-                            step = t - prev_triple.x();
                         }
                     }
                 }
@@ -1007,11 +1077,8 @@ impl CompProjectedCurve {
         };
 
         let mut prj = PrjResolve::new(&self.curve, &self.surface, 1)?;
-        let inf = Pnt2d::new(self.surface.first_u_parameter(), self.surface.first_v_parameter());
-        let sup = Pnt2d::new(self.surface.last_u_parameter(), self.surface.last_v_parameter());
-        prj.perform(u, u0, v0, Pnt2d::new(self.tol_u, self.tol_v), inf, sup, FUNC_TOL, false)?;
-        if prj.is_done() {
-            return prj.solution();
+        if let Some(p) = project(&mut prj, &self.surface, u, Pnt2d::new(u0, v0), Pnt2d::new(self.tol_u, self.tol_v), self.max_dist, false)? {
+            return Ok(p);
         }
         let pt = self.curve.value(u)?;
         let ext = ExtPS::new(&pt, &self.surface, self.tol_u, self.tol_v, ExtFlag::Min, ExtAlgo::Grad)?;

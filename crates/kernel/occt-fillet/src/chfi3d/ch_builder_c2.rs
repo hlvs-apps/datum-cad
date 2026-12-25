@@ -4,14 +4,15 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_ChBuilder_C2.cxx`.
+//! `ChFi3d_ChBuilder_C2.cxx`: two chamfers at a vertex.
 
 use super::Builder;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 impl Builder {
-    /// `ChFi3d_ChBuilder::PerformTwoCorner`, ChFi3d_ChBuilder_C2.cxx line 21.
+    /// `ChFi3d_ChBuilder::PerformTwoCorner`, ChFi3d_ChBuilder_C2.cxx line 21: two chamfers at a vertex.
     pub fn ch_perform_two_corner(&mut self, index: i32) -> Result<()> {
-        Err(Error::NotImplemented("ChFi3d_ChBuilder::PerformTwoCorner"))
+        self.perform_two_corner_by_inter(index)?;
+        Ok(())
     }
 }

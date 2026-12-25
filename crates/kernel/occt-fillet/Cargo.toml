@@ -28,6 +28,8 @@ occt-intana = { path = "../occt-intana" }
 occt-intss = { path = "../occt-intss" }
 occt-geomint = { path = "../occt-geomint" }
 occt-geomfill = { path = "../occt-geomfill" }
+occt-geomplate = { path = "../occt-geomplate" }
+occt-faircurve = { path = "../occt-faircurve" }
 occt-classify = { path = "../occt-classify" }
 occt-check = { path = "../occt-check" }
 occt-prim = { path = "../occt-prim" }
