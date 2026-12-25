@@ -461,7 +461,8 @@ impl HlrData {
             encode_min_max(&min, &max, &mut fd.wires.min_max);
             fd.size = size_box(&min, &max);
             let length = |i: usize| if i < 8 { max.min[i] - min.min[i] } else { max.max[i - 8] - min.max[i - 8] };
-            fd.extent = (0..16).map(|i| length(i) as f64 / sur_d[i]).fold(0.0, f64::max);
+            // One more, for the boxes are whole numbers: a face that is nothing beside the drawing has no extent of 0.
+            fd.extent = (0..16).map(|i| (length(i) + 1) as f64 / sur_d[i]).fold(0.0, f64::max);
         }
         Ok(())
     }
