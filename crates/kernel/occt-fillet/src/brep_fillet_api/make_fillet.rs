@@ -65,7 +65,9 @@ impl LocalOperation for MakeFillet {
 impl MakeFillet {
     /// `BRepFilletAPI_MakeFillet(S, FShape = ChFi3d_Rational)`.
     pub fn new(s: &Shape, f_shape: FilletShape) -> Self {
-        Self { builder: FilBuilder::new(s, f_shape, 1.0e-2), make_shape: MakeShape::default() }
+        let mut builder = FilBuilder::new(s, f_shape, 1.0e-2);
+        builder.repair(true);
+        Self { builder, make_shape: MakeShape::default() }
     }
 
     /// `SetParams(Tang, Tesp, T2d, TApp3d, TolApp2d, Fleche)`.

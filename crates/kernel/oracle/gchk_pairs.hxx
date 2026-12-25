@@ -96,8 +96,63 @@ inline TopoDS_Shape piece() {
     }
   }
 }
-constexpr int FAMILIES = 24;
+/// The part of a round body between the half planes y = 0 and the one `a` round from it.
+inline F wedge(const F& f, double a) {
+  return [=](const gp_Pnt& p) {
+    const double q = -p.Y(), r = std::cos(a) * p.Y() - std::sin(a) * p.X();
+    return std::max(f(p), a <= M_PI ? std::max(q, r) : std::min(q, r)); };
+}
+/// A primitive that does not go all the way round.
+inline Body part() {
+  const double a = yes(0.5) ? whole(1, 7) * M_PI / 4 : real(0.3, 6);
+  const gp_Ax2 x = at(0, 0, 0);
+  switch (whole(0, 4)) {
+    case 0: return {BRepPrimAPI_MakeCylinder(x, 3, 5, a).Shape(), wedge(cyl(0, 0, 0, 3, 5).f, a)};
+    case 1: return {BRepPrimAPI_MakeCone(x, 3, 1, 5, a).Shape(), wedge(cone(0, 0, 0, 3, 1, 5).f, a)};
+    case 2: return {BRepPrimAPI_MakeTorus(x, 3, 1, a).Shape(), wedge(torus(0, 0, 0, 3, 1).f, a)};
+    case 3: return {BRepPrimAPI_MakeSphere(x, 3, a).Shape(), wedge(sphere(0, 0, 0, 3).f, a)};
+    default: {
+      const double q = yes(0.4) ? -M_PI / 2 : real(-1.4, 0), r = yes(0.4) ? M_PI / 2 : real(0.1, 1.4), z0 = 3 * sin(q), z1 = 3 * sin(r);
+      const F f = sphere(0, 0, 0, 3).f;
+      return {BRepPrimAPI_MakeSphere(x, 3, q, r, a).Shape(), wedge([=](const gp_Pnt& p) { return std::max({f(p), z0 - p.Z(), p.Z() - z1}); }, a)};
+    }
+  }
+}
+inline double hair(double low, double high) { return std::pow(10, real(low, high)) * (whole(0, 1) ? 1 : -1); }
+inline Body splined(const Body& b) { return {BRepBuilderAPI_NurbsConvert(b.s, true).Shape(), b.f}; }
+/// A design as datum's users write them: housings, plates, bosses with bores, ribs, slots, one after the other.
+inline Body design() {
+  const double a = whole(30, 60), b = whole(20, 40), h = whole(4, 12), r = whole(1, 4);
+  Body p = yes(0.5) ? up({slab(0, 0, a, b, r)}, 0, h) : rounded(0, 0, 0, a, b, h, std::min(r, h / 2 - 0.5));
+  if (yes(0.5)) p = join('x', p, up({slab(2, 2, a - 4, b - 4, yes(0.5) ? 1 : r)}, 2, h));
+  for (int i = whole(3, 8); i > 0; --i) {
+    const double x = whole(4, int(a) - 4), y = whole(4, int(b) - 4), q = whole(2, 8) / 2., z = whole(0, int(h));
+    switch (whole(0, 8)) {
+      case 0: p = join('x', join('f', p, cyl(x, y, 0, q + 1.5, h + whole(0, 5))), cyl(x, y, -1, q, h + 9)); break;
+      case 1: p = join('f', p, box(1, y, 1, a - 2, 1.5, h - 1)); break;
+      case 2: p = join('x', p, up({slab(x - 5, y - q, 10, 2 * q, q)}, z, h + 5)); break;
+      case 3: p = join('x', p, moved(cyl(0, 0, -5, q / 2, a + 10), shift(0, y, h / 2) * turn(1, M_PI / 2), yes(0.5))); break;
+      case 4: p = join('x', p, sphere(x, y, h, q)); break;
+      case 5: p = join('x', p, cone(x, y, h - q, 0, q, q)); break;
+      case 6: p = join('f', p, moved(rounded(-3, -2, -1, 6, 4, 4, 1), shift(x, y, h) * turn(2, whole(0, 5) * M_PI / 12), true)); break;
+      case 7: p = join('x', p, up({blob(x, y, q, yes(0.5))}, z, h + 5)); break;
+      default: p = join('x', p, torus(x, y, h, q + 1, q / 3)); break;
+    }
+  }
+  return p;
+}
+constexpr int FAMILIES = 40;
+/// 100 and more: the case `family - 100`, all of it moved to a crooked place.
 inline Case make(int family, uint64_t seed) {
+  if (family >= 100) {
+    Case c = make(family - 100, seed);
+    if (c.a.s.IsNull()) return c;
+    const gp_Trsf t = anyhow();
+    const bool copy = yes(0.5);
+    c.a = moved(c.a, t, copy);
+    for (Body& b : c.tools) b = moved(b, t, copy);
+    return c;
+  }
   rng = oracle::Rng(seed * 1000003 + family);
   for (int i = 0; i < 5; ++i) rng.next();
   Case c;
@@ -399,6 +454,178 @@ inline Case make(int family, uint64_t seed) {
       c.a = yes(0.5) ? cyl(0, 0, 0, r, 8) : yes(0.5) ? join('x', box(-8, -8, 0, 16, 16, 8), cyl(0, 0, -1, r, 10)) : up({slab(-r, -r, 14, 2 * r, r)}, 0, 8);
       const double q = yes(0.5) ? r : r + real(-0.02, 0.02);
       c.tools = {moved(cyl(0, 0, whole(-3, 2), q, whole(4, 12)), shift(yes(0.5) ? 0 : real(-0.02, 0.02), 0, 0) * turn(whole(0, 1), lean), true)};
+      break;
+    }
+    case 24: {  // Rods of any thickness and length that lean a little, in crooked places too.
+      c.family = "rods";
+      const double r = real(1, 6), k[] = {8, 40, 400}, h = k[whole(0, 2)], lean = std::pow(10, real(-6.5, -1.5));
+      const double q = yes(0.3) ? r : yes(0.5) ? r + hair(-6, -1) : real(0.5, 6);
+      const double x = yes(0.3) ? 0 : yes(0.5) ? std::abs(r - q) + hair(-6, -1) : real(0, r + q);
+      const gp_Trsf t = yes(0.4) ? anyhow() : gp_Trsf();
+      const bool block = yes(0.4);
+      c.a = moved(block ? join('x', box(-8, -8, 0, 16, 16, h), cyl(0, 0, -1, r, h + 2)) : cyl(0, 0, 0, r, h), t, yes(0.5));
+      c.tools = {moved(cyl(0, 0, whole(-3, 3) * h / 10, q, h), t * turn(2, real(0, 6.3)) * shift(x, 0, 0) * turn(whole(0, 1), lean) * turn(2, real(0, 6.3)), yes(0.5))};
+      break;
+    }
+    case 25: {  // Rings in any place, thick and thin, with everything round.
+      c.family = "rings";
+      const double r = whole(3, 8), q = yes(0.5) ? real(0.2, 0.95) * r : whole(1, int(r) - 1), e = yes(0.5) ? real(0, 0.5) : hair(-6, -1);
+      const gp_Trsf t = yes(0.3) ? anyhow() : gp_Trsf(), m = turn(2, real(0, 6.3)) * shift(yes(0.5) ? 0 : hair(-5, 0.5), 0, yes(0.5) ? 0 : hair(-5, 0.5)) * turn(whole(0, 1), e) * turn(2, real(0, 6.3));
+      const Body o[] = {torus(0, 0, 0, r, q), torus(0, 0, 0, r, real(0.2, 0.9) * r), torus(0, 0, q, r + hair(-4, 0), q * 0.9), cyl(0, 0, -q, r + real(-1, 1) * q, 2 * q), sphere(0, 0, 0, r + real(-1, 1) * q), cone(0, 0, -q, r + q, r - q, 2 * q), cyl(r, 0, -9, q * real(0.3, 1.1), 18), box(0, -20, -20, 40, 40, 20 + real(0, 1) * q)};
+      c.a = moved(torus(0, 0, 0, r, q), t, yes(0.5)), c.tools = {moved(o[whole(0, 7)], t * m, yes(0.5))};
+      break;
+    }
+    case 26: {  // A drum that lies in the top of a plate, nearly along it, or that only grazes it.
+      c.family = "graze";
+      const double r = whole(1, 4), h = whole(5, 10), z = whole(0, 1) ? h + hair(-6, -1) : h - r + (yes(0.5) ? 0 : hair(-6, -1));
+      const double lean = yes(0.3) ? 0 : hair(-7, -1);
+      const Body p = whole(0, 1) ? box(0, 0, 0, 30, 20, h) : up({slab(0, 0, 30, 20, whole(1, 5))}, 0, h);
+      c.a = yes(0.3) ? join('x', p, cyl(15, 10, -1, whole(1, 5), 20)) : p;
+      c.tools = {moved(yes(0.7) ? cyl(0, 0, -20, r, 40) : cone(0, 0, -20, r, r - 0.5, 40), shift(15, whole(0, 20), z) * turn(1, M_PI / 2 + lean) * turn(2, real(0, 6.3)), yes(0.5))};
+      break;
+    }
+    case 27: {  // Cones a hair apart, and cut near their tip or along their side.
+      c.family = "cones";
+      const double r = whole(1, 5), h = whole(2, 9), side = std::atan2(r, h);
+      c.a = cone(0, 0, 0, r, yes(0.5) ? 0 : r / 2, yes(0.5) ? h : h / 2.);
+      switch (whole(0, 3)) {
+        case 0: c.tools = {moved(c.a, shift(yes(0.5) ? hair(-7, -1) : 0, 0, yes(0.5) ? hair(-7, -1) : 0) * turn(whole(0, 2), yes(0.5) ? hair(-7, -1) : 0), yes(0.5))}; break;
+        case 1: c.tools = {moved(box(0, -20, -20, 40, 40, 40), shift(yes(0.5) ? 0 : hair(-7, -0.5), 0, yes(0.5) ? h : h / 2) * turn(1, (yes(0.5) ? side : -side) * whole(0, 1) + (yes(0.5) ? hair(-7, -1) : 0)), true)}; break;
+        case 2: c.tools = {cone(yes(0.5) ? 0 : hair(-6, 0), 0, whole(-1, 1), r + hair(-6, 0), 0, h)}; break;
+        default: c.tools = {moved(cyl(0, 0, -20, whole(1, 3) / 2., 40), shift(0, yes(0.5) ? 0 : hair(-6, 0), h / 2) * turn(1, yes(0.5) ? M_PI / 2 : real(0, 1.5)), true)}; break;
+      }
+      break;
+    }
+    case 28: {  // The same bodies, one or both of them made of splines.
+      c.family = "splined";
+      const Body p = prim(whole(0, 9)), q = moved(prim(whole(0, 9)), shift(whole(-3, 3), whole(-3, 3), whole(-3, 3)) * turn(whole(0, 2), whole(0, 4) * M_PI / 4 + (yes(0.7) ? 0 : hair(-6, -1))), true);
+      const int k = whole(0, 2);
+      c.a = k == 1 ? p : splined(p), c.tools = {k == 0 ? q : splined(q)};
+      break;
+    }
+    case 29: {  // Thin walls that a bore leaves, cut across.
+      c.family = "slivers";
+      const double w = std::pow(10, real(-5, -1)), r = whole(2, 5);
+      c.a = join('x', box(0, 0, 0, 20, 16, 6), cyl(r + w, 8, -1, r, 9));
+      if (yes(0.5)) c.a = join('x', c.a, cyl(3 * r + 2 * w, 8, yes(0.5) ? -1 : 3, r, 9));
+      const Body o[] = {box(-1, whole(4, 8), whole(1, 4), 30, 5, 9), cyl(r + w, 8, 2, r + (yes(0.5) ? w : w / 2), 3), moved(cyl(0, 0, -30, whole(1, 3), 60), shift(0, 8, 3) * turn(1, M_PI / 2), true), sphere(0, 8, 3, whole(1, 4)), cyl(whole(0, 1), whole(6, 9), -1, whole(1, 3), 9)};
+      c.tools = {o[whole(0, 4)]};
+      break;
+    }
+    case 30: {  // Bodies that do not go all the way round.
+      c.family = "parts";
+      const gp_Trsf t = yes(0.3) ? anyhow() : gp_Trsf();
+      c.a = moved(part(), t, yes(0.5)), c.tools = {moved(yes(0.5) ? part() : prim(whole(0, 9)), t * shift(yes(0.6) ? 0 : whole(-3, 3), yes(0.6) ? 0 : whole(-3, 3), yes(0.6) ? 0 : whole(-3, 3)) * turn(yes(0.7) ? 2 : whole(0, 1), whole(0, 7) * M_PI / 4), yes(0.5))};
+      break;
+    }
+    case 31: {  // Designs, with one tool more.
+      c.family = "design";
+      c.a = design();
+      if (yes(0.3)) c.a = unified(c.a);
+      c.tools = {yes(0.8) ? tool_on_plate() : moved(design(), shift(whole(0, 20), whole(0, 10), whole(-3, 3)) * turn(2, whole(0, 3) * M_PI / 2), true)};
+      break;
+    }
+    case 32: {  // Far from the origin, turned, mirrored, moved again and again.
+      c.family = "far";
+      gp_Trsf m;
+      if (yes(0.4)) m.SetMirror(gp_Ax2(gp_Pnt(3, 0, 0), gp_Dir(1, whole(0, 1), 0)));
+      const double k = std::pow(10, real(2, 4.5));
+      const gp_Trsf t = shift(k, -k / 3, k / 7) * (yes(0.5) ? gp_Trsf() : turn(whole(0, 2), real(0, 3)));
+      const auto away = [&](const Body& b) { return moved(moved(b, m, true), t, yes(0.5)); };
+      c.a = away(yes(0.5) ? plate(3, false) : prim(whole(0, 9))), c.tools = {away(yes(0.5) ? tool_on_plate() : moved(prim(whole(0, 9)), shift(whole(-3, 3), whole(-3, 3), whole(-3, 3)) * turn(whole(0, 2), whole(0, 3) * M_PI / 4), false))};
+      break;
+    }
+    case 33: {  // Rounded and bevelled after booleans.
+      c.family = "dressed";
+      c.a = plate(whole(1, 4), true);
+      c.a.f = F();
+      BRepFilletAPI_MakeFillet f(c.a.s);
+      BRepFilletAPI_MakeChamfer g(c.a.s);
+      const bool round = yes(0.6);
+      const double r = whole(1, 3) / 4., p = real(0.2, 1);
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+      TopExp::MapShapes(c.a.s, TopAbs_EDGE, edges);
+      for (int i = 1; i <= edges.Extent(); ++i)
+        if (yes(p)) round ? f.Add(r, TopoDS::Edge(edges(i))) : g.Add(r, TopoDS::Edge(edges(i)));
+      try {
+        c.a.s = round ? f.Shape() : g.Shape();
+      } catch (const Standard_Failure&) { return Case(); }
+      c.tools = {tool_on_plate()};
+      break;
+    }
+    case 34: {  // Halves of a body put together again, or moved along each other.
+      c.family = "halves";
+      const Body p = yes(0.4) ? plate(3, yes(0.5)) : yes(0.5) ? prim(whole(0, 9)) : rounded(-4, -3, 0, 9, 7, 6, 1);
+      const double z = yes(0.5) ? whole(1, 3) : real(0.5, 3.5);
+      const gp_Trsf q = yes(0.7) ? gp_Trsf() : turn(whole(0, 2), whole(1, 3) * M_PI / 4);
+      const Body k = moved(box(-60, -60, z, 120, 120, 90), q, true);
+      c.a = join('x', p, k), c.tools = {join('c', p, k)};
+      if (yes(0.4)) c.tools[0] = moved(c.tools[0], yes(0.5) ? shift(whole(-2, 2), 0, 0) : shift(0, 0, hair(-7, -2)), yes(0.5));
+      break;
+    }
+    case 35: {  // A row of round tools that touch each other or cross by a hair, each on its own seam.
+      c.family = "row";
+      const double r = whole(1, 3), d = yes(0.5) ? 0 : hair(-6, -2);
+      c.a = whole(0, 1) ? box(-5, -5, 0, 30, 10, 4) : cyl(0, 0, 0, 5, 4);
+      for (int i = whole(2, 4); i > 0; --i) c.tools.push_back(moved(whole(0, 2) ? cyl(0, 0, whole(-1, 2), r, 5) : whole(0, 1) ? sphere(0, 0, 4, r) : cone(0, 0, -1, r, r - 0.5, 6), shift((2 * r + d) * (i - 1), 0, 0) * turn(2, real(0, 6.3)), yes(0.5)));
+      break;
+    }
+    case 36: {  // A large plate and a hundred tools: bores, slots, bosses, letters, balls, each in a place of its own or not.
+      c.family = "many";
+      const int n = whole(6, 12), m = whole(5, 9), kind = whole(0, 5);
+      const double d = whole(8, 11), h = whole(4, 8);
+      c.a = yes(0.5) ? box(0, 0, 0, n * d, m * d, h) : up({slab(0, 0, n * d, m * d, 4)}, 0, h);
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < m; ++j) {
+          const double x = (i + 0.5) * d, y = (j + 0.5) * d, r = whole(1, 3);
+          switch (kind < 5 ? kind : whole(0, 4)) {
+            case 0: c.tools.push_back(cyl(x, y, whole(0, 1) ? -1 : 2, r, h + 5)); break;
+            case 1: c.tools.push_back(up({slab(x - 3, y - 1.5, 6, 3, 1.5)}, -1, h + 2)); break;
+            case 2: c.tools.push_back(cone(x, y, h - 2, r, r + 1, 2)); break;
+            case 3: c.tools.push_back(up({glyph(x, y, 3)}, h - 1, 2)); break;
+            default: c.tools.push_back(sphere(x, y, h, r)); break;
+          }
+        }
+      break;
+    }
+    case 37: {  // Free surfaces through the same body: a lofted grip, its hollow copy, tubes through it.
+      c.family = "free";
+      const auto loft = [&](double k, double z, double h) {
+        BRepOffsetAPI_ThruSections t(true, yes(0.3));
+        for (int i = 0; i < 4; ++i) t.AddWire(TopoDS::Wire(BRepBuilderAPI_Transform(blob(0, 0, k * real(0.8, 1.2), true).w, shift(0, 0, z + h * i / 3)).Shape()));
+        return Body{t.Shape(), F()};
+      };
+      c.a = loft(8, 0, 20);
+      const Body o[] = {loft(5, whole(-2, 3), 18), up({blob(whole(-6, 6), 0, 4, true)}, whole(-2, 9), 15), moved(up({blob(0, 0, 3, true)}, -20, 40), shift(0, 0, whole(4, 14)) * turn(whole(0, 1), M_PI / 2), true), torus(0, 0, whole(3, 15), 8, 2), sphere(whole(-8, 8), 0, whole(0, 20), 5)};
+      c.tools = {o[whole(0, 4)]};
+      break;
+    }
+    case 38: {  // Gears, stars and combs: many small walls, pushed into each other or into a drum.
+      c.family = "teeth";
+      const auto star = [&](int n, double r, double q, double turned, double z, double h) {
+        BRepBuilderAPI_MakePolygon p;
+        Outline o;
+        for (int i = 0; i < 2 * n; ++i) {
+          const double a = turned + M_PI * i / n, k = i % 2 ? r : q;
+          p.Add(gp_Pnt(k * cos(a), k * sin(a), 0)), o.p->push_back(gp_XY(k * cos(a), k * sin(a)));
+        }
+        p.Close();
+        o.w = p.Wire();
+        return up({o}, z, h);
+      };
+      const int n = whole(5, 24);
+      const double r = real(6, 9);
+      c.a = star(n, r, 5, 0, 0, 5);
+      const Body o[] = {star(n, r, 5, yes(0.5) ? 0 : hair(-6, -1), yes(0.5) ? 0 : 2, 5), star(whole(5, 24), 7, 4, 0.1, -1, 8), cyl(0, 0, -1, yes(0.4) ? r : real(4, 9), 7), cyl(0, 0, 1, real(1, 5), 9), moved(cyl(0, 0, -20, 1.5, 40), shift(0, 0, 2.5) * turn(1, M_PI / 2) * turn(2, real(0, 6)), true)};
+      c.tools = {o[whole(0, 4)]};
+      break;
+    }
+    case 39: {  // Two rings about one centre or nearly, across each other.
+      c.family = "centred";
+      const double r = whole(3, 8), q = yes(0.5) ? real(0.2, 0.9) * r : whole(1, int(r) - 1), a = yes(0.5) ? whole(1, 6) * M_PI / 12 : real(0.02, 1.57);
+      const double k = yes(0.6) ? q : q * real(0.8, 1.1);
+      c.a = torus(0, 0, 0, r, q);
+      c.tools = {moved(torus(0, 0, 0, r, std::min(k, 0.95 * r)), shift(yes(0.4) ? 0 : hair(-6, -1), yes(0.7) ? 0 : hair(-6, -1), yes(0.7) ? 0 : hair(-6, -1)) * turn(2, yes(0.4) ? 0 : real(0, 6.3)) * turn(whole(0, 1), a) * turn(2, yes(0.4) ? 0 : real(0, 6.3)), yes(0.5))};
       break;
     }
     default: {  // Two free outlines across each other, nearly tangent bores, small steps.

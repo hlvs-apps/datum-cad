@@ -184,6 +184,10 @@ impl PaveFiller {
         self.options.set_use_obb(flag);
     }
 
+    pub fn use_obb(&self) -> bool {
+        self.options.use_obb()
+    }
+
     pub fn has_errors(&self) -> bool {
         self.options.has_errors()
     }

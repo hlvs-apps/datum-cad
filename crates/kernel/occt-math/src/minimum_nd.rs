@@ -805,21 +805,20 @@ impl NewtonMinimum {
                     }
                 }
             }
-            // Halving takes the longest step to zero in fewer turns. A step that is infinite or no number stays what it is.
-            let mut turns = 0;
             loop {
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
                 if f.value(&pts[suiv], &mut self.minimum) {
                     break;
                 }
-                self.step.multiply(0.5);
-                turns += 1;
-                if turns > 2200 {
+                // Half of a step that is null, endless or no number is that step again.
+                let half = self.step.multiplied(0.5);
+                if half.as_slice().iter().zip(self.step.as_slice()).all(|(h, s)| h == s || h.is_nan()) {
                     self.done = false;
                     self.status = Status::FunctionError;
                     return;
                 }
+                self.step.assign(&half);
             }
             if converged(self) {
                 nb_conv += 1;

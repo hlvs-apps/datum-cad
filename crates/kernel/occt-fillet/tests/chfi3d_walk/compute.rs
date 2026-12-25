@@ -13,7 +13,7 @@ use occt_topo::brep_tools;
 use occt_topo::{topods, Edge, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
-use super::common::{map, read, Index, Tally, L};
+use super::common::{map, must_end, read, Index, Tally, L};
 use crate::chfi3d::{Builder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
@@ -149,6 +149,7 @@ fn run(name: &str, step: usize) {
             let what = format!("{body} {case}");
             if y == &json!(["crash"]) || y == &json!(["hangs"]) {
                 notes.push(format!("{what}: OCCT {y}"));
+                must_end(&what, || drop(fillet(&c["brep"], es, *r)));
                 continue;
             }
             let mut y = y.as_array().unwrap().clone();

@@ -12,6 +12,7 @@ use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::inter::Inter;
 use occt_gp::{Dir, Lin, Pln, Pnt, Trsf};
 use occt_topo::{Shape, ShapeEnum, State};
+use std::fmt::Write;
 use std::time::Instant;
 
 pub fn run(arguments: &[String]) -> Outcome<()> {
@@ -109,6 +110,10 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("text {seen:.4}/{hidden:.4}");
         }
         "tightbox" => say_box(&shape(1)?),
+        "dump" => dump(&match text(1)? {
+            file if file.ends_with(".step") => read_step(file)?,
+            _ => shape(1)?,
+        }, text(2)?)?,
         "strip" => {
             say!("truth_area 615.677730"); // Its width times the length of its edge, added up from chords.
             let s = strip_of_issue_162()?;
@@ -140,6 +145,31 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
 
 fn read_step(file: &str) -> Outcome<Shape> {
     Ok(occt_step::for_datum::import_step(file, std::fs::read(file)?, &mut |s, _| Ok(s.clone()))?)
+}
+
+/// Everything that datum takes away from a shape, byte for byte: the files `prefix`.tri, .step and .brep.
+fn dump(s: &Shape, prefix: &str) -> Outcome<()> {
+    let parameters = occt_mesh::Parameters { deflection: 0.05, angle: 0.5, in_parallel: true, ..Default::default() };
+    let mesh = occt_mesh::IncrementalMesh::with_parameters(s, parameters).into_result();
+    let mut triangles = String::new();
+    for f in crate::shapes::each(s, ShapeEnum::Face) {
+        match mesh.triangulation_for_face(&occt_topo::Face::try_from(f)?) {
+            Some(t) => {
+                writeln!(triangles, "face {}", t.triangles.len())?;
+                for p in &t.nodes {
+                    writeln!(triangles, "{:?} {:?} {:?}", p.x(), p.y(), p.z())?;
+                }
+                for t in &t.triangles {
+                    writeln!(triangles, "{t:?}")?;
+                }
+            }
+            None => triangles.push_str("face without\n"),
+        }
+    }
+    std::fs::write(format!("{prefix}.tri"), triangles)?;
+    std::fs::write(format!("{prefix}.step"), occt_step::for_datum::write_step(s, "part.step")?)?;
+    std::fs::write(format!("{prefix}.brep"), occt_topo::brep_tools::write(s))?;
+    Ok(())
 }
 
 /// The lines in which a shape crosses the plane at `x`.

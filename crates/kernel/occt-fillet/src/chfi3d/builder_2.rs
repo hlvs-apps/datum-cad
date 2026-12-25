@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use occt_blend::chfids::{
+    AnySpine,
     ChFiDSCommonPoint, ChFiDSElSpine, ChFiDSMap, ChFiDSSurfData, ChamfMode, ErrorStatus, HElSpine, HSpine, HStripe,
     HSurfData, State as ChFiDSState,
 };
@@ -2143,12 +2144,14 @@ impl Builder {
             }
         }
 
+        // The distances of a chamfer are measured from the curve of the elementary spine.
+        let moves = (self.repaired && matches!(&*spine.get(), AnySpine::Chamf(_))).then_some(tolesp);
         for els in spine.get().el_spines() {
-            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false)?;
+            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false, moves)?;
         }
         if spine.get().mode() == ChamfMode::ConstThroatWithPenetrationChamfer {
             for els in spine.get().offset_el_spines() {
-                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true)?;
+                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true, moves)?;
             }
         }
         spine.change(|s| s.set_split_done(true));

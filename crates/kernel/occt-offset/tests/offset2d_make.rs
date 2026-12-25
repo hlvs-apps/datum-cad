@@ -103,8 +103,9 @@ fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool
         m.set_approx(kind & 2 != 0);
         m.perform(d, 0.0).unwrap();
         if kind != 4 {
-            // With sharp corners such curves are segments here too, and with SetApprox segments and arcs.
-            let tol = if join == JoinType::Arc && kind < 2 { 1e-3 } else { 1e-3 + 0.02 * d.abs() };
+            // Where the parallel itself cannot be cut, segments within a thousandth of the distance stand in for the curve.
+            // With sharp corners such curves are segments as in OCCT, and with SetApprox segments and arcs.
+            let tol = if join == JoinType::Arc && kind < 2 { 1e-3 * d.abs().max(1.) } else { 1e-3 + 0.02 * d.abs() };
             return common::fault_shape(m.shape(), &spine, &sides, tol).is_none();
         }
         spine = Explorer::find(m.shape(), ShapeEnum::Wire).current().clone();
@@ -129,6 +130,27 @@ fn is_open(w: &Value) -> bool {
     };
     let brep = w["brep"].as_str().map(|t| brep_tools::read(t).unwrap().shape);
     brep.is_some_and(|s| Explorer::find(&s, ShapeEnum::Wire).any(|w| ends(&w)))
+}
+
+/// Whether an answer of OCCT is no parallel of any kind: a point of it is nearer than the distance, by more than segments
+/// that stand in for a curve may be, its edges cross, or there are none.
+fn is_nearer(face: &str, w: &Value, d: f64, open: bool) -> bool {
+    let read = |t: &str| brep_tools::read(t).unwrap().shape;
+    let Some(t) = w["brep"].as_str() else { return false };
+    let (contour, result) = (common::sample(&read(face), 1000, 1), read(t));
+    if !Explorer::find(&result, ShapeEnum::Wire).more() {
+        // Outwards something is left always, and beside a line that is not closed.
+        return d > 0. || open;
+    }
+    let tol = 0.011 * d.abs() + 1e-3;
+    let is_nearer = common::sample(&result, 40, 200).iter().flatten().any(|(p, _)| common::distance(p, &contour) < d.abs() - tol);
+    is_nearer || occt_brepfill::wire_crossings::edges_meet(&result).unwrap() == occt_brepfill::wire_crossings::Meeting::Crossing
+}
+
+/// Whether an answer with sharp corners is right.
+fn is_right_sharp(face: &str, text: &str, d: f64) -> bool {
+    let read = |t: &str| brep_tools::read(t).unwrap().shape;
+    common::fault_sharp(&read(text), &read(face), &[d], 1e-3 + 0.011 * d.abs()).is_none()
 }
 
 /// Whether an answer of OCCT is not the parallel.
@@ -177,13 +199,28 @@ fn run(name: &str) {
                 }
                 (_, Err(e)) => bad.push(format!("{label}: error {e}, OCCT {}", &want.to_string()[..20.min(want.to_string().len())])),
                 (Value::String(_), Ok(Answer::None)) => equal += 1,
+                // The first parallel is looked at by the calls that ask for it alone.
+                (Value::String(_), Ok(Answer::Done(..))) if kind >= 4 && join != JoinType::Arc => repaired += 1,
                 (Value::String(_), Ok(_)) if may_differ(name, c["face"].as_str().unwrap(), kind, join, d) => repaired += 1,
+                (w, Ok(Answer::None)) if w["done"] == 0 => refused += 1,
                 (w, Ok(Answer::None)) => bad.push(format!("{label}: the first is not done, OCCT done {}", w["done"])),
                 (w, Ok(Answer::NotDone(_))) if w["done"] == 0 => equal += 1,
                 (w, Ok(Answer::NotDone(_))) if join == JoinType::Arc && kind < 4 && !open && is_wrong(c["face"].as_str().unwrap(), w, d) => refused += 1,
                 (w, Ok(Answer::NotDone(_))) if !open && is_open(w) => refused += 1,
+                (w, Ok(Answer::NotDone(_))) if kind < 4 && is_nearer(c["face"].as_str().unwrap(), w, d, open) => refused += 1,
+                // The parallel of a hole is not there.
+                (w, Ok(Answer::NotDone(_)))
+                    if kind < 4 && !open && join != JoinType::Arc && !is_right_sharp(c["face"].as_str().unwrap(), w["brep"].as_str().unwrap(), d) =>
+                {
+                    refused += 1
+                }
                 (w, Ok(Answer::NotDone(e))) => bad.push(format!("{label}: not done, OCCT done {}: {e}", w["done"])),
                 (w, Ok(Answer::Done(text, gen))) => {
+                    // With holes, sharp corners fail in OCCT. Here the wires are offset one by one then.
+                    if w["done"] == 0 && join != JoinType::Arc && kind < 4 && is_right_sharp(c["face"].as_str().unwrap(), &text, d) {
+                        repaired += 1;
+                        continue;
+                    }
                     let Some(t) = w["brep"].as_str() else {
                         bad.push(format!("{label}: done, OCCT {w}"));
                         if may_differ(name, c["face"].as_str().unwrap(), kind, join, d) {

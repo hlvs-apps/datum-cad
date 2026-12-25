@@ -30,6 +30,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{top_exp, topods, Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 use occt_topopebrep::ds;
 
+use super::builder::MOST_PIECES;
 use super::builder_0::{check_same_parameter, fil_common_point, same_parameter, trsf_trans};
 use super::unchecked;
 use super::Builder;
@@ -391,7 +392,8 @@ impl Builder {
         degmax: i32,
         segmax: i32,
     ) -> Result<AppSurface<'a>> {
-        Ok(AppSurface::new(
+        let segmax = if self.repaired { segmax.min(MOST_PIECES) } else { segmax };
+        let mut approx = AppSurface::new(
             the_func,
             guide_parameter(lin, 1)?,
             guide_parameter(lin, lin.nb_points())?,
@@ -401,7 +403,12 @@ impl Builder {
             self.my_conti,
             degmax,
             segmax,
-        )?)
+        )?;
+        // The last piece takes what is left when there may be no more, however bad it fits.
+        if self.repaired && approx.surf_v_knots()?.len() > MOST_PIECES as usize {
+            approx.give_up();
+        }
+        Ok(approx)
     }
 
     /// `ChFi3d_Builder::StoreData`, ChFi3d_Builder_6.cxx line 631: puts an approximation into the data structure and
@@ -501,9 +508,9 @@ impl Builder {
         let p_curve_on_face = data.get().interference(on_sref).p_curve_on_face().cloned();
         let p_curve_on_face = there(p_curve_on_face, "ChFi3d_Builder::StoreData: no pcurve")?;
         let delta = v_last - v_first;
-        let mut denom = 2;
+        let mut denom = 2_i64;
         loop {
-            let deltav = delta / f64::from(denom);
+            let deltav = delta / denom as f64;
             let param = v_first + deltav;
             let puv = p_curve_on_face.value(param)?;
             let on_face = sref.d1(puv.x(), puv.y())?;
@@ -514,8 +521,10 @@ impl Builder {
             let on_surf = surf.d1(u_first, param)?;
             let n2 = on_surf.d1u.crossed(&on_surf.d1v);
             if n1.magnitude() <= tolget3d || n2.magnitude() <= tolget3d {
-                denom += 1;
-                if deltav.abs() <= tolget2d {
+                // Where the surface is a point nearly everywhere, OCCT takes hundreds of millions of these steps, or never
+                // ends because its divisor overflows.
+                denom += 1.max(denom / 1000);
+                if !(deltav.abs() > tolget2d.max(precision::p_confusion())) {
                     return Ok(false);
                 }
                 continue;
@@ -1047,7 +1056,7 @@ impl Builder {
             let okfin = (!forward && !inside)
                 || on_rst(line.end_point_on_first(), line.end_point_on_second())
                 || (*last - lpointpar) < 10.0 * tol_guide;
-            let factor = 1.0 / f64::from(nbptmin + 1);
+            let factor = 1.0 / (nbptmin + 1) as f64;
             if !okdeb || !okfin || nbpnt == 1 {
                 // It drags: once more without the controls, with a step that may do.
                 if tchernobyl {

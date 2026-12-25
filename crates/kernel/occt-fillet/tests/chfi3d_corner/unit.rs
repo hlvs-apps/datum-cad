@@ -319,6 +319,10 @@ fn run_body(c: &Value) -> Counts {
             let what = format!("{body} {} {} {}", r[0], r[1], r[2]);
             if r[3] == "crash" {
                 crashes += 1;
+                common::must_end(&what, || {
+                    let s = read(&c["brep"]);
+                    let _ = corners(&mut L::new(), &Index::new(&s), &s, &[], r, prepare);
+                });
                 continue;
             }
             if std::env::var_os("SHOW_ERRORS").is_some() {
