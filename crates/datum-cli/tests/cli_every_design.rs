@@ -75,9 +75,11 @@ const SHORTCUTS: [Shortcut; 5] = [
     },
 ];
 
-/// The one fixture left out: it takes ten minutes here. `bolted_chain`, `threaded_chain` and the
-/// example `stand_in_chain` are rides too, and `cli_ride.rs` simulates this one.
-const LEFT_OUT: &str = "chain_bend";
+/// The designs left out. The fixture `chain_bend` takes ten minutes here: `bolted_chain`,
+/// `threaded_chain` and the example `stand_in_chain` are rides too, and `cli_ride.rs` simulates
+/// this one. The example `gripper` takes minutes per run: `path_rail_drive` moves a rack
+/// past a pinion, too, and `cli_path_rail.rs` runs the gripper once.
+const LEFT_OUT: [&str; 2] = ["chain_bend", "gripper.datum"];
 
 /// Every check lane, whatever memory is free: the default run.
 const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");
@@ -227,11 +229,13 @@ check_in_parts!(every_design_reports_the_same_every_way, the_same_every_way);
 
 fn the_same_every_way(part: usize, parts: usize) {
     let dir = designs::scratch("every_design");
+    let kept = |design: &PathBuf| !LEFT_OUT.iter().any(|left| design.ends_with(left));
     let mut cases = in_parts::examples();
+    cases.retain(kept);
     cases.extend(designs::w5_goldens());
     let (searched, fixtures): (Vec<PathBuf>, Vec<PathBuf>) = designs::fixtures()
         .into_iter()
-        .filter(|f| !f.ends_with(LEFT_OUT))
+        .filter(kept)
         .partition(|f| designs::is_for_the_search(f));
     cases.extend(fixtures);
     let spread = cases.len();
