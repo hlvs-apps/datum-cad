@@ -34,8 +34,10 @@ impl Builder {
                     occt_topo::Builder.update_edge_tol(&e, a_tbs_tol)?;
                 }
                 an_edge.set_orientation(s_curves.orientation(State::In)?);
-                if let Some(pc) = s_curves.pcurve()? {
-                    self.build_tool.pcurve_of_curve(&mut a_face, &mut an_edge, &cds, &pc)?;
+                if let Some(mut pc) = s_curves.pcurve()? {
+                    self.build_tool.pcurve_of_curve(&mut a_face, &mut an_edge, &cds, &mut pc)?;
+                    // The C++ moves the curve of the interference itself.
+                    s_curves.set_pcurve(pc);
                 }
                 wes.add_start_element(&an_edge)?;
             }

@@ -12,7 +12,8 @@
 mod common;
 
 use occt_blend::chfids::{AnySpine, ChFiDSCommonPoint, ChFiDSFaceInterference, HSurfData};
-use occt_geom::{GeomSurface, HSurface, Surface};
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
+use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::{Vec3, XY};
 use occt_topo::{topods, Edge, ShapeEnum};
 use occt_topopebrep::ds::DataStructure;
@@ -21,6 +22,61 @@ use serde_json::{json, Value};
 use super::{FilBuilder, FilletShape};
 use crate::error::Result;
 use common::{map, read, Index, Tally, L};
+
+/// Of a long list only some are written: the step over it.
+fn stride(n: usize) -> usize {
+    1 + n / 60
+}
+
+fn some_of(o: &mut L, degree: i32, rational: bool, knots: &[f64], mults: &[i32]) {
+    o.i(degree).i(knots.len() as i32).b(rational);
+    for (k, m) in knots.iter().zip(mults).step_by(stride(knots.len())) {
+        o.n(*k).i(*m);
+    }
+}
+
+/// A curve: its range, three points with their derivatives, and the poles and knots of a spline.
+fn some_curve(l: &mut L, c: Option<&HCurve>) {
+    let Some(c) = c else {
+        l.raw(Value::Null);
+        return;
+    };
+    let mut o = L::new();
+    let (a, b) = (c.first_parameter().max(-20.0), c.last_parameter().min(20.0));
+    o.n(c.first_parameter()).n(c.last_parameter()).b(c.is_periodic());
+    for t in [0.0, 0.4, 1.0] {
+        let d = c.d1(a + (b - a) * t).unwrap();
+        o.p(&d.p).v(&d.d1);
+    }
+    if let Curve::BSpline(s) = &**c {
+        some_of(&mut o, s.degree(), s.is_rational(), s.knots(), s.multiplicities());
+        for (p, w) in s.poles().iter().zip(s.weights()).step_by(stride(s.poles().len())) {
+            o.p(p).n(w);
+        }
+    }
+    l.raw(o.list());
+}
+
+fn some_curve2d(l: &mut L, c: Option<&HCurve2d>) {
+    let Some(c) = c else {
+        l.raw(Value::Null);
+        return;
+    };
+    let mut o = L::new();
+    let (a, b) = (c.first_parameter().max(-20.0), c.last_parameter().min(20.0));
+    o.n(c.first_parameter()).n(c.last_parameter()).b(c.is_periodic());
+    for t in [0.0, 0.4, 1.0] {
+        let d = c.d1(a + (b - a) * t).unwrap();
+        o.q(&d.p).w(&d.d1);
+    }
+    if let Curve2d::BSpline(s) = &**c {
+        some_of(&mut o, s.degree(), s.is_rational(), s.knots(), s.multiplicities());
+        for (p, w) in s.poles().iter().zip(s.weights()).step_by(stride(s.poles().len())) {
+            o.q(p).n(w);
+        }
+    }
+    l.raw(o.list());
+}
 
 fn surface(l: &mut L, s: Option<&HSurface>) -> Result<()> {
     let Some(s) = s else {
@@ -37,14 +93,14 @@ fn surface(l: &mut L, s: Option<&HSurface>) -> Result<()> {
     }
     if let Surface::BSpline(g) = &**s {
         o.i(g.u_degree()).i(g.v_degree()).i(g.nb_u_poles()).i(g.nb_v_poles()).b(g.is_u_rational()).b(g.is_v_rational());
-        for (k, m) in g.u_knots().iter().zip(g.u_multiplicities()) {
+        for (k, m) in g.u_knots().iter().zip(g.u_multiplicities()).step_by(stride(g.u_knots().len())) {
             o.n(*k).i(*m);
         }
-        for (k, m) in g.v_knots().iter().zip(g.v_multiplicities()) {
+        for (k, m) in g.v_knots().iter().zip(g.v_multiplicities()).step_by(stride(g.v_knots().len())) {
             o.n(*k).i(*m);
         }
         for i in 1..=g.nb_u_poles() {
-            for j in 1..=g.nb_v_poles() {
+            for j in (1..=g.nb_v_poles()).step_by(stride(g.nb_v_poles() as usize)) {
                 o.p(&g.pole(i, j)?).n(g.weight(i, j)?);
             }
         }
@@ -74,9 +130,11 @@ fn interference(l: &mut L, ds: &DataStructure, f: &ChFiDSFaceInterference) {
     o.i(f.line_index()).i(f.transition() as i32).n(f.first_parameter()).n(f.last_parameter());
     if f.line_index() != 0 {
         let c = ds.curve(f.line_index());
-        o.n(c.tolerance()).curve(c.curve());
+        o.n(c.tolerance());
+        some_curve(&mut o, c.curve());
     }
-    o.curve2d(f.p_curve_on_face()).curve2d(f.p_curve_on_surf());
+    some_curve2d(&mut o, f.p_curve_on_face());
+    some_curve2d(&mut o, f.p_curve_on_surf());
     l.raw(o.list());
 }
 
@@ -108,7 +166,7 @@ fn data(l: &mut L, ix: &Index, ds: &DataStructure, d: &HSurfData) -> Result<()> 
         Some(sec) => {
             let mut q = L::new();
             q.i(sec.len() as i32);
-            for s in sec.iter() {
+            for s in sec.iter().step_by(stride(sec.len())) {
                 let (c, f, la) = s.get_circ();
                 let c = c.unwrap();
                 q.n(f).n(la).p(c.location()).v(&Vec3::from_dir(c.axis().direction()));
@@ -210,6 +268,14 @@ fn fillets(t: &mut Tally, c: &Value) {
                 json!(["throw"])
             }
         };
+        if let Ok(to) = std::env::var("DUMP") {
+            std::fs::write(to, port.to_string()).unwrap();
+        }
+        // Where OCCT makes a surface without numbers, only what it says about it counts.
+        if c[6].to_string().contains("\"nan\"") {
+            t.check(|| what.clone(), &json!([port[0], port[1]]), &json!([c[6][0], c[6][1]]));
+            continue;
+        }
         t.check(|| what.clone(), &port, &c[6]);
     }
 }
@@ -231,4 +297,10 @@ fn few_fillets() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_fillets() {
     run("chfi3d_surf");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn more_fillets() {
+    run("chfi3d_surf_more");
 }

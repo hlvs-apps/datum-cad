@@ -73,7 +73,7 @@ fn value_on_face(edge: &Edge, face: &Face, w: f64) -> Result<Pnt2d> {
 }
 
 /// The edge as it is used in a face, `None` when it is not one of its edges.
-fn edge_in_face(edge: &Shape, face: &Face) -> Result<Option<Edge>> {
+pub(crate) fn edge_in_face(edge: &Shape, face: &Face) -> Result<Option<Edge>> {
     let mut ex = Explorer::find(face, ShapeEnum::Edge);
     while ex.more() {
         if ex.current().is_same(edge) {
@@ -85,7 +85,7 @@ fn edge_in_face(edge: &Shape, face: &Face) -> Result<Option<Edge>> {
 }
 
 /// Is the vertex one of the edge?
-fn has_vertex(edge: &Shape, vertex: &Vertex) -> bool {
+pub(crate) fn has_vertex(edge: &Shape, vertex: &Vertex) -> bool {
     let mut ex = Explorer::find(edge, ShapeEnum::Vertex);
     while ex.more() {
         if ex.current().is_same(vertex) {

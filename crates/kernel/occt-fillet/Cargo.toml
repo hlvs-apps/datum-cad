@@ -37,6 +37,7 @@ occt-shapefix = { path = "../occt-shapefix" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }
+occt-brepalgo = { path = "../occt-brepalgo" }
 occt-blend = { path = "../occt-blend" }
 occt-topopebrep = { path = "../occt-topopebrep" }
 

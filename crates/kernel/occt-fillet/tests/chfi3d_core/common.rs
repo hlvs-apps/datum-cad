@@ -6,10 +6,11 @@
 
 //! What the tests of `ChFi3d` against OCCT share (`oracle/chfi3d_common.hxx`).
 
+use occt_bnd::BndBox;
 use occt_fillet::{Error, Result};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, HCurve};
-use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};
+use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3, XYZ};
 use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
@@ -138,6 +139,44 @@ impl L {
     }
 }
 
+/// `oracle::Rng`: splitmix64.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    pub fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * ((self.next() >> 11) as f64 * (1.0 / 9007199254740992.0))
+    }
+    pub fn two(&mut self, a: f64) -> Pnt2d {
+        let x = self.uniform(-a, a);
+        Pnt2d::new(x, self.uniform(-a, a))
+    }
+    pub fn three(&mut self, a: f64) -> XYZ {
+        let x = self.uniform(-a, a);
+        let y = self.uniform(-a, a);
+        XYZ::new(x, y, self.uniform(-a, a))
+    }
+}
+
+pub fn a_box(o: &mut L, b: &BndBox) {
+    match b.get() {
+        Err(_) => {
+            o.i(-1);
+        }
+        Ok((a, b, c, d, e, f)) => {
+            for x in [a, b, c, d, e, f] {
+                o.n(x);
+            }
+        }
+    }
+}
+
 /// Counts what agrees and keeps the first differences.
 #[derive(Default)]
 pub struct Tally {
@@ -175,6 +214,11 @@ fn difference(port: &Value, occt: &Value, at: &str) -> Option<String> {
     }
 }
 
+/// Are two values equal to the last bit?
+pub fn equal(port: &Value, occt: &Value) -> bool {
+    difference(port, occt, "").is_none()
+}
+
 impl Tally {
     pub fn check(&mut self, what: impl Fn() -> String, port: &Value, occt: &Value) {
         match difference(port, occt, "") {
@@ -196,11 +240,15 @@ impl Tally {
             _ => self.check(|| what.to_string(), port, occt),
         }
     }
-    pub fn finish(&self, name: &str) {
-        println!("{name}: {} of {} agree", self.same, self.same + self.other.len());
+    pub fn report(&self) {
+        println!("{} of {} agree", self.same, self.same + self.other.len());
         for d in self.other.iter().take(40) {
             println!("  {d}");
         }
+    }
+    pub fn finish(&self, name: &str) {
+        println!("{name}");
+        self.report();
         assert!(self.other.is_empty(), "{name}: {} differ", self.other.len());
         assert!(self.same > 0);
     }

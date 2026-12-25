@@ -12,7 +12,8 @@ use crate::curve::TransformedCurve;
 use crate::curve_on_surface::CurveOnSurface;
 use crate::error::{Error, Result};
 use crate::surface::{SurfaceAdaptor, TransformedSurface};
-use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HSurface};
+use occt_geom::{CurveD1, CurveD2, CurveD3, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HSurface};
+use occt_gp::Pnt;
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face};
 
@@ -108,6 +109,35 @@ impl BRepAdaptorCurve {
     /// Trim: a copy keeping the edge and the transformation.
     pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<BRepAdaptorCurve> {
         Ok(BRepAdaptorCurve { tc: self.tc.trim(first, last, tol)?, edge: self.edge.clone() })
+    }
+}
+
+/// For BRepLProp_CLProps.
+impl occt_geom::lprop::LPropCurve for BRepAdaptorCurve {
+    fn first_parameter(&self) -> f64 {
+        self.tc.first_parameter()
+    }
+    fn last_parameter(&self) -> f64 {
+        self.tc.last_parameter()
+    }
+    fn d0(&self, u: f64) -> occt_geom::Result<Pnt> {
+        self.tc.d0(u).map_err(of_geom)
+    }
+    fn d1(&self, u: f64) -> occt_geom::Result<CurveD1> {
+        self.tc.d1(u).map_err(of_geom)
+    }
+    fn d2(&self, u: f64) -> occt_geom::Result<CurveD2> {
+        self.tc.d2(u).map_err(of_geom)
+    }
+    fn d3(&self, u: f64) -> occt_geom::Result<CurveD3> {
+        self.tc.d3(u).map_err(of_geom)
+    }
+}
+
+fn of_geom(e: Error) -> occt_geom::Error {
+    match e {
+        Error::Geom(e) => e,
+        _ => occt_geom::Error::Failure("BRepAdaptor_Curve"),
     }
 }
 
