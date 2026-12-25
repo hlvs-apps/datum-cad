@@ -429,6 +429,7 @@ fn projected(e: &Edge, plane: &Pln) -> Result<Side> {
         .ok_or(Error::NullObject("ChFi2d_FilletAlgo: a curve that has no projection"))?;
     if c2d.is_periodic() {
         let period = c2d.last_parameter() - c2d.first_parameter();
+        end = occt_gp::few_turns(end, period);
         while start >= end && period > 0.0 {
             occt_parallel::tick();
             end += period;

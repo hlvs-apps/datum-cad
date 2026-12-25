@@ -58,7 +58,7 @@ pub use torus::Torus;
 pub use gtrsf::GTrsf;
 pub use quaternion::{EulerSequence, Quaternion, QuaternionNLerp, QuaternionSLerp, TrsfNLerp};
 pub use gp2d::*;
-pub use elclib::sin_cos;
+pub use elclib::{few_turns, sin_cos};
 
 /// `std::max(a, b)`: with a NaN in either place it gives `a`, unlike `f64::max`.
 #[inline]

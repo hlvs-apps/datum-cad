@@ -607,6 +607,7 @@ pub fn build_polynomial_cos_and_sin(
     let pi2 = 2. * PI;
     let degree = num_poles - 1;
     let mut loc_u_first = u_first;
+    loc_u_first = occt_gp::few_turns(loc_u_first, pi2);
     while loc_u_first > pi2 {
         occt_parallel::tick();
         loc_u_first -= pi2;

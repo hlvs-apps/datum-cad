@@ -764,6 +764,7 @@ impl LawBSpline {
             let u1 = self.flatknots[self.deg as usize];
             let u2 = self.flatknots[self.flatknots.len() - self.deg as usize - 1];
             let period = u2 - u1;
+            parameter = occt_gp::few_turns(parameter, period);
             while parameter > u2 {
                 occt_parallel::tick();
                 parameter -= period;

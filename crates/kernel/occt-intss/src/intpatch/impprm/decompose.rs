@@ -69,11 +69,13 @@ fn wrap_0_2pi_side(u2: f64) -> f64 {
     }
     let mut uu = u2;
     if u2 > DBLPI {
+        uu = occt_gp::few_turns(uu, DBLPI);
         while uu > DBLPI {
             occt_parallel::tick();
             uu -= DBLPI;
         }
     } else {
+        uu = occt_gp::few_turns(uu, DBLPI);
         while uu < 0.0 {
             occt_parallel::tick();
             uu += DBLPI;
@@ -97,12 +99,14 @@ pub(super) fn adjust_u_first(u1: f64, u2: f64) -> f64 {
         u = wrap_0_2pi_side(u2);
     } else {
         if u1 < 0.0 {
+            u = occt_gp::few_turns(u, DBLPI);
             while u < 0.0 {
                 occt_parallel::tick();
                 u += DBLPI;
             }
         }
         if u1 > DBLPI {
+            u = occt_gp::few_turns(u, DBLPI);
             while u > DBLPI {
                 occt_parallel::tick();
                 u -= DBLPI;
@@ -177,11 +181,13 @@ pub(super) fn adjust_u(uu: f64) -> f64 {
     let mut u = uu;
     if u < 0.0 || u > DBLPI {
         if u < 0.0 {
+            u = occt_gp::few_turns(u, DBLPI);
             while u < 0.0 {
                 occt_parallel::tick();
                 u += DBLPI;
             }
         } else {
+            u = occt_gp::few_turns(u, DBLPI);
             while u > DBLPI {
                 occt_parallel::tick();
                 u -= DBLPI;

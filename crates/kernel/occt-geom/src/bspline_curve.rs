@@ -919,6 +919,7 @@ impl BSplineCurve {
         let mut ul = self.last_parameter();
         let mut u = u_;
         let period = ul - uf;
+        u = occt_gp::few_turns(u, period);
         while tol < (uf - u) {
             occt_parallel::tick();
             u += period;

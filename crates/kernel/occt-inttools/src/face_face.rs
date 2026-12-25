@@ -563,10 +563,12 @@ impl FaceFace {
                     for i in 1..=nb_parts {
                         let (mut fprm, mut lprm) = self.my_l_construct.part(i)?;
                         if fprm < 0.0 && lprm > 0.0 {
+                            fprm = occt_gp::few_turns(fprm, period);
                             while fprm < 0.0 || fprm > period {
                                 occt_parallel::tick();
                                 fprm += period;
                             }
+                            lprm = occt_gp::few_turns(lprm, period);
                             while lprm < 0.0 || lprm > period {
                                 occt_parallel::tick();
                                 lprm += period;

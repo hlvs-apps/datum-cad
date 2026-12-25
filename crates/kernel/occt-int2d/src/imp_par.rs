@@ -302,10 +302,12 @@ impl ImpParIntersector {
                 if imp_domain.is_closed() {
                     let (param1_origine, param1_fin) = imp_domain.equivalent_parameters();
                     let periode = param1_fin - param1_origine;
+                    param1_inf = occt_gp::few_turns(param1_inf, periode);
                     while param1_inf < param1_origine {
                         occt_parallel::tick();
                         param1_inf += periode;
                     }
+                    param1_sup = occt_gp::few_turns(param1_sup, periode);
                     while param1_sup < param1_origine {
                         occt_parallel::tick();
                         param1_sup += periode;
