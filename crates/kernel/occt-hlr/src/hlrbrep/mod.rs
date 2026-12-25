@@ -10,6 +10,8 @@ mod hider;
 mod hlr_to_shape;
 mod intersector;
 mod make_edge;
+mod poly_algo;
+mod poly_hlr_to_shape;
 mod shape_to_hlr;
 mod surface;
 
@@ -19,4 +21,6 @@ pub use data::HlrData;
 pub use edge_data::{EdgeData, FaceData, FaceIterator};
 pub use hlr_to_shape::{compound_of_edges, TypeOfResultingEdge};
 pub use make_edge::{make_edge, make_edge_3d, poly_hlr_angle_and_deflection};
+pub use poly_algo::PolyAlgo;
+pub use poly_hlr_to_shape::PolyHlrToShape;
 pub use surface::HlrSurface;

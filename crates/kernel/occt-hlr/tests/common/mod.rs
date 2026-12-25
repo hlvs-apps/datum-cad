@@ -66,3 +66,9 @@ pub fn report(what: &str, cases: usize, wrong: &[String]) {
     let shown: Vec<_> = wrong.iter().map(|w| w.chars().take(400).collect::<String>()).take(40).collect();
     assert!(wrong.is_empty(), "{}", shown.join("\n"));
 }
+
+/// Processor time of this thread in ms.
+pub fn cpu_ms() -> f64 {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    s.split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1e6
+}

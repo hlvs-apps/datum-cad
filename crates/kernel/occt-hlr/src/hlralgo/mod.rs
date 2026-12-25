@@ -20,9 +20,6 @@ pub use interference::{Coincidence, Interference, InterferenceList, Intersection
 pub use intrv::{Interval, Intervals, IntrvPosition};
 pub use minmax::{add_min_max, decode_min_max, encode_min_max, enlarge_min_max, init_min_max, size_box, update_min_max, MinMaxIndices};
 pub use poly_algo::PolyAlgo;
-pub use poly_data::{
-    BiPoint, BiPointIndices, BiPointPoints, FaceIndices, PolyData, PolyHidingData, PolyHidingPlane,
-    PolyHidingTriangleIndices, PolyMask, PolyShellData, ShellIndices, Triangle, TriangleData,
-};
-pub use poly_internal::{NodeData, NodeIndices, PolyInternalData, PolyInternalNode, PolyInternalSegment};
+pub use poly_data::{BiPoint, FaceSide, PolyData, PolyShellData, TriangleData};
+pub use poly_internal::{PolyInternalData, PolyInternalNode, PolyInternalSegment};
 pub use projector::Projector;

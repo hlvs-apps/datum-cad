@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{bodies_and_cases, first_difference, report};
+use common::{bodies_and_cases, cpu_ms, first_difference, report};
 use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
 use occt_brepbuilder2::gcpnts::UniformAbscissa;
 use occt_geom::CurveType;
@@ -99,12 +99,6 @@ fn pages() {
         }
     }
     report("pages", cases.len(), &wrong);
-}
-
-/// Processor time of this thread in ms.
-fn cpu_ms() -> f64 {
-    let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-    s.split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1e6
 }
 
 /// The processor time each group of bodies takes, Update, Hide and the compounds, in ms for a drawing; `hlr_page time` prints the
