@@ -352,6 +352,7 @@ dependencies = [
  "occt-shapefix",
  "occt-testkit",
  "occt-topo",
+ "occt-topopebrep",
  "serde_json",
 ]
 

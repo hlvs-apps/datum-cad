@@ -78,7 +78,28 @@ impl From<occt_brepbuilder::Error> for Error {
 
 impl From<occt_blend::Error> for Error {
     fn from(e: occt_blend::Error) -> Self {
-        Error::Message(e.to_string())
+        match e {
+            occt_blend::Error::NotImplemented(s) => Error::NotImplemented(s),
+            e => Error::Message(e.to_string()),
+        }
+    }
+}
+
+impl From<occt_geomfill::Error> for Error {
+    fn from(e: occt_geomfill::Error) -> Self {
+        match e {
+            occt_geomfill::Error::NotImplemented(s) => Error::NotImplemented(s),
+            e => Error::Message(e.to_string()),
+        }
+    }
+}
+
+impl From<occt_topopebrep::Error> for Error {
+    fn from(e: occt_topopebrep::Error) -> Self {
+        match e {
+            occt_topopebrep::Error::NotImplemented(s) => Error::NotImplemented(s),
+            e => Error::Message(e.to_string()),
+        }
     }
 }
 

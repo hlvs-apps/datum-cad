@@ -5,14 +5,14 @@
 
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/{BRepBlend, ChFi3d, BRepFilletAPI}`.
 //!
-//! Layers:
-//! - [`brep_blend`]: `BRepBlend` line/extremity/point-on-rst, curve/surface adaptor tools,
-//!   inverse evaluators (`SurfPointConstRadInv`, `CurvPointRadInv`, `SurfCurvConstRadInv`, etc.),
-//!   `RstRst`/`SurfRst` evaluators, `Walking`, `CSWalking`, `AppSurface`.
-//! - [`chfi3d`]: `ChFi3d` fillet & chamfer builder (`Builder`, `FilBuilder`, `ChBuilder`,
-//!   `SearchSing`, `FilletShape`, spine/stripe management, analytic & general surface computation,
-//!   2-edge/3-edge/multi-edge corners, and solid reconstruction).
-//! - [`brep_fillet_api`]: `BRepFilletAPI` (`LocalOperation`, `MakeFillet`, `MakeChamfer`).
+//! - [`chfi3d`]: `ChFi3d`, the builder of fillets and chamfers. Its module page says how the C++ types map.
+//! - [`brep_fillet_api`]: `BRepFilletAPI_MakeFillet` and `BRepFilletAPI_MakeChamfer` on top of it.
+//! - [`fillet_surf`]: `FilletSurf`, the surfaces of a fillet alone.
+//! - [`brep_blend`]: `BRepBlend`, the walk that finds the contacts of a blend.
+//! - [`brep_top_adaptor`], [`geom_fill`], [`geom2d_hatch`]: classes of other packages of OCCT that `ChFi3d` calls and
+//!   that have no crate yet.
+//! - [`stand_in`]: what makes the fillets until `chfi3d` is ported. The crate root gives its `MakeFillet` and
+//!   `MakeChamfer`.
 
 #![allow(
     clippy::too_many_arguments,
@@ -25,7 +25,13 @@
 )]
 
 pub mod brep_blend;
+pub mod brep_fillet_api;
+pub mod brep_top_adaptor;
+pub mod chfi3d;
 pub mod error;
+pub mod fillet_surf;
+pub mod geom2d_hatch;
+pub mod geom_fill;
 pub mod stand_in;
 
 pub use stand_in::brep_fillet_api::{LocalOperation, MakeChamfer, MakeFillet};
