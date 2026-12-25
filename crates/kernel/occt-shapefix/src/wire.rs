@@ -109,6 +109,8 @@ pub struct ShapeFixWire {
     /// The wire that was given, for the messages. None when a list of edges was given.
     pub(crate) shape: Option<Wire>,
     removed_segment: bool,
+    /// The edges whose curve on the surface was made here, and does not say on which side of a pole the face is.
+    projected: MapOfShape,
     pub(crate) max_tail_angle_sine: f64,
     pub(crate) max_tail_width: f64,
 }
@@ -123,6 +125,7 @@ impl Default for ShapeFixWire {
             analyzer: ShapeAnalysisWire::new(),
             shape: None,
             removed_segment: false,
+            projected: MapOfShape::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
         }
@@ -165,12 +168,18 @@ impl ShapeFixWire {
 
     pub fn load(&mut self, wire: &Wire) {
         self.statuses = WireStatuses::default();
+        self.projected.clear();
         let w = match self.root.context() {
             Some(c) => as_w(&c.apply(wire)),
             None => wire.clone(),
         };
         self.analyzer.load_wire(&w);
         self.shape = Some(wire.clone());
+    }
+
+    /// Whether an edge had one curve on the surface from the beginning. Which one of a seam is on which side is not known.
+    pub(crate) fn has_own_pcurve(&self, e: &Edge, face: &Face) -> bool {
+        !self.projected.contains(e) && !bt::is_closed_on_face(e, face)
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
@@ -609,8 +618,12 @@ impl ShapeFixWire {
             let mut i = 1;
             while i <= nb {
                 let is_seam = self.wire_data().is_seam(i);
-                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision())?;
+                let e = self.analyzer.edge(i);
+                self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
                 edge_status!(Done3, Fail3);
+                if self.fix_edge.status(Status::Done) {
+                    self.projected.add(&e);
+                }
                 if !is_seam && self.fix_edge.status(Status::Done2) {
                     if self.split_over_singularity(i, &face, &surf)? {
                         nb = self.nb_edges();
