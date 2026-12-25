@@ -30,6 +30,10 @@ fn ext_d0(c: &Pnt, v: f64, dir: XYZ) -> Pnt {
 }
 
 impl SurfaceOfLinearExtrusion {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        SurfaceOfLinearExtrusion { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_SurfaceOfLinearExtrusion(C, V). OCCT copies `C`; the basis is shared here (copy on write).
     pub fn new(c: impl Into<Arc<Curve>>, v: Dir) -> SurfaceOfLinearExtrusion {
         let basis = c.into();

@@ -33,6 +33,10 @@ fn untrimmed(s: Arc<Surface>) -> (Arc<Surface>, Option<RectangularTrimmedSurface
 }
 
 impl RectangularTrimmedSurface {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        RectangularTrimmedSurface { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_RectangularTrimmedSurface(S, U1, U2, V1, V2, USense = true, VSense = true).
     pub fn new(s: Arc<Surface>, u1: f64, u2: f64, v1: f64, v2: f64, usense: bool, vsense: bool) -> Result<Self> {
         let (mut basis, _) = untrimmed(s);
