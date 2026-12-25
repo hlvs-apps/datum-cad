@@ -1,5 +1,6 @@
 //! Many pieces of independent work on several threads.
 
+use occt_parallel::work;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -23,11 +24,13 @@ pub(crate) fn side_by_side<T: Send + Sync>(
     let next = AtomicUsize::new(0);
     let work = || {
         while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            work::tick();
             let _ = made[k].set(make(k));
         }
     };
     std::thread::scope(|scope| {
         for _ in 1..threads.min(costs.len()) {
+            work::tick();
             // A thread that cannot be started leaves its share to the others.
             let _ = std::thread::Builder::new()
                 .name("datum-kernel".into())

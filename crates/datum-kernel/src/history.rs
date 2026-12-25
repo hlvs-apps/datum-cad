@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use occt_parallel::work;
 use occt_topo::top_exp::map_shapes;
 use occt_topo::{IndexedMapOfShape, Shape, ShapeEnum};
 
@@ -84,7 +85,9 @@ impl FaceHist {
         let made = faces_of(result);
         let mut faces: Vec<Option<(u32, u32)>> = vec![None; made.extent()];
         for (i, (_, operand)) in operands.iter().enumerate() {
+            work::tick();
             for (k, face) in faces_of(operand).iter().enumerate() {
+                work::tick();
                 images(face, &mut |image| {
                     let place = made.find_index(image).checked_sub(1);
                     if let Some(from @ None) = place.and_then(|place| faces.get_mut(place)) {

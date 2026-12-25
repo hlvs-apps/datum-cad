@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use occt_brepbuilder2::modifier::Copy;
+use occt_parallel::work;
 use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::error::{called, fail, Answer, Result};
@@ -282,6 +283,7 @@ impl OcctCtx {
             self.require_live(len, epoch)?;
             let from = handles.len();
             for (at, slot) in self.slots.iter().enumerate().skip(len) {
+                work::tick();
                 handles.push(self.handle(at, slot.generation));
             }
             let slots = match self.release(len) {
@@ -308,6 +310,7 @@ impl OcctCtx {
         called("arena_import", || {
             let mut out: Vec<usize> = Vec::new();
             for (shape, hist) in bundle.into_inner().shapes {
+                work::tick();
                 // An operand comes before its result, so it is in this arena already.
                 let hist = hist.renamed(|operand| out.get(operand).copied());
                 out.push(self.push(shape, hist.unwrap_or_default())?);
@@ -348,6 +351,7 @@ impl OcctCtx {
     /// which name it in the caches.
     pub fn freeze_operands(&mut self, handles: &[usize]) {
         for &h in handles {
+            work::tick();
             // (A stale handle is told by its query.)
             if let Some(operand) = self.at(h).ok().and_then(Shape::tshape) {
                 operand.set_free(false);

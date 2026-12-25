@@ -35,6 +35,7 @@ use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomSurface, Shape as Continuity}
 use occt_gp::{precision, Dir2d, Pnt2d, XYZ};
 use occt_gprop::{surface_properties_eps, volume_properties_eps};
 use occt_math::{kronrod_points_and_weights, ordered_gauss_points_and_weights, Vector};
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::top_exp::{first_vertex, last_vertex};
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex};
@@ -144,6 +145,7 @@ impl<const T: usize> Terms<T> {
 
     fn add(&mut self, part: &Terms<T>, times: f64) {
         for k in 0..T {
+            work::tick();
             self.value[k] += times * part.value[k];
             self.error[k] += times.abs() * part.error[k];
             self.size[k] += times.abs() * part.size[k];
@@ -169,6 +171,7 @@ impl<const T: usize> Terms<T> {
             let far = arm.modulus();
             let times: [f64; MOMENTS] = [1.0, x, y, z, x * x, y * y, z * z, x * y, y * z, z * x];
             for k in 1..T {
+                work::tick();
                 let order = order_of(k);
                 out.value[k] = by * times[k] / about.share(order);
                 out.size[k] = size * far.powi(order) / about.share(order);
@@ -267,6 +270,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         if edges.peek().is_none() {
             // The whole of its surface.
             for ends in self.outer.windows(2) {
+                work::tick();
                 out.add(
                     &self.piece(ends[0], ends[1], &|t| self.up_to(self.end(), t), 0)?,
                     1.0,
@@ -277,6 +281,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let mut vertices = IndexedMapOfShape::new();
         let mut corners: Vec<Corner> = Vec::new();
         for edge in edges {
+            work::tick();
             let sign = match edge.orientation() {
                 Orientation::Forward => 1.0,
                 Orientation::Reversed => -1.0,
@@ -329,6 +334,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
             }
         }
         for (at, corner) in corners.into_iter().enumerate() {
+            work::tick();
             let vertex = Vertex::from_shape_unchecked(vertices.find_key(at + 1).clone());
             out.add(&self.jumps(place_of(&vertex), corner)?, 1.0);
         }
@@ -358,6 +364,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
     ) -> Answer<(Terms<T>, bool)> {
         let (mut kronrod, mut gauss) = (Terms::NONE, Terms::NONE);
         for &[node, weight, inside] in rule {
+            work::tick();
             let y = f(mid + half * node)?;
             kronrod.add(&y, weight);
             if inside != 0.0 {
@@ -367,6 +374,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let mut agree = !self.about.volume
             || self.about.open(kronrod.normal - gauss.normal, 0) <= AGREE_NORMAL * kronrod.size[0];
         for k in 0..T {
+            work::tick();
             let differ = (kronrod.value[k] - gauss.value[k]).abs();
             kronrod.error[k] += differ;
             agree &= differ <= AGREE * kronrod.size[k];
@@ -427,6 +435,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let mut out = Terms::NONE;
         let mut from = self.inner[0];
         for &knot in self.inner[1..].iter().take_while(|knot| **knot < end) {
+            work::tick();
             out.add(&self.piece(from, knot, &at, 0)?, 1.0);
             from = knot;
         }
@@ -459,9 +468,11 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let line = curve.get_type() == CurveType::Line;
         let steps = if line { 1 } else { 16 };
         for ends in own.windows(2) {
+            work::tick();
             let mut lo = ends[0];
             let mut p = curve.value(lo)?;
             for step in 1..=steps {
+                work::tick();
                 let hi = ends[0] + (ends[1] - ends[0]) * f64::from(step) / f64::from(steps);
                 let q = curve.value(hi)?;
                 // The knots between the two ends of a step.
@@ -475,6 +486,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
                     let (a, b) = (of(p), of(q));
                     let from = knots.partition_point(|knot| *knot < a.min(b));
                     for &knot in knots[from..].iter().take_while(|knot| **knot <= a.max(b)) {
+                        work::tick();
                         if b == knot {
                             out.push(hi);
                         } else if a != knot && line {
@@ -549,6 +561,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let rate = (line.last_parameter() - start) / (last - first);
         let mut ends = ends.to_vec();
         for t in line.intervals(Continuity::CN)? {
+            work::tick();
             ends.push((first + (t - start) / rate).max(first).min(last));
         }
         ends.sort_by(f64::total_cmp);
@@ -641,9 +654,12 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
     fn jumps(&self, v: XYZ, mut at: Corner) -> Answer<Terms<T>> {
         let mut out = Terms::NONE;
         while !at.starts.is_empty() && !at.stops.is_empty() {
+            work::tick();
             let (mut least, mut from, mut to) = (f64::INFINITY, 0, 0);
             for (i, stop) in at.stops.iter().enumerate() {
+                work::tick();
                 for (j, start) in at.starts.iter().enumerate() {
+                    work::tick();
                     let mut far = self.apart(*stop, *start);
                     if far.is_infinite() && !at.pole && self.at_a_pole(*stop, *start)? {
                         far = 1.0; // the edge that should lie there is missing
@@ -703,6 +719,7 @@ fn over_triangles<const T: usize>(face: &Face, about: &About) -> Answer<Terms<T>
         .collect();
     let mut out = Terms::NONE;
     for triangle in &mesh.triangles {
+        work::tick();
         let corners = triangle.map(|n| nodes.get(n.wrapping_sub(1)).copied());
         let [Some(a), Some(b), Some(c)] = corners else {
             fail!("a triangle has a corner that is not there");
@@ -733,6 +750,7 @@ fn together<const T: usize>(faces: Vec<Shape>, volume: bool) -> Answer<Part<T>> 
     let about = About::middle_of(volume, &corners);
     let mut sum = Terms::NONE;
     for face in faces {
+        work::tick();
         // A face with material on both sides or on none bounds no volume.
         let side = match face.orientation() {
             Orientation::Reversed if volume => -1.0,
@@ -747,6 +765,7 @@ fn together<const T: usize>(faces: Vec<Shape>, volume: bool) -> Answer<Part<T>> 
         sum.add(&share, side);
     }
     for k in 0..T {
+        work::tick();
         sum.error[k] += about.open(sum.normal, order_of(k));
     }
     Ok(Part { about, sum })
@@ -757,6 +776,7 @@ fn together<const T: usize>(faces: Vec<Shape>, volume: bool) -> Answer<Part<T>> 
 fn parts<const T: usize>(s: &Shape, volume: bool) -> Answer<Vec<Part<T>>> {
     let mut out = Vec::new();
     for solid in Explorer::find(s, ShapeEnum::Solid) {
+        work::tick();
         out.push(together(
             Explorer::find(&solid, ShapeEnum::Face).collect(),
             volume,
@@ -796,6 +816,7 @@ fn measure(s: &Shape, volume: bool) -> Answer<Integral> {
     };
     let mut out = Integral::default();
     for part in &parts {
+        work::tick();
         out.value += part.sum.value[0];
         out.error += part.sum.error[0];
     }
@@ -829,6 +850,7 @@ fn properties(s: &Shape, volume: bool) -> Answer<MassProperties> {
     };
     let mut first = XYZ::default();
     for Part { about, sum } in &parts {
+        work::tick();
         let v = &sum.value;
         out.mass.value += v[0];
         out.mass.error += sum.error[0];
@@ -843,6 +865,7 @@ fn properties(s: &Shape, volume: bool) -> Answer<MassProperties> {
     let (mut first_error, mut second_error) = (0.0, 0.0);
     let mut second = [[0.0; 3]; 3];
     for Part { about, sum } in &parts {
+        work::tick();
         let (v, e) = (&sum.value, &sum.error);
         let to = about.point - out.centre;
         let far = to.modulus();
@@ -984,6 +1007,7 @@ mod tests {
         let mut ctx = empty_ctx();
         let ctx = &mut *ctx.pin_mut();
         for (what, h, volume) in known(ctx) {
+            work::tick();
             let turned = ctx.rotate(h, 1.0, 0.3, -0.5, 0.6).unwrap();
             let far = ctx.translate(turned, 900.0, -700.0, 500.0).unwrap();
             for h in [h, turned, far] {

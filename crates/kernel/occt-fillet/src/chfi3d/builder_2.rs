@@ -1752,7 +1752,8 @@ impl Builder {
         let mut firstsov = 0.0;
         let (mut intf, mut intl) = (0, 0);
         while !fini {
-            occt_parallel::tick();
+            // Every change of the stripe copies its whole list of surfaces, and a walk that gets nowhere makes it long.
+            occt_parallel::ticks(1 + 8 * stripe.get().set_of_surf_data().len());
             // are these the ends (no extension on periodic).
             let (mut ok1, mut ok2) = (true, true);
             if !spine_is_periodic {

@@ -352,7 +352,7 @@ impl DataStructureOfDelaun {
     /// AddElement: Err where one of its links has two elements already.
     pub fn add_element(&mut self, element: MeshTriangle) -> Result<usize> {
         // A triangle with its links, nodes and circle stays in memory: a mesh of millions of them is too much work.
-        work::ticks(128);
+        work::ticks(256);
         self.elements.push(element);
         let index = self.elements.len();
         self.elements_of_domain.add(index);

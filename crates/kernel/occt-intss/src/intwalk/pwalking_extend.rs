@@ -162,6 +162,8 @@ impl PWalking<'_> {
                                 }
                             }
                             if b_add_point {
+                                // The points stay, and a walk that runs round and round makes them for ever.
+                                occt_parallel::ticks(64);
                                 a_seq_of_new_point.push(self.previous_point);
                                 nb_iter_without_append = 0;
                             }
@@ -187,6 +189,8 @@ impl PWalking<'_> {
                     } else if self.close && self.line.nb_points() >= 1 {
                         if !b_out_of_tangent_zone {
                             // The end of the line.
+                            // The points stay, and a walk that runs round and round makes them for ever.
+                            occt_parallel::ticks(64);
                             a_seq_of_new_point.push(*self.line.value(1));
                         }
                         nb_iter_without_append = 0;
@@ -217,6 +221,8 @@ impl PWalking<'_> {
                                     }
                                 }
                                 if b_add_point && !b_out_of_tangent_zone {
+                                    // The points stay, and a walk that runs round and round makes them for ever.
+                                    occt_parallel::ticks(64);
                                     a_seq_of_new_point.push(self.previous_point);
                                     nb_iter_without_append = 0;
                                 }

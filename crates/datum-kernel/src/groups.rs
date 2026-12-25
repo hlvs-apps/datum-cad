@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use occt_bndbase::BndBox;
 use occt_bop::{BooleanOperation, BuilderAlgo, Operation};
+use occt_parallel::work;
 use occt_topo::{Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
 use crate::booleans::{boolean_of_groups, compound_of};
@@ -44,6 +45,7 @@ impl Made {
         };
         let mut all = Vec::new();
         for image in welded {
+            work::tick();
             match boolean.modified(image) {
                 [] => all.push(image.clone()),
                 made => all.extend_from_slice(made),
@@ -90,6 +92,7 @@ fn solids_of(operand: &Shape) -> Answer<(Vec<Shape>, Meet)> {
 fn closest(boxes: &[BndBox]) -> Answer<Meet> {
     let mut sides = Vec::with_capacity(boxes.len());
     for b in boxes {
+        work::tick();
         let (x0, y0, z0, x1, y1, z1) = b.get()?;
         sides.push([(x0, x1), (y0, y1), (z0, z1)]);
     }
@@ -97,7 +100,9 @@ fn closest(boxes: &[BndBox]) -> Answer<Meet> {
     sides.sort_by(|a, b| a[0].0.total_cmp(&b[0].0));
     let mut meet = Meet::Apart;
     for (i, a) in sides.iter().enumerate() {
+        work::tick();
         for b in sides[i + 1..].iter().take_while(|b| b[0].0 <= a[0].1) {
+            work::tick();
             let depths = a.iter().zip(b).map(|(a, b)| a.1.min(b.1) - a.0.max(b.0));
             let depth = depths.fold(f64::INFINITY, f64::min);
             if depth > DEEP {
@@ -155,6 +160,7 @@ pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]
 fn one_by_one(operands: &[Shape], close: Meet) -> Answer<Vec<Shape>> {
     let mut all = Vec::with_capacity(operands.len());
     for operand in operands {
+        work::tick();
         let (solids, meet) = solids_of(operand)?;
         if !solids.is_empty() && meet >= close {
             all.extend(solids);
@@ -189,6 +195,7 @@ fn welded(operand: &Shape, welds: &mut Vec<BooleanOperation>) -> Answer<Shape> {
     }
     let mut solids = IndexedMapOfShape::new();
     for solid in &all {
+        work::tick();
         solids.add(solid);
     }
     let heaps = heaps(solids.keys())?;
@@ -197,6 +204,7 @@ fn welded(operand: &Shape, welds: &mut Vec<BooleanOperation>) -> Answer<Shape> {
     }
     let mut bodies = Vec::with_capacity(heaps.len());
     for heap in heaps {
+        work::tick();
         let mut heap = heap.into_iter().map(|i| solids.keys()[i].clone());
         match (heap.next(), heap.collect::<Vec<_>>()) {
             (Some(one), others) if others.is_empty() => bodies.push(one),
@@ -225,6 +233,7 @@ fn heaps(solids: &[Shape]) -> Answer<Vec<Vec<usize>>> {
     }
     fn root(heap: &[usize], mut at: usize) -> usize {
         while heap[at] != at {
+            work::tick();
             at = heap[at];
         }
         at
@@ -234,9 +243,11 @@ fn heaps(solids: &[Shape]) -> Answer<Vec<Vec<usize>>> {
     let mut cells = IndexedMapOfShape::new();
     let mut owner: Vec<usize> = Vec::new();
     for (i, solid) in solids.iter().enumerate() {
+        work::tick();
         let made = fuse.modified(solid);
         let kept = std::slice::from_ref(solid);
         for cell in if made.is_empty() { kept } else { made } {
+            work::tick();
             let at = cells.add(cell) - 1;
             if at == owner.len() {
                 owner.push(i);
@@ -247,6 +258,7 @@ fn heaps(solids: &[Shape]) -> Answer<Vec<Vec<usize>>> {
     }
     let mut heaps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in 0..solids.len() {
+        work::tick();
         heaps.entry(root(&heap, i)).or_default().push(i);
     }
     Ok(heaps.into_values().collect())
@@ -291,9 +303,11 @@ mod tests {
             let mut known = vec![false; result.extent()];
             for operand in [&both, &bar] {
                 for face in faces_of(operand).iter() {
+                    work::tick();
                     let mut images = made.modified(face);
                     images.push(face.clone());
                     for image in images {
+                        work::tick();
                         if let Some(at) = result.find_index(&image).checked_sub(1) {
                             assert_eq!(side(&image), side(face), "{kind:?}");
                             known[at] = true;

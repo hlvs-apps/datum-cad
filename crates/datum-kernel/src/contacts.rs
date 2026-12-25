@@ -10,6 +10,7 @@ use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::make_face::MakeFace;
 use occt_geom::{CylindricalSurface, HSurface, Surface, SurfaceType};
 use occt_gp::{precision, Ax3, Dir, Lin, Pnt, Vec3, XYZ};
+use occt_parallel::work;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::booleans::{boolean, compound_of};
@@ -41,6 +42,7 @@ const MOST_TRIMS: usize = 256;
 fn faces_of_solids(s: &Shape, why: &str) -> Answer<Vec<Face>> {
     let mut faces = IndexedMapOfShape::new();
     for solid in Explorer::find(s, ShapeEnum::Solid) {
+        work::tick();
         occt_topo::top_exp::map_shapes(&solid, ShapeEnum::Face, &mut faces);
     }
     if faces.extent() == 0 {
@@ -65,6 +67,7 @@ struct Flat {
 fn flats_towards(s: &Shape, way: &Dir, angle: f64) -> Answer<Vec<Flat>> {
     let mut found = Vec::new();
     for face in faces_of_solids(s, "a spring bearing")? {
+        work::tick();
         let surface = BRepAdaptorSurface::new(&face, true)?;
         if surface.get_type() != SurfaceType::Plane {
             continue;
@@ -135,6 +138,7 @@ fn bearing(coil: &Shape, seat: &Shape, plane: &[f64], tolerance: f64) -> Answer<
         offset: 0.0,
     };
     for end in &ends {
+        work::tick();
         let off = ahead(&end.at, &origin, &out);
         if off.abs() > GROUND {
             continue;
@@ -142,6 +146,7 @@ fn bearing(coil: &Shape, seat: &Shape, plane: &[f64], tolerance: f64) -> Answer<
         let probe = plate(&moved_along(&end.face, &out, off)?, &out, tolerance)?;
         let around = wide_box(&probe)?;
         for seat in &seats {
+            work::tick();
             if around.is_out(&wide_box(&seat.face)?) {
                 continue;
             }
@@ -153,6 +158,7 @@ fn bearing(coil: &Shape, seat: &Shape, plane: &[f64], tolerance: f64) -> Answer<
             }
             let shared = boolean(Operation::Common, &[seat.face.clone(), probe.clone()])?;
             for patch in Explorer::find(shared.shape(), ShapeEnum::Face) {
+                work::tick();
                 let area = signed_area(&patch)?;
                 if !area.is_finite() {
                     fail!("the spring bearing area could not be measured closely");
@@ -206,6 +212,7 @@ impl Wall {
 fn walls(s: &Shape, kind: SurfaceType, bore: bool) -> Answer<Vec<Wall>> {
     let mut found = Vec::new();
     for face in faces_of_solids(s, "a spring guide")? {
+        work::tick();
         let surface = BRepAdaptorSurface::new(&face, true)?;
         if surface.get_type() != kind {
             continue;
@@ -292,6 +299,7 @@ impl Cylinder {
             // A wall with cuts may still go all round away from them.
             self.trims.extend(ends);
             for edge in Explorer::find(wall.face.as_shape(), ShapeEnum::Edge) {
+                work::tick();
                 let (low, high) = reach_along(&Edge::from_shape_unchecked(edge), &wall.face)?;
                 self.trims.extend([z(low), z(high)]);
             }
@@ -319,6 +327,7 @@ impl Cylinder {
         )?)
         .into();
         for k in 1..self.trims.len() {
+            work::tick();
             let (low, high) = (self.trims[k - 1], self.trims[k]);
             let within = |&(from, to): &(f64, f64)| low >= from && high <= to;
             if high - low <= NEAR || self.covered.iter().any(within) {
@@ -354,6 +363,7 @@ impl Cylinder {
             .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut joined: Vec<(f64, f64)> = Vec::new();
         for &(low, high) in &self.covered {
+            work::tick();
             match joined.last_mut() {
                 Some(last) if low <= last.1 + NEAR => last.1 = last.1.max(high),
                 _ => joined.push((low, high)),
@@ -380,6 +390,7 @@ fn by_numbers(a: &[f64], b: &[f64]) -> std::cmp::Ordering {
 fn cylinders(member: &Shape, nominal: f64, bore: bool) -> Answer<Vec<f64>> {
     let mut found: Vec<Cylinder> = Vec::new();
     for wall in walls(member, SurfaceType::Cylinder, bore)? {
+        work::tick();
         let radius = wall.surface.cylinder()?.radius();
         let known = found.iter().position(|c| c.is_that_of(radius, &wall));
         let at = known.unwrap_or_else(|| {
@@ -402,8 +413,10 @@ fn cylinders(member: &Shape, nominal: f64, bore: bool) -> Answer<Vec<f64>> {
     found.sort_by(|a, b| by_numbers(&key(a), &key(b)));
     let mut told = Vec::new();
     for c in &mut found {
+        work::tick();
         c.cover_between_trims()?;
         for (low, high) in c.spans() {
+            work::tick();
             told.extend([c.radius, c.origin.x(), c.origin.y()]);
             told.extend([c.axis.x(), c.axis.y(), c.axis.z(), low, high]);
         }
@@ -415,6 +428,7 @@ fn cones(member: &Shape, nominal: f64, bore: bool) -> Answer<Vec<f64>> {
     // The radius below and above, the origin, the axis, and where it begins and ends.
     let mut found: Vec<[f64; 9]> = Vec::new();
     for wall in walls(member, SurfaceType::Cone, bore)? {
+        work::tick();
         // (One with a cut in it is not told at all, so that nobody counts on it.)
         if !wall.is_whole_turn() {
             continue;
@@ -526,6 +540,7 @@ impl OcctCtx {
             let target = self.operands.of(self.shape(h)?)?;
             let mut told = Vec::new();
             for ray in rays {
+                work::tick();
                 let &[x, y, z, dx, dy, dz] = ray;
                 if !finite(ray) || XYZ::new(dx, dy, dz).modulus() < 1e-12 {
                     fail!("a ray needs a finite origin and direction");

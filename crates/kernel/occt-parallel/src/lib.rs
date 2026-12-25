@@ -313,8 +313,10 @@ where
             note_delay(asked.elapsed());
             self.help(scope);
         };
+        // Some walks call themselves: a helper takes as much stack as a main thread and as much again, so that it ends
+        // the same way whichever thread does an item.
         // When the system refuses another thread, the ones already running do the work.
-        if thread::Builder::new().spawn_scoped(scope, help).is_err() {
+        if thread::Builder::new().stack_size(16 << 20).spawn_scoped(scope, help).is_err() {
             lock(&self.queue).coming -= 1;
         }
     }

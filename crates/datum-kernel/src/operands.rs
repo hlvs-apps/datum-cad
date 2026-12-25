@@ -13,6 +13,7 @@ use occt_brepextrema::nearest::{nearest, Body};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_gp::{precision, Ax2, Dir, Lin, Pnt, Trsf};
+use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
@@ -131,6 +132,7 @@ impl Operand {
         if faces.is_empty() {
             let _aside = occt_parallel::work::Aside::begin();
             for face in Explorer::find(&self.shape, ShapeEnum::Face) {
+                work::tick();
                 let mut around = BndBox::default();
                 occt_bnd::brep_bnd_lib::add(&face, &mut around, false)?;
                 let face = Face::from_shape_unchecked(face);
@@ -155,6 +157,7 @@ impl Operand {
         };
         let mut far = 0.0;
         for turn in 0..=MOST_SHIFTS {
+            work::tick();
             let angle = GOLDEN * f64::from(turn);
             match hits_of(&mut faces, &beside(far, angle))? {
                 Err(aside) => far = aside.max(1.5 * far),
@@ -194,6 +197,7 @@ impl Operand {
                     .crossings(&Lin::from_pnt_dir(from, way))
                     .unwrap_or_default();
                 for between in hits.windows(2) {
+                    work::tick();
                     let at = 0.5 * (between[0] + between[1]);
                     let (x, y, z) = (way.x(), way.y(), way.z());
                     middles.push(Pnt::new(
@@ -242,6 +246,7 @@ impl Operand {
 fn hits_of(faces: &mut [RayFace], line: &Lin) -> Answer<Result<Vec<f64>, f64>> {
     let mut hits = Vec::new();
     for RayFace { around, face } in faces {
+        work::tick();
         if around.is_out_lin(line) {
             continue;
         }
@@ -263,6 +268,7 @@ fn add_corners(s: &Shape, corners: &mut Vec<Pnt>) {
     match s.shape_type() {
         ShapeEnum::Compound | ShapeEnum::CompSolid | ShapeEnum::Solid => {
             for part in Children::of(s) {
+                work::tick();
                 add_corners(&part, corners);
             }
         }
@@ -296,6 +302,7 @@ impl Placed {
     pub fn holds(&self, other: &Placed) -> Answer<bool> {
         let there = self.towards(other);
         for p in &other.known.corners {
+            work::tick();
             if self.known.has(&moved(p, &there))? {
                 return Ok(true);
             }
@@ -401,6 +408,7 @@ impl Operands {
                     faces.len() + others.len()
                 };
                 for (k, part) in others {
+                    work::tick();
                     path.push(k);
                     self.add_pieces(&part, path, overlap, pieces)?;
                     path.pop();
@@ -435,6 +443,7 @@ impl Operands {
             Ok(solids) => {
                 let several = solids.len() > 1;
                 for (k, solid) in solids.iter().enumerate() {
+                    work::tick();
                     let own = several.then_some(from + k);
                     pieces.push(piece(
                         path.iter().copied().chain(own).collect(),
@@ -449,6 +458,7 @@ impl Operands {
     /// Whether a solid of `outer` holds a piece of `inner`; the surfaces of the two must be apart.
     pub fn holds(&self, outer: &Placed, inner: &Placed) -> Answer<bool> {
         for piece in self.pieces(outer)? {
+            work::tick();
             if piece.shape().may_hold(inner)? && piece.solid("separation")?.holds(inner)? {
                 return Ok(true);
             }

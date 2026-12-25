@@ -10,6 +10,7 @@ use occt_extrema::gcpnts::AbscissaPoint;
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_gp::{Pnt, XYZ};
 use occt_gprop::brep_gprop::linear_properties;
+use occt_parallel::work;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{map_shapes_and_ancestors, vertices};
 use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum};
@@ -107,6 +108,7 @@ fn most_moved(solid: &Shape, edges: &[Edge], size: f64, chamfer: bool) -> Answer
     map_shapes_and_ancestors(solid, ShapeEnum::Edge, ShapeEnum::Face, &mut edge_faces);
     let mut most = 0.0;
     for edge in edges {
+        work::tick();
         let at = edge_faces.find_index(edge);
         if at == 0 || bt::degenerated(edge) {
             continue;
@@ -179,6 +181,7 @@ fn fits(
 fn all_chains(blend: &Blend) -> Answer<Vec<Edge>> {
     let mut edges = Vec::new();
     for contour in 1..=blend.op().nb_contours() {
+        work::tick();
         edges.extend(blend.chain(contour)?);
     }
     Ok(edges)
@@ -193,6 +196,7 @@ fn rounded(
 ) -> Answer<Option<(Shape, Blend)>> {
     let mut blend = Blend::new(solid, chamfer);
     for edge in edges {
+        work::tick();
         if blend.add(size, edge).is_err() {
             return Ok(None);
         }
@@ -216,11 +220,13 @@ fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
     }
     let mut centres = Vec::new();
     for edge in Explorer::find(solid, ShapeEnum::Edge) {
+        work::tick();
         let centre = linear_properties(&edge, false)?.centre_of_mass();
         centres.push((Edge::from_shape_unchecked(edge), centre));
     }
     let mut selected = Vec::new();
     for key in keys.as_chunks::<4>().0 {
+        work::tick();
         let target = Pnt::new(key[0], key[1], key[2]);
         let nearest = centres
             .iter()
@@ -378,6 +384,7 @@ fn build_round(
     let mut blend = Blend::new(solid, chamfer);
     let mut failure = None;
     for edge in selected {
+        work::tick();
         if let Err(e) = blend.add(size, edge) {
             failure = Some(match e {
                 Failure::Kernel(what) | Failure::Said(what) | Failure::Whole(what) => {
@@ -401,6 +408,7 @@ fn build_round(
     let has = |edges: &[Edge], e: &Edge| edges.iter().any(|x| x.is_same(e));
     let mut escaped: Vec<Edge> = Vec::new();
     for edge in all_chains(&blend)? {
+        work::tick();
         if !has(selected, &edge) && !has(&escaped, &edge) {
             escaped.push(edge);
         }
@@ -437,6 +445,7 @@ fn fault_detail(blend: &Blend) -> Answer<String> {
     let mut out = String::new();
     let many = fillet.nb_contours();
     for i in 1..=fillet.nb_faulty_contours().min(4) {
+        work::tick();
         let contour = fillet.faulty_contour(i);
         if contour < 1 || contour > many {
             continue; // One that the kernel has dropped.
@@ -456,6 +465,7 @@ fn fault_detail(blend: &Blend) -> Answer<String> {
     }
     let mut corners: Vec<XYZ> = Vec::new();
     for i in 1..=fillet.nb_faulty_vertices() {
+        work::tick();
         corners.push(bt::pnt(&fillet.faulty_vertex(i)?).xyz());
     }
     corners.sort_by(|a, b| {
@@ -464,6 +474,7 @@ fn fault_detail(blend: &Blend) -> Answer<String> {
             .then(a.z().total_cmp(&b.z()))
     });
     for c in corners.iter().take(4) {
+        work::tick();
         out += &format!("; problem corner at {}", point_text(c));
     }
     Ok(out)
@@ -483,6 +494,7 @@ fn alone_detail(
     }
     let mut failing = Vec::new();
     for contour in 1..=many {
+        work::tick();
         let chain: Vec<Edge> = (selected.iter())
             .filter(|e| blend.op().contour(e) == contour)
             .cloned()
@@ -498,6 +510,7 @@ fn alone_detail(
     }
     let mut out = String::new();
     for contour in failing.into_iter().take(4) {
+        work::tick();
         out += &format!(
             "; tangent chain {contour} of {many} fails on its own: {}",
             describe(&blend.chain(contour)?)?
@@ -532,6 +545,7 @@ fn point_text(p: &XYZ) -> String {
 fn diags(edges: &[Edge]) -> Answer<Vec<([f64; 4], String)>> {
     let mut out = Vec::new();
     for edge in edges {
+        work::tick();
         let measured = match curve_of(edge)? {
             Some((curve, first, last)) => {
                 let middle = curve.value(0.5 * (first + last))?.xyz();
@@ -691,6 +705,7 @@ impl OcctCtx {
 fn faces_by_centres(solid: &Shape, keys: &[f64]) -> Answer<Vec<Face>> {
     let mut centres = Vec::new();
     for face in Explorer::find(solid, ShapeEnum::Face) {
+        work::tick();
         let centre = area_properties(&face)?.centre;
         centres.push((Face::from_shape_unchecked(face), centre));
     }

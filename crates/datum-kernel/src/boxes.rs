@@ -1,6 +1,7 @@
 //! The parts of a surface by their boxes: which lie near one another, or above a place.
 
 use occt_gp::XYZ;
+use occt_parallel::work;
 
 /// A direction in which no wall of a usual part stands.
 pub(crate) const UP: XYZ = XYZ::new(0.38196601, 0.27639320, 0.88167787);
@@ -116,6 +117,7 @@ impl Boxes {
     pub(crate) fn visit(&self, mut meets: impl FnMut(&Aabb) -> bool, mut look: impl FnMut(usize)) {
         let mut todo = Vec::from_iter((!self.nodes.is_empty()).then_some(0));
         while let Some(node) = todo.pop() {
+            work::tick();
             let node = &self.nodes[node];
             if !meets(&node.around) {
                 continue;
@@ -137,6 +139,7 @@ impl Boxes {
         let both = !self.nodes.is_empty() && !other.nodes.is_empty();
         let mut todo = Vec::from_iter(both.then_some((0, 0)));
         while let Some((a, b)) = todo.pop() {
+            work::tick();
             let (one, two) = (&self.nodes[a], &other.nodes[b]);
             if !one.around.meets(&two.around, room) {
                 continue;
@@ -162,6 +165,7 @@ impl Boxes {
     pub(crate) fn any_two(&self, room: f64, mut is: impl FnMut(usize, usize) -> bool) -> bool {
         let mut todo = Vec::from_iter((!self.nodes.is_empty()).then_some((0, 0)));
         while let Some((a, b)) = todo.pop() {
+            work::tick();
             let (one, two) = (&self.nodes[a], &self.nodes[b]);
             if a == b {
                 if let Below::Nodes([x, y]) = one.below {
@@ -174,7 +178,9 @@ impl Boxes {
             match (one.below, two.below) {
                 (Below::Parts(from, to), Below::Parts(from_b, to_b)) => {
                     for i in from..to {
+                        work::tick();
                         for j in if a == b { i + 1..to } else { from_b..to_b } {
+                            work::tick();
                             let (i, j) = (self.parts[i], self.parts[j]);
                             if is(i.min(j), i.max(j)) {
                                 return true;
@@ -235,6 +241,7 @@ mod tests {
                 false
             });
             for (i, a) in a.iter().enumerate() {
+                work::tick();
                 assert!((0..b.len()).all(|j| !a.meets(&b[j], 0.0) || found.contains(&(i, j))));
             }
             let mut seen = BTreeSet::new();

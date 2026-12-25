@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use occt_check::Analyzer;
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{exact, Explorer, Face, Location, Shape, ShapeEnum};
@@ -23,6 +24,7 @@ pub(crate) fn tshapes_of(s: &Shape) -> Vec<usize> {
     let mut seen = std::collections::BTreeSet::new();
     let mut todo = vec![s.clone()];
     while let Some(s) = todo.pop() {
+        work::tick();
         if let Some(t) = s.tshape() {
             if seen.insert(Arc::as_ptr(t).addr()) {
                 todo.extend(Children::new(&s, false, false));
@@ -36,6 +38,7 @@ pub(crate) fn tshapes_of(s: &Shape) -> Vec<usize> {
 fn meet(a: &[usize], b: &[usize]) -> bool {
     let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
     while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+        work::tick();
         match x.cmp(y) {
             std::cmp::Ordering::Less => drop(a.next()),
             std::cmp::Ordering::Greater => drop(b.next()),
@@ -77,6 +80,7 @@ pub(crate) fn shape_of(bytes: &[u8], check: bool) -> Answer<Shape> {
 pub(crate) fn pose_of(at: &Location) -> Answer<[f64; 12]> {
     let mut pose = [0.0; 12];
     for (k, x) in (0..).zip(&mut pose) {
+        work::tick();
         *x = at.transformation().value(k / 4 + 1, k % 4 + 1)?;
     }
     Ok(pose)
@@ -183,6 +187,7 @@ impl OcctCtx {
             });
             bytes.reserve(contents.iter().map(Vec::len).sum());
             for content in contents {
+                work::tick();
                 bytes.extend_from_slice(&content);
                 lens.push(content.len() as u64);
             }
@@ -215,6 +220,7 @@ impl OcctCtx {
                 key.ok().flatten()
             });
             for key in keys {
+                work::tick();
                 ok.push(key.is_some().into());
                 let (digest, pose) = key.unwrap_or_default();
                 digests.extend(digest);
