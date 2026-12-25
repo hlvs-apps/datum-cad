@@ -4,10 +4,12 @@
 mod algo;
 pub mod boolean_op;
 pub mod builder_algo;
+pub mod check;
 pub mod defeaturing;
 pub mod splitter;
 
 pub use boolean_op::{BooleanOperation, Common, Cut, Fuse, SectionApi};
 pub use builder_algo::BuilderAlgo;
+pub use check::Check;
 pub use defeaturing::Defeaturing;
 pub use splitter::SplitterApi;

@@ -2,23 +2,22 @@
 //! GeomBndLib (ModelingData/TKGeomBase/GeomBndLib, OCCT 8.0.2): bounding boxes of Geom curves, which
 //! BndLib_Add3dCurve::Add / AddOptimal delegate to in OCCT 8.
 //!
-//! Ported: GeomBndLib_Curve (adaptor and handle constructors), Line, Circle, Ellipse, Hyperbola, Parabola,
-//! BezierCurve, BSplineCurve, OffsetCurve (Box and, for the analytic types, BoxOptimal, which is Box), the
-//! SplineHelpers FillBox / ReduceSplineBox, the InfiniteHelpers. BoxOptimal of Bezier/B-spline/offset curves
-//! (SplineHelpers::CurveBoxOptimal, which runs MathOpt PSO + Brent) and GeomBndLib_OtherCurve are not ported:
-//! those calls return `Error::Failure`.
+//! GeomBndLib_Curve chooses the evaluator (`Evaluator`): Line, Circle, Ellipse, Hyperbola, Parabola, BezierCurve,
+//! BSplineCurve, OffsetCurve or OtherCurve (points on the adaptor). Box is made of formulas, poles and points;
+//! BoxOptimal looks for the extreme points of all curves that have no formula (`occt_bndbase::optimal`).
 
 use crate::error::{Error, Result};
+use crate::bndlib::{open_max, open_min, open_min_max};
+use crate::optimal::{curve_box_optimal as extreme_points, nb_samples, Corners, CurveSource, SplineSize};
 use crate::util::{mn, mx};
 use crate::BndBox;
+use occt_brepadaptor::CurveAdaptor;
 use occt_bspl::epsilon;
 use occt_geom::{BSplineCurve, BezierCurve, Curve, CurveType, GeomAdaptorCurve, GeomCurve, HCurve, OffsetCurve};
 use occt_gp::precision::{angular, confusion, is_negative_infinite as neg_inf, is_positive_infinite as pos_inf, p_confusion, parametric, square_confusion};
-use occt_gp::{elclib, sin_cos, Circ, Dir, Elips, Hypr, Lin, Parab, Pnt, Vec3, XYZ};
+use occt_gp::{elclib, sin_cos, Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3, XYZ};
 use std::f64::consts::PI;
 use std::sync::Arc;
-
-const NOT_PORTED: Error = Error::NotImplemented("GeomBndLib: BoxOptimal of free-form curves (MathOpt PSO/Brent)");
 
 #[inline]
 fn coord(v: &XYZ, k: usize) -> f64 {
@@ -29,60 +28,8 @@ fn coord(v: &XYZ, k: usize) -> f64 {
     }
 }
 
-fn geom_err(_: occt_geom::Error) -> Error {
-    Error::Failure("GeomBndLib: geometry evaluation failed")
-}
-fn gp_err(_: occt_gp::Error) -> Error {
-    Error::Failure("GeomBndLib: gp construction failed")
-}
-
 // ------------------------------------------------------------------------------------------- InfiniteHelpers
 
-fn open_min(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        if d.x() > 0. { b.open_x_min() } else { b.open_x_max() }
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        if d.y() > 0. { b.open_y_min() } else { b.open_y_max() }
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        if d.z() > 0. { b.open_z_min() } else { b.open_z_max() }
-    } else {
-        b.open_x_min();
-        b.open_y_min();
-        b.open_z_min();
-    }
-}
-fn open_max(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        if d.x() > 0. { b.open_x_max() } else { b.open_x_min() }
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        if d.y() > 0. { b.open_y_max() } else { b.open_y_min() }
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        if d.z() > 0. { b.open_z_max() } else { b.open_z_min() }
-    } else {
-        b.open_x_max();
-        b.open_y_max();
-        b.open_z_max();
-    }
-}
-fn open_min_max(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        b.open_x_max();
-        b.open_x_min();
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        b.open_y_max();
-        b.open_y_min();
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        b.open_z_max();
-        b.open_z_min();
-    } else {
-        b.open_x_min();
-        b.open_y_min();
-        b.open_z_min();
-        b.open_x_max();
-        b.open_y_max();
-        b.open_z_max();
-    }
-}
 fn open_all_min(b: &mut BndBox) {
     b.open_x_min();
     b.open_y_min();
@@ -305,27 +252,27 @@ pub fn parabola_box(p: &Parab, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
 // ------------------------------------------------------------------------------------------- spline helpers
 
 /// SplineHelpers::FillBox: 2N+1 samples on [first, last]; returns the largest midpoint deflection.
-fn fill_box(b: &mut BndBox, c: &GeomAdaptorCurve, first: f64, last: f64, n: i32) -> Result<f64> {
-    b.add_pnt(&c.d0(first).map_err(geom_err)?);
+fn fill_box<C: Adaptor3dCurve + ?Sized>(b: &mut BndBox, c: &C, first: f64, last: f64, n: i32) -> Result<f64> {
+    b.add_pnt(&c.d0(first)?);
     let mut p = first;
     let mut tol = 0.0f64;
     let dp = last - first;
     if dp.abs() > p_confusion() {
-        let mut p1 = c.d0(first).map_err(geom_err)?;
+        let mut p1 = c.d0(first)?;
         let step = dp / (2 * n) as f64;
         for _ in 1..=n {
             p += step;
-            let p2 = c.d0(p).map_err(geom_err)?;
+            let p2 = c.d0(p)?;
             b.add_pnt(&p2);
             p += step;
-            let p3 = c.d0(p).map_err(geom_err)?;
+            let p3 = c.d0(p)?;
             b.add_pnt(&p3);
             let pc = Pnt::new((p1.0.x + p3.0.x) / 2.0, (p1.0.y + p3.0.y) / 2.0, (p1.0.z + p3.0.z) / 2.0);
             tol = mx(tol, pc.distance(&p2));
             p1 = p3;
         }
     } else {
-        b.add_pnt(&c.d0(last).map_err(geom_err)?);
+        b.add_pnt(&c.d0(last)?);
     }
     Ok(tol)
 }
@@ -347,9 +294,8 @@ fn reduce_spline_box(poles: &[Pnt], orig: &BndBox, reduced: &mut BndBox) {
 const WEAKNESS: f64 = 1.5;
 
 /// GeomBndLib_BezierCurve::Box(U1, U2, Tol).
-pub fn bezier_box(bz: &BezierCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
-    let h: HCurve = Arc::new(Curve::Bezier(bz.clone()));
-    let ga = GeomAdaptorCurve::new(&h).map_err(geom_err)?;
+fn bezier_box(h: &HCurve, bz: &BezierCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    let ga = GeomAdaptorCurve::new(h)?;
     let mut sampled = BndBox::new();
     let defl = fill_box(&mut sampled, &ga, u1, u2, bz.degree())?;
     sampled.enlarge(WEAKNESS * defl);
@@ -360,10 +306,12 @@ pub fn bezier_box(bz: &BezierCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox
 }
 
 /// GeomBndLib_BSplineCurve::Box(U1, U2, Tol).
-pub fn bspline_box(bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+fn bspline_box(h: &HCurve, bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
     let (mut a1, mut a2) = (u1, u2);
-    let seg;
-    let curve: &BSplineCurve = if (bs.first_parameter() - a1).abs() > parametric(tol) || (bs.last_parameter() - a2).abs() > parametric(tol) {
+    // More than once round a closed curve is all of it. OCCT takes the part that is left after whole periods.
+    let is_whole = bs.is_periodic() && a2 - a1 > bs.last_parameter() - bs.first_parameter() + p_confusion();
+    let is_part = (bs.first_parameter() - a1).abs() > parametric(tol) || (bs.last_parameter() - a2).abs() > parametric(tol);
+    let seg = if is_part && !is_whole {
         let mut s = bs.clone();
         if s.is_periodic() {
             (a1, a2) = elclib::adjust_periodic(s.first_parameter(), s.last_parameter(), p_confusion(), a1, a2);
@@ -388,15 +336,17 @@ pub fn bspline_box(bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Result<BndB
         } else if (a2 - a1).abs() < seg_tol {
             seg_tol = (a2 - a1).abs() * 0.01;
         }
-        s.segment(a1, a2, seg_tol).map_err(geom_err)?;
-        seg = s;
-        &seg
+        s.segment(a1, a2, seg_tol)?;
+        Some(Arc::new(Curve::BSpline(s)))
     } else {
-        bs
+        None
     };
-
-    let h: HCurve = Arc::new(Curve::BSpline(curve.clone()));
-    let ga = GeomAdaptorCurve::new(&h).map_err(geom_err)?;
+    let h = seg.as_ref().unwrap_or(h);
+    let curve = match &**h {
+        Curve::BSpline(c) => c,
+        _ => bs,
+    };
+    let ga = GeomAdaptorCurve::new(h)?;
     let mut sampled = BndBox::new();
     let kf = curve.first_u_knot_index();
     let kl = curve.last_u_knot_index();
@@ -428,7 +378,7 @@ fn try_offset_line(basis: &Curve, off: &OffsetCurve, u1: f64, u2: f64, tol: f64)
     if shift.square_magnitude() <= square_confusion() {
         return Ok(BndBox::new());
     }
-    shift.normalize().map_err(gp_err)?;
+    shift.normalize()?;
     shift.multiply(off.offset());
     let loc = bl.location().translated(&shift);
     let mut b = line_box(&Lin::from_pnt_dir(loc, *bl.direction()), u1, u2, 0.)?;
@@ -453,12 +403,12 @@ fn try_offset_circle(basis: &Curve, off: &OffsetCurve, u1: f64, u2: f64, tol: f6
     if normal.square_magnitude() <= square_confusion() {
         return Ok(BndBox::new());
     }
-    normal.normalize().map_err(gp_err)?;
+    normal.normalize()?;
     let mut radial = Vec3::from_points(bc.location(), &p);
     if radial.square_magnitude() <= square_confusion() {
         return Ok(BndBox::new());
     }
-    radial.normalize().map_err(gp_err)?;
+    radial.normalize()?;
     let sign = normal.dot(&radial);
     if (sign.abs() - 1.0).abs() > 1e-9 {
         return Ok(BndBox::new());
@@ -467,7 +417,7 @@ fn try_offset_circle(basis: &Curve, off: &OffsetCurve, u1: f64, u2: f64, tol: f6
     let mut b = BndBox::new();
     if new_radius > confusion() {
         let mut oc = bc;
-        oc.set_radius(new_radius).map_err(gp_err)?;
+        oc.set_radius(new_radius)?;
         b = circle_arc_box(&oc, u1, u2, 0.);
     } else if new_radius.abs() <= confusion() {
         b.add_pnt(bc.location());
@@ -478,20 +428,25 @@ fn try_offset_circle(basis: &Curve, off: &OffsetCurve, u1: f64, u2: f64, tol: f6
     Ok(b)
 }
 
-/// GeomBndLib_OffsetCurve::Box(U1, U2, Tol).
-pub fn offset_box(off: &OffsetCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+/// tryOffsetLine, then tryOffsetCircle.
+fn offset_of_line_or_circle(off: &OffsetCurve, u1: f64, u2: f64, tol: f64) -> Result<Option<BndBox>> {
     let basis = off.basis_curve();
-    let b = try_offset_line(basis, off, u1, u2, tol)?;
-    if !b.is_void() {
+    let mut b = try_offset_line(basis, off, u1, u2, tol)?;
+    if b.is_void() {
+        b = try_offset_circle(basis, off, u1, u2, tol)?;
+    }
+    Ok((!b.is_void()).then_some(b))
+}
+
+/// GeomBndLib_OffsetCurve::Box(U1, U2, Tol).
+fn offset_box(off: &OffsetCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    if let Some(b) = offset_of_line_or_circle(off, u1, u2, tol)? {
         return Ok(b);
     }
-    let b = try_offset_circle(basis, off, u1, u2, tol)?;
-    if !b.is_void() {
-        return Ok(b);
-    }
+    let basis = off.basis_curve();
     let offset = off.offset().abs();
     let dir = off.direction();
-    let mut b = handle_box(basis, u1, u2, 0.)?;
+    let mut b = handle_box(basis, u1, u2, 0., false)?;
     if b.is_void() {
         return Ok(b);
     }
@@ -526,67 +481,237 @@ pub fn offset_box(off: &OffsetCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBo
     Ok(b)
 }
 
+// ------------------------------------------------------------------------------------------- GeomBndLib_OtherCurve
+
+/// GeomBndLib_OtherCurve::Box(U1, U2, Tol): 33 pairs of steps, enlarged by 1.5 times the largest deflection.
+fn other_box<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    let mut sampled = BndBox::new();
+    let deflection = fill_box(&mut sampled, c, u1, u2, 33)?;
+    sampled.enlarge(WEAKNESS * deflection);
+    let (x, y, z, xx, yy, zz) = sampled.get()?;
+    let mut b = BndBox::new();
+    b.update(x, y, z, xx, yy, zz);
+    b.enlarge(tol);
+    Ok(b)
+}
+
+/// CurveBoxOptimal of GeomBndLib_BezierCurve and _BSplineCurve, and GeomBndLib_OtherCurve::BoxOptimal.
+fn sampled_box_optimal<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    let (first, last) = c.range();
+    let source = CurveSource {
+        value: |u: f64| {
+            let p = c.d0(u)?;
+            Ok([p.x(), p.y(), p.z()])
+        },
+        resolution: c.resolution(mx(tol, confusion()))?,
+        first,
+        last,
+        nb_samples: c.nb_samples(u1, u2)?,
+    };
+    Ok(box_of(extreme_points(&source, u1, u2, tol)?))
+}
+
+/// The box between two corners, enlarged.
+pub(crate) fn box_of((lo, hi, eps): Corners<3>) -> BndBox {
+    let mut b = BndBox::new();
+    b.add_pnt(&Pnt::new(lo[0], lo[1], lo[2]));
+    b.add_pnt(&Pnt::new(hi[0], hi[1], hi[2]));
+    b.enlarge(eps);
+    b
+}
+
+/// GeomBndLib_OffsetCurve::BoxOptimal
+fn offset_box_optimal(h: &HCurve, off: &OffsetCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    if let Some(b) = offset_of_line_or_circle(off, u1, u2, tol)? {
+        return Ok(b);
+    }
+    sampled_box_optimal(&GeomAdaptorCurve::new(h)?, u1, u2, tol)
+}
+
 // ------------------------------------------------------------------------------------------- GeomBndLib_Curve
 
-/// The evaluator GeomBndLib_Curve(const occ::handle<Geom_Curve>&) picks: a trimmed curve is replaced by its basis.
-fn handle_box(c: &HCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
-    let g: &Curve = match &**c {
+/// The evaluator that GeomBndLib_Curve holds.
+pub enum Evaluator {
+    Line(Lin),
+    Circle(Circ),
+    Ellipse(Elips),
+    Hyperbola(Hypr),
+    Parabola(Parab),
+    /// A Bezier or B-spline curve, moved to where the adaptor has it.
+    Spline(HCurve),
+    /// An offset curve of a GeomAdaptor_Curve.
+    Offset(HCurve),
+    /// GeomBndLib_OtherCurve on the adaptor itself.
+    Other,
+}
+
+/// What GeomBndLib_Curve asks of an Adaptor3d_Curve.
+pub trait Adaptor3dCurve {
+    fn evaluator(&self) -> Result<Evaluator>;
+    fn d0(&self, u: f64) -> Result<Pnt>;
+    fn resolution(&self, tol: f64) -> Result<f64>;
+    /// FirstParameter, LastParameter
+    fn range(&self) -> (f64, f64);
+    /// ComputeNbSamples of GeomBndLib_SamplingHelpers.pxx
+    fn nb_samples(&self, _u1: f64, _u2: f64) -> Result<i32> {
+        Ok(NB_SAMPLES)
+    }
+}
+
+/// Points on a curve that is no spline, for BoxOptimal.
+const NB_SAMPLES: i32 = 33;
+/// No curve gets more points than this.
+const MAX_SAMPLES: i32 = 500;
+
+impl Adaptor3dCurve for GeomAdaptorCurve {
+    fn evaluator(&self) -> Result<Evaluator> {
+        let handle = || self.curve().cloned().ok_or(Error::Failure("GeomAdaptor_Curve: no curve"));
+        Ok(match self.get_type() {
+            CurveType::Line => Evaluator::Line(self.line()?),
+            CurveType::Circle => Evaluator::Circle(self.circle()?),
+            CurveType::Ellipse => Evaluator::Ellipse(self.ellipse()?),
+            CurveType::Hyperbola => Evaluator::Hyperbola(self.hyperbola()?),
+            CurveType::Parabola => Evaluator::Parabola(self.parabola()?),
+            CurveType::BezierCurve | CurveType::BSplineCurve => Evaluator::Spline(handle()?),
+            CurveType::OffsetCurve => Evaluator::Offset(handle()?),
+            CurveType::OtherCurve => Evaluator::Other,
+        })
+    }
+    fn d0(&self, u: f64) -> Result<Pnt> {
+        Ok(self.d0(u)?)
+    }
+    fn resolution(&self, tol: f64) -> Result<f64> {
+        Ok(self.resolution(tol))
+    }
+    fn range(&self) -> (f64, f64) {
+        (self.first_parameter(), self.last_parameter())
+    }
+    fn nb_samples(&self, u1: f64, u2: f64) -> Result<i32> {
+        let size = match self.get_type() {
+            CurveType::BezierCurve => SplineSize::Bezier { poles: self.bezier()?.nb_poles() },
+            CurveType::BSplineCurve => {
+                let bs = self.bspline()?;
+                SplineSize::BSpline { degree: bs.degree(), knots: bs.nb_knots(), first: bs.first_parameter(), last: bs.last_parameter() }
+            }
+            _ => SplineSize::None,
+        };
+        Ok(nb_samples(size, u1, u2, NB_SAMPLES, MAX_SAMPLES))
+    }
+}
+
+impl Adaptor3dCurve for CurveAdaptor {
+    fn evaluator(&self) -> Result<Evaluator> {
+        if let CurveAdaptor::Geom(g) = self {
+            return g.evaluator();
+        }
+        Ok(match self.get_type() {
+            CurveType::Line => Evaluator::Line(self.line()?),
+            CurveType::Circle => Evaluator::Circle(self.circle()?),
+            CurveType::Ellipse => Evaluator::Ellipse(self.ellipse()?),
+            CurveType::Hyperbola => Evaluator::Hyperbola(self.hyperbola()?),
+            CurveType::Parabola => Evaluator::Parabola(self.parabola()?),
+            CurveType::BezierCurve => Evaluator::Spline(Arc::new(Curve::Bezier(self.bezier()?))),
+            CurveType::BSplineCurve => Evaluator::Spline(Arc::new(Curve::BSpline(self.bspline()?))),
+            CurveType::OffsetCurve | CurveType::OtherCurve => Evaluator::Other,
+        })
+    }
+    fn d0(&self, u: f64) -> Result<Pnt> {
+        Ok(self.d0(u)?)
+    }
+    fn resolution(&self, tol: f64) -> Result<f64> {
+        Ok(self.resolution(tol)?)
+    }
+    fn range(&self) -> (f64, f64) {
+        (self.first_parameter(), self.last_parameter())
+    }
+}
+
+/// GeomBndLib_Curve(const occ::handle<Geom_Curve>&): the evaluator for a curve, or for the one a trimmed curve trims.
+/// A curve trimmed twice is an OtherCurve.
+fn evaluator_of_handle(c: &HCurve) -> Result<Evaluator> {
+    let g = match &**c {
         Curve::Trimmed(t) => t.basis_curve(),
-        other => other,
+        _ => c,
     };
-    match g {
-        Curve::Line(l) => line_box(&l.lin(), u1, u2, tol),
-        Curve::Circle(ci) => Ok(circle_arc_box(&ci.circ(), u1, u2, tol)),
-        Curve::Ellipse(e) => Ok(ellipse_arc_box(&e.elips().map_err(geom_err)?, u1, u2, tol)),
-        Curve::Hyperbola(h) => hyperbola_box(&h.hypr().map_err(geom_err)?, u1, u2, tol),
-        Curve::Parabola(p) => parabola_box(&p.parab(), u1, u2, tol),
-        Curve::Bezier(bz) => bezier_box(bz, u1, u2, tol),
-        Curve::BSpline(bs) => bspline_box(bs, u1, u2, tol),
-        Curve::Offset(o) => offset_box(o, u1, u2, tol),
-        Curve::Trimmed(_) => Err(Error::NotImplemented("GeomBndLib_Curve: nested trimmed curve (OtherCurve)")),
+    Ok(match &**g {
+        Curve::Line(l) => Evaluator::Line(l.lin()),
+        Curve::Circle(ci) => Evaluator::Circle(ci.circ()),
+        Curve::Ellipse(e) => Evaluator::Ellipse(e.elips()?),
+        Curve::Hyperbola(h) => Evaluator::Hyperbola(h.hypr()?),
+        Curve::Parabola(p) => Evaluator::Parabola(p.parab()),
+        Curve::Bezier(_) | Curve::BSpline(_) => Evaluator::Spline(g.clone()),
+        Curve::Offset(_) => Evaluator::Offset(g.clone()),
+        Curve::Trimmed(_) => Evaluator::Other,
+    })
+}
+
+/// GeomBndLib_Curve(Handle(Geom_Curve)).Box or .BoxOptimal(U1, U2, Tol).
+pub(crate) fn handle_box(c: &HCurve, u1: f64, u2: f64, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    let e = evaluator_of_handle(c)?;
+    let adaptor = GeomAdaptorCurve::new(c)?;
+    if is_optimal {
+        evaluated_box_optimal(&e, &adaptor, u1, u2, tol)
+    } else {
+        evaluated_box(&e, &adaptor, u1, u2, tol)
+    }
+}
+
+fn evaluated_box<C: Adaptor3dCurve + ?Sized>(e: &Evaluator, c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    match e {
+        Evaluator::Line(l) => line_box(l, u1, u2, tol),
+        Evaluator::Circle(ci) => Ok(circle_arc_box(ci, u1, u2, tol)),
+        Evaluator::Ellipse(e) => Ok(ellipse_arc_box(e, u1, u2, tol)),
+        Evaluator::Hyperbola(h) => hyperbola_box(h, u1, u2, tol),
+        Evaluator::Parabola(p) => parabola_box(p, u1, u2, tol),
+        Evaluator::Spline(h) | Evaluator::Offset(h) => match &**h {
+            Curve::Bezier(bz) => bezier_box(h, bz, u1, u2, tol),
+            Curve::BSpline(bs) => bspline_box(h, bs, u1, u2, tol),
+            Curve::Offset(o) => offset_box(o, u1, u2, tol),
+            _ => other_box(c, u1, u2, tol),
+        },
+        Evaluator::Other => other_box(c, u1, u2, tol),
+    }
+}
+
+fn evaluated_box_optimal<C: Adaptor3dCurve + ?Sized>(e: &Evaluator, c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    match e {
+        Evaluator::Spline(h) => sampled_box_optimal(&GeomAdaptorCurve::new(h)?, u1, u2, tol),
+        Evaluator::Offset(h) => match &**h {
+            Curve::Offset(o) => offset_box_optimal(h, o, u1, u2, tol),
+            _ => sampled_box_optimal(c, u1, u2, tol),
+        },
+        Evaluator::Other => sampled_box_optimal(c, u1, u2, tol),
+        _ => evaluated_box(e, c, u1, u2, tol),
     }
 }
 
 /// GeomBndLib_Curve(adaptor).Box(U1, U2, Tol).
-pub fn curve_box(c: &GeomAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
-    match c.get_type() {
-        CurveType::Line => line_box(&c.line().map_err(geom_err)?, u1, u2, tol),
-        CurveType::Circle => Ok(circle_arc_box(&c.circle().map_err(geom_err)?, u1, u2, tol)),
-        CurveType::Ellipse => Ok(ellipse_arc_box(&c.ellipse().map_err(geom_err)?, u1, u2, tol)),
-        CurveType::Hyperbola => hyperbola_box(&c.hyperbola().map_err(geom_err)?, u1, u2, tol),
-        CurveType::Parabola => parabola_box(&c.parabola().map_err(geom_err)?, u1, u2, tol),
-        CurveType::BezierCurve => bezier_box(c.bezier().map_err(geom_err)?, u1, u2, tol),
-        CurveType::BSplineCurve => bspline_box(c.bspline().map_err(geom_err)?, u1, u2, tol),
-        CurveType::OffsetCurve => offset_box(c.offset_curve().map_err(geom_err)?, u1, u2, tol),
-        CurveType::OtherCurve => Err(Error::NotImplemented("GeomBndLib_OtherCurve")),
-    }
+pub fn curve_box<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    evaluated_box(&c.evaluator()?, c, u1, u2, tol)
 }
 
-/// GeomBndLib_Curve(adaptor).BoxOptimal(U1, U2, Tol): the analytic types only (their BoxOptimal is Box).
-pub fn curve_box_optimal(c: &GeomAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
-    match c.get_type() {
-        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => curve_box(c, u1, u2, tol),
-        _ => Err(NOT_PORTED),
-    }
+/// GeomBndLib_Curve(adaptor).BoxOptimal(U1, U2, Tol).
+pub fn curve_box_optimal<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    evaluated_box_optimal(&c.evaluator()?, c, u1, u2, tol)
 }
 
 /// BndLib_Add3dCurve::Add(C, U1, U2, Tol, B).
-pub fn add_curve_range(c: &GeomAdaptorCurve, u1: f64, u2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
-    let r = curve_box(c, u1, u2, tol)?;
-    b.add(&r);
+pub fn add_curve_range<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
+    b.add(&curve_box(c, u1, u2, tol)?);
     Ok(())
 }
 /// BndLib_Add3dCurve::Add(C, Tol, B).
-pub fn add_curve(c: &GeomAdaptorCurve, tol: f64, b: &mut BndBox) -> Result<()> {
-    add_curve_range(c, c.first_parameter(), c.last_parameter(), tol, b)
+pub fn add_curve<C: Adaptor3dCurve + ?Sized>(c: &C, tol: f64, b: &mut BndBox) -> Result<()> {
+    let (u1, u2) = c.range();
+    add_curve_range(c, u1, u2, tol, b)
 }
-/// BndLib_Add3dCurve::AddOptimal(C, U1, U2, Tol, B) (analytic curves only).
-pub fn add_curve_optimal_range(c: &GeomAdaptorCurve, u1: f64, u2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
-    let r = curve_box_optimal(c, u1, u2, tol)?;
-    b.add(&r);
+/// BndLib_Add3dCurve::AddOptimal(C, U1, U2, Tol, B).
+pub fn add_curve_optimal_range<C: Adaptor3dCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
+    b.add(&curve_box_optimal(c, u1, u2, tol)?);
     Ok(())
 }
-/// BndLib_Add3dCurve::AddOptimal(C, Tol, B) (analytic curves only).
-pub fn add_curve_optimal(c: &GeomAdaptorCurve, tol: f64, b: &mut BndBox) -> Result<()> {
-    add_curve_optimal_range(c, c.first_parameter(), c.last_parameter(), tol, b)
+/// BndLib_Add3dCurve::AddOptimal(C, Tol, B).
+pub fn add_curve_optimal<C: Adaptor3dCurve + ?Sized>(c: &C, tol: f64, b: &mut BndBox) -> Result<()> {
+    let (u1, u2) = c.range();
+    add_curve_optimal_range(c, u1, u2, tol, b)
 }

@@ -1,5 +1,7 @@
 # One small case for each call that datum makes. The answers come from formulas and from `occt-probe truth <shape>`;
 # where there is neither, from OCCT 7.9.2, and the case says so.
+# Outlines with area A and length L and bodies drawn out from them by h, moved by d along their normals, follow Steiner's
+# formulas: the outline A + L d + pi d^2; the skin A h + (2 A + L h) d + pi (h + L / 2) d^2 + 4/3 pi d^3.
 {"group": "primitives", "name": "box", "run": ["body", "(box 2 3 4)"], "volume": 24, "within": 0.00148}
 {"group": "primitives", "name": "cylinder", "run": ["body", "(cyl 3 7)"], "volume": 197.920337176, "within": 0.00496}
 {"group": "primitives", "name": "cone", "run": ["body", "(cone 4 1 6)"], "volume": 131.946891451, "within": 0.00364}
@@ -7,33 +9,33 @@
 {"group": "primitives", "name": "torus", "run": ["body", "(torus 8 3)"], "volume": 1421.22303376, "within": 0.0294}
 {"group": "primitives", "name": "ellipse-extruded", "run": ["body", "(ellext 5 3 7)"], "volume": 329.867228627, "within": 0.0076}
 {"group": "primitives", "name": "hexagon-extruded", "run": ["body", "(ngon 6 5 4)"], "volume": 346.410161514, "within": 0.00793}
-{"group": "primitives", "name": "spline-extruded", "run": ["body", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))"], "volume": 7892.29413, "within": 0.159}
+{"group": "primitives", "name": "spline-extruded", "run": ["body", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))"], "volume": 7892.29413, "within": 0.159, "formula": false}
 {"group": "primitives", "name": "part-revolved", "run": ["body", "(ering 20 5 3 120)"], "volume": 1973.92088022, "within": 0.0405}
-{"group": "primitives", "name": "spline-revolved", "run": ["body", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))"], "volume": 10725.5765, "within": 0.216, "by": "OCCT 7.9.2"}
-{"group": "primitives", "name": "moved-copy", "run": ["body", "(copymove 1 2 3 (torus 8 3))"], "volume": 1421.22303376, "within": 0.0294}
+{"group": "primitives", "name": "spline-revolved", "run": ["body", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))"], "volume": 10725.5765, "within": 0.216, "by": "OCCT 7.9.2", "formula": false}
+{"group": "primitives", "name": "moved-copy", "run": ["body", "(copymove 1 2 3 (torus 8 3))"], "volume": 1421.22303376, "within": 0.0294, "formula": false}
 {"group": "primitives", "name": "mirrored", "run": ["body", "(mirrorx (move 1 2 3 (cone 4 1 6)))"], "volume": 131.946891451, "within": 0.00364}
 {"group": "booleans", "name": "box-less-cylinder", "run": ["body", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))"], "volume": 874.336293856, "within": 0.0185}
 {"group": "booleans", "name": "crossed-pipes", "run": ["body", "(fuse (move 0 0 -10 (cyl 3 20)) (rot 1 0 0 90 (move 0 0 -10 (cyl 3 20))))"], "volume": 986.973355292, "within": 0.0207}
 {"group": "booleans", "name": "four-at-once", "run": ["body", "(fuse (box 10 10 10) (move 5 0 0 (box 10 10 10)) (move 0 5 0 (box 10 10 10)) (move 5 5 0 (box 10 10 10)))"], "volume": 2250, "within": 0.046}
-{"group": "booleans", "name": "spline-less-cylinder", "run": ["body", "(cut (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 0 0 -1 (cyl 4 12)))"], "volume": 7389.63930543, "within": 0.149}
-{"group": "booleans", "name": "spline-less-cross-bore", "run": ["body", "(cut (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 0 -30 5 (rot 1 0 0 -90 (cyl 2 60))))"], "volume": 7506.44133, "within": 0.151, "by": "OCCT 7.9.2"}
+{"group": "booleans", "name": "spline-less-cylinder", "run": ["body", "(cut (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 0 0 -1 (cyl 4 12)))"], "volume": 7389.63930543, "within": 0.149, "formula": false}
+{"group": "booleans", "name": "spline-less-cross-bore", "run": ["body", "(cut (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 0 -30 5 (rot 1 0 0 -90 (cyl 2 60))))"], "volume": 7506.44133, "within": 0.151, "by": "OCCT 7.9.2", "formula": false}
 {"group": "booleans", "name": "groove-with-ring", "run": ["body", "(cut (cyl 10 20) (move 0 0 10 (torus 10 2)))"], "volume": 5921.91153651, "within": 0.061}
-{"group": "booleans", "name": "spline-turning-less-box", "run": ["body", "(cut (revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5)) (move 0 0 -10 (box 40 40 40)))"], "volume": 8044.10484, "within": 0.162, "by": "OCCT 7.9.2"}
-{"group": "booleans", "name": "spline-with-spline", "run": ["body", "(common (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 5 3 2 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))))"], "volume": 4845.82561, "within": 0.0979, "by": "OCCT 7.9.2"}
+{"group": "booleans", "name": "spline-turning-less-box", "run": ["body", "(cut (revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5)) (move 0 0 -10 (box 40 40 40)))"], "volume": 8044.10484, "within": 0.162, "by": "OCCT 7.9.2", "formula": false}
+{"group": "booleans", "name": "spline-with-spline", "run": ["body", "(common (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)) (move 5 3 2 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))))"], "volume": 4845.82561, "within": 0.0979, "by": "OCCT 7.9.2", "formula": false}
 {"group": "booleans", "name": "seams-taken-out", "run": ["body", "(unify (fuse (box 10 10 10) (move 10 0 0 (box 5 10 10))))"], "volume": 1500, "within": 0.031}
-{"group": "booleans", "name": "sewn-from-faces", "run": ["body", "(sewn (box 3 4 5))"], "volume": 60, "within": 0.0022}
-{"group": "booleans", "name": "sewn-round", "run": ["body", "(sewn (cyl 3 7))"], "volume": 197.920337176, "within": 0.00496}
+{"group": "booleans", "name": "sewn-from-faces", "run": ["body", "(sewn (box 3 4 5))"], "volume": 60, "within": 0.0022, "formula": false}
+{"group": "booleans", "name": "sewn-round", "run": ["body", "(sewn (cyl 3 7))"], "volume": 197.920337176, "within": 0.00496, "formula": false}
 {"group": "STEP out and in", "name": "step-box-with-bore", "run": ["step", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))", "{scratch}"], "volume": 874.336293856, "within": 0.0185}
 {"group": "STEP out and in", "name": "step-ring", "run": ["step", "(torus 8 3)", "{scratch}"], "volume": 1421.22303376, "within": 0.0294}
 {"group": "STEP out and in", "name": "step-cone", "run": ["step", "(cone 4 1 6)", "{scratch}"], "volume": 131.946891451, "within": 0.00364}
 {"group": "STEP out and in", "name": "step-ellipse", "run": ["step", "(ellext 5 3 7)", "{scratch}"], "volume": 329.867228627, "within": 0.0076}
-{"group": "STEP out and in", "name": "step-spline", "run": ["step", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "{scratch}"], "volume": 7892.29413, "within": 0.159}
-{"group": "STEP out and in", "name": "step-spline-turning", "run": ["step", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "{scratch}"], "volume": 10725.5765, "within": 0.216, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "step-rounded-box", "run": ["step", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "step-spline", "run": ["step", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "{scratch}"], "volume": 7892.29413, "within": 0.159, "formula": false}
+{"group": "STEP out and in", "name": "step-spline-turning", "run": ["step", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "{scratch}"], "volume": 10725.5765, "within": 0.216, "by": "OCCT 7.9.2", "formula": false}
+{"group": "STEP out and in", "name": "step-rounded-box", "run": ["step", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "step-cavity", "run": ["step", "(cut (box 10 10 10) (move 5 5 5 (sphere 3)))", "{scratch}"], "volume": 886.902664471, "within": 0.0187}
 {"group": "STEP out and in", "name": "step-two-solids", "run": ["step", "(union (box 1 2 3) (move 9 0 0 (sphere 2)))", "{scratch}"], "volume": 39.5103216383, "within": 0.00179}
-{"group": "STEP out and in", "name": "step-smooth-loft", "run": ["step", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))", "{scratch}"], "volume": 962.382998, "within": 0.0202, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "step-swept-hexagon", "run": ["step", "(arcsweep 50 90 (ngonface 6 3))", "{scratch}"], "volume": 2448.62914, "within": 0.05, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "step-smooth-loft", "run": ["step", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))", "{scratch}"], "volume": 962.382998, "within": 0.0202, "by": "OCCT 7.9.2", "formula": false}
+{"group": "STEP out and in", "name": "step-swept-hexagon", "run": ["step", "(arcsweep 50 90 (ngonface 6 3))", "{scratch}"], "volume": 2448.62914, "within": 0.05, "by": "OCCT 7.9.2", "formula": false}
 {"group": "STEP out and in", "name": "read-periodic_bspline_cylinder", "run": ["read", "{fixtures}/periodic_bspline_cylinder.step"], "volume": 628.319766, "within": 0.0136, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-offset_dome", "run": ["read", "{fixtures}/offset_dome.step"], "volume": 684.294485, "within": 0.0147, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-half_offset_turning", "run": ["read", "{fixtures}/half_offset_turning.step"], "volume": 3452.20088, "within": 0.07, "by": "OCCT 7.9.2"}
@@ -43,57 +45,57 @@
 {"group": "STEP out and in", "name": "read-b16_post_in_swept_track", "run": ["read", "{fixtures}/b16_post_in_swept_track.step"], "volume": 15907152.7, "within": 318.0, "by": "OCCT 7.9.2"}
 {"group": "STL and BREP files", "name": "stl-box-with-bore", "run": ["stl", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))", "{scratch}"], "value": {"value": [874.336293856, 0.8]}}
 {"group": "STL and BREP files", "name": "stl-ball", "run": ["stl", "(sphere 5)", "{scratch}"], "value": {"value": [523.598775598, 3.0]}}
-{"group": "STL and BREP files", "name": "brep-text", "run": ["breptext", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-box-all", "run": ["body", "(fillet 2 (box 10 12 14))"], "volume": 1567.10321638, "within": 0.0323}
-{"group": "fillet and chamfer", "name": "chamfer-box-all", "run": ["body", "(chamfer 1 (box 10 12 14))"], "volume": 1613.33333, "within": 0.0333, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-box-upright", "run": ["body", "(vfillet 2 (box 10 12 14))"], "volume": 1631.9291886, "within": 0.0336}
-{"group": "fillet and chamfer", "name": "chamfer-box-upright", "run": ["body", "(vchamfer 2 (box 10 12 14))"], "volume": 1568, "within": 0.0324}
-{"group": "fillet and chamfer", "name": "fillet-cylinder", "run": ["body", "(fillet 1 (cyl 6 10))"], "volume": 1115.39513, "within": 0.0233, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "chamfer-cylinder", "run": ["body", "(chamfer 1 (cyl 6 10))"], "volume": 1095.36863855, "within": 0.0229}
-{"group": "fillet and chamfer", "name": "fillet-cone", "run": ["body", "(fillet 0.5 (cone 6 3 10))"], "volume": 655.491937, "within": 0.0141, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-L", "run": ["body", "(fillet 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 2518.7873, "within": 0.0514, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "chamfer-L", "run": ["body", "(chamfer 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 2467.33333, "within": 0.0503, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-plate-with-bore", "run": ["body", "(fillet 1 (cut (box 20 20 5) (move 10 10 -1 (cyl 4 10))))"], "volume": 1699.99406, "within": 0.035, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-boss-on-plate", "run": ["body", "(fillet 1 (fuse (box 20 20 5) (move 10 10 0 (cyl 5 12))))"], "volume": 2513.09199, "within": 0.0513, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-crossed-pipes", "run": ["body", "(fillet 0.5 (fuse (move 0 0 -10 (cyl 3 20)) (rot 1 0 0 90 (move 0 0 0 (cyl 2 10)))))"], "volume": 653.437505, "within": 0.0141, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-hexagon", "run": ["body", "(fillet 0.5 (ngon 6 5 4))"], "volume": 342.480542, "within": 0.00785, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-ellipse", "run": ["body", "(fillet 0.5 (ellext 8 5 6))"], "volume": 749.629288, "within": 0.016, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-spline", "run": ["body", "(fillet 0.5 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 7881.27925, "within": 0.159, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "chamfer-spline", "run": ["body", "(chamfer 0.5 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 7866.71696, "within": 0.158, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-swept", "run": ["body", "(fillet 0.3 (arcsweep 50 90 (ngonface 6 3)))"], "volume": 2445.5705, "within": 0.0499, "by": "OCCT 7.9.2"}
-{"group": "fillet and chamfer", "name": "fillet-of-an-outline", "run": ["body", "(extrude 4 (fillet2d 1 (ngonface 6 5)))"], "volume": 345.120125668, "within": 0.0079}
-{"group": "offset, shell, thicken", "name": "outline-out", "run": ["body", "(extrude 5 (offset 2 (ngonface 6 5)))"], "volume": 842.254716478, "within": 0.0178}
-{"group": "offset, shell, thicken", "name": "outline-in", "run": ["body", "(extrude 5 (offset -1 (ngonface 6 5)))"], "volume": 277.128129211, "within": 0.00654}
-{"group": "offset, shell, thicken", "name": "outline-ellipse", "run": ["body", "(extrude 10 (offset 2 (ellface 20 12)))"], "volume": 9707.645984, "within": 0.195}
-{"group": "offset, shell, thicken", "name": "outline-spline", "run": ["body", "(extrude 10 (offset 1.5 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 9513.32, "within": 0.191}
-{"group": "offset, shell, thicken", "name": "shell-box", "run": ["body", "(shell 1 (box 20 20 10))"], "volume": 1084, "within": 0.0227}
-{"group": "offset, shell, thicken", "name": "shell-cylinder", "run": ["body", "(shell 1 (cyl 10 20))"], "volume": 1448.2742133, "within": 0.03}
-{"group": "offset, shell, thicken", "name": "shell-rounded-box", "run": ["body", "(shell 1 (vfillet 3 (box 20 20 10)))"], "volume": 1037.64600329, "within": 0.0218}
-{"group": "offset, shell, thicken", "name": "shell-cone", "run": ["body", "(shell 1 (cone 10 6 12))"], "volume": 836.093305, "within": 0.0177, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "shell-spline", "run": ["body", "(shell 1 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 1691.44416, "within": 0.0348, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "shell-ellipse", "run": ["body", "(shell 1 (ellext 12 8 10))"], "volume": 888.493365, "within": 0.0188, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "grow-box", "run": ["body", "(skin 1 (box 10 10 10))"], "volume": 1698.43656981, "within": 0.035, "shell": true}
-{"group": "offset, shell, thicken", "name": "grow-cylinder", "run": ["body", "(skin 1 (cyl 5 10))"], "volume": 1341.5898, "within": 0.0278, "shell": true, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "grow-L", "run": ["body", "(skin 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 4030.83627, "within": 0.0816, "shell": true, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "grow-spline", "run": ["body", "(skin 1 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 10702.6079, "within": 0.215, "shell": true, "by": "OCCT 7.9.2"}
-{"group": "offset, shell, thicken", "name": "thicken-flat", "run": ["body", "(thicken 2 (ellface 5 3))"], "volume": 94.2477796077, "within": 0.00288}
-{"group": "sweeps, lofts, threads", "name": "bend-round", "run": ["body", "(arcsweep 50 90 (ellface 3 3))"], "volume": 2220.66099025, "within": 0.0454}
-{"group": "sweeps, lofts, threads", "name": "bend-hexagon", "run": ["body", "(arcsweep 50 90 (ngonface 6 3))"], "volume": 2448.62914172, "within": 0.05}
-{"group": "sweeps, lofts, threads", "name": "bend-spline", "run": ["body", "(arcsweep 60 90 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))"], "volume": 73269.4328, "within": 1.47, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "path-frenet", "run": ["body", "(pathsweep 0 0 0 0 5 0 20 0 0 45 (ellface 2 2))"], "volume": 531.686289, "within": 0.0116, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "path-kept-upright", "run": ["body", "(pathsweep 1 0 0 0 5 0 20 0 0 45 (ellface 2 2))"], "volume": 531.68578, "within": 0.0116, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "path-in-space", "run": ["body", "(pathsweep 1 0 0 0 1 1 20 -2 4 40 0 0 60 (ngonface 6 2))"], "body": true}
-{"group": "sweeps, lofts, threads", "name": "coil-half-turn", "run": ["body", "(helix 20 8 0.5 (ellface 2 2))"], "volume": 789.568352087, "within": 0.0168}
-{"group": "sweeps, lofts, threads", "name": "coil-one-turn", "run": ["body", "(helix 20 8 1 (ellface 2 2))"], "volume": 1579.13670417, "within": 0.0326}
-{"group": "sweeps, lofts, threads", "name": "coil-square", "run": ["body", "(helix 20 8 0.5 (ngonface 4 1.5))"], "volume": 565.486677646, "within": 0.0123}
-{"group": "sweeps, lofts, threads", "name": "thread-ridge-on-rod", "run": ["body", "(fuse (move -10 0 -2 (cyl 10 10)) (helix 10 3 1 (ngonface 3 0.6)))"], "volume": 3202.39493, "within": 0.065, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "thread-groove-in-rod", "run": ["body", "(cut (move -10 0 -2 (cyl 10 10)) (helix 10 3 1 (ngonface 3 0.6)))"], "volume": 3084.86147, "within": 0.0627, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "loft-pyramid", "run": ["body", "(loft 1 0 10 (ngonface 4 5) (ngonface 4 3))"], "volume": 653.333333333, "within": 0.0141}
-{"group": "sweeps, lofts, threads", "name": "loft-cone", "run": ["body", "(loft 1 0 10 (ellface 5 5) (ellface 3 3))"], "volume": 513.126800086, "within": 0.0113}
-{"group": "sweeps, lofts, threads", "name": "loft-smooth", "run": ["body", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))"], "volume": 962.382998, "within": 0.0202, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "loft-square-to-round", "run": ["body", "(loft 1 0 10 (ngonface 4 5) (ellface 4 4))"], "volume": 740.969292, "within": 0.0158, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "loft-hexagon-smooth", "run": ["body", "(loft 0 0 10 20 (ngonface 6 5) (ngonface 6 3) (ngonface 6 6))"], "volume": 1061.42533, "within": 0.0222, "by": "OCCT 7.9.2"}
-{"group": "sweeps, lofts, threads", "name": "loft-spline", "run": ["body", "(loft 1 0 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9) (ellface 9 9))"], "volume": 4977.52183, "within": 0.101, "by": "OCCT 7.9.2"}
+{"group": "STL and BREP files", "name": "brep-text", "run": ["breptext", "(fillet 2 (box 10 12 14))", "{scratch}"], "volume": 1567.10322, "within": 0.0323, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-box-all", "run": ["body", "(fillet 2 (box 10 12 14))"], "volume": 1567.10321638, "within": 0.0323, "formula": false}
+{"group": "fillet and chamfer", "name": "chamfer-box-all", "run": ["body", "(chamfer 1 (box 10 12 14))"], "volume": 1613.33333, "within": 0.0333, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-box-upright", "run": ["body", "(vfillet 2 (box 10 12 14))"], "volume": 1631.9291886, "within": 0.0336, "formula": false}
+{"group": "fillet and chamfer", "name": "chamfer-box-upright", "run": ["body", "(vchamfer 2 (box 10 12 14))"], "volume": 1568, "within": 0.0324, "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-cylinder", "run": ["body", "(fillet 1 (cyl 6 10))"], "volume": 1115.39513, "within": 0.0233, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "chamfer-cylinder", "run": ["body", "(chamfer 1 (cyl 6 10))"], "volume": 1095.36863855, "within": 0.0229, "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-cone", "run": ["body", "(fillet 0.5 (cone 6 3 10))"], "volume": 655.491937, "within": 0.0141, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-L", "run": ["body", "(fillet 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 2518.7873, "within": 0.0514, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "chamfer-L", "run": ["body", "(chamfer 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 2467.33333, "within": 0.0503, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-plate-with-bore", "run": ["body", "(fillet 1 (cut (box 20 20 5) (move 10 10 -1 (cyl 4 10))))"], "volume": 1699.99406, "within": 0.035, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-boss-on-plate", "run": ["body", "(fillet 1 (fuse (box 20 20 5) (move 10 10 0 (cyl 5 12))))"], "volume": 2513.09199, "within": 0.0513, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-crossed-pipes", "run": ["body", "(fillet 0.5 (fuse (move 0 0 -10 (cyl 3 20)) (rot 1 0 0 90 (move 0 0 0 (cyl 2 10)))))"], "volume": 653.437505, "within": 0.0141, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-hexagon", "run": ["body", "(fillet 0.5 (ngon 6 5 4))"], "volume": 342.480542, "within": 0.00785, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-ellipse", "run": ["body", "(fillet 0.5 (ellext 8 5 6))"], "volume": 749.629288, "within": 0.016, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-spline", "run": ["body", "(fillet 0.5 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 7881.27925, "within": 0.159, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "chamfer-spline", "run": ["body", "(chamfer 0.5 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 7866.71696, "within": 0.158, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-swept", "run": ["body", "(fillet 0.3 (arcsweep 50 90 (ngonface 6 3)))"], "volume": 2445.5705, "within": 0.0499, "by": "OCCT 7.9.2", "formula": false}
+{"group": "fillet and chamfer", "name": "fillet-of-an-outline", "run": ["body", "(extrude 4 (fillet2d 1 (ngonface 6 5)))"], "volume": 345.120125668, "within": 0.0079, "formula": false}
+{"group": "offset, shell, thicken", "name": "outline-out", "run": ["body", "(extrude 5 (offset 2 (ngonface 6 5)))"], "volume": 842.254716478, "within": 0.0178, "formula": false}
+{"group": "offset, shell, thicken", "name": "outline-in", "run": ["body", "(extrude 5 (offset -1 (ngonface 6 5)))"], "volume": 277.128129211, "within": 0.00654, "formula": false}
+{"group": "offset, shell, thicken", "name": "outline-ellipse", "run": ["body", "(extrude 10 (offset 2 (ellface 20 12)))"], "volume": 9707.645984, "within": 0.195, "formula": false}
+{"group": "offset, shell, thicken", "name": "outline-spline", "run": ["body", "(extrude 10 (offset 1.5 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 9513.32, "within": 0.191, "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-box", "run": ["body", "(shell 1 (box 20 20 10))"], "volume": 1084, "within": 0.0227, "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-cylinder", "run": ["body", "(shell 1 (cyl 10 20))"], "volume": 1448.2742133, "within": 0.03, "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-rounded-box", "run": ["body", "(shell 1 (vfillet 3 (box 20 20 10)))"], "volume": 1037.64600329, "within": 0.0218, "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-cone", "run": ["body", "(shell 1 (cone 10 6 12))"], "volume": 836.093305, "within": 0.0177, "by": "OCCT 7.9.2", "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-spline", "run": ["body", "(shell 1 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 1691.158514, "within": 0.0348, "formula": false}
+{"group": "offset, shell, thicken", "name": "shell-ellipse", "run": ["body", "(shell 1 (ellext 12 8 10))"], "volume": 844.474386, "within": 0.0188, "formula": false}
+{"group": "offset, shell, thicken", "name": "grow-box", "run": ["body", "(skin 1 (box 10 10 10))"], "volume": 1698.43656981, "within": 0.035, "shell": true, "formula": false}
+{"group": "offset, shell, thicken", "name": "grow-cylinder", "run": ["body", "(skin 1 (cyl 5 10))"], "volume": 1341.5898, "within": 0.0278, "shell": true, "by": "OCCT 7.9.2", "formula": false}
+{"group": "offset, shell, thicken", "name": "grow-L", "run": ["body", "(skin 1 (cut (box 20 20 10) (move 8 8 -1 (box 20 20 20))))"], "volume": 4030.83627, "within": 0.0816, "shell": true, "by": "OCCT 7.9.2", "formula": false}
+{"group": "offset, shell, thicken", "name": "grow-spline", "run": ["body", "(skin 1 (extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9)))"], "volume": 10702.268175, "within": 0.215, "shell": true, "formula": false}
+{"group": "offset, shell, thicken", "name": "thicken-flat", "run": ["body", "(thicken 2 (ellface 5 3))"], "volume": 94.2477796077, "within": 0.00288, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "bend-round", "run": ["body", "(arcsweep 50 90 (ellface 3 3))"], "volume": 2220.66099025, "within": 0.0454, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "bend-hexagon", "run": ["body", "(arcsweep 50 90 (ngonface 6 3))"], "volume": 2448.62914172, "within": 0.05, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "bend-spline", "run": ["body", "(arcsweep 60 90 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))"], "volume": 73269.4328, "within": 1.47, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "path-frenet", "run": ["body", "(pathsweep 0 0 0 0 5 0 20 0 0 45 (ellface 2 2))"], "volume": 531.686289, "within": 0.0116, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "path-kept-upright", "run": ["body", "(pathsweep 1 0 0 0 5 0 20 0 0 45 (ellface 2 2))"], "volume": 531.68578, "within": 0.0116, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "path-in-space", "run": ["body", "(pathsweep 1 0 0 0 1 1 20 -2 4 40 0 0 60 (ngonface 6 2))"], "body": true, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "coil-half-turn", "run": ["body", "(helix 20 8 0.5 (ellface 2 2))"], "volume": 789.568352087, "within": 0.0168, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "coil-one-turn", "run": ["body", "(helix 20 8 1 (ellface 2 2))"], "volume": 1579.13670417, "within": 0.0326, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "coil-square", "run": ["body", "(helix 20 8 0.5 (ngonface 4 1.5))"], "volume": 565.486677646, "within": 0.0123, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "thread-ridge-on-rod", "run": ["body", "(fuse (move -10 0 -2 (cyl 10 10)) (helix 10 3 1 (ngonface 3 0.6)))"], "volume": 3202.39493, "within": 0.065, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "thread-groove-in-rod", "run": ["body", "(cut (move -10 0 -2 (cyl 10 10)) (helix 10 3 1 (ngonface 3 0.6)))"], "volume": 3084.86147, "within": 0.0627, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-pyramid", "run": ["body", "(loft 1 0 10 (ngonface 4 5) (ngonface 4 3))"], "volume": 653.333333333, "within": 0.0141, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-cone", "run": ["body", "(loft 1 0 10 (ellface 5 5) (ellface 3 3))"], "volume": 513.126800086, "within": 0.0113, "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-smooth", "run": ["body", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))"], "volume": 962.382998, "within": 0.0202, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-square-to-round", "run": ["body", "(loft 1 0 10 (ngonface 4 5) (ellface 4 4))"], "volume": 740.969292, "within": 0.0158, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-hexagon-smooth", "run": ["body", "(loft 0 0 10 20 (ngonface 6 5) (ngonface 6 3) (ngonface 6 6))"], "volume": 1061.42533, "within": 0.0222, "by": "OCCT 7.9.2", "formula": false}
+{"group": "sweeps, lofts, threads", "name": "loft-spline", "run": ["body", "(loft 1 0 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9) (ellface 9 9))"], "volume": 4977.52183, "within": 0.101, "by": "OCCT 7.9.2", "formula": false}
 {"group": "sections and drawings", "name": "section-box", "run": ["section", "(box 10 20 30)", "5"], "value": {"value": [100, 0.003]}}
 {"group": "sections and drawings", "name": "section-cylinder", "run": ["section", "(cyl 5 10)", "1"], "value": {"value": [39.5959179423, 0.00179]}}
 {"group": "sections and drawings", "name": "section-ball", "run": ["section", "(sphere 5)", "3"], "value": {"value": [25.1327412287, 0.0015]}}
@@ -133,20 +135,20 @@
 {"group": "distance, inside or outside, rays", "name": "ray-coil", "run": ["ray", "(helix 20 8 0.5 (ellface 2 2))", "-20", "40", "2", "0", "-1", "0"], "text": "18.00000,22.00000", "by": "OCCT 7.9.2"}
 {"group": "boxes", "name": "box-ring-tilted", "run": ["body", "(rot 1 2 3 40 (torus 8 3))", "box"], "box": [-10.35385, -10.979507, -6.201292, 10.35385, 10.979507, 6.201292]}
 {"group": "boxes", "name": "tight-box-ring-tilted", "run": ["tightbox", "(rot 1 2 3 40 (torus 8 3))"], "box": [-10.35385, -10.979507, -6.201292, 10.35385, 10.979507, 6.201292], "tight": true}
-{"group": "boxes", "name": "box-spline", "run": ["body", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "box"], "box": [-15.135203, -17.03935, -0.0, 20.141493, 14.699591, 10.0], "by": "OCCT 7.9.2"}
+{"group": "boxes", "name": "box-spline", "run": ["body", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "box"], "box": [-15.135203, -17.03935, -0.0, 20.141493, 14.699591, 10.0], "by": "OCCT 7.9.2", "formula": false}
 {"group": "boxes", "name": "tight-box-spline", "run": ["tightbox", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))"], "box": [-15.135203, -17.03935, -0.0, 20.141493, 14.699591, 10.0], "tight": true, "by": "OCCT 7.9.2"}
-{"group": "boxes", "name": "box-spline-turning", "run": ["body", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "box"], "box": [-22.707224, -22.707224, -5.403853, 22.707224, 22.707224, 6.095187], "by": "OCCT 7.9.2"}
+{"group": "boxes", "name": "box-spline-turning", "run": ["body", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "box"], "box": [-22.707224, -22.707224, -5.403853, 22.707224, 22.707224, 6.095187], "by": "OCCT 7.9.2", "formula": false}
 {"group": "boxes", "name": "tight-box-spline-turning", "run": ["tightbox", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))"], "box": [-22.707224, -22.707224, -5.403853, 22.707224, 22.707224, 6.095187], "tight": true, "by": "OCCT 7.9.2"}
-{"group": "boxes", "name": "box-coil", "run": ["body", "(helix 20 8 0.5 (ellface 2 2))", "box"], "box": [-42.0, -0.0, -2.0, 2.0, 21.999996, 6.0], "by": "OCCT 7.9.2"}
+{"group": "boxes", "name": "box-coil", "run": ["body", "(helix 20 8 0.5 (ellface 2 2))", "box"], "box": [-42.0, -0.0, -2.0, 2.0, 21.999996, 6.0], "by": "OCCT 7.9.2", "formula": false}
 {"group": "boxes", "name": "tight-box-coil", "run": ["tightbox", "(helix 20 8 0.5 (ellface 2 2))"], "box": [-42.0, -0.0, -2.0, 2.0, 21.999996, 6.0], "tight": true, "by": "OCCT 7.9.2"}
-{"group": "boxes", "name": "box-bend", "run": ["body", "(arcsweep 50 90 (ngonface 6 3))", "box"], "box": [-3.0, -3.464102, -0.0, 50.0, 3.464102, 53.0], "by": "OCCT 7.9.2"}
+{"group": "boxes", "name": "box-bend", "run": ["body", "(arcsweep 50 90 (ngonface 6 3))", "box"], "box": [-3.0, -3.464102, -0.0, 50.0, 3.464102, 53.0], "by": "OCCT 7.9.2", "formula": false}
 {"group": "boxes", "name": "tight-box-bend", "run": ["tightbox", "(arcsweep 50 90 (ngonface 6 3))"], "box": [-3.0, -3.464102, -0.0, 50.0, 3.464102, 53.0], "tight": true, "by": "OCCT 7.9.2"}
 {"group": "meshing", "name": "mesh-ball", "run": ["mesh", "(sphere 5)", "0.01"], "body": true}
 {"group": "meshing", "name": "mesh-ring", "run": ["mesh", "(torus 8 3)", "0.01"], "body": true}
 {"group": "meshing", "name": "mesh-bored-box", "run": ["mesh", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))", "0.01"], "body": true}
-{"group": "meshing", "name": "mesh-rounded-box", "run": ["mesh", "(fillet 2 (box 10 12 14))", "0.01"], "body": true}
-{"group": "meshing", "name": "mesh-spline", "run": ["mesh", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "0.01"], "body": true}
-{"group": "meshing", "name": "mesh-spline-turning", "run": ["mesh", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "0.01"], "body": true}
-{"group": "meshing", "name": "mesh-loft", "run": ["mesh", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))", "0.01"], "body": true}
-{"group": "meshing", "name": "mesh-coil", "run": ["mesh", "(helix 20 8 0.5 (ellface 2 2))", "0.01"], "body": true}
+{"group": "meshing", "name": "mesh-rounded-box", "run": ["mesh", "(fillet 2 (box 10 12 14))", "0.01"], "body": true, "formula": false}
+{"group": "meshing", "name": "mesh-spline", "run": ["mesh", "(extrude 10 (splineface 20 0 14 9 3 13 -9 14 -15 3 -12 -9 0 -17 11 -9))", "0.01"], "body": true, "formula": false}
+{"group": "meshing", "name": "mesh-spline-turning", "run": ["mesh", "(revolve 360 (splineface 12 1 16 6 22 4 20 -4 14 -5))", "0.01"], "body": true, "formula": false}
+{"group": "meshing", "name": "mesh-loft", "run": ["mesh", "(loft 0 0 10 20 (ellface 5 5) (ellface 3 3) (ellface 6 6))", "0.01"], "body": true, "formula": false}
+{"group": "meshing", "name": "mesh-coil", "run": ["mesh", "(helix 20 8 0.5 (ellface 2 2))", "0.01"], "body": true, "formula": false}
 {"group": "meshing", "name": "mesh-crossed-pipes", "run": ["mesh", "(fuse (move 0 0 -10 (cyl 3 20)) (rot 1 0 0 90 (move 0 0 -10 (cyl 3 20))))", "0.01"], "body": true}

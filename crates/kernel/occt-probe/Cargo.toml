@@ -20,6 +20,7 @@ occt-bop = { path = "../occt-bop" }
 occt-bopds = { path = "../occt-bopds" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bnd = { path = "../occt-bnd" }
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-brepextrema = { path = "../occt-brepextrema" }

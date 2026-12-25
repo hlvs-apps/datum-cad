@@ -25,6 +25,7 @@ macro_rules! alerts {
 alerts! {
     UserBreak "BOPAlgo_AlertUserBreak"
     TooFewArguments "BOPAlgo_AlertTooFewArguments"
+    MultipleArguments "BOPAlgo_AlertMultipleArguments"
     NullInputShapes "BOPAlgo_AlertNullInputShapes"
     IntersectionFailed "BOPAlgo_AlertIntersectionFailed"
     IntersectionOfPairOfShapesFailed "BOPAlgo_AlertIntersectionOfPairOfShapesFailed"

@@ -8,6 +8,7 @@
 //!   _SurfaceOfRevolution;
 //! - BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface, BRepAdaptor_CompCurve, and
 //!   BRepTools_WireExplorer which the compound curve walks wires with;
+//! - GCPnts and CPnts, the points on such curves by length and by deflection ([`gcpnts`]).
 //! - GeomAdaptor and Geom2dAdaptor, which give back the geometry.
 //!
 //! OCCT's adaptor classes form a closed hierarchy used through handles; here each abstract class is an enum over
@@ -23,6 +24,7 @@ pub mod curve;
 pub mod curve_on_surface;
 pub mod error;
 mod gc_curve;
+pub mod grid_eval;
 pub mod geom_adaptor;
 pub mod surface;
 pub mod wire_explorer;
