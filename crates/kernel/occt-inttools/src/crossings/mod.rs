@@ -30,7 +30,7 @@ use crate::error::Result;
 use contact::{branches, sides};
 pub use contact::cross_at;
 pub(crate) use edge::places;
-pub(crate) use fit::{anew, curve_on, curve_through, off};
+pub(crate) use fit::{anew, curve_through, off};
 pub(crate) use nodes::to_nodes;
 use pair::{apart, judge, Verdict};
 use twins::Rect;
