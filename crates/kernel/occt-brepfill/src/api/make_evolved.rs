@@ -9,7 +9,7 @@ use occt_topo::ShapeEnum;
 use crate::advanced_evolved::AdvancedEvolved;
 use crate::brep_fill;
 use crate::evolved::Evolved;
-use crate::helpers::children;
+use crate::helpers::{children, not_null};
 use crate::{Error, Result};
 
 /// What BRepOffsetAPI_MakeEvolved takes beside the spine and the profile; the default values are OCCT's.
@@ -43,7 +43,8 @@ pub struct MakeEvolved {
 
 impl MakeEvolved {
     pub fn new(spine: &Shape, profile: &Wire, options: &EvolvedOptions) -> Result<Self> {
-        let is_wire = spine.shape_type() == ShapeEnum::Wire;
+        not_null(profile)?;
+        let is_wire = not_null(spine)?.shape_type() == ShapeEnum::Wire;
         if !is_wire && spine.shape_type() != ShapeEnum::Face {
             return Err(Error::Construction("BRepOffsetAPI_MakeEvolved: face or wire is expected as a spine"));
         }

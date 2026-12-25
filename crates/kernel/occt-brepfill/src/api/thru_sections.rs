@@ -819,7 +819,9 @@ impl ThruSections {
         let at_start = index > 0;
         let mut index = index.unsigned_abs() as usize;
         let forward = |i: usize| -> Result<Face> {
-            let f = faces.get(i - 1).ok_or(Error::OutOfRange("NCollection_Sequence::Value"))?;
+            // A sequence that is asked for more than it has gives its last item. That happens with sections that do not
+            // have the same number of edges.
+            let f = faces.get(i - 1).or(faces.last()).ok_or(Error::OutOfRange("NCollection_Sequence::Value"))?;
             Ok(topods::face(&f.oriented(Orientation::Forward))?)
         };
         let face = forward(index)?;

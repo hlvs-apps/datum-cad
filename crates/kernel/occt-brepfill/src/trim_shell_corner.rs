@@ -79,6 +79,14 @@ fn resolution(s: &SurfaceAdaptor, tol: f64) -> Result<f64> {
     Ok(if u > v { u } else { v })
 }
 
+/// `BOPDS_DS::Shape`. OCCT reads before its array when the booleans do not know a shape, whose index is -1 then.
+fn shape_at(ds: &DS, index: i32) -> Result<&Shape> {
+    if !(0..ds.nb_shapes() as i32).contains(&index) {
+        return Err(Error::OutOfRange("BRepFill_TrimShellCorner: a shape that the booleans do not know"));
+    }
+    Ok(ds.shape(index))
+}
+
 fn first_of(hist: &Hist, s: &Shape) -> Option<Shape> {
     hist.seek(s).and_then(|l| l.first()).cloned()
 }
@@ -221,7 +229,7 @@ impl TrimShellCorner {
                 for vv in ds.interf_vv() {
                     let same = (i1 == vv.index1() && i2 == vv.index2()) || (i1 == vv.index2() && i2 == vv.index1());
                     if same && vv.has_index_new() {
-                        c.vertex = topods::vertex(ds.shape(vv.index_new()))?;
+                        c.vertex = topods::vertex(shape_at(ds, vv.index_new())?)?;
                         c.found = true;
                         c.param1 = tool::parameter(&v1, &e1)?;
                         c.param2 = tool::parameter(&v2, &e2)?;
@@ -329,7 +337,7 @@ impl TrimShellCorner {
                 return Ok(false);
             }
 
-            let face = ds.shape(if fit == 0 { face_index1 } else { face_index2 }).clone();
+            let face = shape_at(ds, if fit == 0 { face_index1 } else { face_index2 })?.clone();
             let face_ori = face.orientation();
             let face = face.oriented(Orientation::Forward);
             if let Some(e) = &mut new_edge {
@@ -349,7 +357,7 @@ impl TrimShellCorner {
             if !alone.is_empty() {
                 let mut paves = Vec::new();
                 ds.paves(bound_index[fit], &mut paves);
-                let param = |v: &Shape| paves.iter().find(|p| ds.shape(p.index()).is_same(v)).map(Pave::parameter);
+                let param = |v: &Shape| paves.iter().find(|p| shape_at(ds, p.index()).is_ok_and(|s| s.is_same(v))).map(Pave::parameter);
                 let (Some(mut param1), Some(mut param2)) = (param(&alone[0]), param(&alone[1])) else { return Ok(false) };
                 let (mut v1, mut v2) = (&alone[0], &alone[1]);
                 if !(param1 < param2) {
@@ -389,7 +397,7 @@ impl TrimShellCorner {
         let mut sec_edges: Vec<Shape> = Vec::new();
         for c in ds.interf_ff()[ff_index].curves() {
             for pb in c.pave_blocks() {
-                sec_edges.push(ds.shape(pb.borrow().edge()).clone());
+                sec_edges.push(shape_at(ds, pb.borrow().edge())?.clone());
             }
         }
         let u = |row: usize, col: usize| ds.index(self.my_u_edges.get(row, col));
@@ -402,9 +410,11 @@ impl TrimShellCorner {
 
         let mut sub = ReShape::new();
         for fit in 0..2 {
-            let face = topods::face(ds.shape(if fit == 0 { face_index1 } else { face_index2 }))?;
+            let face = topods::face(shape_at(ds, if fit == 0 { face_index1 } else { face_index2 })?)?;
             let bound_edge = topods::edge(self.my_bounds.get(index, fit + 1))?;
-            let b = BoundOnFace { ds, face: face.oriented(Orientation::Forward), rank: fit, index: ds.index(bound_edge.as_shape()), edge: bound_edge };
+            let bound_index = ds.index(bound_edge.as_shape());
+            shape_at(ds, bound_index)?;
+            let b = BoundOnFace { ds, face: face.oriented(Orientation::Forward), rank: fit, index: bound_index, edge: bound_edge };
             let Some([ue1_old, ue2_old]) = self.get_u_edges(index, fit, &b)? else { return Ok(false) };
             let mut ue_new = Vec::new();
             for ue in [&ue1_old, &ue2_old] {
@@ -597,8 +607,8 @@ impl TrimShellCorner {
 /// is the other one.
 fn find_common_vertex(ds: &DS, index1: i32, index2: i32, cross_direction: &Vec3) -> Result<Common> {
     let mut c = Common::default();
-    let bc1 = BRepAdaptorCurve::new(&topods::edge(ds.shape(index1))?)?;
-    let bc2 = BRepAdaptorCurve::new(&topods::edge(ds.shape(index2))?)?;
+    let bc1 = BRepAdaptorCurve::new(&topods::edge(shape_at(ds, index1)?)?)?;
+    let bc2 = BRepAdaptorCurve::new(&topods::edge(shape_at(ds, index2)?)?)?;
     for ee in ds.interf_ee() {
         let straight = index1 == ee.index1() && index2 == ee.index2();
         if !(straight || (index1 == ee.index2() && index2 == ee.index1())) || !ee.has_index_new() {
@@ -608,7 +618,7 @@ fn find_common_vertex(ds: &DS, index1: i32, index2: i32, cross_direction: &Vec3)
         if cp.shape_type() != ShapeEnum::Vertex {
             continue;
         }
-        c.vertex = topods::vertex(ds.shape(ee.index_new()))?;
+        c.vertex = topods::vertex(shape_at(ds, ee.index_new())?)?;
         let (p1, p2) = IntTools::vertex_parameters(cp);
         (c.param1, c.param2) = if index1 == ee.index1() { (p1, p2) } else { (p2, p1) };
         let d1 = bc1.d1(c.param1)?.d1;
@@ -891,7 +901,7 @@ impl BoundOnFace<'_> {
         for p in self.paves() {
             if take {
                 if self.ds.is_new_shape(p.index()) {
-                    return Ok(Some((topods::vertex(self.ds.shape(p.index()))?, p)));
+                    return Ok(Some((topods::vertex(shape_at(self.ds, p.index())?)?, p)));
                 }
             } else if p.is_equal(prev) {
                 take = true;
@@ -971,7 +981,7 @@ impl BoundOnFace<'_> {
         } else {
             start.pave
         };
-        let begin_vertex = topods::vertex(ds.shape(begin.index()))?;
+        let begin_vertex = topods::vertex(shape_at(ds, begin.index())?)?;
         let begin_point = c2.value(begin.parameter())?;
         let end = find_vertex(ue2_old, self.rank, ds, hist)?;
         let end_point = |p: &Pave| -> Result<Pnt2d> { Ok(pcurve(ue2_old, &self.face)?.0.value(p.parameter())?) };
@@ -1042,7 +1052,7 @@ impl BoundOnFace<'_> {
                 if pave2.index() != b.last.index() || pave2.index() <= 0 {
                     return Ok(false);
                 }
-                let v = topods::vertex(ds.shape(pave2.index()))?;
+                let v = topods::vertex(shape_at(ds, pave2.index())?)?;
                 let s = BRepAdaptorSurface::new(&self.face, false)?.to_surface();
                 Ok(p2.distance(&end_point(&b.last)?) < resolution(&s, tool::tolerance_vertex(&v))?)
             };
