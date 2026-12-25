@@ -9,6 +9,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbnd::{add, add_obb, add_optimal, Result};
 use occt_check::Analyzer;
 use occt_classify::fclass2d::FClass2d;
+use occt_geom::{CurveType, SurfaceType};
 use occt_gp::{Ax1, Dir, Pnt, Pnt2d, Trsf};
 use occt_testkit::{fs, golden};
 use occt_topo::brep::tool as bt;
@@ -58,7 +59,8 @@ fn points_of(s: &Shape) -> Vec<Pnt> {
         let x = m.find_key(i).clone();
         match x.shape_type() {
             ShapeEnum::Vertex => all.push(bt::pnt(&Vertex::from_shape_unchecked(x))),
-            ShapeEnum::Edge => {
+            // A degenerated edge has no points but its vertex.
+            ShapeEnum::Edge if !bt::degenerated(&Edge::from_shape_unchecked(x.clone())) => {
                 if let Ok(c) = BRepAdaptorCurve::new(&Edge::from_shape_unchecked(x)) {
                     all.extend(steps(c.first_parameter(), c.last_parameter()).filter_map(|u| c.d0(u).ok()));
                 }
@@ -105,11 +107,23 @@ struct Found {
     boxes_wrong: Vec<String>,
     /// Another answer of the analyzer of arguments.
     arguments: Vec<String>,
+    /// Self checks that OCCT gives up on a drawn up Bezier curve, and the port does not (DEPARTURES.md).
+    bezier: usize,
 }
 
 type Pairs = Vec<Vec<i64>>;
 fn pairs(v: &Value) -> Pairs {
     v.as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()).collect()
+}
+
+fn has_drawn_up_bezier(s: &Shape) -> bool {
+    let m = map_of(s);
+    (1..=m.extent()).map(|i| m.find_key(i).clone()).filter(|x| x.shape_type() == ShapeEnum::Face).any(|x| {
+        let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(x), false).map(|a| a.to_surface());
+        surface.is_ok_and(|s| {
+            s.get_type() == Ok(SurfaceType::SurfaceOfExtrusion) && s.basis_curve().is_ok_and(|c| c.get_type() == CurveType::BezierCurve)
+        })
+    })
 }
 
 /// The faults that one mode of BOPAlgo_ArgumentAnalyzer finds: [status, numbers of the sub-shapes...].
@@ -151,7 +165,7 @@ fn run(name: &str) -> Found {
         let lines: Vec<&str> = base.lines().collect();
         let text = variant(&lines, &c);
         let shape = occt_topo::brep_tools::read(&text).expect("read .brep").shape;
-        // The curves of a broken face may go far beyond its surface: that takes minutes, see SLOW.
+        // What a face with a broken outline reaches, no points can tell.
         let is_whole = id.ends_with(": whole");
         for row in c.get("boxes").filter(|_| is_whole).map_or(&[][..], |v| v.as_array().unwrap()) {
             let what = row[0].as_str().unwrap();
@@ -182,7 +196,12 @@ fn run(name: &str) -> Found {
             let mut mine = analyze(&shape, |a| a.self_inter_mode = true);
             mine.iter_mut().for_each(|x| x[1..].sort());
             mine.sort();
-            compare("self", mine, pairs(occt));
+            let occt = pairs(occt);
+            if occt == [[8, 1]] && !mine.iter().any(|x| x[0] == 8) && has_drawn_up_bezier(&shape) {
+                found.bezier += 1;
+            } else {
+                compare("self", mine, occt);
+            }
         }
         for (k, occt) in c.get("modes").map_or(&[][..], |v| v.as_array().unwrap()).iter().enumerate() {
             let mine = analyze(&shape, |a| {
@@ -212,6 +231,7 @@ fn run(name: &str) -> Found {
     common::report(name, &found.checks);
     eprintln!("{name}: {crashes} cases crash OCCT or make it guess, {} faults of shells by address", all - found.checks.mismatches.len());
     eprintln!("{name}: {boxes} boxes, {same} as OCCT's; {answers} answers of the analyzer of arguments, {faults} faults");
+    eprintln!("{name}: {} self checks that only OCCT gives up", found.bezier);
     let lists = [
         ("not called invalid", &found.not_invalid),
         ("box too small", &found.too_small),
@@ -226,15 +246,10 @@ fn run(name: &str) -> Found {
 }
 
 impl Found {
-    /// Statuses, validity, tolerances and deviations. The offset of a ring gives other last digits.
+    /// Statuses, validity, tolerances and deviations.
     fn assert_checks(&self) {
         assert!(self.checks.cases > 0 && self.checks.mismatches.is_empty() && self.checks.skipped.is_empty() && self.not_invalid.is_empty());
-        assert!(self.checks.agree.max_abs < 1e-9, "{:?}", self.checks.agree);
-    }
-    /// The same, but for the refusal that `conics_on_planes_without_pcurves` is about.
-    fn assert_checks_but_conics(mut self) {
-        self.checks.skipped.retain(|s| !s.contains("ProjLib_ProjectOnPlane"));
-        self.assert_checks();
+        assert!(self.checks.agree.max_ulps == 0, "{:?}", self.checks.agree);
     }
     fn assert_boxes(&self) {
         assert!(self.too_small.is_empty() && self.boxes_wrong.is_empty());
@@ -263,13 +278,13 @@ fn whole_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn broken_bodies() {
-    run("checks_designs_broken").assert_checks_but_conics();
+    run("checks_designs_broken").assert_checks();
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn broken_bodies_by_the_exact_method() {
-    run("checks_designs_exact").assert_checks_but_conics();
+    run("checks_designs_exact").assert_checks();
 }
 
 #[test]
@@ -280,27 +295,26 @@ fn faces_that_go_beyond_their_surfaces() {
 
 /// Broken bodies on which the pave filler of OCCT ends with an exception: BOPAlgo_OperationAborted or CheckUnknown.
 #[test]
-#[ignore = "fault: occt-bopds swallows exceptions of BOPDS_DS::Init, InitPaveBlocks, MakeBlocks, ProcessDE; the analyzer finds nothing"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn arguments_that_are_broken() {
     run("checks_designs_aborted").assert_arguments();
 }
 
 /// Cones cut into hyperbolas and parabolas, with a plane a millionth off, as files have them.
 #[test]
-#[ignore = "fault: BRepCheck gives up on valid bodies, ProjLib_ProjectOnPlane is not ported for conics that are none on the plane"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn conics_on_planes_without_pcurves() {
     run("checks_designs_conics").assert_all();
 }
 
 #[test]
-#[ignore = "fault: the self check of a broken horn torus ends early, AddOBB refuses an infinite cone, swallowed exceptions"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn odd_things() {
     run("checks_designs_odd").assert_all();
 }
 
 /// A face that got the curves of another one: its outline goes twice as far as its surface. OCCT boxes it in 0.05 s.
 #[test]
-#[ignore = "fault: AddOptimal takes more than six minutes, its range goes on beyond the surface (DEPARTURES.md, within)"]
 fn an_outline_far_beyond_its_surface_is_boxed_in_time() {
     let cases = golden("checks_designs_slow");
     let base = cases[0]["base"].as_str().unwrap();
@@ -314,29 +328,64 @@ fn an_outline_far_beyond_its_surface_is_boxed_in_time() {
     assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(30)), Ok(true));
 }
 
+/// How many of `turns` tight boxes of a body, turned about the origin by up to `angle`, leave out points on it, and by
+/// how much of its size at most; and how much of its size a box goes beyond the points at most.
+fn turned_boxes(s: &Shape, turns: u64, angle: f64) -> (usize, f64, f64) {
+    let points = points_of(s);
+    let size = points.iter().map(|p| p.distance(&points[0])).fold(0., f64::max);
+    let (mut small, mut lacks, mut beyond) = (0, 0f64, 0f64);
+    for k in 0..turns {
+        let some = |i: u64| ((k * 7919 + i * 104729 + 13) % 10007) as f64 / 10007.;
+        let axis = Dir::new(2. * some(1) - 1., 2. * some(2) - 1., 2. * some(3) - 1.).unwrap();
+        let mut t = Trsf::default();
+        t.set_rotation(&Ax1::new(Pnt::default(), axis), angle * some(4));
+        let turned: Vec<Pnt> = points.iter().map(|p| p.transformed(&t)).collect();
+        let (lack, more) = fit(&turned, &measure(&s.moved(&Location::new(&t)), "opt00").unwrap());
+        // The last digits of the numbers, far away from the origin.
+        let far = turned.iter().map(|p| p.x().abs().max(p.y().abs()).max(p.z().abs())).fold(0., f64::max);
+        if lack > 1e-13 * far {
+            small += 1;
+            lacks = lacks.max(lack / size);
+        }
+        beyond = beyond.max((more - 2e-7 - 1e-13 * far) / size);
+    }
+    (small, lacks, beyond)
+}
+
 /// Bodies turned by up to 0.1: their tight boxes hold the points on them.
 #[test]
-#[ignore = "fault: AddOptimal leaves out up to 0.03 of whole bodies, adjust_face_box misses the highest place inside an outline"]
 fn tight_boxes_hold_bodies_that_lean() {
-    let mut wrong = Vec::new();
     for pair in golden("checks_designs_turned").chunks(2) {
         let s = occt_topo::brep_tools::read(pair[0]["base"].as_str().unwrap()).unwrap().shape;
         assert_eq!(pair[1]["valid"][0], true);
-        let points = points_of(&s);
-        let (mut small, mut worst) = (0, 0f64);
-        for k in 0..60 {
-            let some = |i: u64| ((k * 7919 + i * 104729 + 13) % 10007) as f64 / 10007.;
-            let axis = Dir::new(2. * some(1) - 1., 2. * some(2) - 1., 2. * some(3) - 1.).unwrap();
-            let mut t = Trsf::default();
-            t.set_rotation(&Ax1::new(Pnt::default(), axis), 0.1 * some(4));
-            let turned: Vec<Pnt> = points.iter().map(|p| p.transformed(&t)).collect();
-            let lack = fit(&turned, &measure(&s.moved(&Location::new(&t)), "opt00").unwrap()).0;
-            small += i32::from(lack > 1e-6);
-            worst = worst.max(lack);
+        assert_eq!(turned_boxes(&s, 60, 0.1).0, 0, "{}", pair[1]["name"]);
+    }
+}
+
+/// The same for all whole bodies that are valid, turned by a little and by a lot. Points on a grid of 60 by 60 may miss
+/// a crease of a spline surface by a hundredth of the size.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn tight_boxes_hold_all_whole_bodies() {
+    let (mut base, mut bodies, mut wrong) = (String::new(), 0, Vec::new());
+    for c in golden("checks_designs_whole") {
+        if let Some(b) = c.get("base") {
+            base = b.as_str().unwrap().to_string();
+            continue;
         }
-        if small > 0 {
-            wrong.push(format!("{}: {small} of 60 boxes too small, by up to {worst:.2e}", pair[1]["name"]));
+        let id = c["name"].as_str().unwrap();
+        if c["valid"][0] != true || !is_wanted(id) {
+            continue;
+        }
+        bodies += 1;
+        let s = occt_topo::brep_tools::read(&variant(&base.lines().collect::<Vec<_>>(), &c)).unwrap().shape;
+        for angle in [0.02, 3.] {
+            let (small, lacks, beyond) = turned_boxes(&s, 5, angle);
+            if small > 0 || beyond > 0.02 {
+                wrong.push(format!("{id}, turned by up to {angle}: {small} of 5 boxes lack up to {lacks:.2e} of the size, beyond {beyond:.2e}"));
+            }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    eprintln!("{bodies} bodies");
+    assert!(bodies > 0 && wrong.is_empty(), "{wrong:#?}");
 }

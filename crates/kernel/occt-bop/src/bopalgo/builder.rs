@@ -903,6 +903,10 @@ impl Builder {
             tools::are_faces_same_domain(f1, f2, ctx, fuzzy)
         });
         for ((f1, f2), same) in to_check.iter().zip(same) {
+            let Ok(same) = same else {
+                self.report.add_error(BopAlertKind::BuilderFailed);
+                return;
+            };
             if same {
                 fill_map(f1.as_shape(), f2.as_shape(), &mut dmsls);
             }

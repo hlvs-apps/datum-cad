@@ -710,9 +710,9 @@ pub fn get_face_off(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Contex
 }
 
 /// `BOPTools_AlgoTools::AreFacesSameDomain`.
-pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> bool {
-    let Ok(Some((p1, _))) = AlgoTools3D::point_in_face(f1, ctx) else {
-        return false;
+pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> Result<bool> {
+    let Some((p1, _)) = AlgoTools3D::point_in_face(f1, ctx)? else {
+        return Ok(false);
     };
     let mut tol_f1 = brep_tool::tolerance_face(f1);
     let mut tol_f2 = brep_tool::tolerance_face(f2);
@@ -738,7 +738,7 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
     }
 
     let tol = tol_f1 + tol_f2 + fuzz.max(precision::confusion());
-    ctx.is_valid_point_for_face(&p1, f2, tol).unwrap_or(false)
+    Ok(ctx.is_valid_point_for_face(&p1, f2, tol)?)
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.

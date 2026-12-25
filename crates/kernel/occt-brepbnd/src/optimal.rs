@@ -7,12 +7,13 @@ use crate::error::Result;
 use occt_bnd::brep_bnd_lib::{min_max, polygon_of_edge};
 use occt_bnd::geom_bnd_lib::add_curve_optimal;
 use occt_bnd::geom_bnd_lib2d::add_curve2d_optimal_range;
-use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, peaks, surface_behind, Part};
+use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, coordinates, peaks, surface_behind, Part};
+use occt_bnd::optimal::SurfacePeaks;
 use occt_bnd::{BndBox, BndBox2d};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomSurface, SurfaceType};
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomSurface, SurfaceType};
 use occt_gp::{elclib, gp, precision, Pnt2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, State, Vertex};
@@ -298,34 +299,24 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, outline: Outline, face_box: &mu
     let corners = |b: &BndBox| b.get().map(|(x0, y0, z0, x1, y1, z1)| [[x0, y0, z0], [x1, y1, z1]]);
     let (mut sides, edges) = (corners(face_box)?, corners(edge_box)?);
     let gap = max(tol, precision::confusion());
-    let is_beyond = |end: usize, k: usize| if end == 0 { sides[end][k] < edges[end][k] } else { sides[end][k] > edges[end][k] };
-    let asked: Vec<(usize, usize)> =
-        (0..3).flat_map(|k| [(0, k), (1, k)]).filter(|(end, k)| outline.goes_beyond || is_beyond(*end, *k)).collect();
-    if asked.is_empty() {
-        return Ok(());
-    }
-    let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
-    let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
-    let classifier = FClass2d::new(f, max(tol_u, tol_v))?;
-    let surface = surface_behind(s)?;
-    let mut peaks = peaks(&surface, outline.range)?;
-    // An outline that goes round a closed surface many times is looked at once for each turn.
-    let (u1, u2, v1, v2) = classifier.bounds();
-    let turns = |is_periodic: bool, length: f64, period: f64| if is_periodic { length / period } else { 0. };
-    let is_quick = turns(s.is_u_periodic()?, u2 - u1, s.u_period().unwrap_or(1.)) + turns(s.is_v_periodic()?, v2 - v1, s.v_period().unwrap_or(1.)) < 100.;
+    let mut inside: Option<Inside> = None;
     let mut is_modified = false;
-    for (end, k) in asked {
-        let is_inside = |u: f64, v: f64| -> Result<bool> { Ok(classifier.perform(&Pnt2d::new(u, v), true)? == State::In) };
-        let edge = edges[end][k];
-        let found = peaks.farthest(k, end == 0, if end == 0 { edge + gap } else { edge - gap }, is_quick, is_inside)?;
-        let reached = match found {
-            Some(place) if end == 0 => min(edge, place - gap),
-            Some(place) => max(edge, place + gap),
-            None => edge,
+    for (end, k) in (0..3).flat_map(|k| [(0, k), (1, k)]) {
+        // How far out the sides are: the least coordinates with the other sign.
+        let sign = if end == 0 { -1. } else { 1. };
+        let (top, edge) = (sign * sides[end][k], sign * edges[end][k]);
+        if !outline.goes_beyond && top <= edge {
+            continue;
+        }
+        let inside = match &mut inside {
+            Some(i) => i,
+            None => inside.insert(Inside::new(f, s, outline.range, tol)?),
         };
+        let found = inside.farthest(k, sign, edge - gap)?;
+        let reached = found.map_or(edge, |place| max(edge, place + gap));
         // The place that made the side, found a second time, gives other last digits.
-        if found.is_none() || (sides[end][k] - reached).abs() > gap {
-            sides[end][k] = reached;
+        if found.is_none() || (top - reached).abs() > gap {
+            sides[end][k] = sign * reached;
             is_modified = true;
         }
     }
@@ -335,4 +326,40 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, outline: Outline, face_box: &mu
         face_box.update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     }
     Ok(())
+}
+
+/// The surface of a face inside its outline.
+struct Inside {
+    outline: FClass2d,
+    surface: GeomAdaptorSurface,
+    peaks: SurfacePeaks,
+    /// An outline that goes round a closed surface many times is looked at once for each turn: that takes long.
+    is_quick: bool,
+}
+
+impl Inside {
+    fn new(f: &Face, s: &SurfaceAdaptor, range: Part, tol: f64) -> Result<Self> {
+        let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
+        let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
+        let outline = FClass2d::new(f, max(tol_u, tol_v))?;
+        let surface = surface_behind(s)?;
+        let peaks = peaks(&surface, range)?;
+        let (u1, u2, v1, v2) = outline.bounds();
+        let mut turns = 0.;
+        if s.is_u_periodic()? {
+            turns += (u2 - u1) / s.u_period()?;
+        }
+        if s.is_v_periodic()? {
+            turns += (v2 - v1) / s.v_period()?;
+        }
+        Ok(Inside { outline, surface, peaks, is_quick: turns < 100. })
+    }
+
+    /// How far out the places inside the outline are that are farther out than those around them, along a coordinate
+    /// with a sign. None where none is farther out than `beyond`.
+    fn farthest(&mut self, coordinate: usize, sign: f64, beyond: f64) -> Result<Option<f64>> {
+        let value = |u: f64, v: f64| Ok(coordinates(&self.surface.d0(u, v)?));
+        let is_inside = |u: f64, v: f64| -> Result<bool> { Ok(self.outline.perform(&Pnt2d::new(u, v), true)? == State::In) };
+        self.peaks.farthest(value, coordinate, sign, beyond, self.is_quick, is_inside)
+    }
 }
