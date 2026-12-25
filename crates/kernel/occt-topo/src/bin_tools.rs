@@ -750,7 +750,7 @@ impl<'a> Reader<'a> {
             _ => return Err(Error::Format("orientation")),
         };
         let k = self.i.int();
-        let mut s = usize::try_from(nb - k)
+        let mut s = usize::try_from(i64::from(nb) - i64::from(k))
             .ok()
             .and_then(|i| self.shapes.get(i))
             .cloned()

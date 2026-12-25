@@ -8,7 +8,8 @@ use occt_geom::{self as geom, Curve, HCurve, HSurface, Surface};
 use occt_gp::{Ax1, Ax2, Ax22d, Ax3, Dir, Dir2d, Pnt, Pnt2d};
 use std::sync::Arc;
 
-/// A C++ istream over a `.brep` file; its failbit is `failed`.
+/// A C++ istream over a `.brep` file; its failbit is `failed`. The numbers of things that a file names may be anything:
+/// nothing is reserved for them, and the first thing past the end of the file fails.
 pub(crate) trait Source {
     fn failed(&self) -> bool;
     fn set_failed(&mut self);
@@ -82,7 +83,7 @@ pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
             let rational = i.boolean();
             let degree = i.degree();
             let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt());
                 if rational {
@@ -214,7 +215,7 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
             let rational = i.boolean();
             let degree = i.degree();
             let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt2d());
                 if rational {
@@ -331,7 +332,7 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
             let (ur, vr) = (i.boolean(), i.boolean());
             let (ud, vd) = (i.degree(), i.degree());
             let (nu, nv) = ((ud + 1).max(0) as usize, (vd + 1).max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nu * nv), Vec::with_capacity(nu * nv));
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..nu * nv {
                 poles.push(i.pnt());
                 if ur || vr {
@@ -353,7 +354,7 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
             let (ud, vd) = (i.degree(), i.degree());
             let (nup, nvp) = (i.int().max(0) as usize, i.int().max(0) as usize);
             let (nuk, nvk) = (i.int().max(0) as usize, i.int().max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nup * nvp), Vec::with_capacity(nup * nvp));
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..nup * nvp {
                 poles.push(i.pnt());
                 if ur || vr {
@@ -364,10 +365,13 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
                 }
             }
             let knots = |n: usize, i: &mut S| {
-                let (mut k, mut m) = (Vec::with_capacity(n), Vec::with_capacity(n));
+                let (mut k, mut m) = (Vec::new(), Vec::new());
                 for _ in 0..n {
                     k.push(i.real());
                     m.push(i.int());
+                    if i.failed() {
+                        break;
+                    }
                 }
                 (k, m)
             };

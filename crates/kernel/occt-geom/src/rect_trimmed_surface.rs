@@ -133,6 +133,9 @@ impl RectangularTrimmedSurface {
             self.utrim1 = udeb;
             self.utrim2 = ufin;
         } else {
+            if !u1.is_finite() || !u2.is_finite() {
+                return Err(Error::Construction("Geom_RectangularTrimmedSurface::non-finite parameters"));
+            }
             if u1 == u2 {
                 return Err(Error::Construction("Geom_RectangularTrimmedSurface::U1==U2"));
             }
@@ -160,6 +163,9 @@ impl RectangularTrimmedSurface {
             self.vtrim1 = vdeb;
             self.vtrim2 = vfin;
         } else {
+            if !v1.is_finite() || !v2.is_finite() {
+                return Err(Error::Construction("Geom_RectangularTrimmedSurface::non-finite parameters"));
+            }
             if v1 == v2 {
                 return Err(Error::Construction("Geom_RectangularTrimmedSurface::V1==V2"));
             }

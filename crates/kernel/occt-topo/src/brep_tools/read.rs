@@ -108,11 +108,9 @@ impl Source for In<'_> {
             }
         }
     }
-    /// GeomTools::GetReal: a word converted by Strtod (the longest numeric prefix; 0 when there is none).
+    /// GeomTools::GetReal: a word converted by Strtod (the longest numeric prefix; 0 when there is none). At the end of
+    /// the text OCCT gives 0 for ever; no whole file asks for a number there.
     fn real(&mut self) -> f64 {
-        if self.pos >= self.s.len() {
-            return 0.0;
-        }
         let w = self.word();
         if let Ok(v) = w.parse::<f64>() {
             return v;
@@ -128,7 +126,7 @@ fn read_table<'a, T>(i: &mut In<'a>, title: &'static str, mut f: impl FnMut(&mut
         return Err(Error::Format(title));
     }
     let n = i.int();
-    let mut v = Vec::with_capacity(n.max(0) as usize);
+    let mut v = Vec::new();
     for _ in 0..n {
         let x = f(i);
         if i.fail {
@@ -541,7 +539,7 @@ pub fn read(text: &str) -> Result<ReadResult> {
     }
     let nb = i.int();
     let b = Builder;
-    let mut shapes: Vec<Shape> = Vec::with_capacity(nb.max(0) as usize);
+    let mut shapes: Vec<Shape> = Vec::new();
     for _ in 0..nb {
         let t = read_shape_enum(&mut i);
         let s = read_shape_geometry(&b, t, &mut i, &sets, format)?;

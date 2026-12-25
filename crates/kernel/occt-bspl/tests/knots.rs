@@ -142,3 +142,17 @@ fn knot_utilities() {
 fn ints_of(v: &serde_json::Value) -> Vec<i32> {
     ints(v)
 }
+
+/// Four knots on each side of a period of one: more than one period of them. OCCT reads outside of its arrays there.
+#[test]
+fn a_periodic_sequence_goes_on_over_several_periods() {
+    let (knots, mults, degree) = ([0.0, 1.0], [1, 1], 3);
+    let mut flat = vec![0.0; b::knot_sequence_length(&mults, degree, true) as usize];
+    b::knot_sequence(&knots, &mults, degree, true, &mut flat);
+    assert_eq!(flat, [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+}
+
+#[test]
+fn no_knots_give_no_poles() {
+    assert_eq!([&[][..], &[4]].map(|mults| b::nb_poles(3, false, mults)), [0, 0]);
+}

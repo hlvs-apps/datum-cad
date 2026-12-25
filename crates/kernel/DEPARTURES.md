@@ -23,11 +23,14 @@
 | `occt-gprop`, `face.rs` | A face swept from a curve with many spans gets as many points as they need, and the variant with a tolerance refines in both directions. | OCCT takes 18 points whatever the curve (OCCT #1675). |
 | `occt-extrema2`, `ext_elc.rs` | Circles about one axis in different planes are solved by their formula. | OCCT searches with 500,000 evaluations (OCCT #1859). |
 | `occt-approx2`, SameParameter | The tolerance is measured at both ends too, and a number that is none is an error. | OCCT #1843. |
-| `occt-geom`, trimmed curves | Bounds that are no numbers are an error. | OCCT #1872. |
+| `occt-geom`, trimmed curves and surfaces | Bounds that are no numbers are an error. | OCCT #1872; a trimmed surface turns such bounds round until the stack is full. |
 | `occt-mesh`, `mesh_algo.rs`, `init_splitter` | A wire of edges inside of a face is no border of it. | OCCT takes two such edges that meet for an outline without area, all of the face lies outside of that, and it gets no nodes: half a ring that lies on a plate had 162 triangles (#159). |
 | `occt-mesh`, `model_healer.rs`, `edges_to_amplify` | A closed edge that is a whole wire and has only one point between its ends, or none, is made finer, as OCCT does it with a wire of two edges. | With a deflection larger than a round hole in a spline face the face got no triangles (OCCT issue 1906). |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-topo`, `brep_tools/read.rs`, `bin_tools.rs` | A `.brep` file, text or binary, with a node number that its triangulation does not have is refused. | OCCT keeps the number and reads outside of the array later. |
+| `occt-topo`, `brep_tools/read.rs`, `real` | A number asked for behind the end of a `.brep` text is an error. | OCCT gives 0 for ever, and takes memory for as many as the file names. |
+| `occt-bspl`, `bsplclib.rs`, `knot_sequence`, `nb_poles` | The flat knots of a periodic spline go on over several periods where the degree needs it; a spline without knots has no poles. | OCCT reads outside of its arrays. |
+| `occt-shapeanalysis`, `wire_order.rs`, `perform` | A row of edges whose distance to the others is no number goes to the end. | OCCT asks for row 0 and reads outside of its list. |
 | `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
 | `occt-brepalgo`, `image.rs`, `image` | A shape without an image gives a list with that shape alone. | OCCT keeps one list for all such questions of the process and appends to it. |
