@@ -12,7 +12,7 @@ use std::sync::Arc;
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, ChFiDSSurfData, HSurfData};
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
-use occt_fillet::chfi3d::builder_0 as b0;
+use occt_fillet::chfi3d::{builder_0 as b0, SearchSing};
 use occt_fillet::geom_fill::{BoundaryCurve, HBoundary};
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
@@ -20,6 +20,7 @@ use occt_geom::{
     TrimmedCurve,
 };
 use occt_gp::{elclib, Ax2, Circ, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_math::function::{Function, FunctionWithDerivative};
 use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, topods, Edge, Explorer, Face, Orientation, ShapeEnum};
 use serde_json::Value;
@@ -272,7 +273,10 @@ fn face(t: &mut Tally, name: &str, f: &Face, r: &mut Rng, small: bool, occt: &Va
 /// The functions that take curves, on two edges of a face.
 fn border(l: &mut L, face: &Face, s0: &HSurface, e: &Edge, e2: &Edge, typ: SurfaceType) {
     let (pc, ..) = bt::curve_on_surface(e, face);
-    let (pd, f2, t2, _) = bt::curve_on_surface(e2, face);
+    let (mut pd, f2, t2, _) = bt::curve_on_surface(e2, face);
+    if e2.is_same(e) {
+        pd = pc.clone();
+    }
     let (c3, f, t) = bt::curve_transformed(e).unwrap();
     let (Some(pc), Some(pd), Some(c3)) = (pc, pd, c3) else { return };
     let hc: CurveAdaptor = GeomAdaptorCurve::with_bounds(&c3, f, t).unwrap().into();
@@ -336,6 +340,18 @@ fn border(l: &mut L, face: &Face, s0: &HSurface, e: &Edge, e2: &Edge, typ: Surfa
         a_box(o, &b);
         b0::enlarge_box_by_edge(e, &[face.as_shape().clone()], (f + t) / 2.0, &mut a)?;
         a_box(o, &a);
+        Ok(())
+    });
+    l.t(|o| {
+        let (c, _, h) = bt::curve_transformed(e2)?;
+        let mut s = SearchSing::new(&c3, &c.unwrap());
+        for k in 0..3 {
+            let (x, mut v, mut d) = (t.min(h) * 0.3 * f64::from(k + 1), 0.0, 0.0);
+            assert!(s.value(x, &mut v) && s.derivative(x, &mut d));
+            o.n(v).n(d);
+            assert!(s.values(x, &mut v, &mut d));
+            o.n(v).n(d);
+        }
         Ok(())
     });
     let spline = matches!(typ, SurfaceType::BSplineSurface | SurfaceType::BezierSurface);

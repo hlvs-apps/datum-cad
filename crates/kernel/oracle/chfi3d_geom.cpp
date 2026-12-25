@@ -9,6 +9,7 @@
 #include <Geom_Circle.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
+#include <ChFi3d_SearchSing.hxx>
 #include <ElCLib.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 
@@ -196,6 +197,7 @@ static void face(L &l, const TopoDS_Face &F, Rng &r) {
     const TopoDS_Edge &E = es[i], &E2 = es[(i + 1) % es.size()];
     double f, t, f2, t2;
     Curve2 pc = BRep_Tool::CurveOnSurface(E, F, f, t), pd = BRep_Tool::CurveOnSurface(E2, F, f2, t2);
+    if (E2.IsSame(E)) pd = pc;  // OCCT may make a new curve for each question.
     Curve3 c3 = BRep_Tool::Curve(E, f, t);
     if (pc.IsNull() || pd.IsNull() || c3.IsNull()) continue;
     HC hc = new GeomAdaptor_Curve(c3, f, t);
@@ -251,6 +253,18 @@ static void face(L &l, const TopoDS_Face &F, Rng &r) {
       lf.Append(F);
       ChFi3d_EnlargeBox(E, lf, (f + t) / 2, a);
       box(o, a);
+    });
+    l.t([&](L &o) {
+      double g, h;
+      ChFi3d_SearchSing s(c3, BRep_Tool::Curve(E2, g, h));
+      for (int k = 0; k < 3; ++k) {
+        double x = std::min(t, h) * .3 * (k + 1), v = 0, d = 0;
+        s.Value(x, v);
+        s.Derivative(x, d);
+        o.n(v).n(d);
+        s.Values(x, v, d);
+        o.n(v).n(d);
+      }
     });
     // The edge across a fillet, from this edge to the next.
     bool spline = BS.GetType() == GeomAbs_BSplineSurface || BS.GetType() == GeomAbs_BezierSurface;
