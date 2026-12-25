@@ -201,6 +201,12 @@ impl WireData {
         }
     }
 
+    /// InsertBefore. A place behind the end, which breaks the C++, is the end.
+    fn insert_at(&mut self, n: i32, e: Shape) {
+        let at = ((n.max(1) - 1) as usize).min(self.edges.len());
+        self.edges.insert(at, e);
+    }
+
     pub fn add_edge(&mut self, edge: &Edge, atnum: i32) {
         let s = edge.as_shape();
         if s.orientation() != Orientation::Reversed
@@ -216,7 +222,7 @@ impl WireData {
         if atnum == 0 {
             self.edges.push(s.clone());
         } else {
-            self.edges.insert((atnum - 1) as usize, s.clone());
+            self.insert_at(atnum, s.clone());
         }
         self.seam_f = -1;
     }
@@ -243,7 +249,7 @@ impl WireData {
             if n == 0 {
                 self.edges.push(edge);
             } else {
-                self.edges.insert((n - 1) as usize, edge);
+                self.insert_at(n, edge);
                 n += 1;
             }
         }
@@ -264,7 +270,7 @@ impl WireData {
             if n == 0 {
                 self.edges.push(ae.as_shape().clone());
             } else {
-                self.edges.insert((n - 1) as usize, ae.as_shape().clone());
+                self.insert_at(n, ae.as_shape().clone());
                 n += 1;
             }
         }
@@ -278,7 +284,7 @@ impl WireData {
                 if n == 0 {
                     self.edges.push(ae.as_shape().clone());
                 } else {
-                    self.edges.insert((n - 1) as usize, ae.as_shape().clone());
+                    self.insert_at(n, ae.as_shape().clone());
                     n += 1;
                 }
             }
@@ -342,7 +348,9 @@ impl WireData {
 
     pub fn remove(&mut self, num: i32) {
         let idx = if num > 0 { num } else { self.nb_edges() };
-        self.edges.remove((idx - 1) as usize);
+        if (1..=self.nb_edges()).contains(&idx) {
+            self.edges.remove((idx - 1) as usize);
+        }
         self.seam_f = -1;
     }
 
@@ -359,7 +367,9 @@ impl WireData {
             }
         } else {
             let idx = if num > 0 { num } else { self.nb_edges() };
-            self.edges[(idx - 1) as usize] = s.clone();
+            if let Some(e) = self.edges.get_mut((idx - 1) as usize) {
+                *e = s.clone();
+            }
         }
         self.seam_f = -1;
     }
@@ -411,7 +421,7 @@ impl WireData {
             e.reverse();
             return e;
         }
-        self.edges[(num - 1) as usize].clone().try_into().expect("WireData contains edges")
+        self.edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     #[inline]
@@ -423,10 +433,7 @@ impl WireData {
         if num < 0 {
             return Edge::default();
         }
-        self.nonmanifold_edges[(num - 1) as usize]
-            .clone()
-            .try_into()
-            .expect("WireData nonmanifold contains edges")
+        self.nonmanifold_edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     pub fn index(&mut self, edge: &Edge) -> i32 {

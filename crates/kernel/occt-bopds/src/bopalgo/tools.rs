@@ -3,6 +3,7 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::{IntMap, IntSet};
 use crate::shape_ext::ShapeExt;
 use occt_geom::GeomCurve;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -100,7 +101,7 @@ impl AlgoToolsBOP {
         n1: i32,
         n2: i32,
         order: &mut Vec<i32>,
-        map: &mut HashMap<i32, Vec<i32>>,
+        map: &mut IntMap<Vec<i32>>,
     ) {
         if let Some(v) = map.get_mut(&n1) {
             v.push(n2);
@@ -145,8 +146,8 @@ impl AlgoToolsBOP {
     }
 
     /// `BOPAlgo_Tools::MakeBlocks` for integer adjacency map.
-    pub fn make_blocks_int(order: &[i32], map: &HashMap<i32, Vec<i32>>) -> Vec<Vec<i32>> {
-        let mut fence: HashSet<i32> = HashSet::new();
+    pub fn make_blocks_int(order: &[i32], map: &IntMap<Vec<i32>>) -> Vec<Vec<i32>> {
+        let mut fence: IntSet = IntSet::new();
         let mut blocks: Vec<Vec<i32>> = Vec::new();
         for &n in order {
             if !fence.insert(n) {
@@ -184,7 +185,7 @@ impl AlgoToolsBOP {
             if lpb.len() < 2 {
                 continue;
             }
-            let mut mfaces: HashSet<i32> = HashSet::new();
+            let mut mfaces: IntSet = IntSet::new();
             let mut lfaces: Vec<i32> = Vec::new();
             let mut cb_opt: Option<CommonBlockHandle> = None;
 
@@ -349,7 +350,7 @@ impl AlgoToolsBOP {
         BoxTree::select_pairs(&tree, &tree, true, &mut pairs);
 
         let mut order = Vec::new();
-        let mut mili: HashMap<i32, Vec<i32>> = HashMap::new();
+        let mut mili: IntMap<Vec<i32>> = IntMap::new();
         for (id1, id2) in pairs {
             let (v1, t1) = &vertices[id1 as usize];
             let (v2, t2) = &vertices[id2 as usize];
@@ -376,32 +377,20 @@ impl AlgoToolsBOP {
         chains
     }
 
-    /// `BOPAlgo_Tools::TrsfToPoint`.
-    pub fn trsf_to_point(
-        box1: &BndBox,
-        box2: &BndBox,
-        point: &Pnt,
-        criteria: f64,
-    ) -> Option<Trsf> {
+    /// `BOPAlgo_Tools::TrsfToPoint` with OCCT's defaults: the move that brings two shapes to the origin if they are
+    /// small and 1e5 or more away from it.
+    pub fn trsf_to_point(box1: &BndBox, box2: &BndBox) -> Option<Trsf> {
+        const CRITERIA: f64 = 1.0e5;
         let mut bx = *box1;
         bx.add(box2);
-        let cmin = bx.corner_min().ok()?;
-        let cmax = bx.corner_max().ok()?;
-        let bc = Pnt::new(
-            (cmin.x() + cmax.x()) / 2.0,
-            (cmin.y() + cmax.y()) / 2.0,
-            (cmin.z() + cmax.z()) / 2.0,
-        );
-        let pb_dist = Vec3::from_points(&bc, point).magnitude();
-        if pb_dist < criteria {
-            return None;
-        }
-        let b_size = bx.square_extent().sqrt();
-        if (b_size / pb_dist) > (1.0 / criteria) {
+        let (cmin, cmax) = (bx.corner_min().ok()?, bx.corner_max().ok()?);
+        let center = (cmin.xyz() + cmax.xyz()).divided(2.0);
+        let dist = (Pnt::default().xyz() - center).modulus();
+        if dist < CRITERIA || bx.square_extent().sqrt() / dist > 1.0 / CRITERIA {
             return None;
         }
         let mut trsf = Trsf::default();
-        trsf.set_translation(&Vec3::from_points(&cmin, point));
+        trsf.set_translation(&Vec3::from_points(&cmin, &Pnt::default()));
         Some(trsf)
     }
 }

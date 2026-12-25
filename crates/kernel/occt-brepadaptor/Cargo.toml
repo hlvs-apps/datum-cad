@@ -10,6 +10,8 @@ publish.workspace = true
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-geom = { path = "../occt-geom" }
+occt-convert = { path = "../occt-convert" }
+occt-extrema = { path = "../occt-extrema" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
 

@@ -47,7 +47,7 @@ fn compare(golden: &str, nb_iso: i32) {
             continue;
         };
         let want = want.as_str().unwrap();
-        let got = occt_shapediff::brep_write::write(l.outlined_shape());
+        let got = occt_topo::brep_tools::write(l.outlined_shape());
         if let Some(d) = first_difference(want, &got) {
             wrong.push(format!("{at}: {d}"));
         } else if flags(&l, &bodies[on]) != fs(&c["flags"]) {

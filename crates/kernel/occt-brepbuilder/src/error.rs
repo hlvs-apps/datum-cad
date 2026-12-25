@@ -17,6 +17,7 @@ pub enum Error {
     Topo(occt_topo::Error),
     Bnd(occt_bnd::Error),
     Extrema(occt_extrema::Error),
+    Approx2(occt_approx2::Error),
     Adaptor(occt_brepadaptor::Error),
     Classify(occt_classify::Error),
 }
@@ -42,6 +43,7 @@ from_err!(occt_gp::Error, Gp);
 from_err!(occt_topo::Error, Topo);
 from_err!(occt_bnd::Error, Bnd);
 from_err!(occt_extrema::Error, Extrema);
+from_err!(occt_approx2::Error, Approx2);
 from_err!(occt_brepadaptor::Error, Adaptor);
 from_err!(occt_classify::Error, Classify);
 

@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::ginter::Conic2d;
 use crate::pconic::ParCurve;
-use occt_geom::{CurveType, Geom2dAdaptorCurve, Shape};
+use occt_geom::{Adaptor2dCurve, CurveType, Shape};
 use occt_gp::{precision, Pnt2d, Vec2d};
 use occt_math::{Function, FunctionRoot, FunctionWithDerivative};
 
@@ -42,9 +42,9 @@ pub trait InterCurve: ParCurve {
     }
 }
 
-/// A Geom2dAdaptor_Curve seen through Geom2dInt_Geom2dCurveTool.
+/// A curve seen through Geom2dInt_Geom2dCurveTool.
 #[derive(Clone, Copy)]
-pub struct CurveTool<'a>(pub &'a Geom2dAdaptorCurve);
+pub struct CurveTool<'a>(pub &'a dyn Adaptor2dCurve);
 
 impl InterCurve for CurveTool<'_> {
     #[inline]

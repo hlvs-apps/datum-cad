@@ -15,7 +15,7 @@ use super::cutting::curve_located;
 use super::merging::replace_edge;
 use super::{bind, edge, face, vertex, List, Sewing};
 use crate::quilt::Quilt;
-use crate::Result;
+use crate::{Error, Result};
 
 const SHAPE: ShapeEnum = ShapeEnum::Shape;
 
@@ -94,7 +94,7 @@ fn is_degenerated_wire(wire: &Shape) -> Result<bool> {
                 let ca = GeomAdaptorCurve::new(&c3d)?;
                 AbscissaPoint::length(&ca, first, last, None)?
             };
-            let tole = bt::tolerance_vertex(&vertex(&ve1)) + bt::tolerance_vertex(&vertex(&ve2));
+            let tole = end_tolerance(&ve1)? + end_tolerance(&ve2)?;
             if length <= tole {
                 is_small += 1;
             }
@@ -104,8 +104,16 @@ fn is_degenerated_wire(wire: &Shape) -> Result<bool> {
     if is_small == nume {
         return Ok(true);
     }
-    let tol = bt::tolerance_vertex(&vertex(&v1)) + bt::tolerance_vertex(&vertex(&v2));
+    let tol = end_tolerance(&v1)? + end_tolerance(&v2)?;
     Ok(wire_length <= tol)
+}
+
+/// BRep_Tool::Tolerance of the end of an edge, an error when the edge has no vertex there.
+fn end_tolerance(v: &Shape) -> Result<f64> {
+    if v.is_null() {
+        return Err(Error::NullObject("BRep_Tool::Tolerance: an edge without a vertex"));
+    }
+    Ok(bt::tolerance_vertex(&vertex(v)))
 }
 
 /// DegeneratedSection: an empty copy of the section made degenerated, on one vertex (one of its own when they

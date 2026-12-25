@@ -32,7 +32,7 @@ pub trait ArcDomain {
     fn nb_samples_u(&mut self) -> Result<i32>;
     fn nb_samples_v(&mut self) -> Result<i32>;
     fn nb_samples(&mut self) -> Result<i32>;
-    fn sample_point(&self, i: i32) -> Result<(Pnt2d, Pnt)>;
+    fn sample_point(&mut self, i: i32) -> Result<(Pnt2d, Pnt)>;
     /// Edge(): the edge behind the current arc, if the domain has edges.
     fn edge(&self) -> Option<&occt_topo::Edge>;
 }
@@ -93,7 +93,7 @@ impl ArcDomain for TopolTool<'_> {
     fn nb_samples(&mut self) -> Result<i32> {
         TopolTool::nb_samples(self)
     }
-    fn sample_point(&self, i: i32) -> Result<(Pnt2d, Pnt)> {
+    fn sample_point(&mut self, i: i32) -> Result<(Pnt2d, Pnt)> {
         TopolTool::sample_point(self, i)
     }
     fn edge(&self) -> Option<&occt_topo::Edge> {

@@ -9,19 +9,13 @@
 //! - [`face`], [`domain`]: BRepGProp_Face (integration orders, knots, normals), BRepGProp_Domain.
 //! - [`gauss`]: BRepGProp_Gauss (the four Compute variants), with BRepGProp_Sinert / BRepGProp_Vinert in [`inert`].
 //! - [`vinert_gk`]: BRepGProp_VinertGK with BRepGProp_TFunction / BRepGProp_UFunction.
-//! - [`cinert`]: BRepGProp_Cinert / BRepGProp_EdgeTool over the BRepAdaptor_Curve stand-in of [`curve_adaptor`].
-//! - [`adaptor`], [`bnd2d`]: private stand-ins for GeomAdaptor_Surface, Geom2dAdaptor_Curve, Bnd_Box2d,
-//!   BndLib_Add2dCurve and BRepTools::UVBounds (see docs/occt-gprop.md for the follow-ups).
+//! - [`cinert`]: BRepGProp_Cinert / BRepGProp_EdgeTool.
 //!
-//! Not ported: the triangulation paths (BRepGProp_MeshProps, BRepGProp_MeshCinert; `UseTriangulation = true`, faces
-//! without a surface, edges without geometry), and VolumePropertiesGK with `OnlyClosed = true` (it needs
-//! BRepCheck_Shell). Those return `Error::NotImplemented`.
+//! Not ported: the triangulation paths (BRepGProp_MeshProps, BRepGProp_MeshCinert), because the shapes of this port
+//! carry no triangulation; `UseTriangulation` is no parameter here.
 
-pub mod adaptor;
-pub mod bnd2d;
 pub mod brep_gprop;
 pub mod cinert;
-pub mod curve_adaptor;
 pub mod domain;
 pub mod face;
 pub mod gauss;
@@ -53,8 +47,33 @@ pub enum Error {
     Gp(occt_gp::Error),
     /// An exception from Geom / Geom2d.
     Geom(occt_geom::Error),
-    /// An exception from BSplCLib / BSplSLib.
-    Bspl(occt_bspl::Error),
+    /// An exception from the adaptors.
+    Adaptor(occt_brepadaptor::Error),
+    /// An exception from BRepCheck.
+    Check(occt_check::Error),
+    /// An exception from Bnd / BndLib.
+    Bnd(occt_bnd::Error),
+}
+
+impl From<occt_geom::Error> for Error {
+    fn from(e: occt_geom::Error) -> Self {
+        Error::Geom(e)
+    }
+}
+impl From<occt_brepadaptor::Error> for Error {
+    fn from(e: occt_brepadaptor::Error) -> Self {
+        Error::Adaptor(e)
+    }
+}
+impl From<occt_check::Error> for Error {
+    fn from(e: occt_check::Error) -> Self {
+        Error::Check(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -67,7 +86,9 @@ impl std::fmt::Display for Error {
             Error::NotImplemented(m) => write!(f, "not ported: {m}"),
             Error::Gp(e) => write!(f, "{e:?}"),
             Error::Geom(e) => write!(f, "{e}"),
-            Error::Bspl(e) => write!(f, "{e:?}"),
+            Error::Adaptor(e) => write!(f, "{e}"),
+            Error::Check(e) => write!(f, "{e:?}"),
+            Error::Bnd(e) => write!(f, "{e:?}"),
         }
     }
 }

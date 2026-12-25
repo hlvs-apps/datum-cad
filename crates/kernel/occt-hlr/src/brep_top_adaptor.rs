@@ -286,7 +286,7 @@ impl ArcDomain for TopolTool {
         self.with_samples()?;
         Ok(self.nb_samples_u * self.nb_samples_v)
     }
-    fn sample_point(&self, i: i32) -> IntSsResult<(Pnt2d, Pnt)> {
+    fn sample_point(&mut self, i: i32) -> IntSsResult<(Pnt2d, Pnt)> {
         let iv = 1 + i / self.nb_samples_u;
         let iu = 1 + i - (iv - 1) * self.nb_samples_u;
         let u = self.u0 + iu as f64 * self.du;

@@ -8,7 +8,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
 use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_extrema::ExtPC;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomCurve, HCurve};
 use occt_gp::{elclib, precision, gp, Dir, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
@@ -17,7 +17,7 @@ use occt_topo::{Edge, ShapeEnum};
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::common_prt::CommonPrt;
 use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use occt_gp::{cmax, cmin};
 use crate::range::Range;
 use crate::tools::Tools;
 
@@ -284,55 +284,6 @@ impl EdgeEdge {
         if ct1 == CurveType::Line && ct2 == CurveType::Line {
             self.compute_line_line()?;
             return Ok(());
-        }
-
-        // Fast exact analytic separation checks for Line/Circle and Circle/Circle.
-        if (ct1 == CurveType::Circle && ct2 == CurveType::Line)
-            || (ct1 == CurveType::Line && ct2 == CurveType::Circle)
-        {
-            let ca1 = CurveAdaptor::BRep(Box::new(self.my_curve1.as_ref().unwrap().clone()));
-            let ca2 = CurveAdaptor::BRep(Box::new(self.my_curve2.as_ref().unwrap().clone()));
-            let (circ, lin, (tl1, tl2)) = if ct1 == CurveType::Circle {
-                (ca1.circle()?, ca2.line()?, self.my_range2.range())
-            } else {
-                (ca2.circle()?, ca1.line()?, self.my_range1.range())
-            };
-            if lin.distance(circ.location()) > circ.radius() + self.my_tol {
-                return Ok(());
-            }
-            let n = Vec3::from_dir(circ.axis().direction());
-            let p1 = elclib::value_lin(tl1, &lin);
-            let p2 = elclib::value_lin(tl2, &lin);
-            let s1 = Vec3::from_points(circ.location(), &p1).dot(&n);
-            let s2 = Vec3::from_points(circ.location(), &p2).dot(&n);
-            if (s1 > self.my_tol && s2 > self.my_tol)
-                || (s1 < -self.my_tol && s2 < -self.my_tol)
-            {
-                return Ok(());
-            }
-        } else if ct1 == CurveType::Circle && ct2 == CurveType::Circle {
-            let ca1 = CurveAdaptor::BRep(Box::new(self.my_curve1.as_ref().unwrap().clone()));
-            let ca2 = CurveAdaptor::BRep(Box::new(self.my_curve2.as_ref().unwrap().clone()));
-            let c1 = ca1.circle()?;
-            let c2 = ca2.circle()?;
-            let r1 = c1.radius();
-            let r2 = c2.radius();
-            let dc = c1.location().distance(c2.location());
-            if dc > r1 + r2 + self.my_tol
-                || dc + r1 < r2 - self.my_tol
-                || dc + r2 < r1 - self.my_tol
-            {
-                return Ok(());
-            }
-            let n1 = Vec3::from_dir(c1.axis().direction());
-            let n2 = Vec3::from_dir(c2.axis().direction());
-            let sin_a = n1.crossed(&n2).magnitude();
-            let v12 = Vec3::from_points(c1.location(), c2.location());
-            if v12.dot(&n1).abs() > r2 * sin_a + self.my_tol
-                || v12.dot(&n2).abs() > r1 * sin_a + self.my_tol
-            {
-                return Ok(());
-            }
         }
 
         if self.my_quick_coincidence_check && self.is_coincident()? {

@@ -558,6 +558,14 @@ impl PointRepresentation {
             | PointRepresentation::OnSurface { location, .. } => location,
         }
     }
+    /// Location(L)
+    pub fn set_location(&mut self, l: Location) {
+        match self {
+            PointRepresentation::OnCurve { location, .. }
+            | PointRepresentation::OnCurveOnSurface { location, .. }
+            | PointRepresentation::OnSurface { location, .. } => *location = l,
+        }
+    }
     /// IsPointOnCurve(C, L)
     pub fn is_point_on_curve(&self, c: Option<&HCurve>, l: &Location) -> bool {
         matches!(self, PointRepresentation::OnCurve { curve, location, .. } if same(curve.as_ref(), c) && location == l)
@@ -633,15 +641,11 @@ impl std::fmt::Debug for PlaneCurveCache {
 }
 
 impl PlaneCurveCache {
+    /// A curve of its own, as BRep_Tool::CurveOnPlane gives a new one each time: two faces never share it.
     #[inline]
     pub(crate) fn get(&self, key: &PlaneCurveKey) -> Option<HCurve2d> {
         let g = self.0.lock().unwrap();
-        for (k, c) in g.iter() {
-            if k == key {
-                return Some(c.clone());
-            }
-        }
-        None
+        g.iter().find(|(k, _)| k == key).map(|(_, c)| HCurve2d::new((**c).clone()))
     }
     #[inline]
     pub(crate) fn insert(&self, key: PlaneCurveKey, pc: HCurve2d) {

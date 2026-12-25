@@ -3,12 +3,18 @@
 //! curve, through Extrema_ExtPC on a GeomAdaptor_Curve, keeping the nearest one.
 //!
 //! The results are copied out of the extrema (OCCT keeps the Extrema_ExtPC inside; `Extrema()` is not offered).
+//!
+//! [`to_2d`] is GeomAPI::To2d.
 
-use occt_geom::{Curve, GeomAdaptorCurve, HCurve};
-use occt_gp::{elclib, precision, Pnt};
+use std::sync::Arc;
+
+use occt_geom::geom2d::HCurve2d;
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, HCurve, Plane, Surface};
+use occt_gp::{elclib, precision, Pln, Pnt};
 
 use crate::ext_pc::ExtPC;
 use crate::ext_pelc::ExtPElC;
+use crate::proj_lib::projected_curve::ProjectedCurve;
 use crate::{Error, POnCurv, Result};
 
 /// GeomAPI_ProjectPointOnCurve
@@ -167,5 +173,17 @@ impl ProjectPointOnCurve {
             return Err(Error::NotDone("GeomAPI_ProjectPointOnCurve::LowerDistance"));
         }
         Ok(self.sq_dist[self.index - 1].sqrt())
+    }
+}
+
+/// GeomAPI::To2d: the curve in the coordinates of the plane, or `None` where OCCT returns a null handle because the
+/// projection is not a line, a conic or a spline.
+pub fn to_2d(c: &HCurve, p: &Pln) -> Result<Option<HCurve2d>> {
+    let hc = GeomAdaptorCurve::new(c)?;
+    let hs = GeomAdaptorSurface::new(&Arc::new(Surface::Plane(Plane::from_pln(p))))?;
+    let proj = ProjectedCurve::with_default_tolerance(&hs, &hc)?;
+    match proj.get_type() {
+        CurveType::OffsetCurve | CurveType::OtherCurve => Ok(None),
+        _ => proj.make_curve().map(Some),
     }
 }

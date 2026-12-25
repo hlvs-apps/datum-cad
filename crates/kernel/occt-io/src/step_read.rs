@@ -2639,7 +2639,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
                         );
                         let _ = Builder.range_face(&e_fwd, face_fwd, first, last);
                     } else {
-                        sfe.fix_add_pcurve_face(&e_fwd, face_fwd, false, precision::confusion());
+                        let _ = sfe.fix_add_pcurve_face(&e_fwd, face_fwd, false, precision::confusion());
                         let existing_err = {
                             let (pc_opt, pf, pl, _) = bt::curve_on_surface(&e_fwd, face_fwd);
                             pc_opt.and_then(|pc| {
@@ -2666,7 +2666,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
                                     let _ = Builder.range_face(&e_fwd, face_fwd, first, last);
                                 }
                             }
-                            sfe.fix_same_parameter_face(&e_fwd, face_fwd, 0.0);
+                            let _ = sfe.fix_same_parameter_face(&e_fwd, face_fwd, 0.0);
                         }
                     }
                 }
@@ -2687,9 +2687,8 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
             let Some(c3d) = c3d_opt else { continue };
             let base_pc = try_analytic_iso_pcurve(surf, &c3d, first, last, u_closed, v_closed)
                 .or_else(|| {
-                    sfe.projector_mut()
-                        .init_surface(surf.clone(), precision::confusion());
-                    sfe.projector_mut().perform(&c3d, first, last, -1.0, -1.0)
+                    sfe.projector_mut().init(surf, precision::confusion());
+                    sfe.projector_mut().perform(&c3d, first, last, -1.0, -1.0).ok().flatten()
                 });
             let Some(mut pc_low) = base_pc else { continue };
 

@@ -24,7 +24,7 @@ fn reflect_lines() {
             [(Kind::OutLine, true, true), (Kind::OutLine, false, true), (Kind::Sharp, true, true), (Kind::Rg1Line, true, true), (Kind::Sharp, false, false)];
         for ((typ, visible, in_3d), want) in lines.iter().zip(c["lines"].as_array().unwrap()) {
             let got = match r.compound_of_3d_edges(*typ, *visible, *in_3d) {
-                Ok(s) => s.as_ref().map_or(String::new(), occt_shapediff::brep_write::write),
+                Ok(s) => s.as_ref().map_or(String::new(), occt_topo::brep_tools::write),
                 Err(e) => e.to_string(),
             };
             wrong.extend(first_difference(want.as_str().unwrap_or(""), &got).map(|d| format!("{on} {typ:?} visible {visible} 3d {in_3d} {}: {d}", c["axes"])));

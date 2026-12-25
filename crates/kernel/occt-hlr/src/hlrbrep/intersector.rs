@@ -161,7 +161,7 @@ impl Intersector {
         let pb = c1.value_2d(b)?;
         let d1 = Domain::new(&pa, c1.parameter_2d(a), ta as f64, &pb, c1.parameter_2d(b), tb as f64);
         let tol = precision::confusion();
-        Ok(self.inter.perform_self(c1, &d1, tol, tol)?)
+        Ok(self.inter.perform_self_domain(c1, &d1, tol, tol)?)
     }
 
     /// Perform(nA, E1, da1, db1, nB, E2, da2, db2, EnBout): `en_bout` when the edges have a vertex in common; the

@@ -3,8 +3,9 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
 
 use occt_bopds::{GlueEnum, PaveFiller};
-use occt_topo::{Shape, ShapeEnum};
+use occt_topo::Shape;
 
+use crate::bopalgo::builder::Builder;
 use crate::bopalgo::tools_provider::ToolsProvider;
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
@@ -160,24 +161,14 @@ impl Splitter {
         }
 
         self.tp.builder.prepare();
-        self.tp.builder.context = occt_inttools::Context::new();
-
-        self.tp.builder.fill_images_vertices();
-        self.tp.builder.build_result(ShapeEnum::Vertex);
-        self.tp.builder.fill_images_edges();
-        self.tp.builder.build_result(ShapeEnum::Edge);
-        self.tp.builder.fill_images_containers(ShapeEnum::Wire);
-        self.tp.builder.build_result(ShapeEnum::Wire);
-        self.tp.builder.fill_images_faces();
-        self.tp.builder.build_result(ShapeEnum::Face);
-        self.tp.builder.fill_images_containers(ShapeEnum::Shell);
-        self.tp.builder.build_result(ShapeEnum::Shell);
-        self.tp.builder.fill_images_solids();
-        self.tp.builder.build_result(ShapeEnum::Solid);
-        self.tp.builder.fill_images_containers(ShapeEnum::CompSolid);
-        self.tp.builder.build_result(ShapeEnum::CompSolid);
-        self.tp.builder.fill_images_compounds();
-        self.tp.builder.build_result(ShapeEnum::Compound);
+        self.tp.builder.take_filler_context();
+        for t in Builder::IMAGE_TYPES {
+            self.tp.builder.fill_images(t);
+            if self.has_errors() {
+                return;
+            }
+            self.tp.builder.build_result(t);
+        }
 
         // Unwrap single-child compound when there is exactly one argument (BOPAlgo_Splitter.cxx:107).
         if self.tp.builder.arguments.len() == 1 {
@@ -188,6 +179,9 @@ impl Splitter {
         }
 
         self.tp.builder.prepare_history();
+        if self.has_errors() {
+            return;
+        }
         self.tp.builder.post_treat();
     }
 }

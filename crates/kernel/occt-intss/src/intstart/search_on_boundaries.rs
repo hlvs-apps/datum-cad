@@ -6,18 +6,7 @@
 //! For each restriction arc it finds the points where the arc's image on the surface meets the quadric
 //! (|F| <= tolerance, F = ArcFunction) and the parameter intervals where the image lies on the quadric.
 //!
-//! Private helpers (follow-ups for shared crates):
-//! - `cs_inter`: IntCurveSurface_HInter::Perform for an Adaptor3d_CurveOnSurface that is a conic against a
-//!   GeomAdaptor_Surface on a plane, cylinder, cone or sphere: the IntAna branches of IntCurveSurface_Inter.pxx
-//!   (PerformBounds, PerformConicSurf{Line,Circle,Ellipse,Parabola,Hyperbola}, AppendIntAna) and
-//!   IntCurveSurface_InterUtils.pxx (ProcessIntAna, ComputeAppendPoint, ComputeTransitions,
-//!   ComputeParamsOnQuadric), widened from occt-classify's line-only copy. The polyhedral branches are not
-//!   reachable from here (no torus, no near-flat cone) and give NotImplemented.
-//! - `all_roots`: math_FunctionSample and math_FunctionAllRoots with their state numbers.
-//!
-//! TreatLC and IsRegularity read the TopoDS_Edge behind the domain; Adaptor3d_TopolTool has none. TreatLC goes on only
-//! for a line edge against a cylinder: no domain with edges is searched for a quadric here, so that gives
-//! NotImplemented.
+//! `all_roots` holds math_FunctionSample and math_FunctionAllRoots with their state numbers.
 
 use super::all_roots::{FunctionAllRoots, FunctionSample};
 use crate::adaptor::hsurface_tool::real_to_int_x86;
@@ -26,10 +15,17 @@ use crate::intpatch::arc_function::ArcFunction;
 use crate::intpatch::hinter_tool;
 use crate::intsurf::quadric::Quadric;
 use crate::{Error, Result};
-use occt_geom::{CurveType, SurfaceType};
-use occt_gp::{precision, Pnt};
+use occt_brepadaptor::curve_on_surface::CurveOnSurface;
+use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
+use occt_extrema2::curve::AdCurve;
+use occt_extrema2::ext_cc::ExtCC;
+use occt_extrema2::int_cs::{HInter, IntersectionPoint};
+use occt_geom::elementary::{ConicalSurface, CylindricalSurface, Plane, SphericalSurface};
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, Line, Surface as GSurface, SurfaceType};
+use occt_gp::{precision, Lin, Pnt};
 use occt_math::function::{Function, FunctionWithDerivative};
 use occt_math::BrentMinimum;
+use occt_topo::brep::tool;
 use std::sync::Arc;
 
 /// `TheFunction`: how far the image of an arc is from the solution.
@@ -226,6 +222,23 @@ fn find_vertex<D: ArcDomain, F: BoundaryFunction>(
     Ok(())
 }
 
+/// A circle whose radius is as good as nothing.
+fn is_degenerated_curve(c: &CurveOnSurface) -> Result<bool> {
+    Ok(c.get_type() == CurveType::Circle && c.circle()?.radius() <= precision::confusion())
+}
+
+/// The quadric as a surface. A torus is not asked for here.
+fn quadric_surface(q: &Quadric) -> Result<Surface> {
+    let g = match q.type_quadric() {
+        SurfaceType::Plane => GSurface::Plane(Plane::from_pln(&q.plane())),
+        SurfaceType::Cylinder => GSurface::Cylinder(CylindricalSurface::from_cylinder(&q.cylinder()?)),
+        SurfaceType::Cone => GSurface::Cone(ConicalSurface::from_cone(&q.cone()?)),
+        SurfaceType::Sphere => GSurface::Sphere(SphericalSurface::from_sphere(&q.sphere()?)),
+        _ => return Err(Error::Failure("IntStart_SearchOnBoundaries: no such quadric")),
+    };
+    Ok(Surface::Geom(GeomAdaptorSurface::new(&Arc::new(g))?))
+}
+
 fn is_degenerated_quadric(q: &Quadric) -> Result<bool> {
     if q.type_quadric() == SurfaceType::Cone {
         let a = q.cone()?.semi_angle().abs();
@@ -320,7 +333,7 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
     let quadric = func.quadric();
     let type_quad = quadric.type_quadric();
     let mut type_con_s = CurveType::OtherCurve;
-    let mut int_cs: Option<Vec<cs_inter::CSPoint>> = None;
+    let mut int_cs: Option<Vec<IntersectionPoint>> = None;
     let mut is_int_cs_done = false;
     let mut p_sol: Option<FunctionAllRoots> = None;
     let echant = FunctionSample::new(pdeb, pfin, nb_echant);
@@ -343,19 +356,16 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
 
     if type_quad != SurfaceType::OtherSurface {
         let surf = func.surface().ok_or(Error::Failure("IntPatch_ArcFunction: no surface"))?;
-        let cons = occt_brepadaptor::curve_on_surface::CurveOnSurface::new((**a).clone(), surf.clone())?;
+        let cons = CurveOnSurface::new((**a).clone(), surf.clone())?;
         type_con_s = cons.get_type();
         let conic = matches!(
             type_con_s,
             CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Parabola | CurveType::Hyperbola
         );
-        if conic
-            && type_quad != SurfaceType::Torus
-            && !cs_inter::is_degenerated_curve(&cons)?
-            && !is_degenerated_quadric(&quadric)?
-        {
-            let gahsurf = cs_inter::quadric_surface(&quadric)?;
-            let pts = cs_inter::perform(&cons, &gahsurf)?;
+        if conic && type_quad != SurfaceType::Torus && !is_degenerated_curve(&cons)? && !is_degenerated_quadric(&quadric)? {
+            let gahsurf = quadric_surface(&quadric)?;
+            let c = AdCurve::new(CurveAdaptor::OnSurface(Box::new(cons)))?;
+            let pts = HInter::perform(&c, &gahsurf)?.points;
             nbp = pts.len();
             int_cs = Some(pts);
             is_int_cs_done = true;
@@ -434,8 +444,8 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
             .collect();
         // std::sort on operator<; for up to 16 entries it is an insertion sort, which is stable like this one.
         a_si.sort_by(|x, y| x.value.partial_cmp(&y.value).unwrap_or(std::cmp::Ordering::Equal));
-        let ip = treat_lc(domain, &quadric)?;
-        if ip != 0 {
+        let touches = treat_lc(a, domain, &quadric, tol_boundary, pnt)?;
+        if !touches {
             for i in 0..nbp - 1 {
                 let mut parap1 = a_si[i + 1].value;
                 let mut para = a_si[i].value;
@@ -684,12 +694,40 @@ fn point_process<D: ArcDomain>(
     Ok(range)
 }
 
-/// TreatLC: 0 when a line edge touches a cylinder, which the roots cannot show; else 1.
-fn treat_lc<D: ArcDomain>(domain: &D, quadric: &Quadric) -> Result<i32> {
-    if domain.edge().is_some() && quadric.type_quadric() == SurfaceType::Cylinder {
-        return Err(Error::NotImplemented("IntStart_SearchOnBoundaries: TreatLC on an edge"));
+/// TreatLC: whether a line edge touches a cylinder, which the roots cannot show. The point goes into `pnt`.
+fn treat_lc<D: ArcDomain>(
+    a: &HCurve2d,
+    domain: &D,
+    quadric: &Quadric,
+    tol_boundary: f64,
+    pnt: &mut Vec<PathPoint<D::Vertex>>,
+) -> Result<bool> {
+    let Some(e) = domain.edge() else { return Ok(false) };
+    if tool::degenerated(e) || quadric.type_quadric() != SurfaceType::Cylinder {
+        return Ok(false);
     }
-    Ok(1)
+    let on_edge = BRepAdaptorCurve::new(e)?;
+    if on_edge.get_type() != CurveType::Line {
+        return Ok(false);
+    }
+    let (Some(c_edge), f, l) = tool::curve_transformed(e)? else { return Ok(false) };
+    let cyl = quadric.cylinder()?;
+    let axis: HCurve = Arc::new(Curve::Line(Line::from_lin(&Lin::new(*cyl.axis()))));
+    let (c1, c2) = (GeomAdaptorCurve::new(&axis)?, GeomAdaptorCurve::new(&c_edge)?);
+    let (u1, v1) = (axis.first_parameter(), axis.last_parameter());
+    let (u2, v2) = (c_edge.first_parameter(), c_edge.last_parameter());
+    let tol = precision::p_confusion();
+    let nearest = ExtCC::with_ranges(&c1, &c2, u1, v1, u2, v2, tol, tol)?;
+    if nearest.nb_ext()? != 1 {
+        return Ok(false);
+    }
+    let (on_axis, on_edge) = nearest.points(1)?;
+    let off = (on_edge.p.distance(&on_axis.p) - cyl.radius()).abs() / cyl.radius();
+    if off > tol_boundary || on_edge.u < f + tol_boundary || on_edge.u > l - tol_boundary {
+        return Ok(false);
+    }
+    pnt.push(PathPoint::new_point(on_edge.p, (1000. * tol_boundary).min(0.001), a.clone(), on_edge.u));
+    Ok(true)
 }
 
 impl<V: Clone + std::fmt::Debug> SearchOnBoundaries<V> {
@@ -774,236 +812,5 @@ impl<V: Clone + std::fmt::Debug> SearchOnBoundaries<V> {
     }
     pub fn segments(&self) -> &[Segment<V>] {
         &self.sseg
-    }
-}
-
-/// IntCurveSurface_HInter for a conic Adaptor3d_CurveOnSurface against an elementary quadric. See the module header.
-mod cs_inter {
-    use crate::intsurf::quadric::Quadric;
-    use crate::{Error, Result};
-    use occt_brepadaptor::curve_on_surface::CurveOnSurface;
-    use occt_brepadaptor::SurfaceAdaptor;
-    use occt_geom::{CurveType, GeomAdaptorSurface, Surface as GSurface, SurfaceType};
-    use occt_geom::elementary::{ConicalSurface, CylindricalSurface, Plane, SphericalSurface};
-    use occt_gp::{elclib, elslib, precision, Pnt, Vec3};
-    use occt_intana::{IntConicQuad, Quadric as AnaQuadric};
-    use std::f64::consts::PI;
-    use std::sync::Arc;
-
-    const THE_TOLTANGENCY: f64 = 0.00000001;
-    const THE_TOLERANCE_ANGULAIRE: f64 = 1.0e-12;
-    const THE_TOLERANCE: f64 = 0.00000001;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum TransitionOnCurve {
-        Tangent,
-        In,
-        Out,
-    }
-
-    /// IntCurveSurface_IntersectionPoint (the point is kept for fidelity; SearchOnBoundaries reads W only)
-    #[allow(dead_code)]
-    #[derive(Clone, Copy, Debug)]
-    pub struct CSPoint {
-        pub p: Pnt,
-        pub u: f64,
-        pub v: f64,
-        pub w: f64,
-        pub trans: TransitionOnCurve,
-    }
-
-    /// IsDegenerated(Adaptor3d_CurveOnSurface): a circle of radius <= Confusion.
-    pub fn is_degenerated_curve(c: &CurveOnSurface) -> Result<bool> {
-        if c.get_type() == CurveType::Circle && c.circle()?.radius() <= precision::confusion() {
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// new GeomAdaptor_Surface(new Geom_<quadric>(aQuadric.<quadric>())) (no torus here).
-    pub fn quadric_surface(q: &Quadric) -> Result<SurfaceAdaptor> {
-        let g = match q.type_quadric() {
-            SurfaceType::Plane => GSurface::Plane(Plane::from_pln(&q.plane())),
-            SurfaceType::Cylinder => GSurface::Cylinder(CylindricalSurface::from_cylinder(&q.cylinder()?)),
-            SurfaceType::Cone => GSurface::Cone(ConicalSurface::from_cone(&q.cone()?)),
-            SurfaceType::Sphere => GSurface::Sphere(SphericalSurface::from_sphere(&q.sphere()?)),
-            _ => return Err(Error::NotImplemented("IntCurveSurface_HInter on a torus quadric")),
-        };
-        Ok(SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&Arc::new(g))?))
-    }
-
-    /// IntCurveSurface_Intersection::Append(Point)
-    fn append(points: &mut Vec<CSPoint>, p: CSPoint) {
-        let eq = |a: f64, b: f64| (a - b).abs() < 1e-8;
-        for q in points.iter() {
-            if eq(p.u, q.u) && eq(p.v, q.v) && eq(p.w, q.w) && p.trans == q.trans {
-                return;
-            }
-        }
-        points.push(p);
-    }
-
-    /// Perform(curve, surface): the points (no segments: AppendSegment is empty). Always done.
-    pub fn perform(c: &CurveOnSurface, s: &SurfaceAdaptor) -> Result<Vec<CSPoint>> {
-        let mut points = Vec::new();
-        // DecomposeSurfaceIntervals: an elementary surface is one C2 interval; ClampUVParameters only feeds the
-        // polyhedral path.
-        let st = s.get_type()?;
-        let ana = match c.get_type() {
-            CurveType::Line => {
-                let l = c.line()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::lin_pln(&l, &s.plane()?, THE_TOLERANCE_ANGULAIRE, 0.0, 0.0),
-                    SurfaceType::Cylinder => IntConicQuad::lin_quadric(&l, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Sphere => IntConicQuad::lin_quadric(&l, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    SurfaceType::Cone => {
-                        let correction = 1.0e5 * precision::angular();
-                        let cn = s.cone()?;
-                        if cn.semi_angle().abs() < PI / 2.0 - correction {
-                            IntConicQuad::lin_quadric(&l, &AnaQuadric::from_cone(&cn))
-                        } else {
-                            return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path"));
-                        }
-                    }
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            CurveType::Circle => {
-                let k = c.circle()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::circ_pln(&k, &s.plane()?, THE_TOLERANCE_ANGULAIRE, THE_TOLERANCE),
-                    SurfaceType::Cylinder => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::circ_quadric(&k, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polygon path")),
-                }
-            }
-            CurveType::Ellipse => {
-                let e = c.ellipse()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::elips_pln(&e, &s.plane()?, THE_TOLERANCE_ANGULAIRE, THE_TOLERANCE),
-                    SurfaceType::Cylinder => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::elips_quadric(&e, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polygon path")),
-                }
-            }
-            CurveType::Parabola => {
-                let p = c.parabola()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::parab_pln(&p, &s.plane()?, THE_TOLERANCE_ANGULAIRE),
-                    SurfaceType::Cylinder => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::parab_quadric(&p, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            CurveType::Hyperbola => {
-                let h = c.hyperbola()?;
-                match st {
-                    SurfaceType::Plane => IntConicQuad::hypr_pln(&h, &s.plane()?, THE_TOLERANCE_ANGULAIRE),
-                    SurfaceType::Cylinder => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_cylinder(&s.cylinder()?)),
-                    SurfaceType::Cone => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_cone(&s.cone()?)),
-                    SurfaceType::Sphere => IntConicQuad::hypr_quadric(&h, &AnaQuadric::from_sphere(&s.sphere()?)),
-                    _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: polyhedral path")),
-                }
-            }
-            _ => return Err(Error::NotImplemented("IntCurveSurface_HInter: curve/quadric exact path")),
-        };
-        // AppendIntAna / ProcessIntAna
-        if !ana.is_done() {
-            return Ok(points);
-        }
-        if ana.is_in_quadric()? || ana.is_parallel()? {
-            return Ok(points);
-        }
-        let mut found = Vec::new();
-        for i in 1..=ana.nb_points()? {
-            let p = *ana.point(i)?;
-            let w = ana.param_on_conic(i)?;
-            let (u, v) = params_on_quadric(s, st, &p)?;
-            if let Some(pt) = compute_append_point(c, w, s, st, u, v)? {
-                found.push(pt);
-            }
-        }
-        for p in found {
-            append(&mut points, p);
-        }
-        Ok(points)
-    }
-
-    /// ComputeParamsOnQuadric
-    fn params_on_quadric(s: &SurfaceAdaptor, st: SurfaceType, p: &Pnt) -> Result<(f64, f64)> {
-        Ok(match st {
-            SurfaceType::Plane => elslib::parameters_pln(&s.plane()?, p),
-            SurfaceType::Cylinder => elslib::parameters_cylinder(&s.cylinder()?, p),
-            SurfaceType::Cone => elslib::parameters_cone(&s.cone()?, p),
-            SurfaceType::Sphere => elslib::parameters_sphere(&s.sphere()?, p),
-            _ => (0.0, 0.0),
-        })
-    }
-
-    /// ComputeAppendPoint
-    fn compute_append_point(c: &CurveOnSurface, lw: f64, s: &SurfaceAdaptor, st: SurfaceType, su: f64, sv: f64) -> Result<Option<CSPoint>> {
-        let w0 = c.first_parameter();
-        let w1 = c.last_parameter();
-        let u0 = s.first_u_parameter();
-        let u1 = s.last_u_parameter();
-        let v0 = s.first_v_parameter();
-        let v1 = s.last_v_parameter();
-        let (mut w, mut u, mut v) = (lw, su, sv);
-        let ct = c.get_type();
-        if c.is_periodic()? || ct == CurveType::Circle || ct == CurveType::Ellipse {
-            w = elclib::in_period(w, w0, w0 + c.period()?);
-        }
-        if (w0 - w) >= THE_TOLTANGENCY || (w - w1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        if s.is_u_periodic()? || st == SurfaceType::Cylinder || st == SurfaceType::Cone || st == SurfaceType::Sphere {
-            u = elclib::in_period(u, u0, u0 + s.u_period()?);
-        }
-        if s.is_v_periodic()? {
-            v = elclib::in_period(v, v0, v0 + s.v_period()?);
-        }
-        if (u0 - u) >= THE_TOLTANGENCY || (u - u1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        if (v0 - v) >= THE_TOLTANGENCY || (v - v1) >= THE_TOLTANGENCY {
-            return Ok(None);
-        }
-        let trans = compute_transitions(c, w, s, u, v)?;
-        let p = c.value(w)?;
-        Ok(Some(CSPoint { p, u, v, w, trans }))
-    }
-
-    fn scale_direction(v: &mut Vec3) -> bool {
-        let scale = v.x().abs().max(v.y().abs()).max(v.z().abs());
-        if scale == 0.0 {
-            return false;
-        }
-        *v = Vec3::new(v.x() / scale, v.y() / scale, v.z() / scale);
-        true
-    }
-
-    /// ComputeTransitions
-    fn compute_transitions(c: &CurveOnSurface, w: f64, s: &SurfaceAdaptor, u: f64, v: f64) -> Result<TransitionOnCurve> {
-        let sd = s.d1(u, v)?;
-        let (mut d1u, mut d1v) = (sd.d1u, sd.d1v);
-        if !scale_direction(&mut d1u) || !scale_direction(&mut d1v) {
-            return Ok(TransitionOnCurve::Tangent);
-        }
-        let mut nsurf = d1u.crossed(&d1v);
-        let mut dc = c.d1(w)?.d1;
-        if scale_direction(&mut nsurf) && scale_direction(&mut dc) {
-            let dot = nsurf.dot(&dc);
-            let sq_tol = THE_TOLERANCE_ANGULAIRE * THE_TOLERANCE_ANGULAIRE * nsurf.square_magnitude() * dc.square_magnitude();
-            if dot * dot > sq_tol {
-                Ok(if dot < 0.0 { TransitionOnCurve::In } else { TransitionOnCurve::Out })
-            } else {
-                Ok(TransitionOnCurve::Tangent)
-            }
-        } else {
-            Ok(TransitionOnCurve::Tangent)
-        }
     }
 }

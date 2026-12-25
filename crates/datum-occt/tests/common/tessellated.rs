@@ -78,29 +78,7 @@ pub fn stl(body: &Triangles) -> String {
 /// (`TESSELLATED_SOLID`, `TESSELLATED_SHELL`), and its triangles. Those of one name that follow one
 /// another are one product.
 pub fn step(bodies: &[(&str, &str, &Triangles)]) -> String {
-    let mut out = String::from(
-        "ISO-10303-21;
-HEADER;
-FILE_DESCRIPTION(('triangles'),'2;1');
-FILE_NAME('triangles','2026-12-24T00:00:00',(''),(''),'','','');
-FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
-ENDSEC;
-DATA;
-#1 = APPLICATION_CONTEXT('automotive design');
-#2 = PRODUCT_CONTEXT('',#1,'mechanical');
-#3 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
-#4 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))
-  GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7)) REPRESENTATION_CONTEXT('','') );
-#5 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
-#6 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
-#7 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
-#8 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#5,'','');
-#11 = AXIS2_PLACEMENT_3D('',#12,#13,#14);
-#12 = CARTESIAN_POINT('',(0.,0.,0.));
-#13 = DIRECTION('',(0.,0.,1.));
-#14 = DIRECTION('',(1.,0.,0.));
-",
-    );
+    let mut out = String::from(STEP_HEAD);
     let mut id = 100;
     for product in bodies.chunk_by(|a, b| a.0 == b.0) {
         let (p, name) = (id, product[0].0);
@@ -118,20 +96,48 @@ DATA;
                 write_face(&mut out, first + 2 * k, &body.corners, face);
             }
         }
-        let [formation, definition, shape, holds, items_of] = [1, 2, 3, 4, 5].map(|k| p + k);
-        writeln!(
-            out,
-            "#{p} = PRODUCT('{name}','{name}','',(#2));
+        out += &step_product(p, name, &items);
+    }
+    out + STEP_END
+}
+
+/// What a STEP file with bodies in mm begins with, up to #14, and how it ends.
+pub const STEP_HEAD: &str = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('bodies'),'2;1');
+FILE_NAME('bodies','2026-12-24T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1 = APPLICATION_CONTEXT('automotive design');
+#2 = PRODUCT_CONTEXT('',#1,'mechanical');
+#3 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#4 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))
+  GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7)) REPRESENTATION_CONTEXT('','') );
+#5 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+#6 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
+#7 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
+#8 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#5,'','');
+#11 = AXIS2_PLACEMENT_3D('',#12,#13,#14);
+#12 = CARTESIAN_POINT('',(0.,0.,0.));
+#13 = DIRECTION('',(0.,0.,1.));
+#14 = DIRECTION('',(1.,0.,0.));
+";
+pub const STEP_END: &str = "ENDSEC;\nEND-ISO-10303-21;\n";
+
+/// The product `name` with the bodies `items` (`#N`), as the entities from `#p` to `#p + 5`.
+pub fn step_product(p: usize, name: &str, items: &[String]) -> String {
+    let [formation, definition, shape, holds, items_of] = [1, 2, 3, 4, 5].map(|k| p + k);
+    format!(
+        "#{p} = PRODUCT('{name}','{name}','',(#2));
 #{formation} = PRODUCT_DEFINITION_FORMATION('','',#{p});
 #{definition} = PRODUCT_DEFINITION('design','',#{formation},#3);
 #{shape} = PRODUCT_DEFINITION_SHAPE('','',#{definition});
 #{holds} = SHAPE_DEFINITION_REPRESENTATION(#{shape},#{items_of});
-#{items_of} = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,{}),#4);",
-            items.join(","),
-        )
-        .expect("write");
-    }
-    out + "ENDSEC;\nEND-ISO-10303-21;\n"
+#{items_of} = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,{}),#4);
+",
+        items.join(","),
+    )
 }
 
 fn write_face(out: &mut String, id: usize, corners: &[[f64; 3]], face: &[[u32; 3]]) {

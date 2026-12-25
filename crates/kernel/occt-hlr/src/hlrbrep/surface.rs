@@ -5,7 +5,7 @@ use super::curve::HlrCurve;
 use crate::hlralgo::Projector;
 use crate::{Error, Result};
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
-use occt_brepbuilder2::brep_lib::regularity::cslib_normal;
+use occt_geom::cslib;
 use occt_geom::{CurveType, SurfaceType};
 use occt_gp::{Dir, Pln, Pnt, Vec3};
 use occt_gprop::p_equation::PEquation;
@@ -149,6 +149,6 @@ impl HlrSurface {
     /// The normal at (U, V) as HLRBRep_SLProps(2, Epsilon(1.)) gives it; None where it is not defined.
     pub fn normal(&self, u: f64, v: f64) -> Result<Option<Dir>> {
         let d = self.surf.d2(u, v)?;
-        cslib_normal(&d.d1u, &d.d1v, occt_math::epsilon(1.0)).map_err(|_| Error::DomainError("CSLib::Normal"))
+        Ok(cslib::normal(&d.d1u, &d.d1v, occt_math::epsilon(1.0)).1)
     }
 }

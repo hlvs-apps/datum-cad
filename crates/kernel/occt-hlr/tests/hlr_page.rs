@@ -82,7 +82,7 @@ fn pages() {
                     Ok(c) => c,
                     Err(e) => return Some(format!("{typ:?} visible {visible} of {n}: {e}")),
                 };
-                let got = c.as_ref().map_or(String::new(), occt_shapediff::brep_write::write);
+                let got = c.as_ref().map_or(String::new(), occt_topo::brep_tools::write);
                 if let Some(d) = first_difference(want.as_str().unwrap_or(""), &got) {
                     return Some(format!("{typ:?} visible {visible} of {n}: {d}"));
                 }

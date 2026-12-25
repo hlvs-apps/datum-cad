@@ -425,7 +425,7 @@ pub fn add_curve2d(c: &Geom2dAdaptorCurve, tol: f64, b: &mut BndBox2d) -> Result
 pub fn add_curve2d_optimal_range(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64, b: &mut BndBox2d) -> Result<()> {
     match c.get_type() {
         CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => add_curve2d_range(c, u1, u2, tol, b),
-        _ => Err(Error::Failure("GeomBndLib: BoxOptimal of free-form 2D curves (math_PSO/Brent) is not ported")),
+        _ => Err(Error::NotImplemented("GeomBndLib: BoxOptimal of free-form 2D curves (math_PSO/Brent)")),
     }
 }
 /// BndLib_Add2dCurve::AddOptimal(C, Tol, B) (analytic curves only).

@@ -3,8 +3,9 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_gp::Pnt;
 use occt_topo::brep::tool as bt;
@@ -75,7 +76,7 @@ impl PaveFiller {
             let ds = self.ds();
             for (pb, lv) in ve_pairs.iter() {
                 let ne = pb.borrow().original_edge();
-                let mut mvpb: HashSet<i32> = HashSet::new();
+                let mut mvpb: IntSet = IntSet::new();
                 for pbi in ds.pave_blocks(ne) {
                     let (v1, v2) = pbi.borrow().indices();
                     mvpb.insert(v1);
@@ -108,12 +109,13 @@ impl PaveFiller {
         }
 
         let fuzz = self.options.fuzzy_value();
-        let mut m_edges: BTreeSet<i32> = BTreeSet::new();
+        let mut m_edges: IntSet = IntSet::new();
 
-        for task in tasks {
-            let res = self.context.compute_ve(&task.v, &task.e, fuzz);
+        // All are intersected before the first vertex gets a larger tolerance.
+        let results: Vec<_> = tasks.iter().map(|t| self.context.compute_ve(&t.v, &t.e, fuzz)).collect();
+        for (task, res) in tasks.into_iter().zip(results) {
             let Ok((flag, a_t, tol_v_new)) = res else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.v.as_shape(), task.e.as_shape());
                 continue;
             };
             if flag != 0 {
@@ -160,11 +162,11 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_PaveFiller::SplitPaveBlocks`.
-    pub(crate) fn split_pave_blocks(&mut self, m_edges: &BTreeSet<i32>, add_interfs: bool) {
+    pub(crate) fn split_pave_blocks(&mut self, m_edges: &IntSet, add_interfs: bool) {
         let mut pairs_fence: HashSet<Pair> = HashSet::new();
         let mut cb_order: Vec<CommonBlockHandle> = Vec::new();
         let mut cb_new_pb: HashMap<u64, Vec<PaveBlockHandle>> = HashMap::new();
-        let mut verts_to_init: BTreeSet<i32> = BTreeSet::new();
+        let mut verts_to_init: IntSet = IntSet::new();
         let fuzz = self.options.fuzzy_value();
 
         for &ne in m_edges {

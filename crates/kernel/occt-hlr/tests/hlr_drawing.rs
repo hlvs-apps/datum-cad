@@ -23,7 +23,7 @@ fn compare_lines(a: &mut Algo, s: Option<&Shape>, want: &Value) -> Option<String
             let want = want.next().unwrap().as_str().unwrap_or("");
             let got = match compound_of_edges(a, s, typ, visible, in_3d) {
                 Err(e) => return Some(format!("{at}: {e}")),
-                Ok(s) => s.map_or(String::new(), |s| occt_shapediff::brep_write::write(&s)),
+                Ok(s) => s.map_or(String::new(), |s| occt_topo::brep_tools::write(&s)),
             };
             if let Some(d) = first_difference(want, &got) {
                 return Some(format!("{at}: {d}"));

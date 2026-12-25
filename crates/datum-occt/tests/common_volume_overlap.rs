@@ -390,6 +390,48 @@ fn fan_area(n: usize) -> f64 {
     0.5 * n as f64 * (std::f64::consts::TAU / n as f64).sin()
 }
 
+// Value: protects=three round bars of an STL that overlap only in pairs share nothing at all three, and
+// the boxes of what each two share say so; fails_when=such a box is where both bars can be (the three
+// meet in the middle): `volume` of a triangle of bars is "between 23810.5 and 24507.3 mm³", and a bound
+// between the two is INDETERMINATE; why_new=issue #75; seam=shared_box; no_claim=bars with curved faces
+#[test]
+fn what_two_round_meshes_share_has_a_tight_box() {
+    let mut b = OcctBackend::new();
+    let bar = fans(&mut b, "bar", 100, &[(5.0, -55.0, 55.0, false)]);
+    // Its axis into X.
+    let bar = b
+        .rotate(bar, 1.0, 0.0, 0.0, -(0.28_f64.atan2(0.96)))
+        .expect("upright");
+    let bar = b
+        .rotate(bar, 0.0, 1.0, 0.0, std::f64::consts::FRAC_PI_2)
+        .expect("lying");
+    let bars: Vec<Handle> = (0..3)
+        .map(|k| {
+            let turn = std::f64::consts::TAU * f64::from(k) / 3.0;
+            let out = [turn.sin() * 26.0, -turn.cos() * 26.0, 0.0];
+            b.locate(bar, [0.0, 0.0, 1.0], turn, out).expect("placed")
+        })
+        .collect();
+    let all = b.compound(&bars).expect("compound");
+    let pairs = b.volume_overlaps(all).expect("told");
+    assert_eq!(pairs.len(), 3, "{pairs:?}");
+    for pair in &pairs {
+        // (Two bars of radius 5 that cross at 60 degrees: 16/3 r³ / sin 60°.)
+        let want = 16.0 / 3.0 * 125.0 / (std::f64::consts::PI / 3.0).sin();
+        assert!((pair.volume - want).abs() < 0.01 * want, "{pair:?}");
+        let [low, high] = pair.within;
+        for k in 0..3 {
+            assert!(low[k] < pair.at[k] && pair.at[k] < high[k], "{pair:?}");
+            assert!(high[k] - low[k] < 25.0, "{pair:?}");
+        }
+    }
+    let apart =
+        |x: [[f64; 3]; 2], y: [[f64; 3]; 2]| (0..3).any(|k| x[0][k] > y[1][k] || y[0][k] > x[1][k]);
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        assert!(apart(pairs[i].within, pairs[j].within), "{pairs:?}");
+    }
+}
+
 // Value: protects=the volume of a mesh of many long triangles is told as fast as before anything was
 // asked about what its bodies share; fails_when=one body is measured against itself (20,000
 // triangles: minutes instead of a second), or a measurement of two such meshes has no limit in time
@@ -755,9 +797,13 @@ fn tight_curved_fits_stay_decided() {
     let ring = b.translate(ring, -3.25, -7.0, 3.0).expect("moved");
     let ball = b.sphere(8.0).expect("sphere");
     let (v, error) = twice(&mut b, ring, ball);
-    // (Integrated in strips. The gap at the edge hides 0.0002 mm³ of it.)
-    assert!((v - 34.88622).abs() < 0.001, "{v}");
-    assert!((v - 34.88622).abs() < error && error < 0.02, "{v}: {error}");
+    // (Integrated in slices.)
+    let want = 34.886225543;
+    assert!((v - want).abs() < 0.001, "{v}");
+    assert!(
+        (v - want).abs() < error + 1e-8 && error < 0.02,
+        "{v}: {error}"
+    );
 }
 
 // Value: protects=the measurement that what a volume counts twice is held against: it finds the

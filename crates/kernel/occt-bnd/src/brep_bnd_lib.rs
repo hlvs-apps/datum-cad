@@ -5,15 +5,15 @@
 //! the BRepAdaptor_Curve / BRepAdaptor_Surface accessors GeomBndLib reads (the edge or face location applied to
 //! the gp object or to a copy of the B-spline/Bezier curve, the parameters left untransformed).
 //!
-//! Not ported (they return `Error::Failure`): edges with only pcurves (Adaptor3d_CurveOnSurface, boxed by
-//! GeomBndLib_OtherCurve), offset 3D curves (OtherCurve too under BRepAdaptor_Curve), faces on free-form, swept or
-//! offset surfaces, and BRepBndLib::AddOptimal / AddOBB.
+//! Not ported (they return `Error::NotImplemented`): edges with only pcurves other than lines and circles on planes
+//! (Adaptor3d_CurveOnSurface, boxed by GeomBndLib_OtherCurve), nested trimmed curves, and BRepBndLib::AddOptimal /
+//! AddOBB.
 
 use crate::error::{Error, Result};
 use crate::geom_bnd_lib as gc;
 use crate::geom_bnd_lib2d::curve2d_box;
 use crate::geom_bnd_surface as gs;
-use crate::{bndlib, BndBox, BndBox2d};
+use crate::{BndBox, BndBox2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, Surface, SurfaceType};
 use crate::util::mx;
 use occt_gp::precision::{angular, p_confusion};
@@ -36,7 +36,7 @@ fn gp_err(_: occt_gp::Error) -> Error {
 // ------------------------------------------------------------------------------------------- BRepTools::UVBounds
 
 /// BRepTools::AddUVBounds(F, E, B).
-fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
+pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     let (c2d, t1, t2, _) = bt::curve_on_surface(e, f);
     let Some(c2d) = c2d else { return Ok(()) };
     let ga = Geom2dAdaptorCurve::new(&c2d).map_err(geom_err)?;
@@ -147,8 +147,8 @@ fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
     Ok(())
 }
 
-/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
-pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+/// BRepTools::AddUVBounds(F, B).
+pub fn add_uv_bounds(face: &Face, b: &mut BndBox2d) -> Result<()> {
     let mut f = face.clone();
     f.set_orientation(Orientation::Forward);
     let mut bx = BndBox2d::new();
@@ -164,8 +164,14 @@ pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
             bx.update(umin, vmin, umax, vmax);
         }
     }
-    let mut b = BndBox2d::new();
     b.add(&bx);
+    Ok(())
+}
+
+/// BRepTools::UVBounds(F): (UMin, UMax, VMin, VMax).
+pub fn uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
+    let mut b = BndBox2d::new();
+    add_uv_bounds(face, &mut b)?;
     if b.is_void() {
         return Ok((0., 0., 0., 0.));
     }
@@ -219,7 +225,7 @@ fn eval_kpart(pc: &Geom2dAdaptorCurve, s: &GeomAdaptorSurface) -> Result<OnSurf>
                 v.set_linear_form_a2(d.d1.x(), &sd.d1u, d.d1.y(), &sd.d1v);
                 Ok(OnSurf::Line(Lin::from_pnt_dir(sd.p, Dir::from_vec(v).map_err(gp_err)?)))
             }
-            _ => Err(Error::Failure("BRepBndLib: non-line, non-circle pcurves on planes (Adaptor3d_CurveOnSurface) are not ported")),
+            _ => Err(Error::NotImplemented("BRepBndLib: non-line, non-circle pcurves on planes (Adaptor3d_CurveOnSurface)")),
         };
     }
     if cty != CurveType::Line {
@@ -426,33 +432,10 @@ fn add_face_surface(f: &Face, s: &Arc<Surface>, loc_t: &Trsf, tol: f64, b: &mut 
         SurfaceType::Cylinder => gs::cylinder_box(&ga.cylinder().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
         SurfaceType::Cone => gs::cone_box(&ga.cone().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
         SurfaceType::Sphere => gs::sphere_box(&ga.sphere().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol),
-        SurfaceType::Torus => {
-            let mut r = BndBox::new();
-            bndlib::add_torus_range(&ga.torus().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol, &mut r)?;
-            r
-        }
-        SurfaceType::BezierSurface => {
-            let mut bz = ga.bezier().map_err(geom_err)?.clone();
-            bz.transform(loc_t).map_err(geom_err)?;
-            gs::bezier_surface_box(&bz, u1, u2, v1, v2, tol)?
-        }
-        SurfaceType::BSplineSurface => {
-            let mut bs = ga.bspline().map_err(geom_err)?.clone();
-            bs.transform(loc_t).map_err(geom_err)?;
-            gs::bspline_surface_box(&bs, u1, u2, v1, v2, tol)?
-        }
-        SurfaceType::SurfaceOfExtrusion
-        | SurfaceType::SurfaceOfRevolution
-        | SurfaceType::OffsetSurface
-        | SurfaceType::OtherSurface => {
-            if loc_t.form() == occt_gp::TrsfForm::Identity {
-                gs::surface_box(&ga, u1, u2, v1, v2, tol)?
-            } else {
-                let s_tr = Arc::new(s.transformed(loc_t).map_err(geom_err)?);
-                let ga_tr =
-                    GeomAdaptorSurface::with_bounds(&s_tr, u1, u2, v1, v2, 0., 0.).map_err(geom_err)?;
-                gs::surface_box(&ga_tr, u1, u2, v1, v2, tol)?
-            }
+        SurfaceType::Torus => gs::torus_box(&ga.torus().map_err(geom_err)?.transformed(loc_t), u1, u2, v1, v2, tol)?,
+        _ => {
+            let moved = if loc_t.form() == TrsfForm::Identity { s.clone() } else { Arc::new(s.transformed(loc_t).map_err(geom_err)?) };
+            gs::adapted_surface_box(&moved, u1, u2, v1, v2, tol)?
         }
     };
     b.add(&r);

@@ -861,8 +861,7 @@ impl InterferencePolygon2d {
                 // (OCCT also stores parOSP/parTSP in parO[1]/parT[1], never read afterwards.)
                 the_pi[0] = SectionPoint::new(pnt_at(par_osp), Edge, i_obje1, par_osp, Edge, i_obje2, par_tsp, sin_teta);
             }
-            let contains = self.spoins.iter().any(|s| the_pi[0].is_equal(s));
-            if !contains {
+            if self.self_intf || !self.spoins.iter().any(|s| the_pi[0].is_equal(s)) {
                 self.spoins.push(the_pi[0]);
             }
         } else if nbpi >= 2 {

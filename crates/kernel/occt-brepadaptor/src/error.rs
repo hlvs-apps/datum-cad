@@ -56,4 +56,23 @@ impl From<occt_bnd::Error> for Error {
     }
 }
 
+/// For the algorithms of TKGeomBase that work on these adaptors.
+impl From<Error> for occt_extrema::Error {
+    fn from(e: Error) -> Self {
+        use occt_extrema::Error as X;
+        match e {
+            Error::NullObject(m) | Error::NoSuchObject(m) => X::NoSuchObject(m),
+            Error::NotImplemented(m) => X::NotImplemented(m),
+            Error::Domain(m) => X::Domain(m),
+            Error::OutOfRange(m) => X::OutOfRange(m),
+            Error::Construction(m) => X::Construction(m),
+            Error::Failure(m) => X::NotDone(m),
+            Error::Geom(e) => X::Geom(e),
+            Error::Gp(e) => X::Gp(e),
+            Error::Topo(_) => X::NotDone("adaptor: TopoDS / BRep"),
+            Error::Bnd(_) => X::NotDone("adaptor: Bnd / BRepTools::UVBounds"),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

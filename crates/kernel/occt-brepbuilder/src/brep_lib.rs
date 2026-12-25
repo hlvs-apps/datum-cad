@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib tolerance and range utilities (TKTopAlgo/BRepLib/BRepLib.cxx): CheckSameRange, UpdateTolerances (on
-//! the input shape: the mutable-input path, no BRepTools_ReShape), UpdateInnerTolerances.
+//! the input shape: the mutable-input path, no BRepTools_ReShape), UpdateInnerTolerances, SortFaces.
 //!
 //! Not ported: SameRange (GeomLib::SameRange), SameParameter, BuildCurve(s)3d (approximation), EncodeRegularity,
 //! OrientClosedSolid, UpdateTolerances with a BRepTools_ReShape.
@@ -44,6 +44,35 @@ pub fn check_same_range(e: &Edge, tol: f64) -> bool {
     same
 }
 
+/// BRepLib::SortFaces(S, LF): the faces of the shape, planes first, then cylinders, cones, spheres, tori, all other
+/// surfaces, and at the end the faces without a surface.
+pub fn sort_faces(sh: &Shape) -> Result<Vec<Face>> {
+    let mut lists: [Vec<Face>; 7] = Default::default();
+    for x in Explorer::find(sh, ShapeEnum::Face) {
+        let f = Face::try_from(x)?;
+        let (s, _) = bt::surface(&f);
+        let i = match s {
+            None => 6,
+            Some(s) => {
+                let s = match s.as_ref() {
+                    Surface::RectangularTrimmed(rt) => rt.basis_surface().clone(),
+                    _ => s,
+                };
+                match GeomAdaptorSurface::new(&s)?.get_type() {
+                    SurfaceType::Plane => 0,
+                    SurfaceType::Cylinder => 1,
+                    SurfaceType::Cone => 2,
+                    SurfaceType::Sphere => 3,
+                    SurfaceType::Torus => 4,
+                    _ => 5,
+                }
+            }
+        };
+        lists[i].push(f);
+    }
+    Ok(lists.concat())
+}
+
 /// The tolerances to set, in the order shapes were first bound (the values do not depend on the order: each
 /// shape's tolerance is set on its own).
 #[derive(Default)]
@@ -75,6 +104,37 @@ impl ShToTol {
 /// can go down); with `verify_face_tolerance`, face tolerances first reset from the surface kind and the face's
 /// bounding box.
 pub fn update_tolerances(s: &Shape, verify_face_tolerance: bool) -> Result<()> {
+    // UpdShTol on the input (IsMutableInput): faces and edges through the builder, vertices forced.
+    for (k, t) in tolerance_updates(s, verify_face_tolerance)? {
+        set_tolerance(&k, t, true)?;
+    }
+    Ok(())
+}
+
+/// What UpdShTol does to one shape: faces are set, edges raised, vertices set (`force_vertex`) or raised.
+pub fn set_tolerance(k: &Shape, t: f64, force_vertex: bool) -> Result<()> {
+    let b = Builder;
+    match k.shape_type() {
+        ShapeEnum::Face => b.update_face_tol(&Face::from_shape_unchecked(k.clone()), t)?,
+        ShapeEnum::Edge => b.update_edge_tol(&Edge::from_shape_unchecked(k.clone()), t)?,
+        ShapeEnum::Vertex => {
+            let ts = k.tshape().expect("vertex");
+            let mut tv = ts.vertex_data_mut().expect("BRep_TVertex");
+            if force_vertex {
+                tv.tolerance = t;
+            } else {
+                tv.update_tolerance(t);
+            }
+            drop(tv);
+            ts.set_modified(true);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The first part of InternalUpdateTolerances: the shapes whose tolerance [`update_tolerances`] sets, and to what.
+pub fn tolerance_updates(s: &Shape, verify_face_tolerance: bool) -> Result<Vec<(Shape, f64)>> {
     let mut sh = ShToTol::default();
     let mut tol;
     if verify_face_tolerance {
@@ -192,22 +252,7 @@ pub fn update_tolerances(s: &Shape, verify_face_tolerance: bool) -> Result<()> {
             sh.bind(v.as_shape(), tol);
         }
     }
-    // UpdShTol on the input (IsMutableInput): faces and edges through the builder, vertices forced.
-    let b = Builder;
-    for k in &sh.keys {
-        let t = sh.seek(k).expect("bound");
-        match k.shape_type() {
-            ShapeEnum::Face => b.update_face_tol(&Face::from_shape_unchecked(k.clone()), t)?,
-            ShapeEnum::Edge => b.update_edge_tol(&Edge::from_shape_unchecked(k.clone()), t)?,
-            ShapeEnum::Vertex => {
-                let ts = k.tshape().expect("vertex");
-                ts.vertex_data_mut().expect("BRep_TVertex").tolerance = t;
-                ts.set_modified(true);
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    Ok(sh.keys.iter().map(|k| (k.clone(), sh.seek(k).expect("bound"))).collect())
 }
 
 /// BRepLib::UpdateInnerTolerances(S): each edge's tolerance raised to the largest distance between its 3D curve

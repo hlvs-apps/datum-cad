@@ -13,7 +13,7 @@ use crate::intres2d::{Domain, Intersection};
 use crate::pconic::IConicTool;
 use crate::poly_poly::IntPolyPoly;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{CurveType, Geom2dAdaptorCurve};
+use occt_geom::{Adaptor2dCurve, CurveType, Geom2dAdaptorCurve};
 use occt_gp::{precision, Circ2d, Elips2d, Hypr2d, Lin2d, Parab2d};
 use std::sync::Arc;
 
@@ -321,7 +321,7 @@ impl GInter {
     }
 
     /// ComputeDomain(C, TolDomain)
-    pub fn compute_domain(c: &Geom2dAdaptorCurve, tol_domain: f64) -> Result<Domain> {
+    pub fn compute_domain(c: &dyn Adaptor2dCurve, tol_domain: f64) -> Result<Domain> {
         let mut d1 = Domain::default();
         match c.get_type() {
             CurveType::Ellipse | CurveType::Circle => {
@@ -349,8 +349,22 @@ impl GInter {
         Ok(d1)
     }
 
+    /// Perform(C, TolConf, Tol): the curve with itself, over all of it. A conic does not cross itself.
+    pub fn perform_self(&mut self, c: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
+        if CurveTool(c).conic()?.is_none()
+            && precision::is_infinite(c.first_parameter())
+            && precision::is_infinite(c.last_parameter())
+        {
+            self.base.done = false;
+            return Ok(());
+        }
+        let tol_domain = if tol < tol_conf { tol_conf } else { tol };
+        let d1 = Self::compute_domain(c, tol_domain)?;
+        self.perform_self_domain(&CurveTool(c), &d1, tol_conf, tol)
+    }
+
     /// Perform(C1, C2, TolConf, Tol): both domains from the curves' bounds.
-    pub fn perform(&mut self, c1: &Geom2dAdaptorCurve, c2: &Geom2dAdaptorCurve, tol_conf: f64, tol: f64) -> Result<()> {
+    pub fn perform(&mut self, c1: &dyn Adaptor2dCurve, c2: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
         let tol_domain = if tol_conf > tol { tol_conf } else { tol };
         let d1 = Self::compute_domain(c1, tol_domain)?;
         let d2 = Self::compute_domain(c2, tol_domain)?;
@@ -363,7 +377,7 @@ impl GInter {
         &mut self,
         lin: &Lin2d,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -421,9 +435,9 @@ impl GInter {
     /// Perform(C1, D1, C2, D2, TolConf, Tol)
     pub fn perform_domains(
         &mut self,
-        c1: &Geom2dAdaptorCurve,
+        c1: &dyn Adaptor2dCurve,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -436,8 +450,8 @@ impl GInter {
         self.min_nb_samples = n;
     }
 
-    /// Perform(C, D, TolConf, Tol): the curve against itself.
-    pub fn perform_self<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+    /// Perform(C, D, TolConf, Tol): the curve with itself inside a domain.
+    pub fn perform_self_domain<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
         self.base.reset_fields();
         if !matches!(
             c.get_type(),
@@ -674,6 +688,22 @@ impl InterCurveCurve {
         let ac2 = Geom2dAdaptorCurve::new(c2)?;
         let mut g = GInter::new();
         g.perform(&ac1, &ac2, tol, tol)?;
+        self.done = g.is_done();
+        self.intersector = g;
+        Ok(())
+    }
+    /// Geom2dAPI_InterCurveCurve(C1, Tol): where the curve meets itself.
+    pub fn new_self(c1: &HCurve2d, tol: f64) -> Result<Self> {
+        let mut me = InterCurveCurve::default();
+        me.init_self(c1, tol)?;
+        Ok(me)
+    }
+    /// Init(C1, Tol)
+    pub fn init_self(&mut self, c1: &HCurve2d, tol: f64) -> Result<()> {
+        self.curve1 = Some(c1.clone());
+        self.curve2 = None;
+        let mut g = GInter::new();
+        g.perform_self(&Geom2dAdaptorCurve::new(c1)?, tol, tol)?;
         self.done = g.is_done();
         self.intersector = g;
         Ok(())

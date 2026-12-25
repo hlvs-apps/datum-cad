@@ -14,7 +14,7 @@ use occt_topo::Face;
 
 use crate::context::Context;
 use crate::error::Result;
-use crate::helpers::cmin;
+use occt_gp::cmin;
 
 fn make_wline(pts: Vec<PntOn2S>, tang: bool) -> WLine {
     let mut l = LineOn2S::new();

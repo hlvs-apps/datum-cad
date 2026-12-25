@@ -35,7 +35,7 @@ fn numbers(a: &PolyAlgo) -> Vec<Vec<f64>> {
 }
 
 fn compare_shapes(a: &PolyAlgo, c: &Value, first: &Shape) -> Option<String> {
-    let text = |s: occt_hlr::Result<Option<Shape>>| s.unwrap().map_or(String::new(), |s| occt_shapediff::brep_write::write(&s));
+    let text = |s: occt_hlr::Result<Option<Shape>>| s.unwrap().map_or(String::new(), |s| occt_topo::brep_tools::write(&s));
     let t = PolyHlrToShape::new(a);
     let mut got = Vec::new();
     for kind in [Kind::OutLine, Kind::Rg1Line, Kind::RgNLine, Kind::Sharp] {
@@ -49,7 +49,7 @@ fn compare_shapes(a: &PolyAlgo, c: &Value, first: &Shape) -> Option<String> {
     got.extend([Kind::OutLine, Kind::Sharp].map(|k| text(all.compound(None, k, true))));
     // The outlined shape holds the mesh, which the golden leaves out.
     let outlined = a.out_lined_shape(first).unwrap().unwrap();
-    got.push(occt_shapediff::brep_write::write_with(&outlined, false, false));
+    got.push(occt_topo::brep_tools::write_with(&outlined, false, false));
     let want = ["lines", "of_a_face", "shown"].iter().flat_map(|k| c[k].as_array().unwrap()).chain([&c["outlined"]]);
     want.zip(&got).enumerate().find_map(|(i, (w, g))| first_difference(w.as_str().unwrap_or(""), g).map(|d| format!("text {i}: {d}")))
 }

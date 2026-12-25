@@ -7,10 +7,12 @@ use occt_geom::{Plane, Surface};
 use occt_gp::Ax3;
 
 pub mod edge;
+pub mod handle;
 pub mod reshape;
 pub mod vertex;
 
 pub use edge::ShapeBuildEdge;
+pub use handle::HReShape;
 pub use reshape::ShapeBuildReShape;
 pub use vertex::ShapeBuildVertex;
 

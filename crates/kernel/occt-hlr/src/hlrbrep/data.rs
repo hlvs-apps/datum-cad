@@ -15,7 +15,7 @@ use crate::hlralgo::{
 use crate::{Error, Result};
 use occt_brepadaptor::BRepAdaptorCurve2d;
 use occt_classify::lprop::CLPropsBase2d;
-use occt_extrema2::brep_extrema::ExtPF;
+use occt_brepextrema::ExtPF;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::CurveType;
 use occt_geom::SurfaceType;

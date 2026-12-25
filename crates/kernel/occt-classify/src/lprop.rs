@@ -9,7 +9,9 @@
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_gp::{Dir2d, Pnt2d, Vec2d};
 
-use crate::util::{dir2d_nc, REAL_LAST};
+use occt_gp::precision::REAL_LAST;
+
+use crate::util::dir2d_nc;
 use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -202,6 +204,24 @@ impl CLPropsBase2d {
         Ok(self.curvature)
     }
 
+    /// Value()
+    pub fn value(&self) -> Pnt2d {
+        self.pnt
+    }
+
+    /// CentreOfCurvature(P): LProp_NotDefined when the curvature is null.
+    pub fn centre_of_curvature<C: LPropCurve2d + ?Sized>(&mut self, c: &C) -> Result<Pnt2d> {
+        let k = self.curvature(c)?;
+        if k.abs() <= self.lin_tol {
+            return Err(Error::LPropNotDefined);
+        }
+        let (d1, d2) = (self.deriv[0], self.deriv[1]);
+        let mut n = d2.multiplied(d1.dot(&d1)).subtracted(&d1.multiplied(d1.dot(&d2)));
+        n.normalize()?;
+        n.divide(k);
+        Ok(self.pnt.translated(&n))
+    }
+
     /// Normal(N): LProp_NotDefined when the curvature is null or infinite.
     pub fn normal<C: LPropCurve2d + ?Sized>(&mut self, c: &C) -> Result<Dir2d> {
         let k = self.curvature(c)?;
@@ -232,6 +252,10 @@ impl<'a> CLProps2d<'a> {
     pub fn set_parameter(&mut self, u: f64) -> Result<()> {
         self.base.set_parameter(self.curve, u)
     }
+    /// Value()
+    pub fn value(&self) -> Pnt2d {
+        self.base.value()
+    }
     pub fn is_tangent_defined(&mut self) -> Result<bool> {
         self.base.is_tangent_defined(self.curve)
     }
@@ -240,6 +264,10 @@ impl<'a> CLProps2d<'a> {
     }
     pub fn curvature(&mut self) -> Result<f64> {
         self.base.curvature(self.curve)
+    }
+    /// CentreOfCurvature(P)
+    pub fn centre_of_curvature(&mut self) -> Result<Pnt2d> {
+        self.base.centre_of_curvature(self.curve)
     }
     pub fn normal(&mut self) -> Result<Dir2d> {
         self.base.normal(self.curve)
