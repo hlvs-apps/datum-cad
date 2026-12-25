@@ -50,22 +50,6 @@
 
 using oracle::num;
 
-// Bytes as characters of the same number, for text that is no UTF-8.
-static std::string bytes(const std::string& text) {
-  std::string out = "\"";
-  for (const char c : text) {
-    const unsigned char b = static_cast<unsigned char>(c);
-    if (b < 32 || b > 126 || c == '"' || c == '\\') {
-      char hex[8];
-      std::snprintf(hex, sizeof hex, "\\u%04x", b);
-      out += hex;
-    } else {
-      out += c;
-    }
-  }
-  return out + "\"";
-}
-
 struct List {
   std::string text;
   void add(const std::string& item) { text += (text.empty() ? "" : ",") + item; }
@@ -146,8 +130,8 @@ static std::string found(const occ::handle<XSControl_WorkSession>& ws) {
   for (int i = 1; i <= other.NbExternRefs(); ++i) {
     const char* name = other.FileName(i);
     const auto format = other.Format(i);
-    refs.add("[" + bytes(name ? name : "") + "," + number(other.ProdDef(i)) + "," + number(other.DocFile(i)) + "," +
-             (format.IsNull() ? std::string("null") : bytes(format->ToCString())) + "]");
+    refs.add("[" + step::bytes(name ? name : "") + "," + number(other.ProdDef(i)) + "," + number(other.DocFile(i)) + "," +
+             (format.IsNull() ? std::string("null") : step::bytes(format->ToCString())) + "]");
   }
 
   STEPConstruct_ValidationProps check(ws);
@@ -186,7 +170,7 @@ static std::string written(const occ::handle<XSControl_WorkSession>& ws, bool ap
   for (size_t i = 0; i < products.size() && i < 3; ++i)
     refs.AddExternRef(("part " + std::to_string(i) + ".stp").c_str(), products[i], ap203 ? "STEP AP203" : (i == 1 ? "" : "STEP AP214"));
   refs.WriteExternRefs(ap203 ? 3 : 4);
-  return bytes(step::text(model));
+  return step::bytes(step::text(model));
 }
 
 // Runs `part` in a process of its own. "null" where that ends badly.
@@ -244,7 +228,7 @@ int main(int argc, char** argv) {
     const std::string b = ask([](const auto& ws) { return written(ws, false); });
     const std::string c = ask([](const auto& ws) { return written(ws, true); });
     if (a == "null" && b == "null" && c == "null") continue;
-    out.case_("{\"input\":" + bytes(text.str()) + ",\"found\":" + a + ",\"written\":[" + b + "," + c + "]}");
+    out.case_("{\"input\":" + step::bytes(text.str()) + ",\"found\":" + a + ",\"written\":[" + b + "," + c + "]}");
   }
   out.end();
 }

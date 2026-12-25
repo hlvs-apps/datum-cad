@@ -8,7 +8,7 @@ use occt_gp::{Mat, Trsf, TrsfForm, XYZ};
 use occt_step::destep::{LengthUnit, Parameters, StepModelType, StepSchema};
 use occt_step::step_caf_control::{Color, ColorRgba, ColorType, Document, Label, Reader, Style, Styled, Writer};
 use occt_step::step_control;
-use occt_step::Result;
+use occt_step::{Result, StepError};
 use occt_testkit::golden;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{top_exp, IndexedMapOfShape, Location, Shape, ShapeEnum};
@@ -243,9 +243,9 @@ fn write(case: &Value, doc: &Document) -> Result<(String, BTreeMap<String, Strin
     Ok((text(writer.write_text()?.0), files))
 }
 
-fn read(name: &str, text: &str, names: bool) -> Result<Value> {
+fn read(name: &str, text: Vec<u8>, names: bool) -> Result<Value> {
     let mut reader = Reader { shuo_mode: true, ..Reader::default() };
-    reader.read(name, text.into(), Parameters { read_subshape_names: names, ..Parameters::from_static() })?;
+    reader.read(name, text, Parameters { read_subshape_names: names, ..Parameters::from_static() })?;
     let mut doc = Document::default();
     reader.transfer(&mut doc)?;
     let tree = Tree::new(&doc).json();
@@ -339,7 +339,24 @@ fn compare(name: &str) {
             }
             Err(e) => wrong.add("text", &case, Some(e.to_string())),
         }
-        let tree = read("main.stp", case["text"].as_str().unwrap(), case["names"].as_bool().unwrap());
+        let tree = read("main.stp", case["text"].as_str().unwrap().into(), case["names"].as_bool().unwrap());
+        wrong.add("tree", &case, tree.map_or_else(|e| Some(e.to_string()), |t| difference(&t, &case["tree"], "")));
+    }
+    wrong.assert();
+}
+
+/// Files of other programs, and files with a record of every class and random parameters.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn files_read_as_occt_does() {
+    let mut wrong = Wrong::default();
+    for case in golden("step_caf_files") {
+        let text = case["text"].as_str().unwrap().chars().map(|c| c as u8).collect();
+        // OCCT has no tree of a file that it cannot read.
+        let tree = match read("main.stp", text, true) {
+            Err(StepError::Syntax(_)) => Ok(Value::Null),
+            tree => tree,
+        };
         wrong.add("tree", &case, tree.map_or_else(|e| Some(e.to_string()), |t| difference(&t, &case["tree"], "")));
     }
     wrong.assert();

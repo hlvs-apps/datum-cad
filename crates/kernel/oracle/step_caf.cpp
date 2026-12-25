@@ -514,34 +514,44 @@ static std::string make(uint64_t seed) {
   return line + "}";
 }
 
+// Each case in a process of its own: OCCT crashes at some, a hidden component without a colour whose product has none either,
+// and at damaged files.
+template <class Case>
+static void apart(oracle::Out& out, const std::string& name, const Case& make_it) {
+  std::fflush(stdout);
+  const pid_t child = fork();
+  if (child == 0) {
+    alarm(60);
+    out.case_(make_it());
+    std::fflush(stdout);
+    _exit(0);
+  }
+  int status = 0;
+  waitpid(child, &status, 0);
+  if (status == 0) out.first = false;
+  else std::fprintf(stderr, "%s: OCCT ended with %d\n", name.c_str(), status);
+}
+
 int main(int argc, char** argv) {
   Message::DefaultMessenger()->ChangePrinters().Clear();
   oracle::Out out;
   out.begin("step_caf");
   if (argc > 1 && std::strcmp(argv[1], "read") == 0) {
+    const STEPCAFControl_Reader first;  // The parameter is there once there was a reader.
     Interface_Static::SetIVal("read.stepcaf.subshapes.name", 1);
     for (int i = 2; i < argc; ++i) {
       std::ifstream file(argv[i], std::ios::binary);
       std::stringstream text;
       text << file.rdbuf();
-      out.case_("{\"file\":" + json(argv[i]) + ",\"text\":" + json(text.str()) + ",\"tree\":" + read(argv[i], text.str(), 0.) + "}");
+      const std::string all = text.str();
+      const std::string name = std::string(argv[i]).substr(std::string(argv[i]).rfind('/') + 1);
+      apart(out, name, [&] {
+        return "{\"file\":" + json(name) + ",\"text\":" + step::bytes(all) + ",\"tree\":" + read("main.stp", all, 0.) + "}";
+      });
     }
   } else {
     const int first = argc > 1 ? std::atoi(argv[1]) : 1, last = argc > 2 ? std::atoi(argv[2]) : 60;
-    // Each in a process of its own: OCCT crashes at a hidden component without a colour whose product has none either.
-    for (int seed = first; seed <= last; ++seed) {
-      std::fflush(stdout);
-      const pid_t child = fork();
-      if (child == 0) {
-        out.case_(make(seed));
-        std::fflush(stdout);
-        _exit(0);
-      }
-      int status = 0;
-      waitpid(child, &status, 0);
-      if (status == 0) out.first = false;
-      else std::fprintf(stderr, "seed %d: OCCT ended with %d\n", seed, status);
-    }
+    for (int seed = first; seed <= last; ++seed) apart(out, "seed " + std::to_string(seed), [&] { return make(seed); });
   }
   out.end();
 }
