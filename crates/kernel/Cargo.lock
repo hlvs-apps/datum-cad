@@ -638,6 +638,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-probe"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-bnd",
+ "occt-bop",
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-brepfill",
+ "occt-check",
+ "occt-classify",
+ "occt-extrema2",
+ "occt-fillet",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-hlr",
+ "occt-io",
+ "occt-mesh",
+ "occt-offset",
+ "occt-parallel",
+ "occt-prim",
+ "occt-sewing",
+ "occt-shapediff",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
 name = "occt-projapprox"
 version = "0.1.0"
 dependencies = [
