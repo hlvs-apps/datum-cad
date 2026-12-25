@@ -254,7 +254,7 @@ jobs:
           echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
-  # The geometry kernel (crates/kernel), a cargo workspace of its own that nothing in datum uses yet.
+  # The geometry kernel (crates/kernel), a cargo workspace of its own. datum uses it with the feature `rust-kernel` only.
   # It needs no package of OpenCASCADE. The same container as the other jobs: its stored numbers hold for
   # one version of the C library's sine and cosine.
   kernel:

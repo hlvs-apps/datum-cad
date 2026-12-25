@@ -649,18 +649,21 @@ Everything builds and tests **natively** — no container:
 
 **The Rust kernel.** The feature `rust-kernel` of `datum-occt` and `datum-cli` puts `crates/datum-kernel` over
 `crates/kernel` in the place of OpenCASCADE. No C++ of datum is compiled (the crate `cxx` still brings a small file of
-its own), and nothing of OpenCASCADE has to be installed. Without the feature nothing of the two crates is built. The tests are the same for both kernels; many fail with the Rust one as
-long as functions are only declared (`docs/design/rust-backend.md`).
+its own), and nothing of OpenCASCADE has to be installed. Without the feature nothing of the two crates is built. The
+tests are the same for both kernels; many fail with the Rust one as long as functions are only declared
+(`docs/design/rust-backend.md`).
 
 ```sh
-cargo test -p datum-occt --features rust-kernel --test fuse_many   # one test file of datum-occt with the Rust kernel
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0   # as CI does: or the target folder grows to 90 GB
+cargo test -p datum-occt --features rust-kernel --test measure_batch   # one test file of datum-occt with the Rust kernel
 cargo test -p datum-kernel --features kernel                       # the bridge's own tests
 cargo clippy -p datum-kernel --features kernel --all-targets -- -D warnings
 cargo clippy -p datum-occt --features rust-kernel --all-targets -- -D warnings
 cargo build -p datum-cli --features rust-kernel                    # the `datum` command
 ```
 
-Both builds fit into one target folder. Only `target/debug/datum` is the one that was built last.
+Every test program links the whole kernel. So build and run single test files, not all of them at once. Both builds fit
+into one target folder. Only `target/debug/datum` is the one that was built last.
 
 FEM runtime knobs (read by the OCCT backend's `structural`, never by the
 evaluator): datum discovers the Gmsh shared library through the system loader.
