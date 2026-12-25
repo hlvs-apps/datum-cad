@@ -1,0 +1,124 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! The operations of `oracle/heal_ops.cpp`, each on one body: the shape and what the operation reports.
+
+use std::fmt::Write;
+
+use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_analysis as sa;
+use occt_shapeanalysis::shape_analysis::{FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
+
+type R = Result<Shape, Box<dyn std::error::Error>>;
+
+const STATUSES: [Status; 18] = [
+    Status::Ok, Status::Done1, Status::Done2, Status::Done3, Status::Done4, Status::Done5, Status::Done6, Status::Done7, Status::Done8,
+    Status::Done, Status::Fail1, Status::Fail2, Status::Fail3, Status::Fail4, Status::Fail5, Status::Fail6, Status::Fail7, Status::Fail8,
+];
+
+/// The statuses a tool answers to, as one number.
+fn flags(f: impl Fn(Status) -> bool) -> i32 {
+    STATUSES.iter().enumerate().map(|(i, &s)| i32::from(f(s)) << i).sum()
+}
+
+/// A number as `printf("%.17g")` writes it.
+fn num(v: f64) -> String {
+    occt_shapediff::fmt::g(v, 17)
+}
+
+fn arr(v: &[f64]) -> String {
+    format!("[{}]", v.iter().map(|x| num(*x)).collect::<Vec<_>>().join(","))
+}
+
+fn analyze(s: &Shape, said: &mut String) -> R {
+    for (nf, f) in Explorer::find(s, ShapeEnum::Face).enumerate() {
+        let f = as_f(&f);
+        let (a, b, c, d) = sa::get_face_uv_bounds(&f)?;
+        write!(said, "\nface{} outer={} {} ", nf + 1, i32::from(sa::is_outer_bound(&f)?), arr(&[a, b, c, d]))?;
+        for w in TIter::of(&f.oriented(Orientation::Forward)) {
+            let wire = as_w(&w);
+            let mut q = ShapeAnalysisWire::from_wire_face(&wire, &f, 1e-6);
+            write!(said, "\n  wire {} ", i32::from(q.perform()))?;
+            for (n, v) in [
+                ("order", q.status_order), ("connected", q.status_connected), ("curves", q.status_edge_curves), ("degenerated", q.status_degenerated),
+                ("closed", q.status_closed), ("small", q.status_small), ("selfint", q.status_self_intersection), ("lacking", q.status_lacking),
+            ] {
+                write!(said, "{n}={} ", flags(|s| decode_status(v, s)))?;
+            }
+            q.check_gaps_3d();
+            write!(said, "{} ", num(q.min_distance_3d()))?;
+            q.check_gaps_2d();
+            write!(said, "{} ", num(q.min_distance_2d()))?;
+            q.check_curve_gaps();
+            write!(said, "{} ", num(q.min_distance_3d()))?;
+            for (n, v) in [("gaps3d", q.status_gaps_3d), ("gaps2d", q.status_gaps_2d), ("curvegaps", q.status_curve_gaps)] {
+                write!(said, "{n}={} ", flags(|s| decode_status(v, s)))?;
+            }
+            write!(said, "bound={} smallarea={} area={} ", i32::from(q.check_outer_bound(true)), i32::from(q.check_small_area(&wire)), num(sa::contour_area(&wire)))?;
+            let nb = q.nb_edges();
+            for i in 1..=nb {
+                if let Some((n, p)) = q.check_notched_edges(i, 1e-4) {
+                    write!(said, "notch{i}:{n},{} ", num(p))?;
+                }
+                let wd = q.wire_data().unwrap();
+                let (e1, e2) = (wd.edge(i), wd.edge(if i == nb { 1 } else { i + 1 }));
+                if let Some((a, b, c, d)) = q.check_tail(&e1, &e2, 0.1f64.sin(), 1e-2, 1e-2) {
+                    write!(said, "tail{i}:{}{}{}{} ", i32::from(!a.is_null()), i32::from(!b.is_null()), i32::from(!c.is_null()), i32::from(!d.is_null()))?;
+                }
+            }
+            let (mut lv, mut ve, mut sm, mut se) = (IndexedMapOfShape::new(), IndexedDataMapOfShape::new(), MapOfShape::new(), MapOfShape::new());
+            let l = q.check_loop(&mut lv, &mut ve, &mut sm, &mut se);
+            write!(said, "loop={}{}{}{}{} ", i32::from(l), lv.extent(), ve.extent(), sm.extent(), se.extent())?;
+        }
+    }
+    Ok(s.clone())
+}
+
+fn projection(s: &Shape, said: &mut String) -> R {
+    for f in Explorer::find(s, ShapeEnum::Face) {
+        let mut q = ShapeAnalysisSurface::new(surface_of(&as_f(&f)).ok_or("no surface")?);
+        write!(said, "\nface {}{}", i32::from(q.is_u_closed(-1.)), i32::from(q.is_v_closed(-1.)))?;
+        write!(said, "{}{} {} ", i32::from(q.is_u_closed(1e-3)), i32::from(q.is_v_closed(1e-3)), q.nb_singularities(1e-4))?;
+        for i in 1..=q.nb_singularities(1e3) {
+            let (p, z, m, n, x, y, u) = q.singularity(i).ok_or("singularity")?;
+            write!(said, "{}{} ", arr(&[p, z.x(), z.y(), z.z(), m.x(), m.y(), n.x(), n.y(), x, y]), i32::from(u))?;
+        }
+        let mut last = Pnt2d::new(0., 0.);
+        for k in Explorer::find(&f, ShapeEnum::Edge) {
+            let (Some(c), a, b) = curve3d(&as_e(&k)) else { continue };
+            for i in 0..5 {
+                let t = f64::from(i);
+                let mut p = c.value(a + (b - a) * t / 4.)?;
+                p.translate(&Vec3::new(1e-3 * t, 2e-3 * t, -1e-3 * t));
+                let m = q.value_of_uv(p, 1e-6);
+                write!(said, "\n v {}", arr(&[m.x(), m.y(), q.gap()]))?;
+                last = q.next_value_of_uv(last, p, 1e-6, if i % 2 == 1 { -1. } else { 1e-2 });
+                write!(said, " n {}", arr(&[last.x(), last.y(), q.gap()]))?;
+                let (g, z, t) = ShapeAnalysisCurve::new().project_range(&c, &p, 1e-6, a, b, true);
+                write!(said, " c {}", arr(&[g, t, z.x()]))?;
+                let (g, z, t) = ShapeAnalysisCurve::new().project(&c, &p, 1e-6, true);
+                write!(said, " w {}", arr(&[g, t, z.x()]))?;
+            }
+        }
+    }
+    Ok(s.clone())
+}
+
+pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
+    match op {
+        "analyze" => analyze(s, said),
+        "projection" => projection(s, said),
+        "bounds" | "boundssew" => {
+            let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false) } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
+            let c = Builder.make_compound();
+            for w in [f.get_closed_wires(), f.get_open_wires()] {
+                if !w.is_null() {
+                    Builder.add(&c, w)?;
+                }
+            }
+            Ok(c.into_shape())
+        }
+        _ => {
+            write!(said, "unknown operation")?;
+            Ok(s.clone())
+        }
+    }
+}
