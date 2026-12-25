@@ -4,7 +4,10 @@
 mod offset3d;
 
 use occt_brepalgo::NormalProjection;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{GeomCurve, GeomSurface};
 use occt_testkit::{f, golden};
+use occt_topo::brep::tool;
 use occt_topo::{topods, Explorer, ShapeEnum};
 use offset3d::{dump, map, read, text, Tally};
 use serde_json::{json, Value};
@@ -56,4 +59,63 @@ fn normal_projection() {
         }
     }
     t.finish("normal projection");
+}
+
+/// Where OCCT throws, the port answers. Each place on such an answer has to be the foot of a normal from the given curve:
+/// some point of the curve lies on the normal of the face there. That needs no kernel.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn answers_where_occt_throws() {
+    let mut bad = vec![];
+    for c in golden("offset3d_normproj").iter().filter(|c| c["done"] == "x") {
+        let name = format!("{} {}", c["name"].as_str().unwrap(), c["n"]);
+        let body = read(&c["body"]);
+        let es = map(&read(&c["in"]), ShapeEnum::Edge);
+        let mut p = NormalProjection::from_shape(&body);
+        for e in es.iter() {
+            p.add(e).unwrap();
+        }
+        p.set_max_distance(f(&c["max"]));
+        p.compute3d(c["with3d"] != 0);
+        p.set_limit(c["limit"] != 0);
+        if let Err(e) = p.build() {
+            eprintln!("{name}: {e}");
+            continue;
+        }
+        let (mut worst, mut edges) = (0.0, 0);
+        for e in Explorer::find(p.projection(), ShapeEnum::Edge) {
+            let e = topods::edge(&e).unwrap();
+            let face = topods::face(p.couple(&e).unwrap()).unwrap();
+            let (given, gl, a, b) = tool::curve(&topods::edge(p.ancestor(&e).unwrap()).unwrap());
+            let given = given.unwrap();
+            let (c2d, first, last, _) = tool::curve_on_surface(&e, &face);
+            let (c2d, surface) = (c2d.unwrap(), tool::surface_transformed(&face).unwrap().unwrap());
+            edges += 1;
+            for i in 0..=20 {
+                let q = c2d.d0(first + (last - first) * f64::from(i) / 20.).unwrap();
+                let on = surface.d1(q.x(), q.y()).unwrap();
+                let normal = on.d1u.crossed(&on.d1v).normalized().unwrap();
+                let off = |t: f64| {
+                    let g = given.d0(t).unwrap().transformed(&gl.transformation());
+                    occt_gp::Vec3::from_points(&on.p, &g).crossed(&normal).magnitude()
+                };
+                let n = 4000;
+                let step = (b - a) / f64::from(n);
+                let mut t = (0..=n).map(|k| a + step * f64::from(k)).min_by(|x, y| off(*x).total_cmp(&off(*y))).unwrap();
+                let mut h = step;
+                while h > 1e-9 * (b - a) {
+                    match [t - h, t + h].into_iter().find(|x| *x >= a && *x <= b && off(*x) < off(t)) {
+                        Some(x) => t = x,
+                        None => h /= 2.,
+                    }
+                }
+                worst = f64::max(worst, off(t));
+            }
+        }
+        eprintln!("{name}: {edges} edges, {worst:e} off the normals");
+        if worst > 1e-3 {
+            bad.push(format!("{name}: {worst:e}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
