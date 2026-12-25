@@ -54,9 +54,16 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
             }
             let places = corners.map(|i| [t.nodes[i].x(), t.nodes[i].y(), t.nodes[i].z()]);
             if let Some(surface) = &surface {
-                let (u, v) = corners.iter().fold((0.0, 0.0), |s, &i| (s.0 + t.uv_nodes[i].x() / 3.0, s.1 + t.uv_nodes[i].y() / 3.0));
-                let p = surface.value(u, v)?;
-                off = off.max(distance(&places, [p.x(), p.y(), p.z()]));
+                // (Not in the middle alone: four triangles around the middle of a twisted face meet it there.)
+                const AT: [[f64; 3]; 7] =
+                    [[1., 1., 1.], [2., 1., 1.], [1., 2., 1.], [1., 1., 2.], [1., 1., 0.], [0., 1., 1.], [1., 0., 1.]];
+                for parts in AT {
+                    let all: f64 = parts.iter().sum();
+                    let at = corners.iter().zip(parts);
+                    let (u, v) = at.fold((0.0, 0.0), |s, (&i, k)| (s.0 + t.uv_nodes[i].x() * k / all, s.1 + t.uv_nodes[i].y() * k / all));
+                    let p = surface.value(u, v)?;
+                    off = off.max(distance(&places, [p.x(), p.y(), p.z()]));
+                }
             }
             triangles.push(places);
         }
