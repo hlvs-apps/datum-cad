@@ -601,11 +601,12 @@ static std::pair<std::string, TopoDS_Shape> part_of(const std::pair<std::string,
 // Two bodies whose faces and edges often lie on each other.
 static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed, bool approx, bool parts) {
   oracle::Rng r(seed);
-  // On the cylinder: the bodies of radius 6 around the axis z.
+  // Bodies around the axis z, most of radius 6.
   bool round = parts && r.next() % 2;
   auto pick = [&]() -> std::pair<std::string, TopoDS_Shape> {
-    const size_t of_radius_6[] = {8, 10, 11, l.size() - 1, l.size() - 1};
-    const auto& body = l[round ? of_radius_6[r.next() % 5] : size_t(r.next() % l.size())];
+    // Cylinder, frustum, rod, flat, cap and sector.
+    const size_t on_the_axis[] = {8, 9, 10, 11, 13, l.size() - 1, l.size() - 1};
+    const auto& body = l[round ? on_the_axis[r.next() % 7] : size_t(r.next() % l.size())];
     return parts ? part_of(body, r) : body;
   };
   auto [na, a] = pick();
