@@ -67,7 +67,8 @@ pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
                 let crosses = |t: TypeTrans| matches!(t, TypeTrans::In | TypeTrans::Out);
                 if crosses(p.transition_of_first().transition_type())
                     && crosses(p.transition_of_second().transition_type())
-                    && !(is_end(p.value(), i) && is_end(p.value(), j))
+                    && !is_end(p.value(), i)
+                    && !is_end(p.value(), j)
                 {
                     return Ok(Meeting::Crossing);
                 }
