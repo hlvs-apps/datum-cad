@@ -64,12 +64,22 @@ pub fn fault_open(w: &Wire, d: f64, tol: f64) -> Option<String> {
 /// `sides`: how far to the right of the wires their parallel is.
 #[allow(dead_code)]
 pub fn fault_shape(parallel: &Shape, spine: &Shape, sides: &[f64], tol: f64) -> Option<String> {
+    fault_of(parallel, spine, sides, tol, false)
+}
+
+/// The same for sharp corners, whose points are farther away.
+#[allow(dead_code)]
+pub fn fault_sharp(parallel: &Shape, spine: &Shape, sides: &[f64], tol: f64) -> Option<String> {
+    fault_of(parallel, spine, sides, tol, true)
+}
+
+fn fault_of(parallel: &Shape, spine: &Shape, sides: &[f64], tol: f64, sharp: bool) -> Option<String> {
     let contour = sample(spine, 1000, 1);
     let mut result = Vec::new();
     if !parallel.is_null() {
         for (p, _) in sample(parallel, 40, 20).iter().flatten() {
             let x = distance(p, &contour);
-            if (x - sides[0].abs()).abs() > tol {
+            if x < sides[0].abs() - tol || !sharp && x > sides[0].abs() + tol {
                 return Some(format!("({}, {}) of the result is {x} away", p.x(), p.y()));
             }
         }

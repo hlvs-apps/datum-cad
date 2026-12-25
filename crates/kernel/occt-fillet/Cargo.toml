@@ -14,6 +14,7 @@ occt-geom = { path = "../occt-geom" }
 occt-convert = { path = "../occt-convert" }
 occt-gce = { path = "../occt-gce" }
 occt-bnd = { path = "../occt-bnd" }
+occt-gprop = { path = "../occt-gprop" }
 occt-topo = { path = "../occt-topo" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
@@ -32,17 +33,17 @@ occt-geomfill = { path = "../occt-geomfill" }
 occt-geomplate = { path = "../occt-geomplate" }
 occt-faircurve = { path = "../occt-faircurve" }
 occt-classify = { path = "../occt-classify" }
+occt-check = { path = "../occt-check" }
 occt-sewing = { path = "../occt-sewing" }
 occt-shapefix = { path = "../occt-shapefix" }
 occt-inttools = { path = "../occt-inttools" }
+occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }
 occt-brepalgo = { path = "../occt-brepalgo" }
 occt-blend = { path = "../occt-blend" }
 occt-topopebrep = { path = "../occt-topopebrep" }
 
 [dev-dependencies]
-occt-gprop = { path = "../occt-gprop" }
-occt-check = { path = "../occt-check" }
 occt-prim = { path = "../occt-prim" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }

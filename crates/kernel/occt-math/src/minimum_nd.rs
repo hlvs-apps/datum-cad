@@ -746,12 +746,14 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            // Second derivatives that are no numbers have no smallest eigenvalue. OCCT then reads what lies before the
-            // vector: the comparisons may go either way, the matrix has no solution in all cases.
-            self.min_eigen_value = match values.min() {
-                0 => f64::NAN,
-                i => values[i],
-            };
+            let smallest = values.min();
+            if smallest == 0 {
+                // No eigenvalue is a number. OCCT reads outside the vector here.
+                self.done = false;
+                self.status = Status::FunctionError;
+                return;
+            }
+            self.min_eigen_value = values[smallest];
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {
@@ -805,21 +807,20 @@ impl NewtonMinimum {
                     }
                 }
             }
-            // Halving takes the longest step to zero in fewer turns. A step that is infinite or no number stays what it is.
-            let mut turns = 0;
             loop {
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
                 if f.value(&pts[suiv], &mut self.minimum) {
                     break;
                 }
-                self.step.multiply(0.5);
-                turns += 1;
-                if turns > 2200 {
+                // Half of a step that is null, endless or no number is that step again.
+                let half = self.step.multiplied(0.5);
+                if half.as_slice().iter().zip(self.step.as_slice()).all(|(h, s)| h == s || h.is_nan()) {
                     self.done = false;
                     self.status = Status::FunctionError;
                     return;
                 }
+                self.step.assign(&half);
             }
             if converged(self) {
                 nb_conv += 1;

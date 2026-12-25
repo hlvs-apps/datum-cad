@@ -22,6 +22,8 @@ const NO_BOX: Error = Error::Failure("BndLib_Add2dCurve");
 /// An edge of a planar face as a curve in the plane.
 pub(crate) struct SpineEdge {
     pub edge: Shape,
+    /// The number of its wire.
+    pub wire: usize,
     pub curve: Geometry,
     pub adaptor: Geom2dAdaptorCurve,
     /// The corners of its box.
@@ -54,11 +56,19 @@ fn step(p: &Pnt2d, n: &Dir2d) -> Pnt2d {
 impl SpineDistance {
     pub fn new(spine: &Face) -> Result<SpineDistance> {
         let mut curves = Vec::new();
-        for edge in Explorer::find(spine, ShapeEnum::Edge) {
-            let (c, f, l) = curve_on_face(&topods::edge(&edge)?, spine)?;
-            curves.push((edge, c, f, l));
+        let mut wires = Vec::new();
+        for (i, wire) in Explorer::find(spine, ShapeEnum::Wire).enumerate() {
+            for edge in Explorer::find(&wire, ShapeEnum::Edge) {
+                let (c, f, l) = curve_on_face(&topods::edge(&edge)?, spine)?;
+                curves.push((edge, c, f, l));
+                wires.push(i);
+            }
         }
-        Self::from_curves(curves)
+        let mut s = Self::from_curves(curves)?;
+        for (e, wire) in s.edges.iter_mut().zip(wires) {
+            e.wire = wire;
+        }
+        Ok(s)
     }
 
     /// Edges with their curves and the ranges on them.
@@ -70,7 +80,7 @@ impl SpineDistance {
             let adaptor = Geom2dAdaptorCurve::new(&c)?;
             add_curve2d(&adaptor, 0., &mut b).map_err(|_| NO_BOX)?;
             let (x1, y1, x2, y2) = b.get().map_err(|_| NO_BOX)?;
-            edges.push(SpineEdge { edge, curve: Geometry::Curve(c), adaptor, low: [x1, y1], high: [x2, y2] });
+            edges.push(SpineEdge { edge, wire: 0, curve: Geometry::Curve(c), adaptor, low: [x1, y1], high: [x2, y2] });
         }
         Ok(SpineDistance { edges })
     }

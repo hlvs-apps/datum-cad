@@ -45,10 +45,20 @@ PARTS = {
     "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
+                  "gchk_booleans_rings": ["json", "25-5027", "39-75"],
                   "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
                   "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
                   "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
+                  "gchk_booleans_placed_many": ["json", *(f"{family}-{seed}" for seed in range(1, 4) for family in
+                                                          (*range(26, 39), *range(100, 105), *range(108, 114), 121, 123, *range(126, 132), *range(134, 139))
+                                                          if (family % 100, seed) != (37, 2))],  # OCCT's fuse keeps both bodies.
                   "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
+    "gchk_chain": {"gchk_chain": "1460 1427 1225 1345 1424 1540 1409".split(), "gchk_chain_many": [str(seed) for seed in range(1001, 1201)]},
+    "gchk_contacts": {},  # Takes how many places and prints a text.
+    "gchk_tools": {"gchk_tools": ("volume-34-22 volume-0-24 volume-4-24 volume-13-22 wires-11-26 wires-8-24 wires-19-22 fuse-34-22 fuse-27-22 fuse-30-23 "
+                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22").split(),
+                   "gchk_tools_many": [f"{kind}-{family}-{seed}" for seed in (23, 24) for family in (*range(5), 6, *range(8, 14), 18, 19, 21, *range(24, 36))
+                                       for kind in ("volume", "wires", "fuse", "inside", "ray")]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
     "gchk_measure": {"gchk_measure": ["40"]},
     "gchk_query": {"gchk_query": ["json", "cflidDvn2pgsxkjaAPm", "1-3", "4-2"],

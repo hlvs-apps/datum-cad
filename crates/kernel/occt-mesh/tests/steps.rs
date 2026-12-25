@@ -7,7 +7,7 @@ use occt_mesh::edge_discret::discretize_edges;
 use occt_mesh::model_builder::ShapeVisitor;
 use occt_mesh::model_healer::heal_model;
 use occt_mesh::model_pre_processor::pre_process_model;
-use occt_mesh::{MeshAlgo, ModelData, PCurveNodes, Parameters, STATUS_FAILURE};
+use occt_mesh::{MeshAlgo, Meshed, ModelData, Parameters, STATUS_FAILURE};
 use occt_topo::brep::tool as bt;
 use occt_topo::{brep_tools, Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum};
 use std::collections::HashMap;
@@ -74,11 +74,23 @@ fn faces_one_by_one(s: &Shape) -> Vec<String> {
     let (model, params) = (&model, &params);
     let of_face = |k: usize| {
         let mut one = model_of(model, k);
+        let mut meshed = None;
         if !model.faces[k].is_set(STATUS_FAILURE) {
             let kind = one.faces[0].surface.as_ref().unwrap().get_type();
             let ModelData { faces, edges, .. } = &mut one;
-            let nodes = MeshAlgo::get_algo(kind, params).perform(&mut faces[0], 0, edges, params);
-            PCurveNodes::store(nodes, edges);
+            meshed = Some(MeshAlgo::get_algo(kind, params).perform(&mut faces[0], 0, edges, params));
+        }
+        (one, meshed)
+    };
+    let done: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..model.faces.len()).map(|k| scope.spawn(move || of_face(k))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    // Stored and read one face after the other: faces of one shape that is placed several times share their triangulation.
+    let hash = |(k, (mut one, meshed)): (usize, (ModelData, Option<Meshed>))| {
+        let ModelData { faces, edges, .. } = &mut one;
+        if let Some(meshed) = meshed {
+            meshed.store(&mut faces[0], edges);
         }
         let mut h = Hash(0xcbf29ce484222325);
         h.put(model.faces[k].status as u64);
@@ -92,10 +104,7 @@ fn faces_one_by_one(s: &Shape) -> Vec<String> {
         }
         format!("{:016x}", h.0)
     };
-    std::thread::scope(|scope| {
-        let all: Vec<_> = (0..model.faces.len()).map(|k| scope.spawn(move || of_face(k))).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
-    })
+    done.into_iter().enumerate().map(hash).collect()
 }
 
 #[test]

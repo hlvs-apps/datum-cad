@@ -112,7 +112,7 @@ fn make(d: &DataStructure, r: &mut Rng, c: &Contour, ef: &ChFiDSMap, body: &Shap
     es.set_last_point_and_tgt(p, v);
     let mut hes = HElSpine::new(es);
     let mut hsp = HSpine::new(AnySpine::Fil(sp));
-    b0::perform_el_spine(&mut hes, &mut hsp, Cont::C1, 1.0e-4, false).unwrap();
+    b0::perform_el_spine(&mut hes, &mut hsp, Cont::C1, 1.0e-4, false, None).unwrap();
     hsp.change(|s| s.append_el_spine(&hes)).unwrap();
     let sp = hsp.get();
 

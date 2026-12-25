@@ -14,7 +14,7 @@
 #include <GProp_GProps.hxx>
 #include <Message_Report.hxx>
 #include <Standard_Failure.hxx>
-#include <chrono>
+#include <ctime>
 #include <fstream>
 #include <map>
 using namespace gchk;
@@ -152,9 +152,9 @@ static int one(int family, uint64_t seed, const std::string& base, std::size_t& 
         BRepAlgoAPI_BooleanOperation b;
         b.SetArguments(p), b.SetTools(q), b.SetRunParallel(false), b.SetNonDestructive(true), b.SetFuzzyValue(c.fuzzy), b.SetGlue(BOPAlgo_GlueEnum(c.glue));
         b.SetOperation(op[0] == 's' ? BOPAlgo_SECTION : op[1] == 'o' ? BOPAlgo_COMMON : op[0] == 'f' ? BOPAlgo_FUSE : BOPAlgo_CUT);
-        const auto start = std::chrono::steady_clock::now();
+        const std::clock_t start = std::clock();
         b.Build();
-        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double t = double(std::clock() - start) / CLOCKS_PER_SEC;
         if (b.HasErrors()) said = "errors";
         else {
           said = measure(b.Shape());
