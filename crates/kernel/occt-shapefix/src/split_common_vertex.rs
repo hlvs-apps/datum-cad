@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ShapeFix_SplitCommonVertex: two wires of a face that share a vertex get one each.
 
+use crate::Result;
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
 
@@ -41,9 +42,9 @@ impl ShapeFixSplitCommonVertex {
         }
     }
 
-    pub fn perform(&mut self) {
+    pub fn perform(&mut self) -> Result<()> {
         if self.shape.is_null() || self.shape.shape_type() > ShapeEnum::Face {
-            return;
+            return Ok(());
         }
         let ctx = self.context();
         let sae = ShapeAnalysisEdge::new();
@@ -64,7 +65,7 @@ impl ShapeFixSplitCommonVertex {
                             }
                             let v = as_v(&v2);
                             let i = match new_vertices.find_index(&v2) {
-                                0 => new_vertices.add(&v2, Builder.make_vertex(&bt::pnt(&v), bt::tolerance_vertex(&v))),
+                                0 => new_vertices.add(&v2, Builder.make_vertex(&point_of(&v)?, tol_of(&v)?)),
                                 i => i,
                             };
                             let new_v = new_vertices.find_from_index(i);
@@ -88,6 +89,7 @@ impl ShapeFixSplitCommonVertex {
             }
         }
         self.shape = ctx.apply(&self.shape);
+        Ok(())
     }
 
     pub fn shape(&self) -> Shape {

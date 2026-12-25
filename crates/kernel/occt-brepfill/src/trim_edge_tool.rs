@@ -34,6 +34,22 @@ pub struct TrimEdgeTool {
     s2: Geometry,
     offset: f64,
     bis: Geom2dAdaptorCurve,
+    only_nearest: bool,
+}
+
+/// The distance of a point from a curve or point.
+pub(crate) fn distance_to(p: &Pnt2d, g: &Geometry) -> Result<f64> {
+    let c = match g {
+        Geometry::Point(q) => return Ok(p.distance(q)),
+        Geometry::Curve(c) => c,
+    };
+    let (f, l) = (c.first_parameter(), c.last_parameter());
+    let mut d = p.distance(&c.d0(f)?).min(p.distance(&c.d0(l)?));
+    let projector = ProjectPointOnCurve2d::init(p, c, f, l)?;
+    if projector.nb_points() > 0 {
+        d = d.min(projector.lower_distance()?);
+    }
+    Ok(d)
 }
 
 /// The ends of an open spine (null vertices for a closed one).
@@ -103,7 +119,29 @@ impl TrimEdgeTool {
     /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
     pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
         let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
-        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)? })
+        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false })
+    }
+
+    /// The parallel of a curve that bends more than the offset allows turns back on itself. From now on only those of
+    /// its points are crossings that have no nearer point on the curve.
+    pub fn only_nearest(mut self, yes: bool) -> TrimEdgeTool {
+        self.only_nearest = yes;
+        self
+    }
+
+    /// The crossings of the bisector with the parallel of an element.
+    fn crossings(&self, ac: &Geom2dAdaptorCurve, element: &Geometry, tol: f64) -> Result<Vec<Crossing>> {
+        let all = eval_parameters(&self.bis, ac, tol)?;
+        if !self.only_nearest {
+            return Ok(all);
+        }
+        let mut r = Vec::with_capacity(all.len());
+        for c in all {
+            if distance_to(&ac.value(c.on_first)?, element)? > self.offset.abs() - 1.0e-6 {
+                r.push(c);
+            }
+        }
+        Ok(r)
     }
 
     /// The two parallels stay away from a straight bisector: there is nothing to look for.
@@ -139,8 +177,8 @@ impl TrimEdgeTool {
         let ac2 = Geom2dAdaptorCurve::with_bounds(&c2, f, l)?;
 
         let conf = precision::confusion();
-        let mut params = eval_parameters(&self.bis, &ac1, conf)?;
-        let mut points2 = eval_parameters(&self.bis, &ac2, conf)?;
+        let mut params = self.crossings(&ac1, &self.s1, conf)?;
+        let mut points2 = self.crossings(&ac2, &self.s2, conf)?;
 
         let simple = |a: &Geom2dAdaptorCurve| matches!(a.get_type(), CurveType::Circle | CurveType::Line);
         let (mut tol_init, nn) = if simple(&ac1) && simple(&ac2) { (1.0e-9, 7) } else { (1.0e-8, 6) };
@@ -160,9 +198,24 @@ impl TrimEdgeTool {
         let mut tries = 0;
         while tries < nn && (points2.len() != params.len() || (points2.is_empty() && params.is_empty())) {
             tol_init *= 10.0;
-            params = eval_parameters(&self.bis, &ac1, tol_init)?;
-            points2 = eval_parameters(&self.bis, &ac2, tol_init)?;
+            params = self.crossings(&ac1, &self.s1, tol_init)?;
+            points2 = self.crossings(&ac2, &self.s2, tol_init)?;
             tries += 1;
+        }
+
+        if tries > 0 && simple(&ac1) && simple(&ac2) {
+            // With the large tolerances of the tries, parallels that pass each other closely look like one. OCCT takes
+            // these for crossings.
+            const FAR: f64 = 100. * precision::confusion();
+            for (list, ac) in [(&mut params, &ac1), (&mut points2, &ac2)] {
+                let mut near = Vec::with_capacity(list.len());
+                for p in list.iter() {
+                    if self.bis.value(p.on_bisector)?.distance(&ac.value(p.on_first)?) < FAR {
+                        near.push(*p);
+                    }
+                }
+                *list = near;
+            }
         }
 
         if params.is_empty() && points2.len() == 1 {
@@ -175,6 +228,7 @@ impl TrimEdgeTool {
         const TOL: f64 = 4. * 100. * precision::p_confusion();
         if params.len() == 1 && points2.len() == 1 {
             params[0].on_second = points2[0].on_first;
+            self.refine(&ac1, &ac2, &mut params)?;
             return Ok(params);
         }
         let mut i = 0;
@@ -215,7 +269,39 @@ impl TrimEdgeTool {
         for (p, q) in params.iter_mut().zip(&points2) {
             p.on_second = q.on_first;
         }
+        self.refine(&ac1, &ac2, &mut params)?;
         Ok(params)
+    }
+
+    /// The crossings lie on a bisector that is computed to about 1e-3 only. Beyond the bend radius, where the parallels
+    /// themselves cross there, Newton's method finds the exact place.
+    fn refine(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
+        if !self.only_nearest {
+            return Ok(());
+        }
+        for p in params {
+            let (mut u, mut v) = (p.on_first, p.on_second);
+            for _ in 0..20 {
+                let (a, b) = (ac1.d1(u)?, ac2.d1(v)?);
+                let gap = b.p.xy() - a.p.xy();
+                let (ta, tb) = (a.d1.xy(), b.d1.xy());
+                let det = ta.crossed(tb);
+                if det.abs() < 1.0e-6 * ta.modulus() * tb.modulus() {
+                    // Parallels that touch.
+                    break;
+                }
+                let (du, dv) = (gap.crossed(tb) / det, gap.crossed(ta) / det);
+                u += du;
+                v += dv;
+                if du.abs() < precision::p_confusion() && dv.abs() < precision::p_confusion() {
+                    if ac1.value(u)?.distance(&ac1.value(p.on_first)?) < 0.05 * self.offset.abs() {
+                        (p.on_first, p.on_second) = (u, v);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// AddOrConfuse: an end of the bisector that lies on the parallels joins the crossings, unless it is there already.

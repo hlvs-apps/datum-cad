@@ -47,13 +47,13 @@ impl Side {
     }
     /// The end that a common piece from `p1` to `p2` reaches: the vertex, how far it is, the end of the edge to keep and
     /// where to cut.
-    fn end_at(&self, p1: f64, p2: f64, pnt1: &Pnt, pnt2: &Pnt, max_tol_vert: f64) -> Option<(Vertex, f64, f64, f64)> {
+    fn end_at(&self, p1: f64, p2: f64, pnt1: &Pnt, pnt2: &Pnt, max_tol_vert: f64) -> Result<Option<(Vertex, f64, f64, f64)>> {
         let sae = ShapeAnalysisEdge::new();
         let (a, b) = (self.a, self.b);
         let reversed = self.edge.orientation() == Orientation::Reversed;
         let mut found: Option<(Vertex, f64)> = None;
         for (v, at_start) in [(sae.first_vertex(&self.edge), true), (sae.last_vertex(&self.edge), false)] {
-            let pv = bt::pnt(&v);
+            let pv = point_of(&v)?;
             let maxdist = max(pnt1.distance(&pv), pnt2.distance(&pv));
             let end = if reversed == at_start { b } else { a };
             let pdist = max((end - p1).abs(), (end - p2).abs());
@@ -61,12 +61,12 @@ impl Side {
                 found = Some((v, maxdist));
             }
         }
-        let (v, newtol) = found?;
+        let Some((v, newtol)) = found else { return Ok(None) };
         let dista = (a - p1).abs() + (a - p2).abs();
         let distb = (b - p1).abs() + (b - p2).abs();
         let pend = if dista > distb { a } else { b };
         let cut = if (pend - p1).abs() > (pend - p2).abs() { p2 } else { p1 };
-        Some((v, newtol, pend, cut))
+        Ok(Some((v, newtol, pend, cut)))
     }
 }
 
@@ -184,7 +184,7 @@ impl ShapeFixIntersectionTool {
             }
         }
         let b_ = Builder;
-        let dist = p1.distance(&bt::pnt(vert));
+        let dist = p1.distance(&point_of(vert)?);
         if dist > preci {
             b_.update_vertex_tol(vert, dist)?;
         }
@@ -304,8 +304,8 @@ impl ShapeFixIntersectionTool {
         let sae = ShapeAnalysisEdge::new();
         let (v1f, v1l) = (sae.first_vertex(edge1), sae.last_vertex(edge1));
         let (v2f, v2l) = (sae.first_vertex(edge2), sae.last_vertex(edge2));
-        let d = |a: &Vertex, b: &Vertex| bt::pnt(a).distance(&bt::pnt(b));
-        let (d11, d12, d21, d22) = (d(&v1f, &v2f), d(&v1f, &v2l), d(&v1l, &v2f), d(&v1l, &v2l));
+        let d = |a: &Vertex, b: &Vertex| -> Result<f64> { Ok(point_of(a)?.distance(&point_of(b)?)) };
+        let (d11, d12, d21, d22) = (d(&v1f, &v2f)?, d(&v1f, &v2l)?, d(&v1l, &v2f)?, d(&v1l, &v2l)?);
         // The vertex that stays, the one it replaces, and whether that is the first of the second edge.
         let (stays, goes, dist, first) = if d11 < d12 && d11 < d21 && d11 < d22 {
             (&v1f, &v2f, d11, true)
@@ -316,7 +316,7 @@ impl ShapeFixIntersectionTool {
         } else {
             (&v1l, &v2l, d22, false)
         };
-        let tolv = max(bt::tolerance_vertex(stays), bt::tolerance_vertex(goes));
+        let tolv = max(tol_of(stays)?, tol_of(goes)?);
         if goes.is_same(stays) || dist >= tolv {
             return Ok(false);
         }
@@ -354,10 +354,10 @@ impl ShapeFixIntersectionTool {
         let sae = ShapeAnalysisEdge::new();
         let pi1 = side1.point(sas, param1)?;
         let (v1, v2) = (sae.first_vertex(edge2), sae.last_vertex(edge2));
-        let (d1, d2) = (pi1.distance(&bt::pnt(&v1)), pi1.distance(&bt::pnt(&v2)));
+        let (d1, d2) = (pi1.distance(&point_of(&v1)?), pi1.distance(&point_of(&v2)?));
         let (v, dist) = if d1 < d2 { (v1, d1) } else { (v2, d2) };
         let need_split = !(v.is_same(&sae.first_vertex(&side1.edge)) || v.is_same(&sae.last_vertex(&side1.edge)));
-        let tol_v = max((dist / 2.) * 1.00001, bt::tolerance_vertex(&v));
+        let tol_v = max((dist / 2.) * 1.00001, tol_of(&v)?);
         if (need_split || always) && self.split_edge1(sewd, face, *num1, param1, &v, tol_v, boxes)? {
             Builder.update_vertex_tol(&v, tol_v)?;
             *max_tol_vert = max(*max_tol_vert, tol_v);
@@ -376,7 +376,7 @@ impl ShapeFixIntersectionTool {
         let sf = ctx.apply(face);
         let mut max_tol_vert = 0.0;
         for v in Explorer::find(&sf, ShapeEnum::Vertex) {
-            max_tol_vert = max(max_tol_vert, bt::tolerance_vertex(&as_v(&v)));
+            max_tol_vert = max(max_tol_vert, tol_of(&as_v(&v))?);
         }
         if self.max_tol < max_tol_vert {
             max_tol_vert = self.max_tol;
@@ -438,13 +438,13 @@ impl ShapeFixIntersectionTool {
                     // An edge that crosses near one of its ends is cut there.
                     let mut cut_near_end = |s: &Side, p: &Pnt, param: f64| -> Result<bool> {
                         let (vf, vl) = (sae.first_vertex(&s.edge), sae.last_vertex(&s.edge));
-                        let (dist1, dist2) = (p.distance(&bt::pnt(&vf)), p.distance(&bt::pnt(&vl)));
+                        let (dist1, dist2) = (p.distance(&point_of(&vf)?), p.distance(&point_of(&vl)?));
                         let distmin = if dist2 < dist1 { dist2 } else { dist1 };
                         if dist1 == dist2 || distmin >= *max_tol_vert {
                             return Ok(false);
                         }
                         v = if dist1 < dist2 { vf } else { vl };
-                        tol_v = max(distmin * 1.00001, bt::tolerance_vertex(&v));
+                        tol_v = max(distmin * 1.00001, tol_of(&v)?);
                         b_.update_vertex_tol(&v, tol_v)?;
                         let pend = if (s.a - param).abs() > (s.b - param).abs() { s.a } else { s.b };
                         let modif = self.cut_edge(&s.edge, pend, param, face)?;
@@ -524,15 +524,15 @@ impl ShapeFixIntersectionTool {
         let mut newtol = 0.0;
         // The common piece reaches an end: the edge is cut back to it.
         let mut cut_at_end = |s: &Side, p1: f64, p2: f64, pnt1: &Pnt, pnt2: &Pnt| -> Result<bool> {
-            let Some((v, tol, pend, cut)) = s.end_at(p1, p2, pnt1, pnt2, *max_tol_vert) else { return Ok(false) };
+            let Some((v, tol, pend, cut)) = s.end_at(p1, p2, pnt1, pnt2, *max_tol_vert)? else { return Ok(false) };
             if self.cut_edge(&s.edge, pend, cut, face)? {
                 *nb_cut += 1;
             }
             newtol = tol;
-            if newtol > bt::tolerance_vertex(&v) {
+            if newtol > tol_of(&v)? {
                 b_.update_vertex_tol(&v, newtol)?;
             } else {
-                newtol = bt::tolerance_vertex(&v);
+                newtol = tol_of(&v)?;
             }
             new_v = v;
             Ok(true)
@@ -580,20 +580,20 @@ impl ShapeFixIntersectionTool {
         if tol_v1 > *max_tol_vert || tol_v2 > *max_tol_vert {
             return NEXT;
         }
-        let at_vertex = |p: &Pnt, tol: f64| {
+        let at_vertex = |p: &Pnt, tol: f64| -> Result<(i32, Vertex)> {
             let mut n = 0;
             let mut new = Vertex::default();
             for v in [&v1, &v2] {
-                let t = max(tol, bt::tolerance_vertex(v));
-                if p.distance(&bt::pnt(v)) < t {
-                    new = b_.make_vertex(&bt::pnt(v), t).oriented(v.orientation());
+                let t = max(tol, tol_of(v)?);
+                if p.distance(&point_of(v)?) < t {
+                    new = b_.make_vertex(&point_of(v)?, t).oriented(v.orientation());
                     n += 1;
                 }
             }
-            (n, new)
+            Ok((n, new))
         };
-        let (key1, mut new_v1) = at_vertex(&p01, tol_v1);
-        let (key2, mut new_v2) = at_vertex(&p02, tol_v2);
+        let (key1, mut new_v1) = at_vertex(&p01, tol_v1)?;
+        let (key2, mut new_v2) = at_vertex(&p02, tol_v2)?;
         if key1 > 1 || key2 > 1 {
             return NEXT;
         }
@@ -631,7 +631,7 @@ impl ShapeFixIntersectionTool {
         }
         // Ends of the second edge that lie in the new vertices take them over.
         let mut ends = [sae.first_vertex(&edge2), sae.last_vertex(&edge2)];
-        let points = [bt::pnt(&ends[0]), bt::pnt(&ends[1])];
+        let points = [point_of(&ends[0])?, point_of(&ends[1])?];
         let mut keys = [0, 0];
         for (k, (p, new_v, tol)) in [(&p01, &new_v1, &mut tol_v1), (&p02, &new_v2, &mut tol_v2)].into_iter().enumerate() {
             for i in 0..2 {
@@ -714,7 +714,7 @@ impl ShapeFixIntersectionTool {
         }
         let mut max_tol_vert = 0.0;
         for v in Explorer::find(face, ShapeEnum::Vertex) {
-            max_tol_vert = max(max_tol_vert, bt::tolerance_vertex(&as_v(&v)));
+            max_tol_vert = max(max_tol_vert, tol_of(&as_v(&v))?);
         }
         let Some(surf) = surface_of(face) else { return Ok(false) };
         let sas = ShapeAnalysisSurface::new(surf);
@@ -861,11 +861,11 @@ impl ShapeFixIntersectionTool {
         let (v1, v2) = (sae.first_vertex(edge1), sae.last_vertex(edge1));
         let mut is_modified = false;
         for (s, p1, p2, pnt1, pnt2) in [(&s1, p11, p12, &pnt11, &pnt12), (&s2, p21, p22, &pnt21, &pnt22)] {
-            let Some((v, newtol, pend, cut)) = s.end_at(p1, p2, pnt1, pnt2, pair.max_tol_vert) else { continue };
+            let Some((v, newtol, pend, cut)) = s.end_at(p1, p2, pnt1, pnt2, pair.max_tol_vert)? else { continue };
             if !self.cut_edge(&s.edge, pend, cut, face)? {
                 return NEXT;
             }
-            if newtol > bt::tolerance_vertex(&v) {
+            if newtol > tol_of(&v)? {
                 b_.update_vertex_tol(&v, newtol * 1.00001)?;
             }
             is_modified = true;
@@ -911,9 +911,9 @@ impl ShapeFixIntersectionTool {
             let mut n = 0;
             let mut new = Vertex::default();
             for v in [&v1, &v2] {
-                if p.distance(&bt::pnt(v)) < max(tol, bt::tolerance_vertex(v)) {
+                if p.distance(&point_of(v)?) < max(tol, tol_of(v)?) {
                     new = v.clone();
-                    if tol > bt::tolerance_vertex(v) {
+                    if tol > tol_of(v)? {
                         b_.update_vertex_tol(&new, tol)?;
                     }
                     n += 1;
@@ -958,7 +958,7 @@ impl ShapeFixIntersectionTool {
         }
         let mut seg_e = sewd1.edge(numseg1);
         let mut ends = [sae.first_vertex(&edge2), sae.last_vertex(&edge2)];
-        let points = [bt::pnt(&ends[0]), bt::pnt(&ends[1])];
+        let points = [point_of(&ends[0])?, point_of(&ends[1])?];
         let mut keys = [0, 0];
         for (k, (p, new_v, tol)) in [(&p01, &new_v1, &mut tol_v1), (&p02, &new_v2, &mut tol_v2)].into_iter().enumerate() {
             for i in 0..2 {

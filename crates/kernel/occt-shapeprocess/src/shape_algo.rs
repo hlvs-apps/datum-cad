@@ -38,14 +38,14 @@ pub struct Connection {
 }
 
 /// ConnectNextWire: adds a wire at the end of the one that is analysed, each turned when that brings their ends together.
-pub fn connect_next_wire(saw: &mut ShapeAnalysisWire, next: &mut WireData, maxtol: f64) -> Connection {
+pub fn connect_next_wire(saw: &mut ShapeAnalysisWire, next: &mut WireData, maxtol: f64) -> Result<Connection> {
     let mut r = Connection { done: true, ..Connection::default() };
     if next.nb_edges() == 0 {
-        return r;
+        return Ok(r);
     }
     let is_empty = saw.wire_data().is_none_or(|w| w.nb_edges() == 0);
     if !is_empty {
-        let (_, tail_head, tail_tail, head_tail, head_head) = saw.check_shape_connect(&next.wire(), maxtol);
+        let (_, tail_head, tail_tail, head_tail, head_head) = saw.check_shape_connect(&next.wire(), maxtol)?;
         let has = |s| saw.last_check_status(s);
         let precision = saw.precision();
         r.distance = tail_head;
@@ -73,7 +73,7 @@ pub fn connect_next_wire(saw: &mut ShapeAnalysisWire, next: &mut WireData, maxto
             w.add_wire_data(next, 0);
         }
     }
-    r
+    Ok(r)
 }
 
 /// The poles of a polyline between points that lie on one another, as ranges with the number of the first knot. What
@@ -245,13 +245,13 @@ impl Walk {
 
 /// HomoWires: two wires over the same shares of their parameters, with as many edges one as the other.
 pub fn homo_wires(w1: &Wire, w2: &Wire) -> Result<Option<(Wire, Wire)>> {
-    let ordered = |w: &Wire| {
+    let ordered = |w: &Wire| -> Result<Wire> {
         let mut sfw = ShapeFixWire::new();
         sfw.load(w);
-        sfw.fix_reorder(false);
-        sfw.wire()
+        sfw.fix_reorder(false)?;
+        Ok(sfw.wire())
     };
-    let (w1, w2) = (ordered(w1), ordered(w2));
+    let (w1, w2) = (ordered(w1)?, ordered(w2)?);
     let walk = |w: &Wire| -> Result<(Walk, f64)> {
         let edges: Vec<Edge> = TIter::of(w).map(|e| as_e(&e)).collect();
         let length = edges.iter().map(|e| { let (_, _, f, l) = bt::curve(e); l - f }).fold(0., |a, b| a + b);

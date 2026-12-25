@@ -239,7 +239,7 @@ impl WireDivide {
                 continue;
             }
             let v = as_v(&x);
-            let (p, sac) = (bt::pnt(&v), ShapeAnalysisCurve::new());
+            let (p, sac) = (point_of(&v)?, ShapeAnalysisCurve::new());
             let par = match (&c3, &on_surface) {
                 (Some(c), _) => sac.project_range(c, &p, self.tool.precision(), af, al, false).2,
                 (None, Some(c)) => sac.project_adaptor(c, &p, self.tool.precision(), true).2,
@@ -257,6 +257,9 @@ impl WireDivide {
         let has_curve3d = self.edge_divide.has_curve3d;
         let (surf, loc) = if self.face.is_null() { (None, Location::default()) } else { bt::surface(&self.face) };
         let (v1o, v2o) = (top_exp::first_vertex(e, false), top_exp::last_vertex(e, false));
+        if v1o.is_null() || v2o.is_null() {
+            return Err(Error::InvalidInput("ShapeUpgrade_WireDivide: an edge without vertices"));
+        }
         let is_forward = e.orientation() == Orientation::Forward;
         let tol_edge = bt::tolerance_edge(e);
         let is_deg = bt::degenerated(e);
@@ -282,7 +285,7 @@ impl WireDivide {
         self.status |= encode_status(Status::Done1);
         let res_wire = Builder.make_wire();
         let mut nb_edges = 0;
-        let mut pnt_v1 = bt::pnt(&v1);
+        let mut pnt_v1 = point_of(&v1)?;
         let small = SmallCurves { edge: e, face: &self.face, precision: min_tol, split3d: &split3d, split2d: &split2d };
         // The first piece of a run of small ones: its number and its first parameter.
         let mut run: Option<(usize, f64)> = None;
@@ -366,7 +369,7 @@ impl WireDivide {
             let (a, b) = if has_curve3d { (f3, l3) } else { (f2, l2) };
             let mut kept = InnerVertices::new();
             for (old, par) in inner {
-                let new = TransferParametersProj::copy_nm_vertex_edge(&old, &new_edge, e);
+                let new = TransferParametersProj::copy_nm_vertex_edge(&old, &new_edge, e)?;
                 ctx.replace(&old, &new);
                 if (par - a).abs() <= P_CONFUSION {
                     ctx.replace(&new, &v1);

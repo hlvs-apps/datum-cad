@@ -12,6 +12,7 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::brep_lib::{build_curve3d, build_curves3d};
 use occt_brepbuilder2::reshape::Substitution;
 use occt_classify::lprop::CLProps2d;
+use occt_extrema2::ext_pc2d::ExtPC2d;
 use occt_geom::geom2d::{Circle2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, OffsetCurve2d, TrimmedCurve2d};
 use occt_geom::{
     Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomCurve, GeomSurface, HSurface, Shape as Continuity,
@@ -21,7 +22,7 @@ use occt_gp::{gp, precision, Ax2d, Circ2d, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3,
 use occt_mat2d::bisector::Bisec;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer as MatExplorer, LinkTopoBilo};
 use occt_mat2d::mat::{NodeId, Side};
-use occt_mat2d::mat2d::cut_curve;
+use occt_mat2d::mat2d::{cut_curve, Geometry};
 use occt_mat2d::offset_adaptor::{offset_circle, offset_line};
 use occt_mat2d::JoinType;
 use occt_topo::brep::tool as bt;
@@ -30,7 +31,7 @@ use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfSha
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
-use crate::trim_edge_tool::{extends, Crossing, Ends, TrimEdgeTool};
+use crate::trim_edge_tool::{distance_to, extends, Crossing, Ends, TrimEdgeTool};
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -165,6 +166,8 @@ pub struct OffsetWire {
     map_spine: IndexedDataMapOfShape<Shape>,
     call_gen: bool,
     error: Option<Error>,
+    /// Edges that bend more than the offset allows are in the spine.
+    beyond_bend: bool,
 }
 
 /// What KPartCircle makes: nothing when the radius would vanish.
@@ -190,9 +193,14 @@ fn k_part_circle(
     }
     let (c, loc, _, _) = bt::curve(&e);
     let Some(c) = c else { return Ok(None) };
-    let is_circle = match &*c {
-        Curve::Trimmed(t) => matches!(&**t.basis_curve(), Curve::Circle(_)),
-        c => matches!(c, Curve::Circle(_)),
+    let is_circle = match match &*c {
+        Curve::Trimmed(t) => &**t.basis_curve(),
+        c => c,
+    } {
+        Curve::Circle(_) => true,
+        // An ellipse with equal axes. In OCCT it ends in the map of the bisectors, which breaks off.
+        Curve::Ellipse(e) => e.major_radius() - e.minor_radius() <= CONF,
+        _ => false,
     };
     if !((is_circle && bt::is_closed(&e)) || is_open_result) {
         return Ok(None);
@@ -206,11 +214,17 @@ fn k_part_circle(
     }
     let oc: Curve2d = match ahc.get_type() {
         CurveType::Line => Line2d::from_lin2d(&offset_line(&ahc.line()?, an_offset)?).into(),
-        CurveType::Circle => {
-            if !bt::is_closed(&e) {
+        t @ (CurveType::Circle | CurveType::Ellipse) if is_circle || t == CurveType::Circle => {
+            let circ = if t == CurveType::Circle {
+                ahc.circle()?
+            } else {
+                let e = ahc.ellipse()?;
+                Circ2d::from_ax22d(e.axis(), e.major_radius())?
+            };
+            // OCCT forgets that the circle may run clockwise in the plane, and offsets it to the wrong side.
+            if !bt::is_closed(&e) || !circ.is_direct() {
                 an_offset *= -1.;
             }
-            let circ = ahc.circle()?;
             if an_offset > 0. || an_offset.abs() < circ.radius() {
                 Circle2d::from_circ2d(&Circ2d::from_ax22d(circ.position(), circ.radius() + an_offset)?).into()
             } else {
@@ -255,6 +269,7 @@ impl OffsetWire {
             map_spine: IndexedDataMapOfShape::new(),
             call_gen: false,
             error: None,
+            beyond_bend: false,
         }
     }
 
@@ -359,15 +374,46 @@ impl OffsetWire {
             return Ok(true);
         }
 
-        let old_work_spine = self.work_spine.clone();
         let bad_edges = check_bad_edges(&self.work_spine, offset, &self.bilo, &self.link)?;
-        if !bad_edges.is_empty() {
-            // Edges that bend more than the offset allows become chains of segments.
+        let mut chains = Vec::new();
+        for c in circles_that_meet(&self.work_spine, offset)? {
+            let e = topods::edge(&c.oriented(Orientation::Forward))?;
+            let (_, ct2d) = trimmed_on_face(&e, &self.work_spine)?;
+            let parts = edges_of_cuts(&e, &cut_equally(&ct2d, 3)?)?;
+            chains.push((c, parts.into_iter().map(Edge::into_shape).collect()));
+        }
+        if bad_edges.is_empty() {
+            return self.perform_with_chains(&chains, offset, alt);
+        }
+
+        // Edges that bend more than the offset allows. Their parallels turn back on themselves: the parts that count
+        // are looked for first, and if that does not give the whole parallel, the edges become chains of segments. OCCT
+        // takes the segments always.
+        if self.join_type == JoinType::Arc && !self.is_open_result {
+            let (map_spine, work_spine) = (self.map_spine.clone(), self.work_spine.clone());
+            self.beyond_bend = true;
+            let r = self.perform_with_chains(&chains, offset, alt);
+            self.beyond_bend = false;
+            if r.is_ok_and(|_| self.is_done) && self.is_whole_parallel(offset).unwrap_or(false) {
+                return Ok(false);
+            }
+            (self.map_spine, self.work_spine) = (map_spine, work_spine);
+        }
+        for an_e in bad_edges {
+            let chain = self.segments_of(&topods::edge(&an_e)?, offset)?;
+            chains.push((an_e, chain));
+        }
+        self.perform_with_chains(&chains, offset, alt)
+    }
+
+    /// Perform with some edges replaced by others; true where OCCT returns from Perform at once.
+    fn perform_with_chains(&mut self, chains: &[(Shape, Vec<Shape>)], offset: f64, alt: f64) -> Result<bool> {
+        let old_work_spine = self.work_spine.clone();
+        if !chains.is_empty() {
             let mut subst = Substitution::new();
-            for an_e in &bad_edges {
-                let chain = self.segments_of(&topods::edge(an_e)?, offset)?;
-                self.update_map_spine(an_e, &chain)?;
-                subst.substitute(an_e, &chain);
+            for (an_e, chain) in chains {
+                self.update_map_spine(an_e, chain)?;
+                subst.substitute(an_e, chain);
             }
             let mut wires = Vec::new();
             for wire in TIterator::of(&self.work_spine) {
@@ -405,6 +451,60 @@ impl OffsetWire {
         let r = self.perform_with_bilo(&old_work_spine, offset, &bilo, &link, self.join_type, alt);
         (self.bilo, self.link) = (bilo, link);
         r.map(|()| false)
+    }
+
+    /// Whether the pieces in the map are the parallel of the spine at the offset, all of it, as far as points on every
+    /// edge can tell: a point of a piece has no point of the spine nearer than the offset, and a point at the offset
+    /// from an edge that has none nearer lies on a piece.
+    fn is_whole_parallel(&self, offset: f64) -> Result<bool> {
+        const TOL: f64 = 1.0e-5;
+        const N: i32 = 16;
+        let mut spine = Vec::new();
+        for x in Explorer::find(&self.work_spine, ShapeEnum::Edge) {
+            let e = topods::edge(&x)?;
+            let (c, f, l) = curve_on_face(&e, &self.work_spine)?;
+            let c: HCurve2d = Arc::new(TrimmedCurve2d::with_defaults(c, f, l)?.into());
+            spine.push((x, c));
+        }
+        let is_near = |p: &Pnt2d| -> Result<bool> {
+            for (_, c) in &spine {
+                if distance_to(p, &Geometry::Curve(c.clone()))? < offset - TOL {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let share = |f: f64, l: f64, i: i32| f + (l - f) * (f64::from(i) + 0.5) / f64::from(N);
+        for x in self.map.values.iter().flatten() {
+            let (c, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
+            let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+            for i in 0..N {
+                if is_near(&c.d0(share(f, l, i))?)? {
+                    return Ok(false);
+                }
+            }
+        }
+        for (x, c) in &spine {
+            let mut ranges = Vec::new();
+            for piece in self.map.get(x).into_iter().flatten() {
+                let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(piece)?);
+                ranges.push((f, l));
+            }
+            let (f, l) = (c.first_parameter(), c.last_parameter());
+            let side = if x.orientation() == Orientation::Reversed { offset } else { -offset };
+            for i in 0..N {
+                let u = share(f, l, i);
+                let d = c.d1(u)?;
+                let t = Dir2d::from_vec(&d.d1)?;
+                let q = Pnt2d::new(d.p.x() + side * t.y(), d.p.y() - side * t.x());
+                let margin = 1.0e-3 * (l - f);
+                let at_end = ranges.iter().any(|r| (u - r.0).abs() < margin || (u - r.1).abs() < margin);
+                if !at_end && is_near(&q)? == ranges.iter().any(|r| u > r.0 && u < r.1) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The segments that stand in for an edge, as close to it as a hundredth of the offset.
@@ -565,7 +665,7 @@ impl OffsetWire {
             }
 
             let (g1, g2) = (locus.geom_elt(arc.first_element)?, locus.geom_elt(arc.second_element)?);
-            let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?;
+            let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?.only_nearest(self.beyond_bend);
             let mut params = trim.intersect_with(&e[0], &e[1], s[0], s[1], &ends, self.join_type, open)?;
             let mut verts: Vec<Shape> = Vec::new();
             for p in &params {
@@ -1092,13 +1192,7 @@ fn join_wire(
 /// CutEdge: the parts of an edge between the extrema of its curvature and its points of inflexion; none when it stays
 /// whole. `force_cut` 1: at least two parts, 2: at least three.
 fn cut_edge(e: &Edge, f: &Face, force_cut: i32) -> Result<Vec<Edge>> {
-    let builder = Builder;
-    let tol = bt::tolerance_edge(e);
-    let (v1, v2) = vertices(e, false);
-    let (c2d, _, _) = curve_on_face(e, f)?;
-    // The range is that of the 3D curve.
-    let (c, first, last) = bt::curve_transformed(e)?;
-    let ct2d = TrimmedCurve2d::with_defaults(c2d, first, last)?;
+    let ((first, last), ct2d) = trimmed_on_face(e, f)?;
     if matches!(&**ct2d.basis_curve(), Curve2d::Circle(_)) && (first - last).abs() >= PI {
         return Ok(Vec::new());
     }
@@ -1121,7 +1215,22 @@ fn cut_edge(e: &Edge, f: &Face, force_cut: i32) -> Result<Vec<Edge>> {
         }
         _ => {}
     }
+    edges_of_cuts(e, &curves)
+}
 
+/// The pcurve of an edge in the range of its 3D curve, and this range.
+fn trimmed_on_face(e: &Edge, f: &Face) -> Result<((f64, f64), TrimmedCurve2d)> {
+    let (c2d, _, _) = curve_on_face(e, f)?;
+    let (_, first, last) = bt::curve_transformed(e)?;
+    Ok(((first, last), TrimmedCurve2d::with_defaults(c2d, first, last)?))
+}
+
+/// An edge for each part of the curve of an edge, with new vertices between them.
+fn edges_of_cuts(e: &Edge, curves: &[TrimmedCurve2d]) -> Result<Vec<Edge>> {
+    let builder = Builder;
+    let tol = bt::tolerance_edge(e);
+    let (v1, v2) = vertices(e, false);
+    let (c, _, _) = bt::curve_transformed(e)?;
     let nb = curves.len();
     let mut cuts = Vec::with_capacity(nb);
     let mut vf = v1;
@@ -1456,13 +1565,71 @@ fn check_bad_edges(spine: &Face, offset: f64, locus: &BisectingLocus, link: &Lin
                 }
                 Ok(false)
             };
-            if is_bad(first)? || is_bad(last)? {
+            // OCCT looks at the ends only, because the edges are cut at the extrema of their curvature. The cuts miss
+            // an extremum at a knot, where the curvature has a corner.
+            let mut is_any = is_bad(first)? || is_bad(last)?;
+            for w in ac.intervals(Continuity::C3)?.windows(2) {
+                const N: i32 = 8;
+                for i in 0..N {
+                    is_any = is_any || is_bad(w[0] + (w[1] - w[0]) * f64::from(i) / f64::from(N))?;
+                }
+            }
+            if is_any {
                 bad.push(se.clone());
                 map.add(se);
             }
         }
     }
     Ok(bad)
+}
+
+/// The whole circles whose parallel meets the parallel of another wire. The map of bisectors takes a circle for one
+/// element, which can only stay whole or vanish: these circles have to be cut. OCCT does not cut them, and gives
+/// whole circles that cross each other or trims them at wrong points.
+fn circles_that_meet(spine: &Face, offset: f64) -> Result<Vec<Shape>> {
+    let wires: Vec<Shape> = TIterator::of(spine).collect();
+    let mut r = Vec::new();
+    if wires.len() < 2 {
+        return Ok(r);
+    }
+    let mut curves = Vec::with_capacity(wires.len());
+    for w in &wires {
+        let edges: Vec<Shape> = TIterator::of(w).collect();
+        let mut c = Vec::with_capacity(edges.len());
+        for e in &edges {
+            let (g, f, l) = curve_on_face(&topods::edge(e)?, spine)?;
+            c.push(Geom2dAdaptorCurve::with_bounds(&g, f, l)?);
+        }
+        curves.push((edges, c));
+    }
+    for (i, (edges, c)) in curves.iter().enumerate() {
+        let ([e], [circle]) = (edges.as_slice(), c.as_slice()) else { continue };
+        if circle.get_type() != CurveType::Circle || !bt::is_closed(e) {
+            continue;
+        }
+        let circ = circle.circle()?;
+        // The wires do not cross: the points of another one that are nearest to the circle are nearest to its centre
+        // or farthest from it.
+        let mut gap = f64::MAX;
+        for (_, c) in curves.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c) {
+            for c in c {
+                let mut points = vec![c.d0(c.first_parameter())?, c.d0(c.last_parameter())?];
+                let ext = ExtPC2d::new(circ.location(), c, 1.0e-10)?;
+                if ext.is_done() {
+                    for k in 1..=ext.nb_ext()? {
+                        points.push(ext.point(k)?.value());
+                    }
+                }
+                for p in points {
+                    gap = gap.min((p.distance(circ.location()) - circ.radius()).abs());
+                }
+            }
+        }
+        if gap <= 2. * offset + CONF {
+            r.push(e.clone());
+        }
+    }
+    Ok(r)
 }
 
 /// PerformCurve: points on a curve that keep to a deflection.

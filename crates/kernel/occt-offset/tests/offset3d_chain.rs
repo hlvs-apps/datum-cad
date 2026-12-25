@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffset_Inter3d`, `BRepOffset_Inter2d` and `BRepOffset_MakeLoops` against OCCT, step by step as
-//! `BRepOffset_MakeOffset` calls them (`oracle/offset3d_steps.cpp`).
+//! `BRepOffset_MakeOffset` calls them (`oracle/offset3d_chain.cpp`).
 //!
 //! The state before a chain of steps comes from OCCT. After each step the state is written as the oracle writes it.
 
@@ -91,7 +91,7 @@ impl<'a> Snap<'a> {
     /// The parallel faces, and what is in them.
     fn offsets(&mut self, n: &str, m: &'a DataMapOfShapeOffset) {
         let mut sub = IndexedMapOfShape::new();
-        for i in &self.lists["comp"] {
+        for i in self.lists["comp"].iter().chain(&self.lists["added"]) {
             if let Some(o) = m.seek(&self.w.v[*i as usize]) {
                 occt_topo::top_exp::map_shapes_all(o.face(), &mut sub, true, true);
             }
@@ -99,13 +99,15 @@ impl<'a> Snap<'a> {
         self.list(&format!("{n}.sub"), sub.keys());
         self.rel(n, |s| m.seek(s).map(|o| vec![o.face().as_shape().clone()]));
     }
-    /// The faces, their edges and vertices, and the closing faces.
-    fn seeds(&mut self, comp: &Shape, caps: &IndexedMapOfShape) {
+    /// The faces, their edges and vertices, the closing faces, and the faces that BRepOffset_Analyse adds between tangent
+    /// faces with different offsets.
+    fn seeds(&mut self, comp: &Shape, caps: &IndexedMapOfShape, added: &[Shape]) {
         self.list("comp", &TIterator::of(comp).collect::<Vec<_>>());
         let mut m = map(comp, ShapeEnum::Edge);
         occt_topo::top_exp::map_shapes(comp, ShapeEnum::Vertex, &mut m);
         self.list("sub", m.keys());
         self.list("caps", caps.keys());
+        self.list("added", added);
     }
     fn finish(mut self) -> (Value, String) {
         let mut done = vec![IndexedMapOfShape::new(); self.rels.len()];
@@ -259,6 +261,8 @@ struct Case<'a> {
     angle: f64,
     planar: bool,
     solid: bool,
+    /// Faces with an offset of their own, by their place in the compound of faces.
+    own: Vec<(usize, f64)>,
 }
 
 impl Case<'_> {
@@ -266,7 +270,12 @@ impl Case<'_> {
         let mut a = Analyse::new();
         if !self.arc && self.inter && self.planar {
             a.set_offset_value(self.off);
-            a.set_face_offset_map(&DataMapOfShapeReal::new());
+            let faces: Vec<Shape> = TIterator::of(comp).collect();
+            let mut m = DataMapOfShapeReal::new();
+            for (i, off) in &self.own {
+                m.bind(&faces[*i], *off);
+            }
+            a.set_face_offset_map(&m);
         }
         a.perform(comp, self.angle)?;
         Ok(a)
@@ -333,7 +342,15 @@ fn by_inter(t: &mut Check) -> Res<()> {
     let mut sf = b.offsets("sf");
     let an = c.analyse(&comp)?;
     let (mut mes, mut build) = (DataMapOfShapeShape::new(), DataMapOfShapeShape::new());
-    let (mut failed, faces) = (Vec::new(), b.list("comp"));
+    let (mut failed, mut faces) = (Vec::new(), b.list("comp"));
+    // The added faces are made again.
+    let added = an.new_faces().to_vec();
+    for (new, old) in added.iter().zip(b.list("added")) {
+        let o = sf.find(&old)?.face().clone();
+        sf.unbind(&old);
+        sf.bind(new, Offset::from_parts(new, OffsetStatus::Good, &o));
+    }
+    faces.extend(added.iter().cloned());
     let (d, d2) = (AsDes::new(), AsDes::new());
     let mut i3 = Inter3d::new(&d, State::In, c.tol);
     let mut vv = Image::new();
@@ -341,7 +358,7 @@ fn by_inter(t: &mut Check) -> Res<()> {
     macro_rules! snap {
         ($n:expr) => {{
             let mut s = Snap::default();
-            s.seeds(&comp, &caps);
+            s.seeds(&comp, &caps, &added);
             s.offsets("sf", &sf);
             s.list("touched", i3.touched.keys());
             s.list("new", i3.new_edges.keys());
@@ -391,13 +408,13 @@ fn by_inter(t: &mut Check) -> Res<()> {
     }
     let b = Before::new(trimmed);
     let comp = compound(&b.list("comp"));
-    let (caps, news, lfe) = (b.map("caps"), b.map("new"), b.list("lfe"));
+    let (caps, added, news, lfe) = (b.map("caps"), b.list("added"), b.map("new"), b.list("lfe"));
     let (sf, mes, d, ee) = (b.offsets("sf"), b.shape_map("mes"), b.as_des("d"), b.list_map("ee"));
     let (mut imoe, mut vv) = (b.image("imoe"), b.image("vv"));
     macro_rules! cut {
         ($n:expr) => {{
             let mut s = Snap::default();
-            s.seeds(&comp, &caps);
+            s.seeds(&comp, &caps, &added);
             s.list("new", news.keys());
             s.list("lfe", &lfe);
             s.offsets("sf", &sf);
@@ -444,7 +461,7 @@ fn after(t: &mut Check) -> Res<()> {
     macro_rules! snap {
         ($n:expr) => {{
             let mut s = Snap::default();
-            s.seeds(&comp, &caps);
+            s.seeds(&comp, &caps, &[]);
             s.list("touched", i3.touched.keys());
             s.list("new", i3.new_edges.keys());
             s.as_des("d", &d);
@@ -521,7 +538,7 @@ fn steps_by_intersection() {
 fn run(part: &str, steps: fn(&mut Check) -> Res<()>) {
     let mut t = BTreeMap::new();
     let mut n = 0;
-    for v in &golden("offset3d_steps") {
+    for v in &golden("offset3d_chain") {
         let r = &v["r"];
         if r[part].is_null() {
             continue;
@@ -535,6 +552,7 @@ fn run(part: &str, steps: fn(&mut Check) -> Res<()>) {
             angle: f(&r["angle"]),
             planar: r["planar"] == json!(1),
             solid: r["solid"] == json!(1),
+            own: r["own"].as_array().unwrap().iter().map(|o| (o[0].as_u64().unwrap() as usize, f(&o[1]))).collect(),
         };
         let mut k = Check { c: &c, steps: &r[part], t: &mut t, n: &mut n, good: true };
         let e = steps(&mut k);

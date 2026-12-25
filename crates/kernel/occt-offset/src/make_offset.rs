@@ -2587,6 +2587,8 @@ pub fn trim_edges(
                 for nec in Explorer::find(ne, ShapeEnum::Edge) {
                     append_to_list(the_edges_origins.bound_or_default(&nec), s);
                 }
+                // C++ asks `if (theNewEdges.Add(NE))`, which is an index and always true: an edge that two faces have is
+                // shortened twice.
                 if ne.shape_type() == ShapeEnum::Edge {
                     the_new_edges.add(ne);
                     if !trim_edge(&topods::edge(ne)?, the_as_des2d, the_as_des, the_e_trim_e_inf)? {

@@ -16,6 +16,7 @@ use occt_topo::top_exp;
 use occt_topo::topods::{Edge, Face, Iterator as TIter, Shape};
 use occt_topo::{Builder, Location, Orientation};
 
+use crate::prelude::point_of;
 use crate::shape_construct::curve_to_bspline_2d;
 use crate::Result;
 
@@ -515,8 +516,8 @@ impl ShapeBuildEdge {
             b.update_edge_curve(&e, Some(curve), loc, 0.0)?;
             b.range(&e, p1, p2, false)?;
             let (v1, v2) = top_exp::vertices(&e, false);
-            let p_1 = bt::pnt(&v1).transformed(loc.transformation());
-            let p_2 = bt::pnt(&v2).transformed(loc.transformation());
+            let p_1 = point_of(&v1)?.transformed(loc.transformation());
+            let p_2 = point_of(&v2)?.transformed(loc.transformation());
             b.update_vertex(&v1, &p_1, 0.0)?;
             b.update_vertex(&v2, &p_2, 0.0)?;
         }
@@ -557,8 +558,8 @@ impl ShapeBuildEdge {
             b.update_edge_pcurve(&e, Some(pcurve), Some(&s), loc, 0.0)?;
             b.range_on_surface(&e, Some(&s), loc, p1, p2)?;
             let (v1, v2) = top_exp::vertices(&e, false);
-            let p_1 = bt::pnt(&v1).transformed(loc.transformation());
-            let p_2 = bt::pnt(&v2).transformed(loc.transformation());
+            let p_1 = point_of(&v1)?.transformed(loc.transformation());
+            let p_2 = point_of(&v2)?.transformed(loc.transformation());
             b.update_vertex(&v1, &p_1, 0.0)?;
             b.update_vertex(&v2, &p_2, 0.0)?;
         }

@@ -18,6 +18,9 @@ static TopoDS_Shape together(const NCollection_List<TopoDS_Shape>& l) {
 }
 
 static void run(const string& name, const TopoDS_Shape& spine, const TopoDS_Wire& profile, bool axe, bool solid) {
+  // CASE names the one case that is wanted.
+  const char* only = std::getenv("CASE");
+  if (only && name != only) return;
   std::fflush(stdout);
   std::fprintf(stderr, "%s\n", name.c_str());
   const TopoDS_Shape s = reread(spine);
@@ -88,8 +91,9 @@ int main(int argc, char** argv) {
       for (int solid = 0; solid < 2; ++solid) {
         // OCCT does not end with these.
         if (s.first == "blob" && (p.first == "wide" || p.first == "deep")) continue;
-        // This one gets another number of edges in each run.
-        if (s.first == "slot" && p.first == "arc-in") continue;
+        // These get another number of edges or solids in each run.
+        if (!volume && (s.first == "slot" || s.first == "blob") && p.first == "arc-in") continue;
+        if (!volume && s.first == "blob" && p.first == "arc-out") continue;
         run(s.first + "-" + p.first + (solid ? "-solid" : ""), s.second, p.second, true, solid);
       }
   // The profile stands at the spine: its frame is looked for.

@@ -17,6 +17,7 @@ occt-int2d = { path = "../occt-int2d" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }

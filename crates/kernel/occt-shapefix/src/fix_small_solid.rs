@@ -22,12 +22,6 @@ impl Default for ShapeFixFixSmallSolid {
 
 type FaceShells = IndexedDataMapOfShape<Shape>;
 
-fn unbind(m: &mut FaceShells, k: &Shape) {
-    let i = m.find_index(k);
-    if i != 0 {
-        m.remove_from_index(i);
-    }
-}
 fn is_valid_input(s: &Shape) -> bool {
     !s.is_null() && matches!(s.shape_type(), ShapeEnum::Compound | ShapeEnum::CompSolid | ShapeEnum::Solid)
 }
