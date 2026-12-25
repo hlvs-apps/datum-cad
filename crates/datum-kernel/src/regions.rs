@@ -1,4 +1,5 @@
 //! What of a shape lies in a region, for `fillet_in` and for the loads and supports of a FEM.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 

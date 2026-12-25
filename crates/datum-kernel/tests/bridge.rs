@@ -259,3 +259,66 @@ fn a_batch_gives_what_the_calls_give_whatever_the_threads() {
         assert_eq!(errors.len(), 6);
     }
 }
+
+/// A corner of an outline with a line, and one with the arc of a circle through (`ax`, `ay`).
+fn line(x: f64, y: f64) -> [f64; 7] {
+    [x, y, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
+fn arc(x: f64, y: f64, ax: f64, ay: f64) -> [f64; 7] {
+    [x, y, 1.0, ax, ay, 0.0, 0.0]
+}
+
+#[test]
+fn outlines_have_true_arcs_and_holes_and_turn_about_a_line_of_their_plane() {
+    let mut c = ctx();
+    let disc = [arc(12.0, 0.0, 10.0, 2.0), arc(8.0, 0.0, 10.0, -2.0)];
+    let disc = c.pin_mut().profile_outline(disc.as_flattened()).unwrap();
+    near(c.pin_mut().surface_area(disc).unwrap(), 4.0 * PI);
+    // A disc turned about the Y axis is a ring: 2 pi R times its area. The same from a line on the other side.
+    for (x, down) in [(0.0, 1.0), (20.0, -1.0)] {
+        let ring = c
+            .pin_mut()
+            .revolve_profile(disc, x, 0.0, 0.0, down, 2.0 * PI)
+            .unwrap();
+        near(c.volume(ring).unwrap(), 80.0 * PI * PI);
+        let half = c
+            .pin_mut()
+            .revolve_profile(disc, x, 0.0, 0.0, down, PI)
+            .unwrap();
+        near(c.volume(half).unwrap(), 40.0 * PI * PI);
+        // It starts at +X and turns counterclockwise, whichever way the line runs.
+        let b = measure_bbox_tight(c.pin_mut(), half).unwrap();
+        near(b.max_y, 12.0);
+        assert!(b.min_y.abs() < 1e-9);
+    }
+    let across = c.pin_mut().revolve_profile(disc, 10.5, 0.0, 0.0, 1.0, 1.0);
+    assert!(across
+        .unwrap_err()
+        .what()
+        .contains("crosses the revolve axis"));
+    // A plate with a round hole, which runs clockwise.
+    let plate = [
+        line(0.0, 0.0),
+        line(20.0, 0.0),
+        line(20.0, 20.0),
+        line(0.0, 20.0),
+    ];
+    let hole = [arc(8.0, 10.0, 10.0, 12.0), arc(12.0, 10.0, 10.0, 8.0)];
+    let corners = [&plate[..], &hole[..]].concat();
+    let holed = c
+        .pin_mut()
+        .profile_area(corners.as_flattened(), &[4, 2])
+        .unwrap();
+    let holed = c.pin_mut().extrude(holed, 3.0).unwrap();
+    near(c.volume(holed).unwrap(), 3.0 * (400.0 - 4.0 * PI));
+    // The parabola of a Bezier curve of degree 2 has two thirds of the triangle's area.
+    let bow = [line(3.0, 0.0), [0.0, 0.0, 2.0, 1.5, 4.0, 0.0, 0.0]];
+    let bow = c.pin_mut().profile_outline(bow.as_flattened()).unwrap();
+    near(c.pin_mut().surface_area(bow).unwrap(), 4.0);
+    let flat = [arc(0.0, 0.0, 1.0, 0.0), line(2.0, 0.0), line(2.0, 2.0)];
+    let flat = c
+        .pin_mut()
+        .profile_outline(flat.as_flattened())
+        .unwrap_err();
+    assert!(flat.what().contains("collinear"));
+}

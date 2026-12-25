@@ -1,4 +1,5 @@
 //! Boxes and extents.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 

@@ -1,4 +1,5 @@
 //! Free-form faces, and solids made of them.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 

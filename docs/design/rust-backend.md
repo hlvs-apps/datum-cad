@@ -84,8 +84,9 @@ State: **done**, or **-** only declared: it returns the error "not yet written f
 | function | kind | state | |
 |---|---|---|---|
 | `profile`, `extrude` | call | done | `find_surface::make_face_wire`, `MakePrism` |
-| `revolve_profile` | call | - | `MakeRevol`; the profile must not cross the axis. |
-| `profile_ellipse`, `profile_outline`, `profile_area` | call | - | `occt_gce` for arcs, `MakeWire`, `MakeFace::face_wire` |
+| `revolve_profile` | call | done | `MakeRevol`; the profile must not cross the axis. |
+| `profile_outline`, `profile_area` | call | done | `occt_gce` for arcs, `MakeWire`, `MakeFace` |
+| `profile_ellipse` | call | - | The same way: `profiles::outline_wire`, `ground`. |
 | `profile_spline` | call | - | `occt_approx::interpolate`, `occt_int2d::ginter` |
 | `offset_profile` | call | - | `occt_offset::api::MakeOffset` |
 | `fillet_profile` | call | - | `occt_fillet2d::make_fillet2d` |
@@ -233,7 +234,7 @@ files of `crates/datum-occt/tests`; those of a part need few functions of the ot
 
 | part | files | functions | C++ to read | tests |
 |---|---|---|---|---|
-| 1 Profiles and surfaces | `profiles.rs`, `surfaces.rs`, the rest of `booleans.rs` | `revolve_profile`, `profile_*`, `offset_profile`, `fillet_profile`, `surface_patch`, `trim_surface`, `stitch`, `thicken`, `prism_solid`, `connected_pieces`, `valid_single_solid` | 1700-1768, 3347-3366, 3670-4142, 4178-4283, 8285-8386, 11042-11058, 12527-12601 | `profiles_booleans`, `modeling_vocabulary`, `text`, `text_centres`, `surface_patch`, `surface_trim`, `surface_finishing`, `param_lower` |
+| 1 Profiles and surfaces | `profiles.rs`, `surfaces.rs`, the rest of `booleans.rs` | `profile_ellipse`, `profile_spline`, `offset_profile`, `fillet_profile`, `surface_patch`, `trim_surface`, `stitch`, `thicken`, `prism_solid`, `connected_pieces`, `valid_single_solid` | 3347-3366, 3804-4142, 4178-4283, 8285-8386, 11042-11058, 12527-12601 | `profiles_booleans`, `modeling_vocabulary`, `text`, `text_centres`, `surface_patch`, `surface_trim`, `surface_finishing`, `param_lower` |
 | 2 Fillets, shells, regions | `blends.rs`, `regions.rs` | all of both | 3526-3622, 4805-6330 | `region_round`, `region_overlap`, `face_origins`, `joints_locked`, `structural*`, half of `export` |
 | 3 Sweeps, lofts, threads, gears | `sweeps.rs` | all | 1770-1860, 6710-8280, 8387-8446 | `path_frame`, `segment_path`, `path_rail_*`, `route_spine`, `fuse_many`, `spring_*`, `printed_thread`, `w3a_language`, `retention_split`, `dovetail` |
 | 4 Volumes and proven bounds | `volumes.rs`, `bounds.rs`, a new `integral.rs`, a new `nested.rs` | `volume_error`, `volume_adds_up`, `centroid`, `survey`, `measure_mate`, `loose_geometry`, and the hooks `spline_outside`, `beside_chord` | `measure.cpp`, `bounds.cpp`, `chords.cpp`, `nested.cpp`, `doubts.cpp`, 12838-13290, 14658-14935, 18113-18195 | `survey_volume`, `volume_bounds`, `shared_volume`, `chords`, `discharge`, `optimize`, `motion_infer`, `moved_triangles` |

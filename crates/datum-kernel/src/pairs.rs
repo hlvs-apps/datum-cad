@@ -2,6 +2,7 @@
 //!
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 

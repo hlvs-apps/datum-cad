@@ -1,4 +1,5 @@
 //! Volumes, areas and centres of mass, and what else is measured of one body.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 
@@ -30,9 +31,14 @@ pub(crate) fn volume_of(s: &Shape) -> Answer<f64> {
     Ok(volume.max(0.0))
 }
 
-/// The area (mm²) of the faces of `s`.
+/// The area (mm²) of the faces of `s`, negative for a face whose wires run the wrong way round.
+pub(crate) fn signed_area(s: &Shape) -> Answer<f64> {
+    Ok(surface_properties_eps(s, EXACT, false)?.0.mass())
+}
+
+/// The area (mm²) as datum counts it: never below 0.
 pub(crate) fn area_of(s: &Shape) -> Answer<f64> {
-    let area = surface_properties_eps(s, EXACT, false)?.0.mass();
+    let area = signed_area(s)?;
     if !area.is_finite() {
         fail!("measured a non-finite value");
     }

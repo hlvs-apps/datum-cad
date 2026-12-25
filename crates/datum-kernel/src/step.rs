@@ -1,4 +1,7 @@
 //! STEP files, written.
+//!
+//! Writing only reads the context. So these take `&self`, where the C++ bridge takes a `Pin<&mut OcctCtx>`.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 
@@ -10,14 +13,14 @@ use crate::error::{not_yet, Result};
 
 impl OcctCtx {
     /// Writes a STEP file of `h`.
-    pub fn write_step(&mut self, h: usize, path: &str) -> Result<()> {
+    pub fn write_step(&self, h: usize, path: &str) -> Result<()> {
         not_yet("write_step")
     }
 
     /// Writes compound `h` as a tree of named products: how many members each has, in the order of
     /// the tree, and the names, one on a line.
     pub fn write_step_named(
-        &mut self,
+        &self,
         h: usize,
         counts: &[u32],
         names: &str,
@@ -28,7 +31,7 @@ impl OcctCtx {
 
     /// Writes one product for each handle, named and coloured, in one assembly.
     pub fn write_step_assembly(
-        &mut self,
+        &self,
         handles: &[usize],
         names: &str,
         rgb: &[f64],

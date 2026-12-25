@@ -238,6 +238,9 @@ pub use fem::{
 mod bridge_types {
     #[cfg(not(feature = "rust-kernel"))]
     pub(crate) use cxx::{Exception, UniquePtr};
+    // (A feature cannot take cxx out of the dependencies.)
+    #[cfg(feature = "rust-kernel")]
+    use cxx as _;
     #[cfg(feature = "rust-kernel")]
     pub(crate) use datum_kernel::{Exception, UniquePtr};
 }
@@ -255,6 +258,13 @@ mod ffi {
             mesh_key: super::mesh_key_digest,
             face_key: crate::display_meshes::face_key,
         })
+    }
+
+    /// The version with the hash of all sources of the kernel (`build.rs`): it is in the key of every
+    /// cache whose entries the kernel computed, and the kernel changes without a new version.
+    pub(crate) fn occt_version() -> String {
+        let sources = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
+        format!("{} ({sources})", datum_kernel::occt_version())
     }
 }
 

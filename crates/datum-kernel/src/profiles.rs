@@ -1,20 +1,43 @@
 //! Flat faces in the plane z = 0, and the solids that are drawn or turned from them.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 
 // For what is only declared here.
 use occt_fillet2d as _;
 
-use occt_brepbuilder::{FaceError, MakePolygon};
-use occt_brepbuilder2::find_surface::make_face_wire;
-use occt_gp::{Pnt, Vec3};
-use occt_prim::prism::MakePrism;
-use occt_topo::{Shape, Wire};
+use std::f64::consts::PI;
+use std::sync::Arc;
 
+use occt_bndbase::BndBox;
+use occt_brepadaptor::BRepAdaptorSurface;
+use occt_brepbnd::add_optimal;
+use occt_brepbuilder::make_face::plane;
+use occt_brepbuilder::{FaceError, MakeEdge, MakeFace, MakePolygon, MakeVertex};
+use occt_brepbuilder2::find_surface::make_face_wire;
+use occt_brepbuilder2::make_edge::MakeEdgeP;
+use occt_brepbuilder2::make_wire::MakeWire;
+use occt_gce::gc::MakeArcOfCircle;
+use occt_geom::{BezierCurve, Curve, HSurface, SurfaceType};
+use occt_gp::precision::confusion;
+use occt_gp::{gp, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
+use occt_prim::prism::MakePrism;
+use occt_prim::MakeRevol;
+use occt_topo::brep::tool::{degenerated, is_closed, pnt};
+use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, Vertex, Wire};
+
+use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, not_yet, Answer, Result};
 use crate::history::FaceHist;
-use crate::primitives::{finite, positive};
+use crate::primitives::{finite, positive, valid_positive_solid};
+use crate::transforms::transformed;
+use crate::volumes::signed_area;
+
+/// The plane z = 0.
+fn ground() -> HSurface {
+    plane(&Pln::new(Ax3::from_ax2(&gp::XOY)))
+}
 
 /// The flat face that `wire` bounds.
 pub(crate) fn flat_face(wire: &Wire) -> Answer<Shape> {
@@ -45,7 +68,206 @@ pub(crate) fn drawn(face: &Shape, by: [f64; 3]) -> Answer<Shape> {
     Ok(solid)
 }
 
+/// How many numbers a corner of an outline has: `[x, y, kind, ax, ay, bx, by]`. The edge from it is a line
+/// (`kind` 0), the arc of a circle through a (1), or the Bezier curve with the control point a (2) or a and
+/// b (3).
+const CORNER: usize = 7;
+
+/// The wire along one loop in the plane z = 0. `vertices` are those of the face so far: loops that touch in a
+/// corner share it, or the kernel takes the face for one whose loops cross.
+fn outline_wire(corners: &[[f64; CORNER]], vertices: &mut Vec<Vertex>) -> Answer<Wire> {
+    if corners.len() < 2 {
+        fail!("an outline needs at least 2 vertices");
+    }
+    if !finite(corners.as_flattened()) {
+        fail!("non-finite outline value");
+    }
+    let loop_: Vec<Vertex> = (corners.iter())
+        .map(|&[x, y, ..]| {
+            let p = Pnt::new(x, y, 0.0);
+            let known = vertices.iter().find(|v| pnt(v).distance(&p) <= confusion());
+            known.cloned().unwrap_or_else(|| MakeVertex::new(&p))
+        })
+        .collect();
+    vertices.extend(loop_.iter().cloned());
+    let mut wire = MakeWire::new();
+    for (i, &[x, y, kind, ax, ay, bx, by]) in corners.iter().enumerate() {
+        let j = (i + 1) % corners.len();
+        let [p, a, b] = [(x, y), (ax, ay), (bx, by)].map(|(x, y)| Pnt::new(x, y, 0.0));
+        let q = Pnt::new(corners[j][0], corners[j][1], 0.0);
+        if p.distance(&q) <= confusion() {
+            fail!("two consecutive outline vertices coincide");
+        }
+        let curve = if kind == 1.0 {
+            let Ok(arc) = MakeArcOfCircle::pnt_pnt_pnt(&p, &a, &q) else {
+                fail!("an outline arc is degenerate (its three points are collinear)");
+            };
+            Some(Curve::Trimmed(arc))
+        } else if kind == 2.0 {
+            Some(Curve::Bezier(BezierCurve::new(vec![p, a, q])?))
+        } else if kind == 3.0 {
+            Some(Curve::Bezier(BezierCurve::new(vec![p, a, b, q])?))
+        } else {
+            None
+        };
+        let edge = match curve {
+            None => MakeEdge::from_vertices(&loop_[i], &loop_[j])?,
+            Some(curve) => MakeEdgeP::curve_vertices(&Arc::new(curve), &loop_[i], &loop_[j])?,
+        };
+        if !edge.is_done() {
+            fail!("could not build an outline edge ({:?})", edge.error());
+        }
+        wire.add_edge(edge.edge()?)?;
+        if !wire.is_done() {
+            fail!("the outline edges do not chain into one wire");
+        }
+    }
+    let wire = wire.wire()?.clone();
+    if !is_closed(&wire) {
+        fail!("the outline wire is not closed");
+    }
+    Ok(wire)
+}
+
+/// `face`, when it is a valid one with an area.
+fn sound_face(face: Shape) -> Answer<Shape> {
+    if face.is_null() || !is_valid(&face)? {
+        fail!("the outline face is not valid");
+    }
+    if !positive(&[signed_area(&face)?]) {
+        fail!("the outline face has no area");
+    }
+    Ok(face)
+}
+
+/// `s`, when it is a flat face in the plane z = 0. Every edge has to lie there, which also tells of the plane.
+pub(crate) fn section_face(s: &Shape) -> Answer<Face> {
+    if s.is_null() || s.shape_type() != ShapeEnum::Face {
+        fail!("the profile is not a face");
+    }
+    let face = Face::from_shape_unchecked(s.clone());
+    let surface = BRepAdaptorSurface::new(&face, true)?;
+    if surface.get_type() != SurfaceType::Plane {
+        fail!("the profile is not planar");
+    }
+    let up = surface.plane()?.axis().direction().z().abs();
+    let (_, _, z0, _, _, z1) = edges_box(s)?.get()?;
+    if z0.abs() > 1e-7 || z1.abs() > 1e-7 || (up - 1.0).abs() > 1e-9 {
+        fail!("the profile does not lie in the z = 0 plane");
+    }
+    Ok(face)
+}
+
+/// The box of the edges of `s`, without their tolerances. (The box of a flat face may be that of its range in u
+/// and v, which is larger where these run askew.)
+fn edges_box(s: &Shape) -> Answer<BndBox> {
+    let mut out = BndBox::default();
+    for edge in Explorer::find(s, ShapeEnum::Edge) {
+        if !degenerated(&Edge::from_shape_unchecked(edge.clone())) {
+            add_optimal(&edge, &mut out, false, false)?;
+        }
+    }
+    if out.is_void() {
+        fail!("the profile has no boundary");
+    }
+    Ok(out)
+}
+
+/// How far (mm) a profile may reach across the axis it is turned about.
+const ACROSS_AXIS: f64 = 1e-6;
+
 impl OcctCtx {
+    /// The face inside one loop, seven numbers for each corner ([`CORNER`]). An arc is a true circle, so
+    /// what is turned from it is a true torus or sphere.
+    pub fn profile_outline(&mut self, pts: &[f64]) -> Result<usize> {
+        called("profile_outline", || {
+            let (corners, []) = pts.as_chunks::<CORNER>() else {
+                fail!("an outline has seven numbers for each vertex");
+            };
+            let face = flat_face(&outline_wire(corners, &mut Vec::new())?)?;
+            self.push(sound_face(face)?, FaceHist::New)
+        })
+    }
+
+    /// The same with holes: the corners of all loops, and how many each has. The first is the outer one,
+    /// counterclockwise; holes run clockwise.
+    pub fn profile_area(&mut self, pts: &[f64], loops: &[usize]) -> Result<usize> {
+        called("profile_area", || {
+            let (mut corners, []) = pts.as_chunks::<CORNER>() else {
+                fail!("an outline has seven numbers for each vertex");
+            };
+            let mut vertices = Vec::new();
+            let mut wires = Vec::new();
+            for &n in loops {
+                let Some((loop_, rest)) = corners.split_at_checked(n) else {
+                    fail!("a loop is longer than its vertices");
+                };
+                corners = rest;
+                wires.push(outline_wire(loop_, &mut vertices)?);
+            }
+            let [outer, holes @ ..] = &wires[..] else {
+                fail!("an area needs an outer loop");
+            };
+            let mut face = MakeFace::surface_wire(&ground(), outer, true)?;
+            for hole in holes {
+                face.add(hole)?;
+            }
+            let face = face.face_result()?.clone().into_shape();
+            self.push(sound_face(face)?, FaceHist::New)
+        })
+    }
+
+    /// Face `h` turned about the line through (`ax`, `ay`) along (`dx`, `dy`) in its plane, by `angle` (rad),
+    /// and set so that this line is the Z axis: its point goes to the origin, its direction to +Z, and the
+    /// profile to x >= 0, from where it turns counterclockwise. An error when it reaches across the axis.
+    pub fn revolve_profile(
+        &mut self,
+        h: usize,
+        ax: f64,
+        ay: f64,
+        dx: f64,
+        dy: f64,
+        angle: f64,
+    ) -> Result<usize> {
+        called("revolve_profile", || {
+            if !finite(&[ax, ay, dx, dy]) {
+                fail!("the axis point and direction must be finite");
+            }
+            let length = dx.hypot(dy);
+            if length <= 1e-12 {
+                fail!("the axis direction must be non-zero");
+            }
+            if !positive(&[angle]) || angle > 2.0 * PI + 1e-9 {
+                fail!("the angle must be in (0, 2*pi] and finite");
+            }
+            let face = section_face(self.at(h)?)?;
+            // The axis goes to +Z, what is to its right to +X, and what was up to -Y.
+            let right = Dir::new(dy / length, -dx / length, 0.0)?;
+            let from = Ax3::new(Pnt::new(ax, ay, 0.0), gp::DZ, right)?;
+            let to = Ax3::new(gp::ORIGIN, Dir::new(0.0, -1.0, 0.0)?, gp::DX)?;
+            let mut onto = Trsf::default();
+            onto.set_displacement(&from, &to);
+            let mut section = transformed(&face, &onto)?;
+            let (low, _, _, high, _, _) = edges_box(&section)?.get()?;
+            if low < -ACROSS_AXIS && high > ACROSS_AXIS {
+                fail!(
+                    "the profile crosses the revolve axis (it reaches {:.6} mm on one side and \
+                     {high:.6} mm on the other); a revolved profile must lie on one side of its axis",
+                    -low
+                );
+            }
+            if high <= ACROSS_AXIS {
+                let mut half = Trsf::default();
+                half.set_rotation(&gp::OZ, PI);
+                section = transformed(&section, &half)?;
+            }
+            let full = angle >= 2.0 * PI - 1e-12;
+            let angle = if full { 2.0 * PI } else { angle };
+            let solid = MakeRevol::new(&section, &gp::OZ, angle, false)?.shape;
+            self.push(valid_positive_solid(solid)?, FaceHist::New)
+        })
+    }
+
     /// The face inside a polygon: x and y of each corner, counterclockwise, the first not repeated.
     pub fn profile(&mut self, pts: &[f64]) -> Result<usize> {
         called("profile", || {
@@ -74,22 +296,6 @@ impl OcctCtx {
         })
     }
 
-    /// Face `h` turned about the line through (`ax`, `ay`) along (`dx`, `dy`) in its plane, by
-    /// `angle` (rad), and set so that this line is the Z axis: its point goes to the origin, its
-    /// direction to +Z, and the profile to x >= 0. An error when the profile reaches across the
-    /// axis by more than 1e-6 mm.
-    pub fn revolve_profile(
-        &mut self,
-        h: usize,
-        ax: f64,
-        ay: f64,
-        dx: f64,
-        dy: f64,
-        angle: f64,
-    ) -> Result<usize> {
-        not_yet("revolve_profile")
-    }
-
     /// The face inside an ellipse with these radii along X and Y. It begins at +X, whichever is the
     /// larger.
     pub fn profile_ellipse(&mut self, rx: f64, ry: f64) -> Result<usize> {
@@ -100,20 +306,6 @@ impl OcctCtx {
     /// point to point. An error when it crosses itself.
     pub fn profile_spline(&mut self, pts: &[f64]) -> Result<usize> {
         not_yet("profile_spline")
-    }
-
-    /// The face inside one loop. By corner 7 numbers, `[x, y, kind, ax, ay, bx, by]`: the edge from
-    /// it is a line (0), the arc of a circle through a (1), or the Bezier curve with the control
-    /// point a (2) or a and b (3). An arc is a true circle, so what is turned from it is a true
-    /// torus or sphere.
-    pub fn profile_outline(&mut self, pts: &[f64]) -> Result<usize> {
-        not_yet("profile_outline")
-    }
-
-    /// The same with holes: the corners of all loops, and how many each has. The first is the outer
-    /// one, counterclockwise; holes run clockwise. Loops that touch in a corner share its vertex.
-    pub fn profile_area(&mut self, pts: &[f64], loops: &[usize]) -> Result<usize> {
-        not_yet("profile_area")
     }
 
     /// Face `h` with its outline moved outwards by `distance` (mm), corners rounded; inwards when

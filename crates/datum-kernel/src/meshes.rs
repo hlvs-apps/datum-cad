@@ -1,4 +1,5 @@
 //! Triangles: for the user, for STL files and for the search for collisions.
+
 // Gone with the last function that is only declared.
 #![allow(unused_variables)]
 
@@ -28,7 +29,7 @@ impl OcctCtx {
     }
 
     /// Writes an STL file; how many triangles it has.
-    pub fn write_stl(&mut self, h: usize, path: &str, deflection: f64) -> Result<usize> {
+    pub fn write_stl(&self, h: usize, path: &str, deflection: f64) -> Result<usize> {
         not_yet("write_stl")
     }
 
