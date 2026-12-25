@@ -64,7 +64,8 @@ def load_cases(all_points=True):
         pair = dict(zip(lines[0], row))
         numbers = {k: float(pair[k]) for k in ("volume_a", "volume_b", "depth", "shared", "error")}
         for operation in ("common", "fuse", "cut"):
-            points = [str(FEW_POINTS)] if "torus" in pair["a"] + pair["b"] and not all_points else []
+            rings = any(ring in pair["a"] + pair["b"] for ring in ("(torus", "(ring", "(ering"))
+            points = [str(FEW_POINTS)] if rings and not all_points else []
             yield Case("pairs", f"{pair['name']}-{operation}", ["pair", operation, pair["a"], pair["b"], *points],
                        {"operation": operation, **numbers}, f"pairs: {pair['name'].split('-')[0]}")
 
