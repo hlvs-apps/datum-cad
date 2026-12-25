@@ -319,7 +319,7 @@ class File:
             self.face([self.bound(self.loop([self.oriented(round_, False)]))], self.e(f"PLANE('',{self.axis2(o, (0, 0, -1))})")),
         ]
 
-    def polygons(self, base, height, o=(0.0, 0.0, 0.0), hole=None):
+    def polygons(self, base, height, o=(0.0, 0.0, 0.0)):
         """A prism of poly loops."""
         n = len(base)
         low = [add(o, (x, y, 0.0)) for x, y in base]
@@ -399,16 +399,8 @@ class File:
         s = rnd.uniform(3, 9)
         base = rnd.choice([[(0, 0), (s, 0), (s, s), (0, s)], [(0, 0), (s, 0), (0, s)], [(0, 0), (s, 0), (s, s), (s / 2, s / 3), (0, s)]])
         outer = self.shell(self.polygons(base, s))
-        if maybe(0.3):
-            i = s / 8
-            inner = self.shell(self.polygons([(i, i), (2 * i, i), (2 * i, 2 * i), (i, 2 * i)], i, (0, 0, i)))
-            void = self.e(f"ORIENTED_CLOSED_SHELL('',*,{inner},.F.)")
-            body = self.e(
-                f"(BREP_WITH_VOIDS(({void})) FACETED_BREP() GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP({outer}) "
-                "REPRESENTATION_ITEM('') SOLID_MODEL())"
-            )
-        else:
-            body = self.e(f"{rnd.choice(['FACETED_BREP', 'MANIFOLD_SOLID_BREP'])}('',{outer})")
+        # One with voids is left out: OCCT forgets them.
+        body = self.e(f"{rnd.choice(['FACETED_BREP', 'MANIFOLD_SOLID_BREP'])}('',{outer})")
         return "FACETED_BREP_SHAPE_REPRESENTATION", [body]
 
     def surfaces(self):

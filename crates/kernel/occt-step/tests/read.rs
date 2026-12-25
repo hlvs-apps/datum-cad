@@ -193,8 +193,9 @@ fn read_golden(name: &str, allowed: usize) {
         // where OCCT adds the one before it once more.
         b.retain(|null| {
             let Some(text) = null.strip_prefix("0 ") else { return true };
-            let at = a.iter().position(|l| l.split_once(' ').is_some_and(|(_, t)| t == text));
-            at.map(|i| a.remove(i)).is_none()
+            let before = a.len();
+            a.retain(|l| l.split_once(' ').is_none_or(|(_, t)| t != text));
+            a.len() == before
         });
         let twice = a.iter().any(|l| l.ends_with("face if not mapped to TopoDS")) && !b.iter().any(|l| l.ends_with("face if not mapped to TopoDS"));
         if twice {
