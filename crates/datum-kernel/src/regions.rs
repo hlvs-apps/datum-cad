@@ -13,7 +13,7 @@ use occt_classify::inter::Inter;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::adaptor::GeomAdaptorCurve;
 use occt_geom::lprop::SLProps;
-use occt_geom::{CurveType, HCurve, SurfaceType};
+use occt_geom::{CurveType, SurfaceType};
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt, Pnt2d, Vec3, XYZ};
 use occt_shapeanalysis::shape_analysis::curve::ShapeAnalysisCurve;
@@ -94,18 +94,13 @@ fn load_solids(region: &Shape, tag: &str, tol: f64) -> Answer<Vec<RegionSolid>> 
 }
 
 /// The curve of `edge` where the edge stands, between its ends.
-fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64)>> {
-    let (Some(curve), place, first, last) = bt::curve(edge) else {
+pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64)>> {
+    let (Some(curve), first, last) = bt::curve_transformed(edge)? else {
         return Ok(None);
     };
     if !(first.is_finite() && last.is_finite() && last > first) {
         return Ok(None);
     }
-    let curve = if place.is_identity() {
-        curve
-    } else {
-        HCurve::new(curve.transformed(place.transformation())?)
-    };
     let curve = GeomAdaptorCurve::with_bounds(&curve, first, last)?;
     Ok(Some((curve, first, last)))
 }
