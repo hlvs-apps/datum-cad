@@ -234,6 +234,10 @@ fn closed_parts(s: &Shape) -> Answer<(Shape, LeftOut)> {
 }
 
 fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
+    let extent = tight_box(s)?;
+    if extent.is_void() {
+        fail!("the shape has no extent");
+    }
     let (closed, left_out) = closed_parts(s)?;
     let area = measured_area_of(s)?;
     let mut body = volume_properties(&closed)?;
@@ -272,7 +276,7 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
         let axis = XYZ::new(axis[1], axis[2], axis[3]).normalized()?;
         out.extend(axis.to_array());
     }
-    let (x0, y0, z0, x1, y1, z1) = tight_box(s)?.get()?;
+    let (x0, y0, z0, x1, y1, z1) = extent.get()?;
     out.extend([x0, y0, z0, x1, y1, z1]);
     let all = |kind| {
         let mut all = IndexedMapOfShape::new();

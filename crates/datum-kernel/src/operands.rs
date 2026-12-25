@@ -123,7 +123,7 @@ impl Operand {
 
     /// How far along `line` it crosses a face, in order; an edge may be told once for each of its faces. A line that
     /// touches a free face or runs along it is asked again a little beside it, at all faces, so that it leaves
-    /// what it enters.
+    /// what it enters. Of two opposite sides the one counts on which it crosses less: what it only touches is no crossing.
     fn crossings(&self, line: &Lin) -> Answer<Vec<f64>> {
         let mut faces = self.faces.lock().unwrap_or_else(PoisonError::into_inner);
         if faces.is_empty() {
@@ -139,38 +139,29 @@ impl Operand {
         }
         let (from, way) = (*line.location(), *line.direction());
         let frame = Ax2::from_pnt_dir(from, way);
-        let mut beside = 0.0;
-        for turn in 0..=MOST_SHIFTS {
-            let (sin, cos) = (GOLDEN * f64::from(turn)).sin_cos();
+        let beside = |far: f64, angle: f64| {
+            let (sin, cos) = angle.sin_cos();
             let (x, y) = (frame.x_direction(), frame.y_direction());
-            let shifted = |p: f64, x: f64, y: f64| p + beside * (cos * x + sin * y);
+            let shifted = |p: f64, x: f64, y: f64| p + far * (cos * x + sin * y);
             let from = Pnt::new(
                 shifted(from.x(), x.x(), y.x()),
                 shifted(from.y(), x.y(), y.y()),
                 shifted(from.z(), x.z(), y.z()),
             );
-            let line = Lin::from_pnt_dir(from, way);
-            let mut touched: Option<f64> = None;
-            let mut hits = Vec::new();
-            for RayFace { around, face } in faces.iter_mut() {
-                if around.is_out_lin(&line) {
-                    continue;
-                }
-                face.perform(&line, 0.0, precision::infinite())?;
-                if let Some(aside) = face.touched() {
-                    touched = Some(touched.map_or(aside, |t| t.max(aside)));
-                    break;
-                }
-                if !face.is_done() {
-                    fail!("the crossings with a face could not be found");
-                }
-                hits.extend((1..=face.nb_pnt()).map(|i| face.w_parameter(i)));
-            }
-            match touched {
-                Some(aside) => beside = aside.max(1.5 * beside),
-                None => {
-                    hits.sort_by(f64::total_cmp);
-                    return Ok(hits);
+            Lin::from_pnt_dir(from, way)
+        };
+        let mut far = 0.0;
+        for turn in 0..=MOST_SHIFTS {
+            let angle = GOLDEN * f64::from(turn);
+            match hits_of(&mut faces, &beside(far, angle))? {
+                Err(aside) => far = aside.max(1.5 * far),
+                Ok(hits) if far == 0.0 => return Ok(hits),
+                Ok(hits) => {
+                    let opposite = hits_of(&mut faces, &beside(far, angle + PI))?;
+                    return Ok(match opposite {
+                        Ok(fewer) if fewer.len() < hits.len() => fewer,
+                        _ => hits,
+                    });
                 }
             }
         }
@@ -237,6 +228,27 @@ impl Operand {
         side.perform(p, ON_A_FACE)?;
         Ok(side.state() == State::In)
     }
+}
+
+/// How far along `line` it crosses one of `faces`, in order. `Err`: it touches a free one, and how far (mm) beside it a line
+/// is clear of that.
+fn hits_of(faces: &mut [RayFace], line: &Lin) -> Answer<Result<Vec<f64>, f64>> {
+    let mut hits = Vec::new();
+    for RayFace { around, face } in faces {
+        if around.is_out_lin(line) {
+            continue;
+        }
+        face.perform(line, 0.0, precision::infinite())?;
+        if let Some(aside) = face.touched() {
+            return Ok(Err(aside));
+        }
+        if !face.is_done() {
+            fail!("the crossings with a face could not be found");
+        }
+        hits.extend((1..=face.nb_pnt()).map(|i| face.w_parameter(i)));
+    }
+    hits.sort_by(f64::total_cmp);
+    Ok(Ok(hits))
 }
 
 /// A corner of every shell, and of every face, wire or edge that no shell holds.
