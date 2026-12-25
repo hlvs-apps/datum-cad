@@ -262,6 +262,8 @@ fn curve2d_into(c: &Curve2d, p: &mut Params) {
             p.ints.extend(b.ints);
             p.reals.extend(b.reals);
         }
+        // The kind is all there is to compare.
+        Curve2d::Other(_) => {}
     }
 }
 

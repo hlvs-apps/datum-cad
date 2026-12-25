@@ -394,6 +394,7 @@ pub fn add_2d_curve(c: &HCurve2d, t1: f64, t2: f64, tol: f64, bx: &mut Box2d) ->
             add_2d_curve(off.basis_curve(), t1, t2, tol + off.offset().abs(), bx)?;
             return Ok(());
         }
+        Curve2d::Other(_) => return Err(Error::NotImplemented("GeomBndLib_OtherCurve2d")),
         Curve2d::Trimmed(_) => unreachable!("unwrapped above"),
     };
     bx.add_box(&r);

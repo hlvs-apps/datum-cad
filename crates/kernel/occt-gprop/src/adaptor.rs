@@ -580,6 +580,7 @@ impl Curve2dAdaptor {
             Curve2d::Bezier(_) => (CurveType::BezierCurve, C2Data::Bezier(RefCell::new(None))),
             Curve2d::BSpline(_) => (CurveType::BSplineCurve, C2Data::BSpline(RefCell::new(None))),
             Curve2d::Offset(_) => (CurveType::OffsetCurve, C2Data::Other),
+            Curve2d::Other(_) => (CurveType::OtherCurve, C2Data::Other),
             Curve2d::Trimmed(_) => unreachable!("unwrapped above"),
         };
         Curve2dAdaptor {
