@@ -275,7 +275,7 @@ pub fn normal_singular(
         let mut sol = Vec::with_capacity(nb as usize + 2);
         sol.push(inf);
         let mut inner: Vec<f64> = (1..=nb).map(|k| roots.value(k).unwrap()).collect();
-        inner.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        inner.sort_by(|&a, &b| occt_gp::ccmp(a, b));
         sol.extend(inner);
         sol.push(sup);
         let mut first = 0;

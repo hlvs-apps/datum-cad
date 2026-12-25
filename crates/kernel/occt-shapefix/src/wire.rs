@@ -115,6 +115,8 @@ pub struct ShapeFixWire {
     pub(crate) is_cut: bool,
     /// The face lies to the left of the wire for certain. `ShapeFixFace` says so; a wire alone may come from a reversed face.
     pub(crate) side_is_known: bool,
+    /// What `turn_at_poles` leaves for the edges without length.
+    pub(crate) long_at_pole: Vec<(Edge, Edge)>,
     pub(crate) max_tail_angle_sine: f64,
     pub(crate) max_tail_width: f64,
 }
@@ -132,6 +134,7 @@ impl Default for ShapeFixWire {
             projected: MapOfShape::new(),
             is_cut: false,
             side_is_known: false,
+            long_at_pole: Vec::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
         }
@@ -176,6 +179,7 @@ impl ShapeFixWire {
     pub fn load(&mut self, wire: &Wire) {
         self.statuses = WireStatuses::default();
         self.projected.clear();
+        self.long_at_pole.clear();
         let w = match self.root.context() {
             Some(c) => as_w(&c.apply(wire)),
             None => wire.clone(),

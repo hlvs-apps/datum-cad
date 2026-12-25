@@ -2144,7 +2144,7 @@ impl ShapeFixComposeShell {
                 let edges: Vec<Edge> = (1..=sfw.nb_edges()).map(|i| sfw.wire_data().edge(i)).collect();
                 let (without_length, others): (Vec<Edge>, Vec<Edge>) = edges.into_iter().partition(bt::degenerated);
                 without_length.iter().for_each(|e| sbe.remove_pcurve_face(e, &self.face));
-                sfw.turn_at_poles(&others)?;
+                sfw.turn_at_poles(&others, None)?;
                 sfw.fix_degenerated()?;
                 *wires[i].wire_data_mut() = sfw.wire_data().clone();
                 i += 1;

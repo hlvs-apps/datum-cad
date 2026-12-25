@@ -653,7 +653,7 @@ impl ShapeIntersector {
             self.points.extend((1..=inter.nb_pnt()).map(|j| (f, j, inter.w_parameter(j))));
         }
         // OCCT swaps neighbours until all are in order, which keeps equal ones as they were.
-        self.points.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+        self.points.sort_by(|a, b| occt_gp::ccmp(a.2, b.2));
     }
 
     pub fn is_done(&self) -> bool {
