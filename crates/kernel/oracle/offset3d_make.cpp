@@ -10,9 +10,14 @@
 #include "offset3d_common.hxx"
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffset_MakeOffset.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_Line.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
 #include <GProp_GProps.hxx>
 #include <algorithm>
 #include <cstring>
@@ -119,14 +124,91 @@ static std::string run(const std::string &t, const Run &r, int variant) {
   return "{" + o + "," + (body == "\"crash\"" ? "\"e\":\"crash\"" : body) + "}";
 }
 
+/// A B-spline surface with 1 x 1 or 2 x 1 spans of degree 1 or 2.
+static TopoDS_Face patch(const std::vector<gp_Pnt> &p, int nu, int nv, int du, int dv, const std::vector<int> &mu) {
+  NCollection_Array2<gp_Pnt> a(1, nu, 1, nv);
+  for (int i = 0; i < nu; ++i)
+    for (int j = 0; j < nv; ++j) a(i + 1, j + 1) = p[i * nv + j];
+  NCollection_Array1<double> ku(1, int(mu.size())), kv(1, 2);
+  NCollection_Array1<int> m(1, int(mu.size())), n(1, 2);
+  for (size_t i = 0; i < mu.size(); ++i) ku(int(i) + 1) = double(i), m(int(i) + 1) = mu[i];
+  kv(1) = 0, kv(2) = 1, n(1) = n(2) = dv + 1;
+  return BRepBuilderAPI_MakeFace(new Geom_BSplineSurface(a, ku, kv, m, n, du, dv), 1e-7).Face();
+}
+static TopoDS_Shape sewn(const std::vector<TopoDS_Shape> &l) {
+  BRepBuilderAPI_Sewing s(1e-6);
+  for (auto &x : l) s.Add(x);
+  s.Perform();
+  return s.SewedShape();
+}
+static TopoDS_Shape together(const std::vector<TopoDS_Shape> &l) {
+  List m;
+  for (auto &x : l) m.Append(x);
+  return compound(m);
+}
+/// A surface of revolution that is flat: a seam, and with `r0` = 0 an edge without length.
+static TopoDS_Face flat(double r0) {
+  occ::handle<Geom_Curve> c = new Geom_TrimmedCurve(new Geom_Line(gp_Pnt(0, 0, 2), gp_Dir(1, 0, 0)), r0, 8);
+  return BRepBuilderAPI_MakeFace(new Geom_SurfaceOfRevolution(c, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))), 1e-7).Face();
+}
+/// An open box with a chamfer of `d`, whose short edges have the tolerance `tol`.
+static TopoDS_Shape shortEdges(double d, double tol) {
+  TopoDS_Shape s = withoutFaces(prism({{0, 0, 0}, {10, 0, 0}, {10, 10 - d, 0}, {10 - d, 10, 0}, {0, 10, 0}}, gp_Vec(0, 0, 6)), {6, 7});
+  for (TopExp_Explorer x(s, TopAbs_EDGE); x.More(); x.Next()) {
+    GProp_GProps p;
+    BRepGProp::LinearProperties(x.Current(), p);
+    if (p.Mass() < 1) BRep_Builder().UpdateEdge(TopoDS::Edge(x.Current()), tol);
+  }
+  return s;
+}
+/// Bodies for what the others do not reach: errors, voids, flat faces, short edges.
+static std::vector<Body> special() {
+  auto hollow = [](double a) { return cut(box(0, 0, 0, 20, 20, 20), box(10 - a, 10 - a, 10 - a, 2 * a, 2 * a, 2 * a)); };
+  std::vector<std::pair<const char *, TopoDS_Shape>> l = {
+      {"x_void", hollow(5)},
+      {"x_void_small", hollow(0.8)},
+      {"x_void_sphere", cut(box(0, 0, 0, 20, 20, 20), BRepPrimAPI_MakeSphere(gp_Pnt(10, 10, 10), 0.8).Shape())},
+      {"x_two_voids", cut(hollow(1.5), box(2, 2, 2, 1.5, 1.5, 1.5))},
+      {"x_apart", together({box(0, 0, 0, 5, 5, 5), box(9, 0, 0, 5, 5, 5)})},
+      {"x_c0", patch({{0, 0, 0}, {0, 10, 0}, {5, 0, 3}, {5, 10, 3}, {10, 0, 0}, {10, 10, 0}}, 3, 2, 1, 1, {2, 1, 2})},
+      {"x_no_normal", patch({{0, 0, 0}, {5, 0, 0}, {10, 0, 0}, {10, 10, 2}}, 2, 2, 1, 1, {2, 2})},
+      {"x_mixed", sewn({patch({{0, 0, 0}, {0, -10, 1}, {10, 0, 0}, {10, -10, 0.5}}, 2, 2, 1, 1, {2, 2}), patch({{0, 0, 0}, {0, 10, -4}, {10, 0, 0}, {10, 10, 4}}, 2, 2, 1, 1, {2, 2})})},
+      {"x_flat_ring", flat(3)},
+      {"x_flat_disk", flat(0)},
+      {"x_flat_cup", sewn({flat(0), BRepBuilderAPI_MakeFace(gp_Cylinder(gp_Ax3(), 8), 0, 2 * M_PI, 2, 9).Face()})},
+      {"x_short_edges", shortEdges(2e-3, 1e-3)},
+      {"x_short_edges_2", shortEdges(2e-2, 1e-2)},
+      {"x_cone_in_box", cut(box(-10, -10, 0, 20, 20, 12), BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 13), gp_Dir(0, 0, -1)), 6, 0, 9).Shape())},
+      {"x_cone_on_box", fuse(box(-10, -10, 0, 20, 20, 5), BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 5), gp_Dir(0, 0, 1)), 6, 0, 9).Shape())},
+      {"x_half_cone", BRepPrimAPI_MakeCone(6, 0, 9, M_PI).Shape()},
+      {"x_quarter_cone", BRepPrimAPI_MakeCone(6, 0, 9, M_PI / 2).Shape()},
+      {"x_pyramid", loft({square(0, 6), square(9, 0.001)}, true, true)},
+  };
+  std::vector<Body> r;
+  for (auto &m : l) {
+    Body b;
+    b.name = m.first;
+    b.s = roundTrip(m.second, b.text);
+    r.push_back(b);
+  }
+  return r;
+}
+
 int main(int argc, char **argv) {
   oracle::Out out;
   out.begin("offset3d_make");
-  for (auto &b : bodies()) {
+  std::vector<Body> all = bodies();
+  for (auto &b : openBodies()) all.push_back(b);
+  for (auto &b : special()) all.push_back(b);
+  for (auto &b : all) {
     if (argc > 1 && !std::strstr(b.name.c_str(), argv[1])) continue;
     int nf = count(b.s, TopAbs_FACE);
     bool open = count(b.s, TopAbs_SOLID) == 0;
     std::vector<Run> rs;
+    if (b.name[0] == 'x') {
+      rs.push_back({0.0, 0, 0, 0, 0, {}, {}});
+      rs.push_back({0.0, 0, 0, 0, 0, {}, {{1, 1.0}}});
+    }
     for (double o : {1.0, -1.0}) {
       for (int j : {0, 2}) {
         rs.push_back({o, j, 0, 0, 0, {}, {}});
