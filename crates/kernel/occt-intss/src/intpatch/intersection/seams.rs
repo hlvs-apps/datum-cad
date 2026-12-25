@@ -22,6 +22,7 @@ use crate::Result;
 use occt_geom::SurfaceType;
 use occt_gp::elslib::{cylinder_d1, parameters_cylinder};
 use occt_gp::Pnt;
+use occt_intana::{QuadQuadGeo, ResultType};
 use std::f64::consts::TAU;
 
 type V = [f64; 3];
@@ -360,6 +361,11 @@ pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts:
     let long = (s1.last_v_parameter() - s1.first_v_parameter()).max(s2.last_v_parameter() - s2.first_v_parameter());
     // Exactly parallel, to what the ends are off by: straight lines, which the kernel finds.
     if tilt > 0.02 || !long.is_finite() || long >= 1e6 || tilt * long < tol {
+        return Ok(false);
+    }
+    // Equal cylinders whose axes meet cross in two ellipses, which IntPatch_ImpImpIntersection knows.
+    let known = QuadQuadGeo::cylinder_cylinder(&a, &b, tol);
+    if known.is_done() && known.type_inter()? != ResultType::NoGeometricSolution {
         return Ok(false);
     }
     const HEIGHTS: usize = 9;
