@@ -77,6 +77,7 @@ fn check(case: &Value) -> std::result::Result<bool, String> {
         return match (&found, e) {
             (Err(Error::Failure(_)), "Standard_Failure") => Ok(false),
             (Err(Error::Builder(occt_brepbuilder::Error::NotDone(_))), "StdFail_NotDone") => Ok(false),
+            (Err(_), _) if case["any"].as_bool() == Some(true) => Ok(false),
             _ => Err(format!("{found:?}, OCCT throws {e}")),
         };
     }
@@ -101,11 +102,30 @@ fn check(case: &Value) -> std::result::Result<bool, String> {
     Ok(ok)
 }
 
+/// `check` on a thread of its own, so that a panic or a loop without end is a difference.
+fn limited(case: &Value) -> std::result::Result<bool, String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let case = case.clone();
+    std::thread::spawn(move || send.send(check(&case)));
+    receive
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap_or_else(|e| Err(format!("no answer: {e}")))
+}
+
 fn compare(golden: &str) {
+    compare_only(golden, None);
+}
+
+/// Compares the cases of a golden, or only those of one kind.
+fn compare_only(golden: &str, only: Option<&str>) {
     let (mut fillets, mut bad) = (0, Vec::new());
-    let cases = occt_testkit::golden(golden);
+    let cases: Vec<Value> = occt_testkit::golden(golden)
+        .into_iter()
+        .filter(|c| only.is_none_or(|o| c.get("fault").and_then(Value::as_str) == Some(o)))
+        .collect();
+    assert!(!cases.is_empty());
     for (n, case) in cases.iter().enumerate() {
-        match check(case) {
+        match limited(case) {
             Ok(ok) => fillets += ok as usize,
             Err(e) => bad.push(format!("{n} algorithm {}: {e}", case["algo"])),
         }
@@ -115,7 +135,7 @@ fn compare(golden: &str) {
         cases.len(),
         bad.len()
     );
-    assert!(bad.is_empty(), "\n{}", bad[..bad.len().min(25)].join("\n"));
+    assert!(bad.is_empty(), "\n{}", bad[..bad.len().min(60)].join("\n"));
 }
 
 #[test]
@@ -127,4 +147,22 @@ fn like_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn like_occt_many() {
     compare("fillet2d_api_many");
+}
+
+/// Edges of every kind of curve, of sizes from 1e-3 to 1e4, that cross or share both ends.
+#[test]
+fn like_occt_other_curves() {
+    compare("check_fillet2d_api");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn like_occt_other_curves_many() {
+    compare("check_fillet2d_api_many");
+}
+
+/// A radius below 1e-5 that all but uses up an edge: the second try has a negative radius.
+#[test]
+fn hair_that_uses_up_an_edge() {
+    compare_only("check_fillet2d_api", Some("radius"));
 }

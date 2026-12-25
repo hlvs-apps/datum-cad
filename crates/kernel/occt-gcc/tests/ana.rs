@@ -145,3 +145,15 @@ fn like_occt() {
 fn like_occt_many() {
     compare("gcc_ana_many", solve);
 }
+
+/// Figures that touch, coincide or almost do, of sizes from 1e-6 to 1e8.
+#[test]
+fn like_occt_related_figures() {
+    compare("check_gcc_ana", solve);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn like_occt_related_figures_many() {
+    compare("check_gcc_ana_many", solve);
+}
