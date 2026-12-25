@@ -183,8 +183,8 @@ fn has_short_edge(p1: &Pnt, p2: &Pnt, p3: &Pnt, min: f64) -> bool {
 
 // ---------------------------------------------------------------------------------- the pairs of triangles
 
-/// IntPatch_PolyhedronBVH with a BVH_LinearBuilder: the triangles with a box, sorted along the Morton curve of their
-/// centroids, in a tree of boxes with at most five in a leaf.
+/// IntPatch_PolyhedronBVH with a BVH_LinearBuilder: the triangles with a box, sorted along the Morton curve of the
+/// middles of the boxes, in a tree of boxes with at most five in a leaf.
 struct Tree {
     /// (triangle, its box) in the order of the tree
     items: Vec<(i32, [f64; 3], [f64; 3])>,
@@ -204,35 +204,27 @@ const LEAF_SIZE: usize = 5;
 impl Tree {
     fn new(poly: &Polyhedron) -> Tree {
         let mut items = Vec::new();
-        let mut centres = Vec::new();
         for t in 1..=poly.nb_triangles() {
             let Ok(b) = poly.components[t as usize - 1].get() else { continue };
             items.push((t, [b.0, b.1, b.2], [b.3, b.4, b.5]));
-            let [p1, p2, p3] = poly.triangle(t).map(|i| poly.point(i));
-            centres.push([
-                (p1.x() + p2.x() + p3.x()) / 3.0,
-                (p1.y() + p2.y() + p3.y()) / 3.0,
-                (p1.z() + p2.z() + p3.z()) / 3.0,
-            ]);
         }
         let mut tree = Tree { items, nodes: Vec::new() };
         if tree.items.is_empty() {
             return tree;
         }
-        let codes = tree.sort(&centres);
+        let codes = tree.sort();
         tree.emit(&codes, TOP_DIGIT, 0, codes.len());
         tree.bound(0);
         tree
     }
 
     /// BVH_RadixSorter::Perform: puts the items in the order of their codes and returns these.
-    fn sort(&mut self, centres: &[[f64; 3]]) -> Vec<u32> {
+    fn sort(&mut self) -> Vec<u32> {
         let (min, max) = bounds(&self.items);
         let scale = [0, 1, 2].map(|k| 1024.0 / (max[k] - min[k]).max(1e-5));
-        let mut links: Vec<(u32, usize)> = centres
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
+        let mut links: Vec<(u32, usize)> = (self.items.iter().enumerate())
+            .map(|(i, (_, a, b))| {
+                let c = [0, 1, 2].map(|k| (a[k] + b[k]) * 0.5);
                 let v = [0, 1, 2].map(|k| (((c[k] - min[k]) * scale[k]).floor() as i32).clamp(0, 1023) as u32);
                 let code = (0..10).fold(0, |s, b| {
                     s | (v[0] >> b & 1) << (3 * b) | (v[1] >> b & 1) << (3 * b + 1) | (v[2] >> b & 1) << (3 * b + 2)
