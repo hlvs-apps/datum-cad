@@ -1,9 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Regression tests for active upstream OCCT 8.0.2 / 8.1.0 fillet & chamfer issues:
-// - OCCT #1909: reset_contour(ic) followed by build() must never crash/panic
-// - OCCT #1886, #1887: set_radius(...) with edge/vertex not belonging to contour ic rejected cleanly
-// - OCCT #1888, #1889: repeated build() (with and without reset()), and set_radius(new_r) after build()
-// - OCCT #1854: normal and face-consuming chamfers (and fillets) on solids with non-identity Location
+//! What OCCT 8.0.2 does where its issue tracker has an open report: contours without a radius or a distance, a face that is
+//! not of the contour, bodies with a location (#1854), and chamfers that use up a face whole.
 
 use std::f64::consts::{FRAC_PI_4, FRAC_PI_6, PI};
 
@@ -130,9 +127,9 @@ fn a_contour_without_a_radius() {
     assert_vol("a radius given later", res, expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 1.5), 1e-6);
 }
 
-/// The distance of a chamfer after `ResetContour` is 0: that contour changes nothing.
+/// `ResetContour` of a chamfer forgets what was computed, and keeps the distance.
 #[test]
-fn a_chamfer_without_a_distance() {
+fn a_chamfer_keeps_its_distance() {
     let (bx, e1, e2) = a_box();
     let mut ch = MakeChamfer::new(&bx);
     ch.add_dist(2.0, &e1).unwrap();
@@ -141,7 +138,7 @@ fn a_chamfer_without_a_distance() {
     ch.build().unwrap();
     assert!(ch.is_done());
     let res = &ch.shape().unwrap();
-    assert_vol("one distance", res, expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 10.0, 2.0), 1e-6);
+    assert_vol("both chamfers", res, expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 20.0, 2.0), 1e-6);
 }
 
 /// The face of a distance must be one of the contour.
@@ -214,27 +211,11 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
             "OCCT #1854 ({label}) normal chamfer lost shape Location (min dist to origin={min_d})"
         );
 
-        // 2. Face-consuming symmetric chamfer d = 5.0 (= full box height 5.0, consuming front face!)
-        //    Volume = 500 - 0.5*5*5*10 = 375.0!
+        // 2. A chamfer as wide as the front face, which it would use up: OCCT refuses it.
         let mut ch_fc = MakeChamfer::new(bx_sh);
         ch_fc.add_dist(5.0, &e).unwrap();
         ch_fc.build().unwrap();
-        assert!(
-            ch_fc.is_done(),
-            "OCCT #1854 ({label}) face-consuming chamfer d=5.0 failed"
-        );
-        let res_fc = &ch_fc.shape().unwrap();
-        assert_valid(&format!("1854_{label}_face_consuming_chamfer"), res_fc);
-        assert_vol(&format!("1854_{label}_face_consuming_chamfer"), res_fc, 375.0, 1e-4);
-
-        let min_d_fc = all_vertices(res_fc)
-            .iter()
-            .map(|v| brep_tool::pnt(v).distance(&exp_origin))
-            .fold(f64::INFINITY, f64::min);
-        assert!(
-            min_d_fc < 1e-5,
-            "OCCT #1854 ({label}) face-consuming chamfer lost shape Location (min dist={min_d_fc})"
-        );
+        assert!(!ch_fc.is_done() && ch_fc.shape().is_err(), "{label}: a chamfer uses up a face");
 
         // 3. Normal fillet r = 2.0 on located box (vol = 500 - (1 - pi/4)*4*10).
         let mut fil = MakeFillet::new(bx_sh, FilletShape::Rational);
@@ -254,8 +235,7 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
         );
     }
 
-    // Also test a 2-face-consuming chamfer on a translated AND rotated+translated 10x10x10 cube
-    // (d = 10.0 -> triangular prism, vol = 500.0), plus two-distance face-consuming chamfer.
+    // Chamfers of a cube that would use up two faces, or one with two distances: refused too.
     let base_cube = MakeBox::new(10.0, 10.0, 10.0)
         .solid()
         .unwrap()
@@ -274,14 +254,8 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
         let mut ch_diag = MakeChamfer::new(&cube);
         ch_diag.add_dist(10.0, &e_cube).unwrap();
         ch_diag.build().unwrap();
-        assert!(
-            ch_diag.is_done(),
-            "OCCT #1854 ({label}) diagonal 2-face-consuming chamfer failed"
-        );
-        assert_valid(&format!("1854_{label}_diag_cube"), &ch_diag.shape().unwrap());
-        assert_vol(&format!("1854_{label}_diag_cube"), &ch_diag.shape().unwrap(), 500.0, 1e-4);
+        assert!(!ch_diag.is_done() && ch_diag.shape().is_err(), "{label}: a chamfer uses up two faces");
 
-        // Two-distance face-consuming chamfer: d1=10.0 (consumes 1 face), d2=4.0 -> vol = 1000 - 200 = 800.
         let top_face = all_faces(&cube)
             .into_iter()
             .find(|f| {
@@ -295,11 +269,6 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
         let mut ch_2d = MakeChamfer::new(&cube);
         ch_2d.add_dists(10.0, 4.0, &e_cube, &top_face).unwrap();
         ch_2d.build().unwrap();
-        assert!(
-            ch_2d.is_done(),
-            "OCCT #1854 ({label}) two-dist face-consuming chamfer failed"
-        );
-        assert_valid(&format!("1854_{label}_twodist_fc"), &ch_2d.shape().unwrap());
-        assert_vol(&format!("1854_{label}_twodist_fc"), &ch_2d.shape().unwrap(), 800.0, 1e-4);
+        assert!(!ch_2d.is_done() && ch_2d.shape().is_err(), "{label}: two distances use up a face");
     }
 }

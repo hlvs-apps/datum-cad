@@ -1,0 +1,122 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1995-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! Whole calls of `MakeFillet` and `MakeChamfer` against `oracle/fillet_calls.cpp`: the shape has the same text, and
+//! `Generated`, `Modified` and `IsDeleted` say the same of every shape of the body. `goldens/fillet_calls.txt` holds the
+//! calls: the edges with their radii or distances, and the body.
+
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet, Result};
+use occt_gp::Pnt2d;
+use occt_topo::{brep_tools, top_exp, topods, IndexedMapOfShape, Shape, ShapeEnum};
+use serde_json::Value;
+
+/// Generated, Modified and IsDeleted of one shape.
+type Told = (Vec<Shape>, Vec<Shape>, bool);
+
+/// One line of a call: the kind, the edge, the face, and the numbers.
+struct Op<'a> {
+    kind: &'a str,
+    edge: usize,
+    face: usize,
+    a: Vec<f64>,
+}
+
+fn op(line: &str) -> Op<'_> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    Op {
+        kind: w[0],
+        edge: w[1].parse().unwrap(),
+        face: w[2].parse().unwrap(),
+        a: w[4..].iter().map(|x| x.parse().unwrap()).collect(),
+    }
+}
+
+/// Makes the shape of a call. The history is in the order of `all`.
+fn made(s: &Shape, ops: &[Op], all: &IndexedMapOfShape) -> Result<(Shape, Vec<Told>)> {
+    let (mut es, mut fs) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+    top_exp::map_shapes(s, ShapeEnum::Edge, &mut es);
+    top_exp::map_shapes(s, ShapeEnum::Face, &mut fs);
+    let mut f = MakeFillet::new(s, FilletShape::Rational);
+    let mut c = MakeChamfer::new(s);
+    let mut chamfer = false;
+    for x in ops {
+        let e = topods::edge(es.find_key(x.edge)).unwrap();
+        let face = || topods::face(fs.find_key(x.face)).unwrap();
+        chamfer |= matches!(x.kind, "d" | "t" | "a");
+        match x.kind {
+            "r" => f.add_radius(x.a[0], &e)?,
+            "v" => f.add_radii(x.a[0], x.a[1], &e)?,
+            "u" => f.add_u_and_r(&x.a.chunks(2).map(|c| Pnt2d::new(c[0], c[1])).collect::<Vec<_>>(), &e)?,
+            "d" => c.add_dist(x.a[0], &e)?,
+            "t" => c.add_dists(x.a[0], x.a[1], &e, &face())?,
+            _ => c.add_da(x.a[0], x.a[1], &e, &face())?,
+        }
+    }
+    let keys = (1..=all.extent()).map(|i| all.find_key(i));
+    if chamfer {
+        c.build()?;
+        let r = c.shape()?;
+        let told = keys.map(|x| Ok((c.generated(x)?, c.modified(x).to_vec(), c.is_deleted(x)))).collect::<Result<_>>()?;
+        Ok((r, told))
+    } else {
+        f.build()?;
+        let r = f.shape()?;
+        let told = keys.map(|x| Ok((f.generated(x)?, f.modified(x).to_vec(), f.is_deleted(x)))).collect::<Result<_>>()?;
+        Ok((r, told))
+    }
+}
+
+/// Of a text, as the oracle makes it (FNV-1a).
+fn hash(t: &str) -> String {
+    format!("#{:016x}", t.bytes().fold(14_695_981_039_346_656_037_u64, |h, q| (h ^ u64::from(q)).wrapping_mul(1_099_511_628_211)))
+}
+
+fn text(told: &[Told], made: &Shape) -> String {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes_all(made, &mut m, true, true);
+    let list = |l: &[Shape]| format!("[{}]", l.iter().map(|x| format!("{},", m.find_index(x))).collect::<String>());
+    told.iter().map(|(g, c, d)| format!("{}{}{}", list(g), list(c), if *d { "x" } else { "o" })).collect()
+}
+
+#[test]
+fn whole_calls() {
+    let answers: Value = serde_json::from_str(include_str!("../../goldens/fillet_calls.json")).unwrap();
+    let mut rest = include_str!("../../goldens/fillet_calls.txt");
+    let mut wrong = Vec::new();
+    for want in answers.as_array().unwrap() {
+        let name = want["name"].as_str().unwrap();
+        let (head, body) = rest.split_once('\n').unwrap();
+        let bytes: usize = head.strip_prefix(&format!("== {name} ")).unwrap().parse().unwrap();
+        let (call, after) = body.split_at(bytes);
+        rest = after;
+        let (n, mut body) = call.split_once('\n').unwrap();
+        let mut ops = Vec::new();
+        for _ in 0..n.trim().parse::<usize>().unwrap() {
+            let (l, b) = body.split_once('\n').unwrap();
+            ops.push(op(l));
+            body = b;
+        }
+        let s = brep_tools::read(body).unwrap().shape;
+        let mut all = IndexedMapOfShape::new();
+        top_exp::map_shapes_all(&s, &mut all, true, true);
+        let done = want["done"].as_bool().unwrap();
+        match made(&s, &ops, &all) {
+            Ok((r, told)) => {
+                if !done {
+                    wrong.push(format!("{name}: made, OCCT does not"));
+                } else if hash(&occt_shapediff::brep_write::write(&r)) != want["text"].as_str().unwrap() {
+                    wrong.push(format!("{name}: another shape"));
+                } else if text(&told, &r) != want["history"].as_str().unwrap() {
+                    wrong.push(format!("{name}: another history"));
+                }
+            }
+            Err(e) if done => wrong.push(format!("{name}: {e:?}")),
+            Err(_) => {}
+        }
+    }
+    assert!(rest.is_empty(), "a call without an answer");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
