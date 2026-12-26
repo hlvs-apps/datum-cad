@@ -47,6 +47,15 @@ impl<E: std::error::Error> From<E> for Failure {
 }
 
 impl Failure {
+    /// The same without its code. E0417 is for a solid that somebody wanted: who only asks how much two solids share gets
+    /// no answer, which is no fault of a solid.
+    pub(crate) fn without_code(self) -> Failure {
+        match self {
+            Failure::Coded(_, what) => Failure::Said(what),
+            other => other,
+        }
+    }
+
     /// The message of a failure of `op`. The code comes first: `datum-occt` looks for it there.
     pub(crate) fn told(self, op: &str) -> String {
         match self {

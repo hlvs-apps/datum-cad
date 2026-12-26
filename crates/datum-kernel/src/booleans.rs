@@ -58,6 +58,21 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
 /// and where it does the lines in which they cross are not certain.
 const AS_ONE: f64 = 1e-5;
 
+/// What the kernel finds wrong itself: it looks at its own pieces, and for every line in which two faces cross.
+fn what_is_wrong(op: &BooleanOperation) -> Option<String> {
+    let errors = op.report().errors();
+    errors.iter().find_map(|e| match e.kind {
+        BopAlertKind::WrongPieces => {
+            Some("the pieces of its faces do not fit together".to_string())
+        }
+        BopAlertKind::IntersectionOfPairOfShapesFailed => {
+            let why = e.why.as_deref().unwrap_or("it does not say why");
+            Some(format!("where two faces cross is not known ({why})"))
+        }
+        _ => None,
+    })
+}
+
 /// The boolean of all `objects` with all `tools`, at once.
 pub(crate) fn boolean_of_groups(
     kind: Operation,
@@ -73,39 +88,23 @@ pub(crate) fn boolean_of_groups(
         op.build();
         op
     };
-    let wrong = |op: &BooleanOperation| {
-        let errors = op.report().errors();
-        errors.iter().any(|e| e.kind == BopAlertKind::WrongPieces)
-    };
     let mut op = build(objects.clone(), tools.clone(), None);
-    if wrong(&op) {
-        let again = build(objects, tools, Some(AS_ONE));
+    if what_is_wrong(&op).is_some() {
+        let again = build(objects.clone(), tools.clone(), Some(AS_ONE));
         if again.is_done() {
             op = again;
         }
     }
-    if wrong(&op) {
+    if let Some(what) = what_is_wrong(&op) {
+        let operands: Vec<&Shape> = objects.iter().chain(&tools).collect();
         fail!(
             code "E0417",
-            "the geometry kernel returned a wrong solid: the pieces of its faces do not fit together"
+            "the geometry kernel returned a wrong solid: {what}{}",
+            remedy_for(&operands)
         );
     }
     if !op.is_done() {
         let errors = op.report().errors();
-        // The kernel looks at its own pieces, and for every line in which two faces cross.
-        for e in errors {
-            let why = e.why.as_deref().unwrap_or("it does not say where");
-            match e.kind {
-                BopAlertKind::WrongPieces => {
-                    fail!(code "E0417", "the geometry kernel returned a wrong solid: {why}")
-                }
-                BopAlertKind::IntersectionOfPairOfShapesFailed => fail!(
-                    code "E0417",
-                    "the geometry kernel returned a wrong solid: where two faces cross is not known ({why})"
-                ),
-                _ => {}
-            }
-        }
         let kinds: Vec<&str> = errors.iter().map(|e| e.kind.as_str()).collect();
         fail!("the boolean failed ({})", kinds.join(", "));
     }

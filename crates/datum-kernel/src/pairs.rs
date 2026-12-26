@@ -135,7 +135,8 @@ fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
 /// each other too, so that a place in two of `xs` counts once.
 fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
-    let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
+    let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))
+        .map_err(Failure::without_code)?;
     Ok(Shared {
         volume: measured_volume_of(made.shape())?,
         body: Some(made.shape().clone()),
