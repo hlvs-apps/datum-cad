@@ -1015,7 +1015,7 @@ pub fn inter_3d(
     update_vertex_tolerances(f1)?;
     update_vertex_tolerances(f2)?;
 
-    let mut pf = PaveFiller::new();
+    let mut pf = PaveFiller::as_occt();
     pf.set_arguments(vec![f1.as_shape().clone(), f2.as_shape().clone()]);
     pf.perform();
 
@@ -2519,6 +2519,7 @@ pub fn perform_planes(
     the_l1.clear();
     the_l2.clear();
     let mut ff = FaceFace::new();
+    ff.set_as_occt(true);
     ff.set_parameters(true, true, true, precision::confusion());
     ff.perform(the_face1, the_face2, &mut Context::new())?;
     if !ff.is_done() {

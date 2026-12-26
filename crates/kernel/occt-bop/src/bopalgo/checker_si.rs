@@ -32,7 +32,7 @@ impl Default for CheckerSI {
 
 impl CheckerSI {
     pub fn new() -> Self {
-        let mut filler = PaveFiller::new();
+        let mut filler = PaveFiller::as_occt();
         filler.set_non_destructive(true);
         filler.set_avoid_build_pcurve(true);
         CheckerSI { filler, level_of_check: DS::nb_interf_types() as i32 - 1, failure: None }

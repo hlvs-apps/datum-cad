@@ -191,7 +191,7 @@ impl PaveFiller {
             });
         }
 
-        let fuzz = self.options.fuzzy_value();
+        let (fuzz, as_occt) = (self.options.fuzzy_value(), self.is_as_occt);
         let simple = |a: &Face, b: &Face| is_flat(a) && is_simple_face(b);
         let long = !tasks.iter().all(|t| simple(&t.f1, &t.f2) || simple(&t.f2, &t.f1));
         let results = occt_parallel::map_mut(
@@ -202,6 +202,7 @@ impl PaveFiller {
             Context::new,
             |ctx, _, task| -> Result<FfResult> {
                 let mut ff = FaceFace::new();
+                ff.set_as_occt(as_occt);
                 ff.set_list(std::mem::take(&mut task.points));
                 ff.set_parameters(approx, c2d1, c2d2, approx_tol);
                 ff.set_fuzzy_value(fuzz);
@@ -249,7 +250,6 @@ impl PaveFiller {
             ff.set_indices(task.nf1, task.nf2);
             let res = match res {
                 Ok(res) => res,
-                // (OCCT warns and goes on, as if the two faces did not cross.)
                 Err(e) => {
                     self.ds_mut().change_interf_ff().push(ff);
                     self.fail_at_pair(task.nf1, task.nf2, &e);

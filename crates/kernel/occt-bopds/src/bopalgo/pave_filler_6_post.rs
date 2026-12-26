@@ -358,6 +358,7 @@ impl PaveFiller {
         loop {
             in_front(&mut ls, &one_place);
             pf = PaveFiller::new();
+            pf.is_as_occt = self.is_as_occt;
             pf.set_is_primary(false);
             pf.set_non_destructive(self.non_destructive);
             pf.set_run_parallel(self.options.run_parallel());
@@ -722,6 +723,7 @@ impl PaveFiller {
                 }
                 let (ne, (t1, t2)) = (pb.borrow().edge(), pb.borrow().range());
                 let mut ef = EdgeFace::new();
+                ef.set_as_occt(self.is_as_occt);
                 ef.set_edge(self.edge(ne)?);
                 ef.set_face(f.clone());
                 ef.set_fuzzy_value(self.options.fuzzy_value());

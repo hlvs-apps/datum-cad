@@ -35,6 +35,7 @@ pub struct EdgeFace {
     my_range: Range,
     my_quick_coincidence_check: bool,
     my_min_distance: f64,
+    as_occt: bool,
 }
 
 impl Default for EdgeFace {
@@ -58,7 +59,13 @@ impl EdgeFace {
             my_range: Range::empty(),
             my_quick_coincidence_check: false,
             my_min_distance: f64::MAX,
+            as_occt: false,
         }
+    }
+
+    /// See [`crate::FaceFace::set_as_occt`].
+    pub fn set_as_occt(&mut self, flag: bool) {
+        self.as_occt = flag;
     }
 
     pub fn set_edge(&mut self, e: Edge) {
@@ -304,7 +311,7 @@ impl EdgeFace {
             self.my_min_distance = bfi.minimal_square_distance().sqrt();
         }
         let known = done.is_ok() && bfi.is_done();
-        if !known && is_exact(ct, sa.get_type()?) {
+        if !known && (self.as_occt || is_exact(ct, sa.get_type()?)) {
             return done;
         }
 
@@ -366,7 +373,7 @@ impl EdgeFace {
             }
         }
 
-        if !is_exact(ct, st) {
+        if !self.as_occt && !is_exact(ct, st) {
             self.find_lost(&cp_tmpl, &ca, ctx)?;
         }
         self.my_is_done = true;

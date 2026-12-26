@@ -61,6 +61,8 @@ pub struct FaceFace {
     my_face2: Option<Face>,
     my_pnts: Vec<PntOn2Faces>,
     my_list_of_pnts: Vec<PntOn2S>,
+    /// See [`FaceFace::set_as_occt`].
+    as_occt: bool,
 }
 
 impl Default for FaceFace {
@@ -91,6 +93,7 @@ impl FaceFace {
             my_face2: None,
             my_pnts: Vec::new(),
             my_list_of_pnts: Vec::new(),
+            as_occt: false,
         }
     }
 
@@ -277,9 +280,16 @@ impl FaceFace {
         }
 
         let is_geom_int = is_treat_analytic(&bas1.to_surface(), &bas2.to_surface(), self.my_tol)?;
-        if f1.as_shape().is_same(f2.as_shape()) {
-            self.my_intersector
-                .perform_self(&sa1, &mut dom1, tol_arc, tol_tang)?;
+        let is_itself = f1.as_shape().is_same(f2.as_shape());
+        if is_itself || self.as_occt {
+            if is_itself {
+                self.my_intersector.perform_self(&sa1, &mut dom1, tol_arc, tol_tang)?;
+            } else {
+                let points = &mut self.my_list_of_pnts;
+                self.my_intersector.perform_with_points(
+                    &sa1, &mut dom1, &sa2, &mut dom2, tol_arc, tol_tang, points, is_geom_int, false, true,
+                )?;
+            }
             self.my_is_done = self.my_intersector.is_done();
             if self.my_is_done {
                 self.my_tangent_faces = self.my_intersector.tangent_faces()?;
@@ -371,6 +381,12 @@ impl FaceFace {
             }
         }
         Ok(())
+    }
+
+    /// Not in OCCT: with `true` the lines are those that OCCT finds, for callers that are to have its very result. Without
+    /// it lines that OCCT lost are searched for, and wrong ones made anew (see [`crate::crossings`]).
+    pub fn set_as_occt(&mut self, flag: bool) {
+        self.as_occt = flag;
     }
 
     fn make_curves(

@@ -55,7 +55,7 @@ impl TopolTool {
     pub fn classify(&mut self, p: &Pnt2d, tol: f64) -> Result<State> {
         let fclass = match self.fclass.take() {
             Some(c) => c,
-            None => FClass2d::new(&self.face, tol)?,
+            None => FClass2d::with_corners(&self.face, tol)?,
         };
         let state = fclass.perform(p, true);
         self.fclass = Some(fclass);

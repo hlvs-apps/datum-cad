@@ -286,7 +286,16 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
 
 /// The points of a wire at a deflection, one edge after the other. As in OCCT, the fleche is that of the last three points
 /// of an edge; the largest one over all points is given back.
-fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &mut f64, fv: &mut f64) -> Result<(f64, f64)> {
+#[allow(clippy::too_many_arguments)]
+fn discretize_wire(
+    wire: &Wire,
+    f: &Face,
+    defl: f64,
+    corners: bool,
+    seq: &mut Vec<Pnt2d>,
+    fu: &mut f64,
+    fv: &mut f64,
+) -> Result<(f64, f64)> {
     seq.clear();
     let mut sag = (0.0f64, 0.0f64);
     let mut first = true;
@@ -312,8 +321,8 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
             }
             // The point it shares with the edge before is there.
             let is_there = match (seq.last(), order.first()) {
-                (Some(last), Some(&i)) if !first => !leaves_gap(last, &c.value(discr.parameter(i)?)?),
-                _ => false,
+                (Some(last), Some(&i)) if !first && corners => !leaves_gap(last, &c.value(discr.parameter(i)?)?),
+                _ => !first,
             };
             for i in order.into_iter().skip(usize::from(is_there)) {
                 seq.push(c.value(discr.parameter(i)?)?);
@@ -386,6 +395,17 @@ pub struct FClass2d {
 impl FClass2d {
     /// BRepTopAdaptor_FClass2d(F, TolUV)
     pub fn new(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, false)
+    }
+
+    /// Not in OCCT, whose polygon leaves out the first point of each edge: where a wide vertex joins two edges that do not
+    /// meet, the way from the one to the second point of the other cuts off a part of the face. Here the corner stays. It is
+    /// for the booleans; the healing is to find the directions that OCCT finds.
+    pub fn with_corners(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, true)
+    }
+
+    fn made(face: &Face, toluv: f64, corners: bool) -> Result<FClass2d> {
         let surf = BRepAdaptorSurface::new(face, false)?;
         let is_uper = surf.is_u_periodic();
         let is_vper = surf.is_v_periodic();
@@ -469,10 +489,8 @@ impl FClass2d {
                         du = -du;
                     }
                     if firstpoint == 2 {
-                        // Not in OCCT: where a wide vertex joins two edges that do not meet, the way from the one to the
-                        // second point of the other would cut off a part of the face.
                         let start = c2.value(u)?;
-                        if seq.last().is_some_and(|last| leaves_gap(last, &start)) {
+                        if corners && seq.last().is_some_and(|last| leaves_gap(last, &start)) {
                             nbpnts += 1;
                             seq.push(start);
                         }
@@ -553,7 +571,7 @@ impl FClass2d {
                     // than the thickness.
                     while defl > exp_thick && discr_defl > 1e-7 {
                         (fu, fv) = (0.0, 0.0);
-                        sag = discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
+                        sag = discretize_wire(&wire, &f, discr_defl, corners, &mut seq, &mut fu, &mut fv)?;
                         if seq.len() < 2 {
                             return Err(Error::OutOfRange("NCollection_Sequence::Value"));
                         }

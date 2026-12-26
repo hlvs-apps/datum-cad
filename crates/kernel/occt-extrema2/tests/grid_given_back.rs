@@ -27,7 +27,7 @@ fn a_projector_that_gave_its_grid_back_answers_the_same() {
     e.set_algo(ExtAlgo::Grad);
     e.set_flag(ExtFlag::Min);
     e.initialize(&sheet, 0.0, 1.0, 0.0, 1.0, 1e-9, 1e-9).unwrap();
-    let mut ask = |e: &mut ExtPS, p: Pnt| {
+    let ask = |e: &mut ExtPS, p: Pnt| {
         e.perform(&p).unwrap();
         (1..=e.nb_ext().unwrap()).map(|i| (e.square_distance(i).unwrap().to_bits(), e.point(i).unwrap().parameter())).collect::<Vec<_>>()
     };

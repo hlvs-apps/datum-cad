@@ -51,6 +51,8 @@ pub struct Builder {
     pub(crate) non_destructive: bool,
     pub(crate) glue: GlueEnum,
     pub(crate) check_inverted: bool,
+    /// See [`Builder::as_occt`].
+    as_occt: bool,
 }
 
 impl Default for Builder {
@@ -78,7 +80,26 @@ impl Builder {
             non_destructive: false,
             glue: GlueEnum::Off,
             check_inverted: true,
+            as_occt: false,
         }
+    }
+
+    /// Not in OCCT: for callers that are no boolean and are to have the very result of OCCT, without the search for lost
+    /// crossings (see [`PaveFiller::as_occt`]) and without the proof that the pieces are right.
+    pub fn as_occt() -> Self {
+        Self { as_occt: true, ..Self::new() }
+    }
+
+    /// The pave filler for `arguments`, with the options of this algorithm.
+    pub(crate) fn new_filler(&self, arguments: Vec<Shape>) -> PaveFiller {
+        let mut pf = if self.as_occt { PaveFiller::as_occt() } else { PaveFiller::new() };
+        pf.set_arguments(arguments);
+        pf.set_run_parallel(self.run_parallel);
+        pf.set_fuzzy_value(self.fuzzy_value);
+        pf.set_non_destructive(self.non_destructive);
+        pf.set_glue(self.glue);
+        pf.set_use_obb(self.use_obb);
+        pf
     }
 
     pub fn clear(&mut self) {
@@ -229,13 +250,7 @@ impl Builder {
 
     pub fn perform(&mut self) {
         self.report.clear();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(self.arguments.clone());
-        pf.set_run_parallel(self.run_parallel);
-        pf.set_fuzzy_value(self.fuzzy_value);
-        pf.set_non_destructive(self.non_destructive);
-        pf.set_glue(self.glue);
-        pf.set_use_obb(self.use_obb);
+        let mut pf = self.new_filler(self.arguments.clone());
         pf.perform();
         self.perform_with_filler(pf);
     }
@@ -773,15 +788,14 @@ impl Builder {
             };
             self.report.merge(&report);
             faces_im.add(idx, areas);
-            if let Some(e) = faults.over {
-                self.fail_at("the pieces of a face do not fill it", &e);
+            if self.is_wrong("the pieces of a face do not fill it", faults.over) {
                 return;
             }
             idle.extend(faults.idle.into_iter().map(|e| (idx, e)));
         }
         let ds = self.pave_filler.as_ref().unwrap().ds();
-        if let Some(e) = proof::undivided(ds, &idle, &mut self.context) {
-            self.fail_at("a face is not divided where another one crosses it", &e);
+        let undivided = proof::undivided(ds, &idle, &mut self.context);
+        if self.is_wrong("a face is not divided where another one crosses it", undivided) {
             return;
         }
 
@@ -804,10 +818,12 @@ impl Builder {
         }
     }
 
-    /// Not in OCCT: what was divided is not divided rightly, so there is no right result.
-    pub(crate) fn fail_at(&mut self, what: &str, at: &Shape) {
-        let why = format!("{what}, {}", proof::place(at));
-        self.report.add_error_with_shapes(BopAlertKind::WrongPieces, &[at], why);
+    /// Not in OCCT: if there is something `at` which the division is not right, there is no right result.
+    pub(crate) fn is_wrong(&mut self, what: &str, at: Option<Shape>) -> bool {
+        let Some(at) = at.filter(|_| !self.as_occt) else { return false };
+        let why = format!("{what}, {}", proof::place(&at));
+        self.report.add_error_with_shapes(BopAlertKind::WrongPieces, &[&at], why);
+        true
     }
 
     fn fill_same_domain_faces(&mut self) {
@@ -1051,8 +1067,8 @@ impl Builder {
             return;
         }
         let ds = self.pave_filler.as_ref().unwrap().ds();
-        if let Some((what, e)) = proof::wrong_side(ds, &self.images, &self.shapes_sd, &self.in_parts, &draft_solids, &mut self.context) {
-            self.fail_at(what, &e);
+        let wrong = proof::wrong_side(ds, &self.images, &self.shapes_sd, &self.in_parts, &draft_solids, &mut self.context);
+        if wrong.is_some_and(|(what, e)| self.is_wrong(what, Some(e))) {
             return;
         }
         self.build_split_solids(&draft_solids);
@@ -1295,13 +1311,12 @@ impl Builder {
         let bb = BRepBuilder;
         for ((sol_s, _), (areas, report, faults)) in tasks.into_iter().zip(split) {
             solids_im.add(ShapeKey(sol_s.clone()), areas);
-            if let Some(f) = faults.over.filter(|_| proof::has_inside(&sol_s)) {
-                self.fail_at("the pieces of a solid do not fill it", &f);
+            if self.is_wrong("the pieces of a solid do not fill it", faults.over.filter(|_| proof::has_inside(&sol_s))) {
                 return;
             }
             let ds = self.pave_filler.as_ref().unwrap().ds();
-            if let Some(f) = proof::idle_walls(ds, &faults.idle, &self.images).filter(|_| proof::has_inside(&sol_s)) {
-                self.fail_at("a solid is not divided by a face inside it", &f);
+            let wall = proof::idle_walls(ds, &faults.idle, &self.images).filter(|_| proof::has_inside(&sol_s));
+            if self.is_wrong("a solid is not divided by a face inside it", wall) {
                 return;
             }
 
