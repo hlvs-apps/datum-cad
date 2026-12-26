@@ -267,6 +267,10 @@ impl<'a> Search<'a> {
                 Verdict::Open(_) if small => self.lost.specks += 1,
                 verdict => {
                     let (first, across) = match verdict {
+                        _ if tips_meet((p, pp), (q, qq)) => {
+                            let first = p.reach >= q.reach;
+                            (first, if first { tip(p, pp) } else { tip(q, qq) }.map_or(0, |(across, _)| across))
+                        }
                         Verdict::Open(Some(cut)) | Verdict::Single(Some(cut)) => cut,
                         // The one that is bent more, unless it is much smaller already.
                         _ => {
@@ -845,6 +849,23 @@ pub(crate) fn is_finite(x: f64) -> bool {
 /// Which parameter to cut a piece across: the one it is bent along, if that is what matters.
 fn across(node: &Node, piece: &Piece) -> usize {
     piece.across(node, node.off > 0.02 * node.reach)
+}
+
+/// Whether the points in which both pieces end are in one place, for their size. Cuts through such a point leave pieces that
+/// meet there again, twice as many each time: only cuts round it part them.
+fn tips_meet(a: (&Node, &Piece), b: (&Node, &Piece)) -> bool {
+    tip(a.0, a.1).zip(tip(b.0, b.1)).is_some_and(|((_, p), (_, q))| length(sub(p, q)) < 0.1 * a.0.reach.min(b.0.reach))
+}
+
+/// Where a whole side of a piece is one point, as at the tip of a cone: the parameter that leads there, and the point.
+fn tip(node: &Node, piece: &Piece) -> Option<(usize, V)> {
+    let [uu, uv, vv] = piece.second;
+    let sides = [(0, 1, vv), (0, 1, vv), (1, 0, uu), (1, 0, uu)].into_iter().zip([-1.0, 1.0, -1.0, 1.0]);
+    sides.filter(|_| node.count > 1).find_map(|((k, to, bend), s)| {
+        let wide = length(node.axes[k]);
+        let point = along(along(node.centre, s, node.axes[to]), 0.5, bend);
+        (length(along(node.axes[k], s, uv)) < 1e-6 * wide).then_some((to, point))
+    })
 }
 
 fn solve3(mut m: [[f64; 4]; 3]) -> Option<V> {
