@@ -232,6 +232,10 @@ impl Gap {
         if low > 0.0 || high < 0.0 {
             return Some(Verdict::Apart);
         }
+        // (Where one lies in the other, which of them is above is but rounding.)
+        if (-low).max(high) < 1e-3 * tol {
+            return Some(Verdict::Contact);
+        }
         if self.wrong.is_some_and(|wrong| falls_one_way(self.g, self.h, wrong)) {
             return Some(Verdict::Single(None));
         }

@@ -20,7 +20,6 @@ const AROUND: f64 = 4.0;
 /// What the distance of the points of one piece from the surface of the other one says of the two. None if they are too much
 /// bent for that, or do not lie side by side.
 pub(super) fn judge(a: (&Part, &Node, &Piece), b: (&Part, &Node, &Piece), tol: f64) -> Option<Verdict> {
-    // (The pole of a ball has no normal, so nothing is told over it. The other one may have its pole elsewhere, or a formula.)
     let (verdict, first) = match over(a, b, tol) {
         Some(verdict) => (verdict, true),
         None => (over(b, a, tol)?, false),
@@ -35,12 +34,17 @@ pub(super) fn judge(a: (&Part, &Node, &Piece), b: (&Part, &Node, &Piece), tol: f
 fn over(on: (&Part, &Node, &Piece), to: (&Part, &Node, &Piece), tol: f64) -> Option<Verdict> {
     let (sheet, other) = (on.0.sheet(on.2)?, to.0.sheet(to.2)?);
     let p = on.2;
+    let round = match to.0.carrier {
+        Some(_) => None,
+        None => Seen::round_a_pole(other, to.2, AROUND).ok()?,
+    };
     // Value and slopes, by the parameters of the piece in halves of it.
     let look = |x: f64, y: f64| -> Option<[f64; 3]> {
         let j = sheet.geometry.jet([p.middle[0] + x * p.half[0], p.middle[1] + y * p.half[1]]).ok()?;
-        let seen = match &to.0.carrier {
-            Some(carrier) => carrier.seen(j.p),
-            None => Seen::around(other, to.2, AROUND, j.p).ok()?,
+        let seen = match (&to.0.carrier, round) {
+            (Some(carrier), _) => carrier.seen(j.p),
+            (None, Some(round)) => Seen::around_pole(other, to.2, round, AROUND, j.p).ok()?,
+            (None, None) => Seen::around(other, to.2, AROUND, j.p).ok()?,
         }?;
         if on.1.reach > FLAT * seen.scale() {
             return None;

@@ -331,6 +331,9 @@ impl<'a> Search<'a> {
                 }
                 continue;
             }
+            // Of a line where the surfaces only touch OCCT finds a stretch here and there, by the last digits. One that ends
+            // within both faces is the border of nothing.
+            let touches = self.is_contact(&at[last / 2]);
             for (x, beside) in [(at[0], at[1]), (at[last], at[last - 1])] {
                 let Some(g) = self.two.ders(&x) else { continue };
                 let at_border = |i: usize| {
@@ -339,6 +342,10 @@ impl<'a> Search<'a> {
                 };
                 let goes_on = |(n, _, p): &(usize, Uv, V)| *n != k && length(sub(*p, g.p)) < near;
                 if (0..4).any(at_border) || ends.iter().any(goes_on) {
+                    continue;
+                }
+                if touches && self.is_contact(&x) {
+                    self.lost.gone.extend(self.known.get(k).filter(|k| !self.lost.gone.contains(k)));
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
@@ -432,7 +439,8 @@ impl<'a> Search<'a> {
             let at = &self.tracks[next].0;
             next += 1;
             let count = at.len();
-            if count < 2 || self.two.same(&at[0], &at[count - 1]) {
+            // (A stretch of a line where the surfaces only touch goes on nowhere.)
+            if count < 2 || self.two.same(&at[0], &at[count - 1]) || self.is_contact(&at[count / 2]) {
                 continue;
             }
             for (x, beside) in [(at[0], at[1]), (at[count - 1], at[count - 2])] {

@@ -90,15 +90,28 @@ fn contacts(r: f64) -> Vec<(&'static str, Body, Body, f64)> {
         ("a drum in a corner", block([-9., -9., -9.], [9., 9., 9.]), drum([9. - r, 9. - r, -9.], Z, r, 18.), PI * r * r * 18.),
         ("a ball half in a block", plate(), ball([0., 0., 0.], r.min(4.)), 2. / 3. * PI * r.min(4.).powi(3)),
         ("a ring half in a block", plate(), ring([0., 0., 0.], Z, r + 2., 1.), PI * PI * (r + 2.)),
+        ("a ring on a ring", ring([0., 0., 0.], Z, r + 3., 1.), ring([0., 0., 1.5], Z, r + 3., 0.5), 0.),
+        ("a ring in a wider ring that touch outside", ring([0., 0., 0.], Z, r + 3., 1.), ring([0., 0., 0.], Z, r + 3.5, 0.5), PI * PI * (r + 3.5) / 2.),
+        ("a ball in a ring", ring([0., 0., 0.], Z, r + 1., 1.), ball([0., 0., 0.], r), 0.),
+        ("a ball in a cone", cone([0., 0., 0.], Z, 0., 3. * r, 3. * r), ball([0., 0., 2f64.sqrt() * r], r), 2. * half),
+        ("a ring in a drum", drum([0., 0., -5.], Z, r + 4., 10.), ring([0., 0., 0.], Z, r + 3., 1.), 2. * PI * PI * (r + 3.)),
     ]
 }
 
 /// What came out, but for the right volume: how often, and for which places.
 fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<String, Vec<u32>> {
+    faults_as(name, places, size, [false; 2])
+}
+
+/// The same with the first or the second body as a copy with splines for surfaces.
+fn faults_as(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool; 2]) -> BTreeMap<String, Vec<u32>> {
     let mut bad = BTreeMap::<String, Vec<u32>>::new();
     for i in places {
         let r = [1.0, 2.0, 2.5, 5.0][(i % 4) as usize];
-        let (_, a, b, common) = contacts(r).into_iter().find(|c| c.0 == name).unwrap();
+        let (_, mut a, mut b, common) = contacts(r).into_iter().find(|c| c.0 == name).unwrap();
+        for (body, _) in [(&mut a, splines[0]), (&mut b, splines[1])].into_iter().filter(|x| x.1) {
+            body.0 = occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&body.0).unwrap().shape().clone();
+        }
         let mut t = place(i);
         t.set_scale_factor(size).unwrap();
         let moved = |s: &Shape, copy: bool| match copy {
@@ -112,10 +125,12 @@ fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<Strin
                 x.set_run_parallel(false);
                 x.build();
                 if x.has_errors() {
+                    // (Shown when the test fails.)
+                    println!("{name} {splines:?} at {i}, {op:?}: {:?}", x.report().errors().iter().map(|a| (a.kind, a.why.clone())).collect::<Vec<_>>());
                     return "refused";
                 }
-                let volume = occt_gprop::volume_properties(x.shape(), false, false).unwrap().mass();
-                if (volume / size.powi(3) - right).abs() < 1e-4 * (a.1 + b.1) { "" } else { "a wrong volume" }
+                let volume = occt_gprop::brep_gprop::volume_properties_eps(x.shape(), 1e-6, false, false).unwrap().0.mass();
+                if (volume / size.powi(3) - right).abs() < 1e-5 * (a.1 + b.1) { "" } else { "a wrong volume" }
             });
             let how = done.unwrap_or("a panic");
             if !how.is_empty() {
@@ -139,6 +154,23 @@ fn balls_that_touch_at_their_poles_do_not_stop_the_program() {
 fn a_ball_in_a_corner_and_beside_a_drum_makes_no_hole_there() {
     let bad: Vec<_> = [("a ball in a corner", 7), ("a ball in a corner", 67), ("a ball beside a drum", 399), ("a ball beside a drum", 471)]
         .into_iter().map(|(name, i)| (name, i, faults(name, i..i + 1, 1.))).filter(|b| !b.2.is_empty()).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// A pin in a bore, a ring in its groove, a ball in its seat: two faces that touch along a line, or lie in one place all over.
+/// The bounds of their pieces do not tell them apart, their distance does. The same as splines: then OCCT finds only
+/// stretches of the line, by the last digits.
+#[test]
+fn faces_that_touch_along_a_line_are_not_refused() {
+    let names = [
+        "the same ball turned", "the same ring turned", "a ring in a ring that touch", "a ring on a ring", "a ball in a ring", "a ball in a cone",
+        "a ring in a wider ring that touch outside", "a ring in a drum", "a ring round a drum", "a ball in a drum", "a drum in a drum that touch",
+    ];
+    let bad: Vec<_> = names
+        .iter()
+        .flat_map(|name| [[false; 2], [false, true], [true, false], [true; 2]].map(|splines| (name, splines, faults_as(name, 1..3, 1., splines))))
+        .filter(|(.., f)| !f.is_empty())
+        .collect();
     assert!(bad.is_empty(), "{bad:?}");
 }
 

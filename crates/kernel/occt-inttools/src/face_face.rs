@@ -357,7 +357,8 @@ impl FaceFace {
                 }
             }
 
-            let nb_pnts = self.my_intersector.nb_pnts()?;
+            // (Where OCCT cannot cross the faces the search did, which gives lines only.)
+            let nb_pnts = if self.my_intersector.is_done() { self.my_intersector.nb_pnts()? } else { 0 };
             for i in 1..=nb_pnts {
                 let is_pnt = self.my_intersector.point(i)?.pnt_on_2s();
                 let pnt = is_pnt.value();
