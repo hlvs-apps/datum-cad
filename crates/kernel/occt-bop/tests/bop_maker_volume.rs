@@ -2,7 +2,6 @@
 //! `BOPAlgo_MakerVolume` against OCCT (`oracle/bop_maker_volume.cpp`). `CASE` picks one case; with `OCCT_DUMP` set to a
 //! folder both texts of a result that differs are written there.
 
-#[allow(dead_code)]
 mod same_body;
 
 use occt_bop::MakerVolume;
