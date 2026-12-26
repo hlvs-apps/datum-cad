@@ -125,3 +125,13 @@ fn normal_at(surf: &SurfaceAdaptor, u: f64, v: f64, d1u: Vec3, d1v: Vec3) -> Res
 pub(super) fn plane_normal(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> Option<Dir> {
     MakePln::pnt_pnt_pnt(p1, p2, p3).ok().map(|p| *p.axis().direction())
 }
+
+/// The step of a walk from `from` that is shorter than one which was too large and is halved already. The step that was cut at
+/// the end `bound` of the range can be much longer than what is left. The C++ says that its half cannot go beyond the end,
+/// but it does, and then the walk goes back and forth until the step is too small. `repaired` halves it until it stays inside.
+pub(super) fn step_inside(mut step: f64, from: f64, sens: f64, bound: f64, tolgui: f64, repaired: bool) -> f64 {
+    while repaired && step.abs() > tolgui && sens * (from + sens * step - bound) > -tolgui {
+        step *= 0.5;
+    }
+    step
+}

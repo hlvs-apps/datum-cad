@@ -16,7 +16,8 @@ use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_geom::{Circle, Curve, HCurve, Line, Plane, Surface, TrimmedCurve};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
 use occt_gprop::brep_gprop;
-use occt_prim::api::MakeBox;
+use occt_bop::Cut;
+use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool;
 use occt_topo::{top_exp, topods, Edge, IndexedMapOfShape, Shape, ShapeEnum};
@@ -154,6 +155,64 @@ fn three_chamfers_meet_on_a_spline_face() {
     // Triangles with two sides `d` along the edges, but for the corners, where the chamfers meet and end.
     let right = before - d * d / 2.0 * (length[0] + length[1] * (PI / 4.0).sin());
     assert!((volume(&made) - right).abs() < d.powi(3), "{} instead of {right}", volume(&made));
+}
+
+/// Chamfers by two distances at the sharp edge between a plane and a cone, whose walls meet at 53 degrees there: on a
+/// frustum, and round a hole of that shape. Where the distance on one face reaches further in than the one on the other face,
+/// the chamfer leans the other way, and between that it is a cylinder. The section is a triangle, and what it takes away is
+/// its area times the way of its centre.
+#[test]
+fn a_chamfer_by_two_distances_beside_a_cone() {
+    let at = Ax2::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ, Dir::DX).unwrap();
+    // Radii 9 and 6, 4 high: the wall is 5 mm long.
+    let frustum = MakeOneAxis::cone_axes(at, 9.0, 6.0, 4.0).unwrap().solid().unwrap().as_shape().clone();
+    let hollow = {
+        let block = MakeOneAxis::cylinder_axes(at, 14.0, 4.0).solid().unwrap().as_shape().clone();
+        let hole = MakeOneAxis::cone_axes(at, 6.0, 9.0, 4.0).unwrap().solid().unwrap().as_shape().clone();
+        Cut::new(block, hole).shape().clone()
+    };
+    let mut bad = vec![];
+    for (what, s, r, inward) in [("frustum", &frustum, 9.0, -1.0), ("hole", &hollow, 6.0, 1.0)] {
+        let mut faces = IndexedMapOfShape::new();
+        top_exp::map_shapes(s, ShapeEnum::Face, &mut faces);
+        let ground = |f: &occt_topo::Face| {
+            occt_gprop::brep_gprop::surface_properties(f, false).is_ok_and(|p| p.centre_of_mass().z().abs() < 1.0e-9)
+        };
+        let edge = edges(s)
+            .into_iter()
+            .find(|e| {
+                let (a, b) = top_exp::vertices(e, false);
+                [a, b].iter().map(tool::pnt).all(|p| p.z().abs() < 1.0e-9 && (p.x().hypot(p.y()) - r).abs() < 1.0e-9)
+            })
+            .unwrap();
+        let beside: Vec<occt_topo::Face> = faces
+            .iter()
+            .map(|f| topods::face(f).unwrap())
+            .filter(|f| {
+                let mut es = IndexedMapOfShape::new();
+                top_exp::map_shapes(f, ShapeEnum::Edge, &mut es);
+                es.iter().any(|e| e.is_same(&edge))
+            })
+            .collect();
+        assert_eq!(beside.len(), 2, "{what}");
+        for face in &beside {
+            // The distances on the ground and along the wall: the wall reaches 0.6 of its distance over the ground.
+            for (flat, slant) in [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0), (0.5999, 1.0), (0.6, 1.0), (0.6001, 1.0), (1.2, 2.0), (0.4, 2.0), (0.8, 4.0), (3.0, 0.5), (0.6, 0.3)] {
+                let (d1, d2) = if ground(face) { (flat, slant) } else { (slant, flat) };
+                let mut m = MakeChamfer::new(s);
+                m.add_dists(d1, d2, &edge, face).unwrap();
+                m.build().unwrap();
+                // The triangle lies on the side of the material.
+                let centre = r + inward * (flat + 0.6 * slant) / 3.0;
+                let right = volume(s) - 0.5 * flat * slant * 0.8 * 2.0 * PI * centre;
+                let made = m.shape().ok().filter(is_sound).map(|made| volume(&made));
+                if made.is_none_or(|v| (v - right).abs() > 1.0e-6) {
+                    bad.push(format!("{what}, {flat} on the ground, {slant} on the wall, first {}: {made:?}, not {right}", if ground(face) { "ground" } else { "wall" }));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A size that does not fit is refused, and the body that OCCT gives can still be looked at.

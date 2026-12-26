@@ -22,7 +22,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
-use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, step_inside, NormalBy};
 use super::{ext, BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// `CosRef3D` of `InternalPerform`: the guide may turn by 20 degrees in a step.
@@ -1407,6 +1407,32 @@ impl Walking {
         Ok(())
     }
 
+    /// The section `end` lies on the border of one face. Is it on that of the other one, `on_first`, too? `solrst` is the
+    /// section there then. OCCT looks only when the section of this step lies there: if that is a hair before the border, the
+    /// walk goes on beside the other face from here and finds nothing.
+    fn ends_there_too(
+        &mut self,
+        func_inv: &mut dyn BlendFuncInv,
+        on_first: bool,
+        end: &Vector,
+        tolerance: &Vector,
+        solrst: &mut Vector,
+        index: &mut i32,
+        is_vtx: &mut bool,
+        vtx: &mut Option<HVertex>,
+    ) -> Result<bool> {
+        let (domain, i) = if on_first { (&self.recdomain1, 1) } else { (&self.recdomain2, 3) };
+        if !domain.is_the_point_on(Pnt2d::new(end[3], end[4]), std_min(tolerance[i], tolerance[i + 1]), true)? {
+            return Ok(false);
+        }
+        let mut sol = self.sol.clone();
+        (sol[i], sol[i + 1]) = (end[3], end[4]);
+        // A border that lies behind is the one where the walk came onto the face.
+        Ok(self.recadre(func_inv, on_first, &sol, solrst, index, is_vtx, vtx, 0.0)?
+            && (solrst[2] - end[2]).abs() <= 10.0 * self.tolgui
+            && self.sens * (solrst[2] - self.previous_p.parameter()) > self.tolgui)
+    }
+
     /// `InternalPerform`. `false` when the walk was given up.
     pub fn internal_perform(
         &mut self,
@@ -1651,6 +1677,17 @@ impl Walking {
                         }
                     }
                 }
+                if self.repaired && control && recad1 && self.clason_s2 {
+                    recad2 = self.ends_there_too(
+                        func_inv, false, &solrst1, &tolerance, &mut solrst2, &mut index2, &mut isvtx2, &mut vtx2,
+                    )?;
+                    w2 = solrst2[2];
+                } else if self.repaired && control && recad2 && self.clason_s1 {
+                    recad1 = self.ends_there_too(
+                        func_inv, true, &solrst2, &tolerance, &mut solrst1, &mut index1, &mut isvtx1, &mut vtx1,
+                    )?;
+                    w1 = solrst1[2];
+                }
                 if recad1 || recad2 {
                     echecrecad = false;
                 }
@@ -1866,7 +1903,7 @@ impl Walking {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // This cannot go beyond the bound.
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                         evalpinit(
                             &mut parinit,
