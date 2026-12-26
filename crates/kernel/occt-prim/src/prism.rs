@@ -297,6 +297,7 @@ impl SweepKind for Translation {
             }
             let mut ex = occt_topo::Explorer::find(&c.gen_shape, ShapeEnum::Face);
             while ex.more() {
+                occt_parallel::tick();
                 if is_really_closed(&e, &as_face(ex.current())) {
                     return false;
                 }

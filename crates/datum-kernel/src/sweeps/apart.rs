@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use occt_bndbase::BndBox;
 use occt_brepextrema::nearest::{within, Body};
 use occt_gp::{Pnt, Trsf};
+use occt_parallel::work;
 use occt_topo::Shape;
 
 use super::spine::{at, Station};
@@ -69,7 +70,9 @@ impl Stretches<'_> {
         };
         let boxes: Vec<BndBox> = self.stations.iter().zip(&steps).map(room).collect();
         for i in 0..n {
+            work::tick();
             for j in i + 2..n {
+                work::tick();
                 let turned = self.turned.map(|turned| turned[j + 1] - turned[i]);
                 let one_run = turned.is_some_and(|turned| turned <= 2.0 * TURN);
                 let round_the_end = self.closed && i == 0 && j == n - 1;
@@ -104,15 +107,18 @@ fn close_stations([a, b]: [&[Station]; 2], near: f64) -> Option<[[usize; 2]; 2]>
     let cell = |p: &Pnt| [p.x(), p.y(), p.z()].map(|v| (v / near).floor() as i64);
     let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
     for (k, s) in b.iter().enumerate() {
+        work::tick();
         grid.entry(cell(&s.p)).or_default().push(k);
     }
     let mut found: Option<[[usize; 2]; 2]> = None;
     let wider = |[low, high]: [usize; 2], k: usize| [low.min(k), high.max(k)];
     for (k, s) in a.iter().enumerate() {
+        work::tick();
         let [x, y, z] = cell(&s.p);
         for at in 0..27 {
             let next = [x + at / 9 - 1, y + at / 3 % 3 - 1, z + at % 3 - 1];
             for &m in grid.get(&next).into_iter().flatten() {
+                work::tick();
                 if s.p.distance(&b[m].p) <= near {
                     let [of_a, of_b] = found.unwrap_or([[k, k], [m, m]]);
                     found = Some([wider(of_a, k), wider(of_b, m)]);
@@ -155,6 +161,7 @@ mod tests {
         for near in [0.1, 0.5, 1.0, 2.5, 7.0, 50.0] {
             let mut close = Vec::new();
             for (k, s) in a.iter().enumerate() {
+                work::tick();
                 close.extend(
                     (0..b.len())
                         .filter(|&m| s.p.distance(&b[m].p) <= near)

@@ -389,6 +389,7 @@ impl Pipe {
         // A face makes a solid: its walls, closed at both ends.
         let mut explo = Explorer::new(&result, ShapeEnum::Face, ShapeEnum::Shape);
         while explo.more() {
+            occt_parallel::tick();
             self.rebuild_top_or_bottom_face(&explo.current().reversed(), true)?;
             explo.next();
         }
@@ -417,6 +418,7 @@ impl Pipe {
         for e in children(self.my_spine.as_shape()) {
             let (Some(mut c), first, last) = tool::curve_transformed(&topods::edge(&e)?)? else { continue };
             loop {
+                occt_parallel::tick();
                 c = match &*c {
                     Curve::Trimmed(t) => t.basis_curve().clone(),
                     Curve::Offset(o) => o.basis_curve().clone(),
@@ -470,6 +472,7 @@ impl Pipe {
             let mut wexp_sec = WireExplorer::new(&topods::wire(the_section)?)?;
             let mut inde = 0;
             while wexp_sec.more() {
+                occt_parallel::tick();
                 inde += 1;
                 let an_edge = wexp_sec.current().clone();
                 wexp_sec.next()?;
@@ -494,6 +497,7 @@ impl Pipe {
         let mut wexp = WireExplorer::new(&self.my_spine)?;
         let mut inde = 0;
         loop {
+            occt_parallel::tick();
             let to_exit = !wexp.more();
             inde += 1;
             if !to_exit {
@@ -535,6 +539,7 @@ fn find_edge(s: &Shape, e: &Edge, initial_length: &mut usize) -> Result<usize> {
         ShapeEnum::Face | ShapeEnum::Shell | ShapeEnum::Compound => {
             let mut it = TIterator::of(s);
             while it.more() && result == 0 {
+                occt_parallel::tick();
                 result = find_edge(it.value(), e, initial_length)?;
                 it.next();
             }
@@ -582,6 +587,7 @@ fn find_vertex(s: &Shape, v: &Vertex, initial_length: &mut usize) -> Result<usiz
         ShapeEnum::Face | ShapeEnum::Shell | ShapeEnum::Compound => {
             let mut it = TIterator::of(s);
             while it.more() && result == 0 {
+                occt_parallel::tick();
                 result = find_vertex(it.value(), v, initial_length)?;
                 it.next();
             }

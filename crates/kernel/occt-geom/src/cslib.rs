@@ -184,9 +184,11 @@ pub fn normal_singular(
     let mut found = false;
     let mut d = Vec3::new(0.0, 0.0, 0.0);
     while !found && order < max_order {
+        occt_parallel::tick();
         order += 1;
         found_u = order;
         while found_u >= 0 && !found {
+            occt_parallel::tick();
             let vi = order - found_u;
             d = der_nuv.get(found_u as usize, vi as usize);
             found = d.magnitude() >= sin_tol;
@@ -206,6 +208,7 @@ pub fn normal_singular(
     let mut ri = 0i32;
     let mut is_defined = false;
     while ri <= order && !is_defined {
+        occt_parallel::tick();
         let dv = der_nuv.get(ri as usize, (order - ri) as usize);
         if dv.magnitude() <= sin_tol {
             ratio[ri as usize] = 0.0;

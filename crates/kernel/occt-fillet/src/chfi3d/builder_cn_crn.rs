@@ -862,6 +862,7 @@ impl<'a> Top<'a> {
         let mut nbcouture = 0;
         let mut ii = 1;
         while ii < self.nedge {
+            occt_parallel::tick();
             if fcur.is_same(&self.facecouture) && nbcouture == 0 {
                 enext = self.edgecouture.clone();
                 nbcouture += 1;
@@ -1357,6 +1358,7 @@ impl<'a> Top<'a> {
         let n = self.nedge;
         let mut ic = 0;
         while ic < n {
+            occt_parallel::tick();
             if !self.regul[ic] {
                 ic += 1;
                 continue;
@@ -1365,6 +1367,7 @@ impl<'a> Top<'a> {
             let mut indfin = icplus;
             let mut looked_at = 0;
             while self.regul[indfin] {
+                occt_parallel::tick();
                 indfin = after(n, indfin);
                 looked_at += 1;
                 if looked_at > n {
@@ -1412,6 +1415,7 @@ impl<'a> Top<'a> {
             if !self.sharp[icmoins] && !self.sharp[indfin] {
                 let mut ii = icmoins;
                 while ii != indfin {
+                    occt_parallel::tick();
                     self.is_g1[ii] = true;
                     ii = after(n, ii);
                 }

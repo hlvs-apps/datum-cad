@@ -268,6 +268,7 @@ impl PolyArc {
         let mut r2 = r * r * 49.;
         let mut nbloop = 0;
         loop {
+            occt_parallel::tick();
             nbloop += 1;
             let pas = (pfin - pdeb) / (nb_sample - 1) as f64;
             pa.param[0] = pdeb;

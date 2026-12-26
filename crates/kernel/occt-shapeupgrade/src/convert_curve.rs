@@ -55,6 +55,7 @@ impl Domain {
 fn place(params: &[f64], values: &[f64], i: usize, j: &mut usize, from: &mut f64) -> Result<(usize, f64)> {
     let par = values[i];
     while *j < params.len() {
+        occt_parallel::tick();
         if params[*j] + P_CONFUSION > par {
             break;
         }

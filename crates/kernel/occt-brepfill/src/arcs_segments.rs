@@ -401,6 +401,7 @@ impl<'a> ApproxArcsSegments<'a> {
                 if is_inflection_from(cur.parameter, &first_infl, c, tol)? {
                     last_infl = *cur;
                     while !still {
+                        occt_parallel::tick();
                         start += 1;
                         if start >= i {
                             start = 0;

@@ -70,6 +70,7 @@ impl OffsetSurface {
         let mut checking = s;
         let mut is_trimmed = false;
         loop {
+            occt_parallel::tick();
             if let Surface::RectangularTrimmed(t) = &*checking {
                 checking = t.basis_surface().clone();
                 is_trimmed = true;
@@ -92,6 +93,7 @@ impl OffsetSurface {
             };
             if let Some(c) = &mut curve {
                 loop {
+                    occt_parallel::tick();
                     let next = match &**c {
                         Curve::Trimmed(t) => t.basis_curve().clone(),
                         Curve::Offset(o) => o.basis_curve().clone(),

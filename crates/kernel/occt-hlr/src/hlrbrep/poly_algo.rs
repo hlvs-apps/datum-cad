@@ -458,6 +458,7 @@ impl<'a> Shell<'a> {
             let mut s = first;
             let mut left = pid.nb_piseg;
             while s != 0 && !ok {
+                occt_parallel::tick();
                 let seg = &pid.piseg[s as usize];
                 for t in [seg.conex1, seg.conex2] {
                     if t != 0 {
@@ -832,6 +833,7 @@ impl<'a> Shell<'a> {
         let mut modified = true;
         let mut i_loop = 0;
         while modified && i_loop < 4 {
+            occt_parallel::tick();
             i_loop += 1;
             modified = false;
             let mut moved = false;
@@ -938,6 +940,7 @@ impl<'a> Shell<'a> {
         let mut s = start;
         let mut left = self.pid(f)?.nb_piseg;
         while s != 0 {
+            occt_parallel::tick();
             let seg = self.pid(f)?.piseg[s as usize];
             for t in [seg.conex1, seg.conex2] {
                 if t != 0 {
@@ -1065,6 +1068,7 @@ impl<'a> Shell<'a> {
         let pid = self.pid(s.face)?;
         let mut left = pid.nb_piseg;
         while i != 0 {
+            occt_parallel::tick();
             let seg = &pid.piseg[i as usize];
             if (seg.lst_sg1 == s.p1 && seg.lst_sg2 == s.p2) || (seg.lst_sg1 != s.p1 && seg.lst_sg1 == s.p2) {
                 return Ok(seg.conex1);

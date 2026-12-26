@@ -490,6 +490,7 @@ impl Sewing {
             let mut is_seam = false;
             let mut i1 = 0;
             while i1 < faces1.len() && !is_seam {
+                occt_parallel::tick();
                 let fac1 = face(&faces1[i1]);
                 i1 += 1;
                 let (surf1, loc1) = bt::surface(&fac1);
@@ -607,6 +608,7 @@ impl Sewing {
                 let mut j = 1;
                 // Only the last pcurve's distance counts (as in OCCT).
                 while let Some((c2d2, s, l, f, la)) = bt::curve_on_surface_index(&new_edge, j) {
+                    occt_parallel::tick();
                     surf2 = s;
                     loc2 = l;
                     first = f;
@@ -840,6 +842,7 @@ impl Sewing {
         let mut not_cand: Vec<usize> = vec![work_index];
         let mut i = 0;
         while i < cand.len() {
+            occt_parallel::tick();
             let index = cand[i];
             let mut is_remove = false;
             if index == work_index {
@@ -853,6 +856,7 @@ impl Sewing {
                     let mut is_merged = true;
                     let mut k = 0;
                     while k < listfaces.len() && is_merged {
+                        occt_parallel::tick();
                         let f = &listfaces[k];
                         k += 1;
                         if map_faces.contains(f) {
@@ -919,6 +923,7 @@ impl Sewing {
         }
         let mut i2 = cand.len();
         while i2 >= 1 {
+            occt_parallel::tick();
             if map_index.contains(&i2) {
                 cand.remove(i2 - 1);
                 oris.remove(i2 - 1);
@@ -974,6 +979,7 @@ impl Sewing {
                 let ori = arr_forward[i - 1];
                 let mut j = 0;
                 while j < seq_candidates.len() && !ins {
+                    occt_parallel::tick();
                     let cj = seq_candidates[j];
                     let delta = arr_distance[i - 1] - arr_distance[cj - 1];
                     if delta < precision::confusion()
@@ -1005,6 +1011,7 @@ impl Sewing {
             seq_orientations.insert(0, true);
             let mut k = 1;
             while k <= seq_sections.len() && seq_candidates.len() > 1 {
+                occt_parallel::tick();
                 self.analysis_nearest_edges(seq_sections, seq_candidates, seq_orientations, k == 1)?;
                 if k == 1 && seq_candidates.is_empty() {
                     return Ok(false);
@@ -1020,6 +1027,7 @@ impl Sewing {
             return Ok(true);
         }
         while nb_candidates > 0 {
+            occt_parallel::tick();
             let ind_candidate = seq_candidates[0];
             if map_reference.contains(&ind_candidate) {
                 break;
@@ -1060,6 +1068,7 @@ impl Sewing {
                 let mut is_ok = true;
                 let mut k = 0;
                 while k < l.len() && is_ok {
+                    occt_parallel::tick();
                     let face2 = face(&l[k]);
                     k += 1;
                     is_ok = !faces1.contains(&face2);
@@ -1200,6 +1209,7 @@ impl Sewing {
         map.add(target, target.clone());
         let mut ii = 0;
         while ii < seq.len() {
+            occt_parallel::tick();
             let iedge = seq[ii].clone();
             let mut is_rejected = self.merged_edges.contains(&iedge) || map.contains(&iedge);
             if !is_rejected {

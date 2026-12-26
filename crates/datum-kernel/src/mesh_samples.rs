@@ -4,6 +4,7 @@
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::XYZ;
+use occt_parallel::work;
 use occt_topo::Location;
 use occt_topo::{Explorer, ShapeEnum};
 
@@ -32,6 +33,7 @@ impl OcctCtx {
             mesh_coarsely(&own, deflection)?;
             let mut out = Vec::new();
             for face in Explorer::find(&own, ShapeEnum::Face) {
+                work::tick();
                 let Some(face) = MeshedFace::of(&face)? else {
                     fail!("a face was not meshed");
                 };
@@ -61,6 +63,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
     let at = |(u, v): (f64, f64)| -> Answer<XYZ> { Ok(surface.d0(u, v)?.xyz()) };
     let (mut own, mut dense, mut inside, mut node) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for (p, uv) in mesh.nodes.iter().zip(&mesh.uv_nodes) {
+        work::tick();
         node = node.max((at((uv.x(), uv.y()))? - p.xyz()).modulus());
     }
     let corners: Vec<[XYZ; 3]> = (mesh.triangles.iter())
@@ -73,6 +76,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
         (-1.0, -1.0)
     };
     for (t, c) in mesh.triangles.iter().zip(&corners) {
+        work::tick();
         let uv = t.map(|n| (mesh.uv_nodes[n - 1].x(), mesh.uv_nodes[n - 1].y()));
         let normal = (c[1] - c[0]).crossed(c[2] - c[0]);
         let pair = |w: [f64; 3]| {
@@ -81,6 +85,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
             ((of(uv.map(|p| p.0)), of(uv.map(|p| p.1))), on)
         };
         for w in weights(7) {
+            work::tick();
             let (place, on) = pair(w);
             let there = at(place)?;
             let apart = (there - on).modulus();
@@ -93,6 +98,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
             }
         }
         for w in weights(5).filter(|_| few) {
+            work::tick();
             let (place, on) = pair(w);
             let there = at(place)?;
             let near = corners

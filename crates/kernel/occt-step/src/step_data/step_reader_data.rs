@@ -415,6 +415,7 @@ impl StepReaderData {
                             let to = first.abs();
                             let mut from = nr;
                             loop {
+                                occt_parallel::tick();
                                 step(1)?;
                                 from -= 1;
                                 if from <= to {
@@ -478,6 +479,7 @@ impl StepReaderData {
                     n0 -= 1;
                 }
                 while n0 > 0 {
+                    occt_parallel::tick();
                     step(1)?;
                     match indi[n0 as usize] {
                         i if i == id => {
@@ -525,6 +527,7 @@ impl StepReaderData {
                         n0 -= 1;
                     }
                     while n0 > 0 {
+                        occt_parallel::tick();
                         step(1)?;
                         let i = indi[n0 as usize];
                         if i == id {
@@ -547,6 +550,7 @@ impl StepReaderData {
                     // On to the end.
                     let mut n0 = nr + 1;
                     while n0 > 0 && n0 as usize <= nb_seq {
+                        occt_parallel::tick();
                         step(1)?;
                         let i = indi[n0 as usize];
                         if i == id {
@@ -649,6 +653,7 @@ impl ReadCx<'_> {
         }
         let mut n = num0;
         while n > 0 {
+            occt_parallel::tick();
             if is(self.data, n) {
                 *num = n;
                 self.check.add_warning(format!("Complex Record n0.{num0}, member type {name} not in alphabetic order"));
@@ -931,6 +936,7 @@ impl ReadCx<'_> {
         let (mut num, mut nump) = (num, nump);
         // One round for each type round the value. The parser has a limit for how many there are.
         loop {
+            occt_parallel::tick();
             let data = self.data;
             let text = data.param_value(num, nump);
             match data.param_type(num, nump) {

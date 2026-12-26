@@ -110,6 +110,7 @@ impl ShellSplitter {
             my_shapes.iter().map(|f| OrientedShapeKey(f.clone())).collect();
         let mut ef_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
         loop {
+            occt_parallel::tick();
             ef_map.clear();
             for f in &my_shapes {
                 if mf.contains(&OrientedShapeKey(f.clone())) {
@@ -172,6 +173,7 @@ impl ShellSplitter {
             let mut queue: Vec<Shape> = vec![ff.clone()];
             let mut qi = 0;
             while qi < queue.len() {
+                occt_parallel::tick();
                 let f_shape = queue[qi].clone();
                 qi += 1;
                 let Some(f) = f_shape.as_face() else {
@@ -181,6 +183,7 @@ impl ShellSplitter {
 
                 let mut exp = Explorer::find(&f_shape, ShapeEnum::Edge);
                 while exp.more() {
+                    occt_parallel::tick();
                     let e_shape = exp.current().clone();
                     exp.next();
                     let Some(e) = e_shape.as_edge() else {
@@ -293,6 +296,7 @@ fn make_shell(faces: &[Shape]) -> Shape {
 fn orientation_in(e: &Shape, f: &Shape) -> Option<Orientation> {
     let mut exp = Explorer::find(f, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e) {
             return Some(exp.current().orientation());
         }
@@ -344,10 +348,12 @@ fn refine_shell(
         mfb.add(ShapeKey(f1.clone()));
 
         loop {
+            occt_parallel::tick();
             let mut lfp1: Vec<Shape> = Vec::new();
             for fp in &lfp {
                 let mut exp = Explorer::find(fp, ShapeEnum::Edge);
                 while exp.more() {
+                    occt_parallel::tick();
                     let es = exp.current().clone();
                     exp.next();
                     if me_stop.contains(&ShapeKey(es.clone()))

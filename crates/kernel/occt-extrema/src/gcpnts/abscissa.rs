@@ -332,6 +332,7 @@ fn compute<C: GcCurve + ?Sized>(
                 sign = -1.0;
             }
             while index >= 1 && index <= nb {
+                occt_parallel::tick();
                 let l = CPntsAbscissaPoint::length(c, *u0, t(index + dir), None)?;
                 if (l - *abscis).abs() <= precision::confusion() {
                     comp.set_parameter(t(index + dir));
@@ -416,6 +417,7 @@ fn adv_compute<C: GcCurve + ?Sized>(
                 index += 1;
             }
             while index >= 1 && index <= nb {
+                occt_parallel::tick();
                 let l = CPntsAbscissaPoint::length(c, *u0, t(index + dir), Some(eps))?;
                 if (l - *abscis).abs() <= precision::p_confusion() {
                     comp.set_parameter(t(index + dir));

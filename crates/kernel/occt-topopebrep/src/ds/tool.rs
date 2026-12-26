@@ -111,6 +111,7 @@ pub fn get_esd(hds: &Rc<HDataStructure>, s: &Shape, ie: i32, iesd: &mut i32) -> 
     let mut mesd_s = IndexedMapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = ex.current();
         if hds.has_shape(e, true) && hds.has_same_domain(e, true) {
             mesd_s.add(e);

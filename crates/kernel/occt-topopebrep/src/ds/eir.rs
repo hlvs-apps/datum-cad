@@ -78,6 +78,7 @@ fn fun_reducer_edge3d(
     // Interferences on an edge that is EXTERNAL in the face of the transition go.
     let mut it1 = 0;
     while let Some(d1) = li.get(it1).map(idata) {
+        occt_parallel::tick();
         let mut torem = false;
         if d1.st == Kind::Edge {
             let ee = topods::edge(&bds.shape(d1.s, true))?;
@@ -106,6 +107,7 @@ fn fun_reducer_edge3d(
 
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let mut is_complex = false;
         let mut ef_tool = Edge3dInterferenceTool::new();
         let mut d1 = idata(&i1);
@@ -118,6 +120,7 @@ fn fun_reducer_edge3d(
         let it2 = it1 + 1;
         let mut it2 = it2;
         while let Some(i2) = li.get(it2).cloned() {
+            occt_parallel::tick();
             let mut d2 = idata(&i2);
             let s2 = topods::edge(&bds.shape(d2.s, true))?;
             if !check_interference_is_valid(&i2, &e, &s2, &vertex_of(d2.gt, d2.g)?)? {
@@ -236,6 +239,7 @@ fn fun_reducer_sd_edge(
         let mut loi = tki.interferences(k, g).to_vec();
         let mut it1 = 0;
         while let Some(i1) = loi.get(it1).cloned() {
+            occt_parallel::tick();
             let o1 = orientation_in(&i1);
             let ib1 = i1.get().transition().index()?;
             if !fun_ds_sdm(bds, &eix, &bds.shape(ib1, true)) {
@@ -248,6 +252,7 @@ fn fun_reducer_sd_edge(
             let mut t = Transition::from_states(State::In, State::In, ShapeEnum::Edge, ShapeEnum::Edge);
             let mut it2 = it1 + 1;
             while let Some(i2) = loi.get(it2).cloned() {
+                occt_parallel::tick();
                 let o2 = orientation_in(&i2);
                 let ib2 = i2.get().transition().index()?;
                 if !fun_ds_sdm(bds, &eix, &bds.shape(ib2, true)) {
@@ -314,6 +319,7 @@ fn fun_recl_se2(
 
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let d1 = idata(&i1);
         let o1 = orientation_in(&i1);
         if matches!(o1, Orientation::Internal | Orientation::External) {
@@ -374,6 +380,7 @@ fn fun_unkeep_evi_on_gb1(bds: &DataStructure, eix: i32, li: &mut Vec<HInterferen
     let e = topods::edge(&bds.shape(eix, true))?;
     let mut it = 0;
     while let Some(i) = li.get(it).map(|i| i.get()) {
+        occt_parallel::tick();
         let on_e = i.as_edge_vertex().is_some()
             && i.geometry_type() == Kind::Vertex
             && fun_tool_orient_vin_e(&topods::vertex(&bds.shape(i.geometry(), true))?, &e) != 0;

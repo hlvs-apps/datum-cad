@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use occt_brepbuilder::make_shape_on_mesh;
 use occt_gp::Pnt;
+use occt_parallel::work;
 use occt_topo::poly::Triangulation;
 use occt_topo::Shape;
 
@@ -17,6 +18,7 @@ type Triangle = [[f64; 3]; 3];
 /// The plane faces of an STL file. They share their edges, and are no solid. A triangle that is a line to the kernel's
 /// tolerance has no face: a file that holds nothing else is read, and its body has no extent.
 pub(crate) fn read(bytes: &[u8]) -> Answer<Shape> {
+    crate::error::allow_for_bytes(bytes.len());
     let mesh = joined(&triangles(bytes)?);
     match make_shape_on_mesh(&mesh)? {
         Some(faces) => Ok(faces.into()),
@@ -49,10 +51,12 @@ fn binary(mut bytes: &[u8]) -> Answer<Vec<Triangle>> {
     let mut out = Vec::new();
     // Some files are several of them, one behind the other.
     while !bytes.trim_ascii().is_empty() {
+        work::tick();
         let Some((records, rest)) = block(bytes) else {
             fail!(whole "STL read failed: the file ends before the last of its triangles");
         };
         for record in records.as_chunks::<50>().0 {
+            work::tick();
             // (The first three numbers are the normal, which the corners tell better.)
             let number = |k: usize| {
                 let at = 12 + 4 * k;
@@ -73,6 +77,7 @@ fn text(bytes: &[u8]) -> Answer<Vec<Triangle>> {
     let mut corners: Option<Vec<[f64; 3]>> = None;
     let mut ended = false;
     for (number, line) in (1..).zip(bytes.split(|b| *b == b'\n')) {
+        work::tick();
         let line = String::from_utf8_lossy(line);
         let mut words = line.split_whitespace();
         let Some(first) = words.next() else {
@@ -122,6 +127,7 @@ fn joined(triangles: &[Triangle]) -> Triangulation {
     // (Asked for one place only.)
     let mut there: HashMap<[u32; 3], usize> = HashMap::new();
     for triangle in triangles {
+        work::tick();
         let corners = triangle.map(|p| {
             // (0 and -0 are one place.)
             let place = p.map(|x| (x as f32 + 0.0).to_bits());
@@ -173,6 +179,7 @@ mod tests {
         out.resize(80, b' ');
         out.extend((triangles.len() as u32).to_le_bytes());
         for t in triangles {
+            work::tick();
             out.extend([0; 12]);
             t.iter()
                 .flatten()
@@ -214,10 +221,12 @@ mod tests {
         let cube = cube();
         let text = as_text(&cube);
         for end in (1..text.len() - "endsolid\n".len()).step_by(7) {
+            work::tick();
             assert!(triangles(&text.as_bytes()[..end]).is_err(), "cut at {end}");
         }
         let binary = as_binary(b"", &cube);
         for end in 1..binary.len() {
+            work::tick();
             assert!(read(&binary[..end]).is_err(), "cut at {end}");
         }
         assert!(triangles(&[binary.clone(), b"more".to_vec()].concat()).is_err());

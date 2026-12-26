@@ -264,6 +264,7 @@ impl Tool {
         if nbpi > 0 {
             let mut i = nbpi - 1;
             while i > 0 {
+                occt_parallel::tick();
                 for j in 0..i {
                     if parint[i] <= parint[j] {
                         parint.swap(i, j);
@@ -352,6 +353,7 @@ impl Tool {
                         ipmax = ipmax * 10.0 - 1.0;
                         let mut ip = ipmin;
                         while ip <= ipmax {
+                            occt_parallel::tick();
                             box_hypr.add_pnt(&occt_gp::elclib::value_hypr(ip / 10.0, h));
                             let pas = if ip.abs() <= 10.0 { 1.0 } else { 10.0 };
                             ip += pas;
@@ -437,6 +439,7 @@ impl Tool {
                         let ipmax = ipmax * 10 - 1;
                         let mut ip = ipmin;
                         while ip <= ipmax {
+                            occt_parallel::tick();
                             box_parab.add_pnt(&occt_gp::elclib::value_parab(ip as f64 / 10.0, p));
                             let pas = if ip.abs() <= 10 { 1 } else { 10 };
                             ip += pas;
@@ -702,6 +705,7 @@ impl Interference {
         let mut liste = Vec::new();
         self.i_lin = 1;
         while self.i_lin <= pg.nb_segments() {
+            occt_parallel::tick();
             let mut bof_seg = BndBox::default();
             bof_seg.add_pnt(&pg.begin_of_seg(self.i_lin));
             bof_seg.add_pnt(&pg.end_of_seg(self.i_lin));
@@ -743,6 +747,7 @@ impl Interference {
         let mut liste = Vec::new();
         self.i_lin = 1;
         while self.i_lin <= nbseg {
+            occt_parallel::tick();
             let mut bof_seg = BndBox::default();
             bof_seg.add_pnt(&pg.begin_of_seg(self.i_lin));
             bof_seg.add_pnt(&pg.end_of_seg(self.i_lin));

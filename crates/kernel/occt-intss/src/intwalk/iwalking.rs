@@ -414,6 +414,7 @@ impl IWalking {
             let max_nb_iter = 10;
             let mut nb_iter = 0;
             while self.seq_alone.len() > 1 && nb_iter < max_nb_iter {
+                occt_parallel::tick();
                 nb_iter += 1;
                 let mut pnts_in_holes = Vec::new();
                 let mut copy_seq_alone = self.seq_alone.clone();
@@ -683,6 +684,7 @@ impl IWalking {
         let mut sq_dist_candidates: Vec<f64> = Vec::new();
         let mut l = 1;
         while l <= 2 && !arrive {
+            occt_parallel::tick();
             for i in 1..self.wd1.len() {
                 let is_to_check = if l == 1 { self.wd1[i].etat > 0 } else { self.wd1[i].etat < 0 };
                 if is_to_check {
@@ -909,6 +911,7 @@ impl IWalking {
 
         let mut i = 1usize;
         while i < len {
+            occt_parallel::tick();
             let irang1 = copy_seq_alone[i - 1];
             if irang1 == 0 {
                 i += 1;
@@ -1055,6 +1058,7 @@ impl IWalking {
                 let mut nbp = line.nb_points();
                 let mut j = 2;
                 while j <= nbp {
+                    occt_parallel::tick();
                     let (uc, vc) = self.uv_of(line.value(j));
                     let a_vec1 = cut_vec(up - ws, vp - wv);
                     let a_vec2 = cut_vec(uc - ws, vc - wv);
@@ -1358,6 +1362,7 @@ impl IWalking {
             let (line1, line2) = (*l.first().unwrap_or(&0), *l.last().unwrap_or(&0));
             let mut iseq = 0;
             while iseq < self.seq_alone.len() {
+                occt_parallel::tick();
                 if self.seq_alone[iseq] == line1 || self.seq_alone[iseq] == line2 {
                     // seqAlone.Remove(iseq--): the element that slides into the slot is examined next.
                     self.seq_alone.remove(iseq);

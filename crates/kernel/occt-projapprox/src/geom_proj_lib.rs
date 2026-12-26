@@ -108,6 +108,7 @@ pub fn is_valid_trim_range(c: &HCurve, first: f64, last: f64) -> bool {
     }
     let mut b: &HCurve = c;
     while let Curve::Trimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_curve();
     }
     b.is_periodic() || (b.first_parameter() - tf <= precision::p_confusion() && tl - b.last_parameter() <= precision::p_confusion())

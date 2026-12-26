@@ -25,6 +25,7 @@ pub struct GapFiller {
 fn contains(f: &Shape, e: &Shape) -> bool {
     let mut exp = Explorer::find(f, e.shape_type());
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e) {
             return true;
         }
@@ -122,6 +123,7 @@ impl GapFiller {
     pub fn filter_by_face(&self, f: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
+            occt_parallel::tick();
             if self.is_on_face(i, f)? {
                 it += 1;
             } else {
@@ -140,6 +142,7 @@ impl GapFiller {
     pub fn filter_by_edge(&self, e: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
+            occt_parallel::tick();
             if self.is_on_edge(i, e)? {
                 it += 1;
             } else {

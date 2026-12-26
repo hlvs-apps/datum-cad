@@ -168,6 +168,7 @@ impl FaceIterator {
     pub fn next_edge(&mut self, fd: &FaceData) {
         self.i_edge += 1;
         while self.i_edge > self.nb_edges {
+            occt_parallel::tick();
             self.i_wire += 1;
             if self.i_wire > self.nb_wires {
                 break;

@@ -69,6 +69,7 @@ impl MakeWire {
     pub fn add_wire(&mut self, w: &Wire) -> Result<()> {
         let mut it = TIter::of(w.as_shape());
         while it.more() {
+            occt_parallel::tick();
             self.add_edge(&Edge::from_shape_unchecked(it.value().clone()))?;
             if self.error != WireError::WireDone {
                 break;
@@ -94,6 +95,7 @@ impl MakeWire {
             self.edge = e.clone();
             let mut it = TIter::of(self.edge.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 self.vertices.add(it.value());
                 it.next();
             }
@@ -107,6 +109,7 @@ impl MakeWire {
             }
             let mut it = TIter::of(ee.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 let ve = Vertex::from_shape_unchecked(it.value().clone());
                 if self.vertices.contains(ve.as_shape()) {
                     connected = true;
@@ -138,6 +141,7 @@ impl MakeWire {
                 self.edge = ee.clone();
                 let mut it = TIter::of(ee.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     self.vertices.add(it.value());
                     it.next();
                 }
@@ -145,6 +149,7 @@ impl MakeWire {
                 self.edge = ee.empty_copied();
                 let mut it = TIter::of(ee.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     let ve = Vertex::from_shape_unchecked(it.value().clone());
                     let pe = bt::pnt(&ve);
                     let mut newvertex = false;
@@ -359,6 +364,7 @@ impl MakeWire {
             } else {
                 let mut ex = Explorer::find(self.wire.as_shape(), ShapeEnum::Edge);
                 while ex.more() {
+                    occt_parallel::tick();
                     processed.add(ex.current());
                     act.push(ex.current().clone());
                     ex.next();
@@ -369,10 +375,12 @@ impl MakeWire {
             }
             // anActEdges.Append(aNeighEdges) moves the list: each round walks only the edges found in the last one.
             while !act.is_empty() {
+                occt_parallel::tick();
                 let mut neigh: Vec<Shape> = Vec::new();
                 for ce in &act {
                     let mut ex = Explorer::find(ce, ShapeEnum::Vertex);
                     while ex.more() {
+                        occt_parallel::tick();
                         let cv = ex.current().clone();
                         ex.next();
                         let list: Vec<Shape> = map_ve.seek(&cv).map(|l| l.to_vec()).unwrap_or_default();
@@ -462,6 +470,7 @@ impl MakeWire {
             let mut start = vec![s];
             grouped[s] = true;
             while !start.is_empty() {
+                occt_parallel::tick();
                 let mut cur = Vec::new();
                 for &sv in &start {
                     one.push(sv);
@@ -519,6 +528,7 @@ fn create_new_list_of_edges(l: &[Edge], o2n: &[(Shape, Vertex)]) -> Result<Vec<E
         let mut vl: Vec<Shape> = Vec::new();
         let mut ex = Explorer::find(ce.as_shape(), ShapeEnum::Vertex);
         while ex.more() {
+            occt_parallel::tick();
             let v = ex.current();
             match o2n.iter().find(|(o, _)| o.is_same(v)) {
                 Some((_, nv)) => {

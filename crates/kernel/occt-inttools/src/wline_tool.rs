@@ -303,6 +303,7 @@ impl WLineTool {
                             if check_a1 || check_a2 {
                                 let mut other_idx = nb_pt_idx;
                                 while other_idx <= i_last && other_idx >= i_first {
+                                    occt_parallel::tick();
                                     other_idx = if j == 0 {
                                         other_idx + 1
                                     } else {
@@ -414,6 +415,7 @@ impl WLineTool {
                             let mut ap2 = ap1;
                             let mut nb_idx2 = nb_idx1;
                             while nb_idx2 <= i_last && nb_idx2 >= i_first {
+                                occt_parallel::tick();
                                 nb_idx2 = if j == 0 { nb_idx2 + 1 } else { nb_idx2 - 1 };
                                 if nb_idx2 < 1 || nb_idx2 > nb_pnts {
                                     break;

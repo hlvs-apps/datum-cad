@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 ModelingAlgorithms/TKFillet/ChFi2d and BRepFilletAPI_MakeFillet2d: fillets and chamfers on plane outlines"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }

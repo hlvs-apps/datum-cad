@@ -133,6 +133,7 @@ impl Explorer {
             self.stack_last_mut().unwrap().next();
         }
         loop {
+            occt_parallel::tick();
             let top = self.stack_last_mut().unwrap();
             if top.more() {
                 let ty = top.value().shape_type();
@@ -209,6 +210,7 @@ impl std::iter::Iterator for Explorer {
 pub fn map_shapes(s: &Shape, t: ShapeEnum, m: &mut IndexedMapOfShape) {
     let mut ex = Explorer::find(s, t);
     while ex.more() {
+        occt_parallel::tick();
         m.add(ex.current());
         ex.next();
     }
@@ -220,6 +222,7 @@ pub fn map_shapes_all(s: &Shape, m: &mut IndexedMapOfShape, cum_ori: bool, cum_l
     m.add(s);
     let mut it = TIterator::new(s, cum_ori, cum_loc);
     while it.more() {
+        occt_parallel::tick();
         map_shapes_all(it.value(), m, true, true);
         it.next();
     }
@@ -230,6 +233,7 @@ pub fn map_shapes_set(s: &Shape, m: &mut MapOfShape, cum_ori: bool, cum_loc: boo
     m.add(s);
     let mut it = TIterator::new(s, cum_ori, cum_loc);
     while it.more() {
+        occt_parallel::tick();
         map_shapes_set(it.value(), m, true, true);
         it.next();
     }
@@ -241,9 +245,11 @@ pub fn map_shapes_set(s: &Shape, m: &mut MapOfShape, cum_ori: bool, cum_loc: boo
 pub fn map_shapes_and_ancestors(s: &Shape, ts: ShapeEnum, ta: ShapeEnum, m: &mut IndexedDataMapOfShapeListOfShape) {
     let mut exa = Explorer::find(s, ta);
     while exa.more() {
+        occt_parallel::tick();
         let anc = exa.current();
         let mut exs = Explorer::find(anc, ts);
         while exs.more() {
+            occt_parallel::tick();
             let mut index = m.find_index(exs.current());
             if index == 0 {
                 index = m.add(exs.current(), Vec::new());
@@ -255,6 +261,7 @@ pub fn map_shapes_and_ancestors(s: &Shape, ts: ShapeEnum, ta: ShapeEnum, m: &mut
     }
     let mut ex = Explorer::new(s, ts, ta);
     while ex.more() {
+        occt_parallel::tick();
         if m.find_index(ex.current()) == 0 {
             m.add(ex.current(), Vec::new());
         }
@@ -273,9 +280,11 @@ pub fn map_shapes_and_unique_ancestors(
 ) {
     let mut exa = Explorer::find(s, ta);
     while exa.more() {
+        occt_parallel::tick();
         let anc = exa.current();
         let mut exs = Explorer::find(anc, ts);
         while exs.more() {
+            occt_parallel::tick();
             let mut index = m.find_index(exs.current());
             if index == 0 {
                 index = m.add(exs.current(), Vec::new());
@@ -291,6 +300,7 @@ pub fn map_shapes_and_unique_ancestors(
     }
     let mut ex = Explorer::new(s, ts, ta);
     while ex.more() {
+        occt_parallel::tick();
         if m.find_index(ex.current()) == 0 {
             m.add(ex.current(), Vec::new());
         }
@@ -303,6 +313,7 @@ pub fn map_shapes_and_unique_ancestors(
 pub fn first_vertex(e: &Edge, cum_ori: bool) -> Vertex {
     let mut it = TIterator::new(e, cum_ori, true);
     while it.more() {
+        occt_parallel::tick();
         if it.value().orientation() == Orientation::Forward {
             return Vertex::from_shape_unchecked(it.value().clone());
         }
@@ -315,6 +326,7 @@ pub fn first_vertex(e: &Edge, cum_ori: bool) -> Vertex {
 pub fn last_vertex(e: &Edge, cum_ori: bool) -> Vertex {
     let mut it = TIterator::new(e, cum_ori, true);
     while it.more() {
+        occt_parallel::tick();
         if it.value().orientation() == Orientation::Reversed {
             return Vertex::from_shape_unchecked(it.value().clone());
         }
@@ -328,6 +340,7 @@ pub fn vertices(e: &Edge, cum_ori: bool) -> (Vertex, Vertex) {
     let (mut vf, mut vl) = (Vertex::default(), Vertex::default());
     let mut it = TIterator::new(e, cum_ori, true);
     while it.more() {
+        occt_parallel::tick();
         let v = it.value();
         match v.orientation() {
             Orientation::Forward => vf = Vertex::from_shape_unchecked(v.clone()),
@@ -348,6 +361,7 @@ pub fn wire_vertices(w: &Wire) -> (Vertex, Vertex) {
     let mut v2 = Vertex::default();
     let mut it = TIterator::of(w);
     while it.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(it.value().clone());
         let mut v1;
         if e.orientation() == Orientation::Reversed {

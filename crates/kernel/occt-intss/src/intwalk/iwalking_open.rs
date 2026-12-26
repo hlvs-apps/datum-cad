@@ -118,6 +118,7 @@ impl IWalking {
             let mut a_nb_iter = 10;
             let mut a_nb_bad_root_iter = 0;
             while !arrive {
+                occt_parallel::tick();
                 cadre = self.cadrage(&mut born_inf, &mut born_sup, &mut uvap, &mut pas_c, step_sign);
                 rsnld.perform_bounded(func, &uvap, &born_inf, &born_sup, false);
                 chk(func)?;

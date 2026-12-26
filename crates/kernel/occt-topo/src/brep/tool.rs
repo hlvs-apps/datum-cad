@@ -241,6 +241,7 @@ fn is_valid_trim_range(c: &HCurve, first: f64, last: f64) -> bool {
     }
     let mut b: &HCurve = c;
     while let occt_geom::Curve::Trimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_curve();
     }
     b.is_periodic() || (b.first_parameter() - tf <= precision::p_confusion() && tl - b.last_parameter() <= precision::p_confusion())
@@ -260,6 +261,7 @@ pub fn trimmed_on_plane(
     let pos = *plane.pln().position();
     let mut basis = &c;
     while let Curve::Trimmed(t) = &**basis {
+        occt_parallel::tick();
         basis = t.basis_curve();
     }
     if let Curve::Offset(o) = &**basis {
@@ -350,6 +352,7 @@ pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::resu
     if let Some(cached) = tedge(e, |te| te.plane_cache.get(&key)) {
         return Ok((Some(cached), first, last));
     }
+    let _aside = occt_parallel::work::Aside::begin();
     let (mut f, mut la) = (f, la);
     if !cloc.is_identity() {
         let t = cloc.transformation();
@@ -593,6 +596,7 @@ pub fn update_face(f: &Face) {
     let (s, l) = surface(f);
     let mut edges = Explorer::find(f, ShapeEnum::Edge);
     while edges.more() {
+        occt_parallel::tick();
         let e = edges.current();
         if e.locked() {
             break;
@@ -691,6 +695,7 @@ fn find_vertex(v: &Vertex, e: &Edge) -> (Option<Shape>, bool) {
     let mut vf: Option<Shape> = None;
     let mut itv = TIterator::of(&e.oriented(Orientation::Forward));
     while itv.more() {
+        occt_parallel::tick();
         let vcur = itv.value();
         if v.is_same(vcur) {
             if vf.is_none() {
@@ -842,6 +847,7 @@ pub fn parameters(v: &Vertex, f: &Face) -> Result<Pnt2d> {
     }
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         let (vf, vl) = top_exp::vertices(&e, false);
         if v.is_same(&vf) || v.is_same(&vl) {
@@ -862,6 +868,7 @@ pub fn is_closed(s: &Shape) -> bool {
             let mut has_bound = false;
             let mut ex = Explorer::find(&s.oriented(Orientation::Forward), ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(ex.current().clone());
                 ex.next();
                 if degenerated(&e) || matches!(e.orientation(), Orientation::Internal | Orientation::External) {
@@ -879,6 +886,7 @@ pub fn is_closed(s: &Shape) -> bool {
             let mut has_bound = false;
             let mut ex = Explorer::find(&s.oriented(Orientation::Forward), ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let v = ex.current().clone();
                 ex.next();
                 if matches!(v.orientation(), Orientation::Internal | Orientation::External) {
@@ -904,6 +912,7 @@ pub fn max_tolerance(s: &Shape, t: ShapeEnum) -> f64 {
     let mut tol: f64 = 0.0;
     let mut ex = Explorer::find(s, t);
     while ex.more() {
+        occt_parallel::tick();
         let c = ex.current().clone();
         tol = match t {
             ShapeEnum::Face => tol.max(tolerance_face(&Face::from_shape_unchecked(c))),

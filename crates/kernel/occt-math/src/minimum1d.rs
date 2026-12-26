@@ -140,6 +140,7 @@ impl BracketMinimum {
         }
         let mut fu = 0.0;
         while self.fbx > self.fcx {
+            occt_parallel::tick();
             let (ax, bx, cx) = (self.ax, self.bx, self.cx);
             let r = (bx - ax) * (self.fbx - self.fcx);
             let q = (bx - cx) * (self.fbx - self.fax);
@@ -291,6 +292,7 @@ impl BrentMinimum {
         self.fv = self.fx;
         self.iter = 1;
         while self.iter <= self.itermax {
+            occt_parallel::tick();
             let x = self.x;
             let xm = 0.5 * (self.a + self.b);
             let tol1 = self.xtol * x.abs() + self.epsz;

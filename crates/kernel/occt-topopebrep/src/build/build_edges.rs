@@ -68,6 +68,7 @@ impl Builder {
         let mut ick = 0;
         let mut cex = CurveExplorer::new(bds, false)?;
         while cex.more() {
+            occt_parallel::tick();
             let ic = cex.index();
             if cex.is_curve_keep(ic)? && cex.curve_at(ic)?.mother() != 0 {
                 ick = ic;
@@ -78,6 +79,7 @@ impl Builder {
         if ick != 0 {
             cex.init(bds, true)?;
             while cex.more() {
+                occt_parallel::tick();
                 bds.remove_curve(cex.index());
                 cex.next()?;
             }
@@ -86,6 +88,7 @@ impl Builder {
 
         cex.init(bds, false)?;
         while cex.more() {
+            occt_parallel::tick();
             let ic = cex.index();
             if cex.curve_at(ic)?.mother() == 0 {
                 self.build_edges_of_curve(ic, hds)?;
@@ -110,6 +113,7 @@ impl Builder {
         };
         cex.init(bds, true)?;
         while cex.more() {
+            occt_parallel::tick();
             mark(bds.curve_interferences(cex.index()), true)?;
             cex.next()?;
         }

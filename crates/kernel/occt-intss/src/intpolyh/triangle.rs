@@ -452,6 +452,7 @@ pub fn multiple_middle_refinement(
     middle_refinement(num_tri, s, pts, tris, edges)?;
     let mut i = fin_tt_init;
     while i < tris.nb_items() && i < max_nb_tt {
+        occt_parallel::tick();
         let out = bx.is_out(tris[i].bounding_box(pts));
         if out {
             tris[i].is_intersection_possible = false;

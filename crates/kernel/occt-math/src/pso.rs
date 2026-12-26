@@ -195,6 +195,7 @@ pub fn pso<F: MultipleVarFunction + ?Sized>(
         return pso_given(func, low, upp, steps, &mut pool, nb_particles, nb_iter);
     }
     loop {
+        occt_parallel::tick();
         func.value(&cur, &mut cur_value);
         let at: Vec<f64> = (1..=n as i32).map(|d| cur[d]).collect();
         pool.offer(&mut worst, &at, cur_value);

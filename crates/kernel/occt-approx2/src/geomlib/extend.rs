@@ -185,6 +185,7 @@ pub fn tang_extend_to_constraint(
     let mut result_mults = vec![0; k_length];
     let mut ok = true;
     while m > degree - continuity && ok {
+        occt_parallel::tick();
         // One pole less for each multiplicity that goes.
         let nb = (nb_p1 + nb_p2 - 1 - (degree - m + 1)) * c_dim;
         ok = bsplclib::remove_knot(
@@ -536,6 +537,7 @@ pub fn extend_surf_by_length(surface: &mut HSurface, length: f64, continuity: i3
 
     // The surface as a B-spline curve in (number of poles across) x 3 or 4 coordinates.
     let (cdeg, nb_p, cdim, flat_knots, mut poles, constraint_point) = loop {
+        occt_parallel::tick();
         let (cdeg, nb_p, nb_across) =
             if in_u { (bs.u_degree(), bs.nb_u_poles(), bs.nb_v_poles()) } else { (bs.v_degree(), bs.nb_v_poles(), bs.nb_u_poles()) };
         let cdim = nb_across as usize * gap;

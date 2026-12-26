@@ -5,3 +5,4 @@
 !/occt-*/tests/**/*.step
 !/occt-*/tests/**/*.stp
 !/occt-*/tests/**/*.stl
+__pycache__/

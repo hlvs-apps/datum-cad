@@ -49,6 +49,7 @@ fn seq_of_vertices(w: &Wire) -> Result<Vec<Vertex>> {
     let mut s: Vec<Vertex> = Vec::new();
     let mut pe = Explorer::new(w.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
     while pe.more() {
+        occt_parallel::tick();
         let v = occt_topo::topods::vertex(pe.current())?;
         if !s.iter().any(|existing| existing.is_same(&v)) {
             s.push(v);
@@ -75,6 +76,7 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
         let mut nb_edges = 0usize;
         let mut first_edge = Edge::default();
         while it.more() {
+            occt_parallel::tick();
             if nb_edges == 0 {
                 first_edge = occt_topo::topods::edge(it.value())?;
             }
@@ -158,6 +160,7 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
     let mut edges: Vec<Edge> = Vec::new();
     let mut exp = WireExplorer::new(w)?;
     while exp.more() {
+        occt_parallel::tick();
         let e = exp.current().clone();
         if tool::degenerated(&e) {
             is_degen = true;
@@ -391,6 +394,7 @@ fn edge_intersect_on_wire(
             let mut mw = MakeWire::new();
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 let cur_e = exp.current().clone();
                 if e.is_same(&cur_e) {
                     let so = exp.current_vertex().is_same(&top_exp::first_vertex(&e, false));
@@ -543,6 +547,7 @@ impl CompatibleWires {
             let mut nb_e = 0usize;
             let mut exp = WireExplorer::new(&w)?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_e += 1;
                 exp.next()?;
             }
@@ -559,6 +564,7 @@ impl CompatibleWires {
         for w in &self.my_work {
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 let e = exp.current().as_shape().clone();
                 bind(&mut self.my_map, &e, vec![e.clone()]);
                 exp.next()?;
@@ -571,6 +577,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ideb])?;
             while exp.more() {
+                occt_parallel::tick();
                 self.my_d1 = self.my_d1 && tool::degenerated(exp.current());
                 exp.next()?;
             }
@@ -582,6 +589,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ifin])?;
             while exp.more() {
+                occt_parallel::tick();
                 self.my_d2 = self.my_d2 && tool::degenerated(exp.current());
                 exp.next()?;
             }
@@ -654,6 +662,7 @@ impl CompatibleWires {
             let mut has_deg = false;
             let mut it = TIterator::new(self.my_work[i].as_shape(), true, true);
             while it.more() {
+                occt_parallel::tick();
                 let e = occt_topo::topods::edge(it.value())?;
                 if tool::degenerated(&e) {
                     has_deg = true;
@@ -666,6 +675,7 @@ impl CompatibleWires {
                 let nw = b.make_wire();
                 let mut it2 = TIterator::new(self.my_work[i].as_shape(), true, true);
                 while it2.more() {
+                    occt_parallel::tick();
                     let e = occt_topo::topods::edge(it2.value())?;
                     if !tool::degenerated(&e) {
                         b.add(nw.as_shape(), e.as_shape())?;
@@ -680,6 +690,7 @@ impl CompatibleWires {
         for w in &self.my_work {
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_max_v += 1;
                 exp.next()?;
             }
@@ -747,6 +758,7 @@ impl CompatibleWires {
         for vi in &seq_first {
             let mut chain = vec![vi.as_shape().clone()];
             while let Some(v) = search_root(&chain[chain.len() - 1], &r_map) {
+                occt_parallel::tick();
                 chain.push(v);
                 // (Sections may loop.)
                 if chain[chain.len() - 1].is_same(vi) || chain.len() >= nb_sects {
@@ -827,6 +839,7 @@ impl CompatibleWires {
             let mut scal_max = 0.0_f64;
             let mut it_w = TIterator::new(self.my_work[i].as_shape(), true, true);
             while it_w.more() {
+                occt_parallel::tick();
                 let e = occt_topo::topods::edge(it_w.value())?;
                 let (vvf, vvl) = top_exp::vertices(&e, true);
                 if (v1.is_same(&vvf) && v2.is_same(&vvl)) || (v2.is_same(&vvf) && v1.is_same(&vvl)) {
@@ -907,6 +920,7 @@ impl CompatibleWires {
             let mut count = 0usize;
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 count += 1;
                 exp.next()?;
             }
@@ -944,6 +958,7 @@ impl CompatibleWires {
         for i in 0..nb_sects {
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_edges[i] += 1;
                 exp.next()?;
             }
@@ -964,6 +979,7 @@ impl CompatibleWires {
                 for &val in acr.iter().take(acr.len().saturating_sub(1)).skip(1) {
                     let mut k = 0usize;
                     while k < nbdec_cap && dec[k] < val {
+                        occt_parallel::tick();
                         k += 1;
                     }
                     if k > 0 && k < nbdec_cap && dec[k - 1] < val && val < dec[k] {
@@ -976,6 +992,7 @@ impl CompatibleWires {
             }
             let mut nbdec = 0usize;
             while nbdec < nbdec_cap && dec[nbdec] < 1.0 {
+                occt_parallel::tick();
                 nbdec += 1;
             }
             let dec2: Vec<f64> = dec[..nbdec].to_vec();
@@ -1021,6 +1038,7 @@ impl CompatibleWires {
             let mut c = 0usize;
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 c += 1;
                 exp.next()?;
             }
@@ -1060,6 +1078,7 @@ impl CompatibleWires {
             // (OCCT notes nothing when the first piece ends where the edge does.)
             if p1.distance(&far_end(&new[k])?) > 1.0e-3 {
                 loop {
+                    occt_parallel::tick();
                     pieces.push(new[k].0.as_shape().clone());
                     k += 1;
                     if p1.distance(&far_end(new.get(k).ok_or_else(past_end)?)?) <= 1.0e-3 {
@@ -1113,6 +1132,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ideb])?;
             while exp.more() {
+                occt_parallel::tick();
                 prev_seq.push(exp.current_vertex().clone());
                 prev_eseq.push(exp.current().clone());
                 exp.next()?;
@@ -1138,6 +1158,7 @@ impl CompatibleWires {
             {
                 let mut exp = WireExplorer::new(&a_wire)?;
                 while exp.more() {
+                    occt_parallel::tick();
                     seq_v.push(exp.current_vertex().clone());
                     seq_e.push(exp.current().clone());
                     exp.next()?;
@@ -1309,6 +1330,7 @@ impl CompatibleWires {
             let mut exp = WireExplorer::new(&wire)?;
             let e = exp.current().clone();
             while exp.more() {
+                occt_parallel::tick();
                 seq_edges.push(exp.current().clone());
                 exp.next()?;
             }

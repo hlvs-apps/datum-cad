@@ -81,6 +81,7 @@ impl WireData {
         let mut v_last = Shape::default();
         let mut it = TIter::new(wire.as_shape(), true, true);
         while it.more() {
+            occt_parallel::tick();
             let e = it.value().clone();
             it.next();
             let ori = e.orientation();
@@ -92,6 +93,7 @@ impl WireData {
             let mut v2 = Shape::default();
             let mut itv = TIter::new(&e, true, true);
             while itv.more() {
+                occt_parallel::tick();
                 let v = itv.value().clone();
                 itv.next();
                 if v.orientation() == Orientation::Forward {
@@ -128,6 +130,7 @@ impl WireData {
             Err(_) => return ok,
         };
         while we.more() {
+            occt_parallel::tick();
             self.edges.push(we.current().as_shape().clone());
             let _ = we.next();
         }
@@ -235,6 +238,7 @@ impl WireData {
         let mut nm_edges = Vec::new();
         let mut it = TIter::new(wire.as_shape(), true, true);
         while it.more() {
+            occt_parallel::tick();
             let edge = it.value().clone();
             it.next();
             let ori = edge.orientation();

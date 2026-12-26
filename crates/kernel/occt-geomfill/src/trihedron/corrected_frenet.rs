@@ -239,6 +239,7 @@ impl CorrectedFrenet {
         }
         if ic < ie {
             while self.arr_poles[ic] > param || param > self.arr_poles[ic + 1] {
+                occt_parallel::tick();
                 if self.arr_poles[ic] < param {
                     ib = ic;
                 } else {
@@ -307,6 +308,7 @@ impl CorrectedFrenet {
         let d_last = last - p_confusion();
 
         while param < last {
+            occt_parallel::tick();
             if curr_param > d_last {
                 if (d_last - param).abs() < square_confusion() {
                     param = curr_param;

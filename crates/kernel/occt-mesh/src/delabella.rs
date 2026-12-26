@@ -119,6 +119,7 @@ impl Hull {
         n = self.verts[n].next;
         let (mut prev_side, mut prev_base, mut first_base) = (first_side, NONE, NONE);
         loop {
+            occt_parallel::tick();
             let b = self.alloc(base(p, n))?;
             let s = self.alloc(side(p, n))?;
             self.join((s, 2), (b, 2));
@@ -148,6 +149,7 @@ impl Hull {
         // 1. A face that it sees, round the last vertex.
         let mut f = hull;
         while !self.sees(q, f) {
+            occt_parallel::tick();
             let at = self.faces[f].v.iter().position(|&v| v == q - 1).ok_or(BROKEN)?;
             f = self.faces[f].f[(at + 1) % 3];
             if f == NONE {
@@ -162,6 +164,7 @@ impl Hull {
         let mut stack = f;
         self.faces[f].next = f;
         while stack != NONE {
+            occt_parallel::tick();
             let f = stack;
             stack = self.faces[f].next;
             if stack == f {
@@ -247,6 +250,7 @@ pub fn triangulate(points: &[XY]) -> Result<Vec<[usize; 3]>> {
     (h.verts[head].next, h.verts[tail].next, h.verts[last].next) = (tail, last, head);
     let mut i = 3;
     while i < nb && h.dot(f[0], &n, i).is_zero() {
+        occt_parallel::tick();
         // On which side of the last vertex does the point go?
         let is_out = |a: usize, b: usize| {
             let m = h.verts[i].minus(&h.verts[a]).cross(&h.verts[b].minus(&h.verts[a]));

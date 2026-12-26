@@ -687,6 +687,7 @@ impl BSplineSurface {
     /// Geom_BSplineSurface::Resolution -> (UTolerance, VTolerance).
     pub fn resolution(&self, tolerance3d: f64) -> (f64, f64) {
         let (mu, mv) = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             let s = SlSurface {
                 poles: &self.poles,
                 nb_v: self.nb_v,
@@ -1535,6 +1536,7 @@ fn locate(k: &[f64], p: f64, tol: f64, v_tol: bool) -> (i32, i32) {
         let mut i1 = cl::hunt(k, p);
         i1 = i1.min(n).max(1);
         while i1 < n && (k[i1 as usize] - p).abs() <= pt {
+            occt_parallel::tick();
             i1 += 1;
         }
         if (k[(i1 - 1) as usize] - p).abs() <= pt {

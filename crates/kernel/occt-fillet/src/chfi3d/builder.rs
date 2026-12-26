@@ -227,6 +227,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
 
     let mut exp_e = Explorer::find(s, ShapeEnum::Edge);
     while exp_e.more() {
+        occt_parallel::tick();
         let e = exp_e.current();
         if dstr.has_geometry(e) {
             for wire_anc in map_ew.find_from_key(e)? {
@@ -238,6 +239,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
 
     let mut exp_f = Explorer::find(s, ShapeEnum::Face);
     while exp_f.more() {
+        occt_parallel::tick();
         let f = exp_f.current();
         if dstr.has_geometry(f) {
             for shell_anc in map_fs.find_from_key(f)? {
@@ -252,6 +254,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
         let (mut parmin, mut parmax) = (f64::MAX, f64::MIN);
         let mut it = PointIterator::new(&dstr.curve_interferences(ic));
         while it.more() {
+            occt_parallel::tick();
             let par = it.parameter()?;
             parmin = std_min(parmin, par);
             parmax = std_max(parmax, par);
@@ -268,12 +271,14 @@ fn adjust_tolerances(hds: &HDataStructure) -> Result<()> {
     let dstr = hds.ds();
     let mut cex = CurveExplorer::new(dstr, true)?;
     while cex.more() {
+        occt_parallel::tick();
         let c = cex.curve()?;
         let degen = c.curve().is_none();
         let mut tolc = if degen { 0.0 } else { c.tolerance() };
         let ic = cex.index();
         let mut it = hds.curve_points(ic);
         while let Some(ii) = it.value().map(|h| h.get()) {
+            occt_parallel::tick();
             it.next();
             if ii.as_curve_point().is_none() {
                 continue;
@@ -384,11 +389,13 @@ impl Builder {
         let mut ind_so = Vec::new();
         let mut expso = Explorer::find(&self.my_shape, ShapeEnum::Solid);
         while expso.more() {
+            occt_parallel::tick();
             ind_so.push(dstr.add_shape(expso.current()));
             expso.next();
         }
         let mut expsh = Explorer::new(&self.my_shape, ShapeEnum::Shell, ShapeEnum::Solid);
         while expsh.more() {
+            occt_parallel::tick();
             ind_so.push(dstr.add_shape(expsh.current()));
             expsh.next();
         }
@@ -500,6 +507,7 @@ impl Builder {
                 let tole = brep_tool::tolerance_edge(&topods::edge(new_e)?);
                 let mut exv = Explorer::find(new_e, ShapeEnum::Vertex);
                 while exv.more() {
+                    occt_parallel::tick();
                     let v = topods::vertex(exv.current())?;
                     if tole > brep_tool::tolerance_vertex(&v) {
                         b1.update_vertex_tol(&v, tole)?;

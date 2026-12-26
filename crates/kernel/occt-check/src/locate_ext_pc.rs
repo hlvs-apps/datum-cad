@@ -260,6 +260,7 @@ impl<'a> LocateExtPC<'a> {
         let mut found = false;
         let mut inter = 1;
         while !found && inter <= n {
+            occt_parallel::tick();
             myintuinf = ti(inter).max(self.umin);
             myintusup = ti(inter + 1).min(self.usup);
             if local_u0 >= myintuinf && local_u0 < myintusup {
@@ -289,6 +290,7 @@ impl<'a> LocateExtPC<'a> {
         let (p1, v1) = self.tool.d1(myintusup)?;
         let mut s1sup = dot(&p1, &v1);
         while !self.done && i2 > 0 && i1 <= n {
+            occt_parallel::tick();
             i1 = inter + k;
             i2 = inter - k;
             if i1 <= n {

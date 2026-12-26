@@ -609,6 +609,7 @@ impl FunctionSetRoot {
         }
         self.kount = 1;
         while self.kount <= self.itermax {
+            occt_parallel::tick();
             previous_minimum = f2;
             oldgr = gnr1;
             self.previous_solution.assign(&self.sol);
@@ -654,6 +655,7 @@ impl FunctionSetRoot {
                 let mut sortbis;
                 if !sort {
                     while (f2 / previous_minimum > progres) && !stop {
+                        occt_parallel::tick();
                         if f2 < old_f && dy < 0.0 {
                             descente_iter += 1;
                             self.sol_save.assign(&self.sol);
@@ -741,6 +743,7 @@ impl FunctionSetRoot {
                     sortbis = sort;
                     descente_iter = 0;
                     while sortbis && ((f2 < old_f) || (descente_iter == 0)) && !stop {
+                        occt_parallel::tick();
                         descente_iter += 1;
                         self.sol_save.assign(&self.sol);
                         old_f = f2;
@@ -789,6 +792,7 @@ impl FunctionSetRoot {
                             stop = true;
                         }
                         while (f2 / previous_minimum > progres) && (f2 < old_f) && !stop {
+                            occt_parallel::tick();
                             descente_iter += 1;
                             if f2 < old_f && dy < 0.0 {
                                 self.sol_save.assign(&self.sol);

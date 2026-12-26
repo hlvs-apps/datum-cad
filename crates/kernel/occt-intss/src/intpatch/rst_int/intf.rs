@@ -464,6 +464,7 @@ impl InterferencePolygon2d {
                     par_t[1] = par_tdeb;
                     par_t[2] = par_tfin;
                     while nbpi < 2 {
+                        occt_parallel::tick();
                         nbpi += 1;
                         the_pi.push(SectionPoint::new(
                             pnt_at(par_o[nbpi]),
@@ -590,9 +591,11 @@ impl InterferencePolygon2d {
         // Near-duplicate removal shifts the points but not parO/parT, and leaves the sequence's length (as in
         // OCCT).
         loop {
+            occt_parallel::tick();
             let mut suppr = false;
             let mut i = 2;
             while !suppr && i <= nbpi {
+                occt_parallel::tick();
                 let d = the_pi[i - 1].pnt.distance(&the_pi[i - 2].pnt) * 50.0;
                 if d < lg_t && d < lg_o {
                     for j in i..nbpi {

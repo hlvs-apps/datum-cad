@@ -38,6 +38,7 @@ impl UndefinedEntity {
         let mut next = num;
         let mut room = Room { depth: DEEPEST, params: data.total_params() };
         while next != 0 {
+            occt_parallel::tick();
             records.push(UndefinedRecord::read(data, next, check, &mut room));
             next = data.next_for_complex(next);
         }

@@ -30,6 +30,7 @@ fn interval_idx(param: f64, intervs: &[f64], prev: usize) -> usize {
     let upper = intervs.len() - 1;
     let mut idx = prev;
     while idx < upper {
+        occt_parallel::tick();
         if param >= intervs[idx] && param <= intervs[idx + 1] {
             break;
         }
@@ -200,6 +201,7 @@ impl TangentialDeflection {
         let nb = self.params.len();
         let mut i = 1;
         while index == -1 && i <= nb {
+            occt_parallel::tick();
             let dist = self.params[i - 1] - param;
             if dist.abs() <= tol {
                 index = i as i32;
@@ -326,6 +328,7 @@ impl TangentialDeflection {
                 let mut param = 0.;
                 let mut i = 1usize;
                 while i <= nb_interv as usize && is_line {
+                    occt_parallel::tick();
                     if intervs[i + 1] < self.first_u || intervs[i] > self.last_u {
                         i += 1;
                         continue;
@@ -339,6 +342,7 @@ impl TangentialDeflection {
                     let delta = (intervs[i + 1] - intervs[i]) / nb_points as f64;
                     let mut j = 1;
                     while j <= nb_points && is_line {
+                        occt_parallel::tick();
                         param = intervs[i] + j as f64 * delta;
                         middle = c.d0(param)?;
                         v2 = middle.0 - current.0;
@@ -396,6 +400,7 @@ impl TangentialDeflection {
         let mut prev_point = *self.points.last().unwrap();
 
         while more_points {
+            occt_parallel::tick();
             idx[0] = interval_idx(u1, &intervs, idx[0]);
             u2 += du;
             if u2 >= self.last_u {
@@ -413,6 +418,7 @@ impl TangentialDeflection {
             let mut correction = true;
             let mut too_small = false;
             loop {
+                occt_parallel::tick();
                 steps += 1;
                 if steps > MAX_STEPS {
                     return Err(Error::NotDone("GCPnts_TangentialDeflection: too many points"));
@@ -549,8 +555,10 @@ impl TangentialDeflection {
         // Midpoints until the minimum number of points.
         let mut nbp = self.points.len() as i32;
         while nbp < self.min_nb_pnts {
+            occt_parallel::tick();
             let mut i = 2;
             while i <= nbp {
+                occt_parallel::tick();
                 let mu = (self.params[(i - 2) as usize] + self.params[(i - 1) as usize]) * 0.5;
                 let mp = c.d0(mu)?;
                 self.params.insert((i - 1) as usize, mu);
@@ -564,6 +572,7 @@ impl TangentialDeflection {
         let max_nbp = 10 * nbp;
         let mut i = 1i32;
         while i < nbp {
+            occt_parallel::tick();
             let a = self.params[(i - 1) as usize];
             let b = self.params[i as usize];
             if b - a <= self.u_tol {

@@ -65,6 +65,7 @@ fn find_nearest_valid_point(
     let mut an_u_in = a_start_u;
     let mut an_u_out = an_u_in;
     while !is_out {
+        occt_parallel::tick();
         turns += 1;
         // The step of a hyperbola or a parabola does not know how slowly a point moves near its apex: with a radius of
         // 1e-6 there would be 1e8 steps. Not in OCCT.
@@ -85,6 +86,7 @@ fn find_nearest_valid_point(
         if a_d1_mag > 0.0 {
             let mut a_step_local = a_step;
             loop {
+                occt_parallel::tick();
                 let d1r = curve.d1(an_u_out).ok()?;
                 a_p = d1r.p;
                 is_out = a_p.square_distance(vert_pnt) > a_sq_tol;
@@ -113,6 +115,7 @@ fn find_nearest_valid_point(
 
     let mut a_delta = (an_u_out - an_u_in).abs();
     while a_delta > the_eps {
+        occt_parallel::tick();
         let a_mid_u = (an_u_in + an_u_out) * 0.5;
         a_p = curve.value(a_mid_u).ok()?;
         is_out = a_p.square_distance(vert_pnt) > a_sq_tol;

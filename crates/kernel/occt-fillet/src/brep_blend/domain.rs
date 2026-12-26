@@ -246,6 +246,7 @@ impl Domain {
         let mut arcs = Vec::new();
         let mut ex = Explorer::find(&face, ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let e = Edge::try_from(ex.current().clone())?;
             arcs.push(Rc::new(DomainArc::from_edge(&e, &face)?));
             ex.next();
@@ -302,6 +303,7 @@ impl Domain {
                 let (e, _) = arc.edge_and_face("BRepTopAdaptor_TopolTool::Initialize")?;
                 let mut ex = Explorer::find(e, ShapeEnum::Vertex);
                 while ex.more() {
+                    occt_parallel::tick();
                     out.push(HVertex::BRep(Vertex::try_from(ex.current().clone())?, arc.clone()));
                     ex.next();
                 }
@@ -312,6 +314,7 @@ impl Domain {
                 tool.initialize_arc(&Arc::new(arc.curve.clone())).map_err(ext)?;
                 tool.init_vertex_iterator();
                 while tool.more_vertex() {
+                    occt_parallel::tick();
                     out.push(HVertex::Natural(tool.vertex().map_err(ext)?));
                     tool.next_vertex();
                 }
@@ -348,6 +351,7 @@ impl Domain {
         if let Some(c) = class.get() {
             return Ok(c);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let c = Box::new(FClass2d::new(face, tol).map_err(ext)?);
         Ok(class.get_or_init(|| c))
     }

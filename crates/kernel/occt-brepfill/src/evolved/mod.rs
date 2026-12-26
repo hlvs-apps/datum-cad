@@ -99,6 +99,7 @@ fn walk(w: &Wire) -> Result<Vec<Edge>> {
     let mut e = WireExplorer::new(w)?;
     let mut edges = Vec::new();
     while e.more() {
+        occt_parallel::tick();
         edges.push(e.current().clone());
         e.next()?;
     }
@@ -360,6 +361,7 @@ fn trim_edge(edge: &Edge, control: &[Shape], vertices_on: &mut Vec<Shape>, param
         // Of two vertices that are one, the second goes, and the first too when it is not the end of one edge.
         let mut k = 0;
         while k + 1 < on.len() {
+            occt_parallel::tick();
             if on[k].1.is_same(&on[k + 1].1) {
                 on.remove(k + 1);
                 if double_or_not_in_face(control, &on[k].1) {
@@ -415,6 +417,7 @@ fn add_degenerated_edge(f: &Face, w: &Wire) -> Result<()> {
         let mut changed = false;
         let mut we = WireExplorer::with_face(w, f)?;
         while we.more() {
+            occt_parallel::tick();
             let e = we.current().clone();
             let (v1, v2) = edge_vertices(&e);
             let (mut p1, mut p2) = tool::uv_points_face(&e, f);
@@ -449,10 +452,12 @@ fn add_degenerated_edge(f: &Face, w: &Wire) -> Result<()> {
 fn trim_face(face: &Face, mut edges: Vec<Shape>) -> Result<Vec<Shape>> {
     let mut faces = Vec::new();
     while !edges.is_empty() {
+        occt_parallel::tick();
         let mut wire = MakeWire::from_edges(&[topods::edge(&edges.remove(0))?])?;
         let mut good = wire.wire()?.clone();
         let mut i = 0;
         while i < edges.len() {
+            occt_parallel::tick();
             let e = topods::edge(&edges[i])?;
             if tool::degenerated(&e) {
                 edges.remove(i);
@@ -500,6 +505,7 @@ fn compute_intervals(
     }
     let (mut i, mut j) = (0, 0);
     while i < on_first.0.len() || j < on_last.0.len() {
+        occt_parallel::tick();
         // The nearer of the next crossings.
         if j >= on_last.0.len() || (i < on_first.0.len() && on_first.1[i].on_bisector < on_last.1[j].on_bisector) {
             stops.push((on_first.1[i].on_bisector, on_first.0[i].clone()));
@@ -915,6 +921,7 @@ impl Evolved {
             restrictor.init(&self.spine.moved(&Location::new(&t)), false, false);
             restrictor.perform()?;
             while restrictor.more() {
+                occt_parallel::tick();
                 let f = restrictor.current()?;
                 Builder.add(&self.shape, &f)?;
                 for w in Explorer::find(&f, ShapeEnum::Edge) {
@@ -1301,6 +1308,7 @@ impl Evolved {
             we.next()?;
         }
         while we.more() {
+            occt_parallel::tick();
             let e = we.current().clone();
             let v = we.current_vertex().clone();
             if distance_to_oz(&v)? <= CONFUSION {

@@ -565,6 +565,7 @@ impl BeanFaceIntersector {
 
         let mut i = 1i32;
         while i <= self.my_range_manager.length() {
+            occt_parallel::tick();
             if self.my_range_manager.flag(i) > 0 {
                 i += 1;
                 continue;
@@ -630,6 +631,7 @@ impl BeanFaceIntersector {
                             let mut sv = v1;
                             let mut found = false;
                             while (b - a) > self.my_curve_resolution && !found {
+                                occt_parallel::tick();
                                 sol = (a + b) * 0.5;
                                 let (ad, uu, vv) = self.distance_uv(sol, ctx)?;
                                 su = uu;
@@ -704,6 +706,7 @@ impl BeanFaceIntersector {
     fn compute_near_range_boundaries(&mut self, ctx: &mut Context) -> Result<()> {
         let mut i = 1i32;
         while i <= self.my_range_manager.length() {
+            occt_parallel::tick();
             if self.my_range_manager.flag(i) > 0 {
                 i += 1;
                 continue;
@@ -800,6 +803,7 @@ impl BeanFaceIntersector {
         let mut is_valid_idx = true;
 
         while delta >= min_delta && loop_counter <= 10 {
+            occt_parallel::tick();
             let pnt = ca.value(cur_par)?;
             let mut loc = GenLocateExtPS::new(&sa, 1.0e-10, 1.0e-10);
             loc.perform(&pnt, u, v, false)?;

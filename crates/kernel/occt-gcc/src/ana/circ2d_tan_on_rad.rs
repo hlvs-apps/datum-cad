@@ -646,6 +646,7 @@ impl Circ2dTanOnRad {
             }
             let mut ii = 0;
             while signe[ii as usize] != 0 {
+                occt_parallel::tick();
                 s.pnttg1sol.set(
                     ii + 1,
                     Pnt2d::from_xy(

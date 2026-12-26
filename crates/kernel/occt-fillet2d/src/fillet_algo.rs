@@ -132,6 +132,7 @@ impl FilletAlgo {
             let mut left: Option<FilletPoint> = None;
             let mut param = start + step;
             while param < end || (end - param).abs() < precision::confusion() {
+                occt_parallel::tick();
                 let mut l = match left.take() {
                     Some(l) => l,
                     None => {
@@ -267,6 +268,7 @@ impl FilletAlgo {
             step = -step;
         }
         while !((param - step - limit) * (param - limit) <= 0.0) {
+            occt_parallel::tick();
             step *= 2.0;
             let d = curve1.d1(param)?;
             on_curve = d.p;
@@ -300,6 +302,7 @@ impl FilletAlgo {
             let valid2 = valid && !is_radius_intersected(curve1, self.side1.start, self.side1.end, &center, &p, false)?;
             let mut param_proj = proj.parameter(a)?;
             while curve2.is_periodic() && param_proj < self.side2.start {
+                occt_parallel::tick();
                 param_proj += curve2.last_parameter() - curve2.first_parameter();
             }
             let d = proj.distance(a)?;
@@ -426,7 +429,9 @@ fn projected(e: &Edge, plane: &Pln) -> Result<Side> {
         .ok_or(Error::NullObject("ChFi2d_FilletAlgo: a curve that has no projection"))?;
     if c2d.is_periodic() {
         let period = c2d.last_parameter() - c2d.first_parameter();
+        end = occt_gp::few_turns(end, period);
         while start >= end && period > 0.0 {
+            occt_parallel::tick();
             end += period;
         }
     }
@@ -565,6 +570,7 @@ impl FilletPoint {
         let dx = point.param - self.param;
         let mut a = 0;
         while a < self.values.len() {
+            occt_parallel::tick();
             let va = self.values[a];
             let y = va.v + va.d * dx;
             let mut near = None;

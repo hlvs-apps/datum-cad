@@ -331,6 +331,7 @@ impl BuildPlateSurface {
         self.free = !self.is_linear;
         let mut nb_boucle = 0;
         loop {
+            occt_parallel::tick();
             nb_boucle += 1;
             if nb_lin != 0 {
                 self.discretise(&pnt_inter, &pnt_g1g1)?;

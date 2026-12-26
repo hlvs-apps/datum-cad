@@ -23,8 +23,10 @@ pub(crate) fn eval_lagrange(
     dd.copy_from_slice(&values[..(deg + 1) * dimension]);
     let mut ii = degree;
     while ii >= 0 {
+        occt_parallel::tick();
         let mut jj = degree;
         while jj > degree - ii {
+            occt_parallel::tick();
             let index = jj as usize * dimension;
             let index1 = index - dimension;
             for kk in 0..dimension {
@@ -49,9 +51,11 @@ pub(crate) fn eval_lagrange(
     }
     let mut ii = degree;
     while ii >= 1 {
+        occt_parallel::tick();
         let difference = parameter - parameters[(ii - 1) as usize];
         let mut jj = local_request;
         while jj > 0 {
+            occt_parallel::tick();
             let index = jj as usize * dimension;
             let index1 = index - dimension;
             for kk in 0..dimension {

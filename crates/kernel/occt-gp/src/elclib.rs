@@ -59,9 +59,21 @@ pub(crate) fn cos_alone(x: f64) -> f64 {
     std::hint::black_box(x).cos()
 }
 
+/// `x` without most of its periods, when it is more than a million of them away from 0; any other `x` as it is. Not in
+/// OCCT: its loops that add a period until a parameter is in its range take for ever then, or do not get on at all.
+#[inline]
+pub fn few_turns(x: f64, period: f64) -> f64 {
+    if x.abs() > 1.0e6 * period.abs() {
+        x % period
+    } else {
+        x
+    }
+}
+
 /// ElCLib.cxx / ElSLib.cxx `normalizeAngle`: into [0, 2PI] (with OCCT's tolerances at both ends).
 #[inline]
 pub(crate) fn normalize_angle(a: &mut f64) {
+    *a = few_turns(*a, PIPI);
     while *a < NEGATIVE_RESOLUTION {
         *a += PIPI;
     }

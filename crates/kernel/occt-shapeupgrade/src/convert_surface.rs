@@ -160,12 +160,14 @@ impl SplitSurface {
         let mut j1 = 1;
         for u in self.u_values.windows(2) {
             while j1 < us.len() && u[1] - us[j1] >= P_CONFUSION {
+                occt_parallel::tick();
                 j1 += 1;
             }
             let mut row = vec![];
             let mut j2 = 1;
             for v in self.v_values.windows(2) {
                 while j2 < vs.len() && v[1] - vs[j2] >= P_CONFUSION {
+                    occt_parallel::tick();
                     j2 += 1;
                 }
                 if j1 == us.len() || j2 == vs.len() {

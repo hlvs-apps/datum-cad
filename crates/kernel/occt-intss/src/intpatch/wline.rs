@@ -61,33 +61,41 @@ fn recadre_meme_periode(
 ) {
     if u1period != 0.0 {
         while anu1 - *u1 > 0.8 * u1period {
+            occt_parallel::tick();
             *u1 += u1period;
         }
         while *u1 - anu1 > 0.8 * u1period {
+            occt_parallel::tick();
             *u1 -= u1period;
         }
     }
     if u2period != 0.0 {
         while anu2 - *u2 > 0.8 * u2period {
+            occt_parallel::tick();
             *u2 += u2period;
         }
         while *u2 - anu2 > 0.8 * u2period {
+            occt_parallel::tick();
             *u2 -= u2period;
         }
     }
     if v1period != 0.0 {
         while anv1 - *v1 > 0.8 * v1period {
+            occt_parallel::tick();
             *v1 += v1period;
         }
         while *v1 - anv1 > 0.8 * v1period {
+            occt_parallel::tick();
             *v1 -= v1period;
         }
     }
     if v2period != 0.0 {
         while anv2 - *v2 > 0.8 * v2period {
+            occt_parallel::tick();
             *v2 += v2period;
         }
         while *v2 - anv2 > 0.8 * v2period {
+            occt_parallel::tick();
             *v2 -= v2period;
         }
     }
@@ -344,6 +352,7 @@ impl WLine {
     }
     fn sort(&mut self, nbvtx: i32) {
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             for i in 2..=nbvtx {
                 if self.v(i - 1).parameter_on_line() > self.v(i).parameter_on_line() {
@@ -372,12 +381,15 @@ impl WLine {
 
         // Seam edges: duplicate the points lying on different restrictions.
         loop {
+            occt_parallel::tick();
             nbvtx = self.nb_vertex();
             let mut encoreunefois = false;
             let mut i = 1;
             while i <= nbvtx && !encoreunefois {
+                occt_parallel::tick();
                 let mut j = 1;
                 while j <= nbvtx && !encoreunefois {
+                    occt_parallel::tick();
                     if i != j {
                         let vi = self.v(i);
                         let vj = self.v(j);
@@ -413,6 +425,7 @@ impl WLine {
                                         vtx.set_arc_from(on_first, vi)?;
                                         let mut k = 1;
                                         while !encoreunefois && k <= nbvtx {
+                                            occt_parallel::tick();
                                             if same_vtx_rst(self.v(k), &vtx) {
                                                 encoreunefois = true;
                                             }
@@ -443,9 +456,11 @@ impl WLine {
 
         for on_first in [true, false] {
             loop {
+                occt_parallel::tick();
                 let mut a_point_deleted = false;
                 let mut i = 1;
                 while i <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     let vi = self.v(i);
                     if on_first && vi.tolerance() > tol {
                         tol = vi.tolerance();
@@ -455,6 +470,7 @@ impl WLine {
                     if vi_on && !vi_other {
                         let mut j = 1;
                         while j <= nbvtx && !a_point_deleted {
+                            occt_parallel::tick();
                             if i != j {
                                 let vi = self.v(i);
                                 let vj = self.v(j);
@@ -498,6 +514,7 @@ impl WLine {
         let dmini = precision::square_confusion();
         let mut i = 2;
         while i <= nbponline && nbponline > 2 {
+            occt_parallel::tick();
             let d = self.curv.value(i - 1).value().square_distance(self.curv.value(i).value());
             if d < dmini {
                 self.curv.remove_point(i);
@@ -560,6 +577,7 @@ impl WLine {
                 let (mut mu1, mut mv1, mut mu2, mut mv2) = self.curv.value(indicevertexonline).parameters();
                 let mut k = indicevertexonline + 1;
                 while k >= indicevertexonline - 1 {
+                    occt_parallel::tick();
                     if k > 0 && k <= nbponline {
                         if compare_vertex_and_point(&p, self.curv.value(k).value(), v_tol) {
                             let mut pon2s = *self.v(i).pnt_on_2s();
@@ -583,6 +601,7 @@ impl WLine {
                 if substitution {
                     let mut ind_point = 2;
                     while ind_point <= nbponline && nbponline > 1 {
+                        occt_parallel::tick();
                         let d = self.curv.value(ind_point - 1).value().square_distance(self.curv.value(ind_point).value());
                         if d < dmini {
                             self.curv.remove_point(ind_point);
@@ -622,11 +641,14 @@ impl WLine {
         }
 
         loop {
+            occt_parallel::tick();
             let mut a_point_deleted = false;
             let mut i = 1;
             while i <= nbvtx && !a_point_deleted {
+                occt_parallel::tick();
                 let mut j = 1;
                 while j <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     if i != j {
                         let vtx = self.v(i);
                         let vtxm1 = self.v(j);
@@ -678,9 +700,11 @@ impl WLine {
         }
 
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             let mut i = 2;
             while i <= nbvtx && sort_is_ok {
+                occt_parallel::tick();
                 let pim1 = self.v(i - 1);
                 let pii = self.v(i);
                 if pim1.parameter_on_line() == pii.parameter_on_line() {
@@ -741,15 +765,18 @@ impl WLine {
         nbvtx = self.nb_vertex();
         for on_first in [true, false] {
             loop {
+                occt_parallel::tick();
                 let mut a_point_deleted = false;
                 let mut i = 1;
                 while i <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     let vi = self.v(i);
                     let (vi_on, vi_other) =
                         if on_first { (vi.is_on_dom_s1(), vi.is_on_dom_s2()) } else { (vi.is_on_dom_s2(), vi.is_on_dom_s1()) };
                     if vi_on && !vi_other {
                         let mut j = 1;
                         while j <= nbvtx && !a_point_deleted {
+                            occt_parallel::tick();
                             if i != j {
                                 let vi = self.v(i);
                                 let vj = self.v(j);
@@ -803,6 +830,7 @@ impl WLine {
         let mut vtx = Point::new();
         let mut i = 1;
         while !vtxfound && i <= nbvtx {
+            occt_parallel::tick();
             let v = self.v(i);
             if compare_vertex_and_point(v.value(), self.curv.value(ind).value(), precision::confusion()) {
                 vtx = v.clone();

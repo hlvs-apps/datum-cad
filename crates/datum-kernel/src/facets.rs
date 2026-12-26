@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use occt_brepbuilder::make_shape_on_mesh;
 use occt_gp::{Pnt, XYZ};
+use occt_parallel::work;
 use occt_shapeupgrade::UnifySameDomain;
 use occt_step::for_datum::products_of;
 use occt_step::step_control::WorkSession;
@@ -107,6 +108,7 @@ impl Facets {
             Children::of(own).collect()
         };
         for part in parts {
+            work::tick();
             if is_loose(&part) && lacks_some(&part) {
                 Builder.add(&loose, &part)?;
             } else {
@@ -123,6 +125,7 @@ impl Facets {
     fn with_surfaces(&mut self, body: &Shape) -> Answer<Shape> {
         let faces = new_group();
         for face in faces_in(body).iter().filter(|f| !lacks_surface(f)) {
+            work::tick();
             Builder.add(&faces, face)?;
         }
         let mut mesh = Mesh::default();
@@ -147,6 +150,7 @@ impl Facets {
             }
         } else {
             for part in Children::of(body) {
+                work::tick();
                 if !mesh.add(&part)? {
                     lose(&part, NOTHING, true);
                 }
@@ -160,6 +164,7 @@ impl Facets {
             }
             if let Some(flat) = mesh.plane_faces(&mesh.triangles)? {
                 for face in Children::of(&flat) {
+                    work::tick();
                     Builder.add(&faces, &face)?;
                 }
             }
@@ -177,6 +182,7 @@ impl Facets {
         code: &str,
     ) -> occt_step::Result<()> {
         for lost in self.lost.iter().filter(|lost| lost.gone || !gone) {
+            work::tick();
             if Explorer::find(read, lost.body.shape_type()).any(|s| s.is_partner(&lost.body)) {
                 let of = products_of(std::slice::from_ref(&lost.body), ws).concat();
                 let is = if lost.gone { "nothing" } else { "no solid" };
@@ -233,6 +239,7 @@ impl Mesh {
         let before = self.triangles.len();
         let mut has_surface = false;
         for face in faces_in(body) {
+            work::tick();
             let (own, at) = tool::triangulation(&face);
             has_surface |= !lacks_surface(&face);
             let Some(own) = own.filter(|_| lacks_surface(&face)) else {
@@ -246,6 +253,7 @@ impl Mesh {
             let corners = corners.collect::<Answer<Vec<_>>>()?;
             let turned = (face.orientation() == Orientation::Reversed) != place.is_negative();
             for &[a, b, c] in &own.triangles {
+                work::tick();
                 let nodes = if turned { [a, c, b] } else { [a, b, c] };
                 let Some(&[Some(a), Some(b), Some(c)]) =
                     Some(&nodes.map(|n| corners.get(n.wrapping_sub(1)).copied()))
@@ -265,7 +273,9 @@ impl Mesh {
         let mut number = vec![0; self.corners.len()];
         let mut one = Triangulation::default();
         for t in triangles {
+            work::tick();
             for &i in t {
+                work::tick();
                 if number[i] == 0 {
                     one.nodes.push(Pnt::from_xyz(self.corners[i]));
                     number[i] = one.nodes.len();
@@ -300,6 +310,7 @@ fn without_backs(triangles: &[Triangle]) -> Vec<Triangle> {
     let mut open: BTreeMap<Triangle, usize> = BTreeMap::new();
     let mut out = Vec::new();
     for triangle in triangles {
+        work::tick();
         let first = (0..3).min_by_key(|&k| triangle[k]).unwrap_or(0);
         let [a, b, c] = [0, 1, 2].map(|k| triangle[(first + k) % 3]);
         match open.get_mut(&[a, c, b]).filter(|n| **n > 0) {
@@ -319,6 +330,7 @@ fn skins_of(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
     // Each side of a triangle: its ends, the lower one first, the triangle, and whether it runs upwards.
     let mut sides: Vec<([usize; 2], usize, bool)> = Vec::new();
     for (i, t) in triangles.iter().enumerate() {
+        work::tick();
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             sides.push(([a.min(b), a.max(b)], i, a < b));
@@ -328,12 +340,14 @@ fn skins_of(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
     let mut joined: Vec<usize> = (0..triangles.len()).collect();
     fn first(joined: &mut [usize], mut i: usize) -> usize {
         while joined[i] != i {
+            work::tick();
             joined[i] = joined[joined[i]];
             i = joined[i];
         }
         i
     }
     for at_edge in sides.chunk_by(|a, b| a.0 == b.0) {
+        work::tick();
         let [(_, a, up), (_, b, down)] = *at_edge else {
             return Vec::new();
         };
@@ -345,6 +359,7 @@ fn skins_of(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
     }
     let mut skins: BTreeMap<usize, Vec<Triangle>> = BTreeMap::new();
     for (i, t) in triangles.iter().enumerate() {
+        work::tick();
         // (The first triangle of a surface names it, so they come in the order of these.)
         skins.entry(first(&mut joined, i)).or_default().push(*t);
     }
@@ -363,6 +378,7 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
     }
     let mut closed = Vec::new();
     for skin in &skins {
+        work::tick();
         let one = ClosedMesh::new(&mesh.corners, skin);
         if one.is_flat() {
             return Ok(Err(NO_THICKNESS));
@@ -380,7 +396,9 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
     let mut around: Vec<Option<usize>> = vec![None; skins.len()];
     let size = |k: usize| closed[k].volume().abs();
     for k in 0..skins.len() {
+        work::tick();
         for o in k + 1..skins.len() {
+            work::tick();
             let (stand, touching) = closed[k].to(&closed[o]);
             let inner = match stand {
                 Stand::Unclear => return Ok(Err("two of its surfaces run through one another")),
@@ -416,6 +434,7 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
             }
             let shell: Shape = Builder.make_shell().into();
             for face in Children::of(&faces) {
+                work::tick();
                 Builder.add(&shell, &face)?;
             }
             shell.set_closed(true);
@@ -437,6 +456,7 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
     }
     let all = new_group();
     for solid in &solids {
+        work::tick();
         Builder.add(&all, solid)?;
     }
     Ok(Ok(all))
@@ -455,6 +475,7 @@ pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
     // What each new face was made of.
     let mut parts: Vec<Vec<Face>> = vec![Vec::new(); after.extent()];
     for face in faces_in(solid) {
+        work::tick();
         let now = unify.history().modified(&face);
         let place = after
             .find_index(now.first().unwrap_or(&face))
@@ -465,6 +486,7 @@ pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
         }
     }
     for (face, parts) in after.iter().zip(&parts) {
+        work::tick();
         if parts.is_empty() || (parts.len() > 1 && !is_together(face, parts)?) {
             return Ok(solid.clone());
         }
@@ -476,6 +498,7 @@ pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
 fn is_together(merged: &Shape, faces: &[Face]) -> Answer<bool> {
     let all = new_group();
     for face in faces {
+        work::tick();
         Builder.add(&all, face)?;
     }
     let (was, is) = (area_of(&all)?, area_of(merged)?);
@@ -501,6 +524,7 @@ fn outlines_of(faces: &Shape) -> Option<usize> {
     let mut corners = IndexedMapOfShape::new();
     let mut beside: Vec<Vec<usize>> = Vec::new();
     for (edge, _) in edges.iter().filter(|(_, faces)| faces.len() == 1) {
+        work::tick();
         let ends = vertices(&Edge::from_shape_unchecked(edge.clone()), false);
         let (from, to) = (corners.add(&ends.0) - 1, corners.add(&ends.1) - 1);
         beside.resize_with(corners.extent(), Vec::new);
@@ -510,12 +534,14 @@ fn outlines_of(faces: &Shape) -> Option<usize> {
     let mut seen = vec![false; beside.len()];
     let mut outlines = 0;
     for first in 0..beside.len() {
+        work::tick();
         if seen[first] {
             continue;
         }
         outlines += 1;
         let mut at = Some(first);
         while let Some(k) = at {
+            work::tick();
             seen[k] = true;
             let [one, other] = *beside[k] else {
                 return None;

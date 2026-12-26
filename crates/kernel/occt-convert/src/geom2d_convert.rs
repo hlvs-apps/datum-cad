@@ -303,6 +303,7 @@ impl CompCurveToBSplineCurve2d {
         let mut ok = true;
         let mut m = mults[nk1 - 1];
         while m > 0 && ok {
+            occt_parallel::tick();
             m -= 1;
             ok = curve.remove_knot(nk1 as i32, m, self.tol)?;
         }

@@ -104,6 +104,7 @@ impl MiniPath {
         let mut set1 = vec![ind_start];
         let mut set2: Vec<i32> = (1..=nb_lines as i32).filter(|&i| i != ind_start).collect();
         while !set2.is_empty() {
+            occt_parallel::tick();
             let mut dist = f64::MAX;
             let mut best: Option<(usize, Connexion)> = None;
             for &line1 in &set1 {

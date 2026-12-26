@@ -12,6 +12,9 @@
 //! truth <shape> [lines]    truth <shape> <shape>    points <shape>    pieces <shape>      the right answers, without the kernel
 //! ```
 //!
+//! `OCCT_LIMIT=<n>` stops a case after so many steps of work (`occt_parallel::work`); with `OCCT_WORK` in the environment
+//! the last line on stderr is `work <steps> <seconds on processors>`.
+//!
 //! `refused <why>` stands for an error of the kernel, exit code 101 for a panic. `bench/run.py` runs many cases.
 
 mod commands;
@@ -42,7 +45,19 @@ fn main() {
         occt_parallel::set_threads(1);
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let run = move || commands::run(&arguments).map_err(|e| e.to_string());
+    let limit = std::env::var("OCCT_LIMIT").ok().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
+    let run = move || {
+        let mut work = 0;
+        let done = occt_parallel::work::limited(limit, || {
+            let done = commands::run(&arguments).map_err(|e| e.to_string());
+            work = occt_parallel::work::used();
+            done
+        });
+        if std::env::var_os("OCCT_WORK").is_some() {
+            eprintln!("work {} {:.3}", if done.is_err() { limit } else { work }, processor_seconds());
+        }
+        done.unwrap_or_else(|e| Err(e.to_string()))
+    };
     // A deep recursion is not what a case asks about.
     let done = std::thread::Builder::new().stack_size(256 << 20).spawn(run).map(|t| t.join());
     match done {
@@ -50,4 +65,12 @@ fn main() {
         Ok(Ok(Err(why))) => say!("refused {}", why.replace('\n', " ")),
         Ok(Err(_)) | Err(_) => std::process::exit(101),
     }
+}
+
+/// The time of all threads on processors, as Linux tells it (elsewhere 0).
+fn processor_seconds() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The name of the program, in brackets, may hold spaces. The 14th and the 15th word are hundredths of a second.
+    let words: Vec<&str> = stat.rsplit(')').next().unwrap_or_default().split_whitespace().collect();
+    words.iter().skip(11).take(2).filter_map(|w| w.parse::<f64>().ok()).sum::<f64>() / 100.0
 }

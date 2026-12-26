@@ -87,6 +87,7 @@ impl<'a, C: CurveTool + ?Sized> Side<'a, C> {
         let mut n = 1;
         let (mut v, mut found);
         loop {
+            occt_parallel::tick();
             n += 1;
             v = self.c.dn(self.u, n)?;
             nd = v.magnitude();

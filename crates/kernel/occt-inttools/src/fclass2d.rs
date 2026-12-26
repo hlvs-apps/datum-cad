@@ -101,6 +101,7 @@ impl FClass2d {
 
         let mut exp_f = Explorer::find(face.as_shape(), ShapeEnum::Wire);
         while exp_f.more() {
+            occt_parallel::tick();
             let w = Wire::from_shape_unchecked(exp_f.current().clone());
             let mut firstpoint = 1usize;
             let mut fleche_u = 0.0_f64;
@@ -113,12 +114,14 @@ impl FClass2d {
             let mut nb_edges = 0i32;
             let mut exp_e = Explorer::find(w.as_shape(), ShapeEnum::Edge);
             while exp_e.more() {
+                occt_parallel::tick();
                 nb_edges += 1;
                 exp_e.next();
             }
 
             let mut wexp = WireExplorer::with_face(&w, &face)?;
             while wexp.more() {
+                occt_parallel::tick();
                 nb_edges -= 1;
                 let edge = wexp.current().clone();
                 let or = edge.orientation();
@@ -270,6 +273,7 @@ impl FClass2d {
                     let mut discr_defl = cmin(defl * 0.1, exp_thick * 10.0);
                     let mut is_changed = false;
                     while defl > exp_thick && discr_defl > 1.0e-7 {
+                        occt_parallel::tick();
                         firstpoint = 1;
                         is_changed = true;
                         seq_pnt2d.clear();
@@ -277,6 +281,7 @@ impl FClass2d {
                         fleche_v = 0.0;
                         let mut wexp2 = WireExplorer::with_face(&w, &face)?;
                         while wexp2.more() {
+                            occt_parallel::tick();
                             let edge = wexp2.current().clone();
                             let or = edge.orientation();
                             if or == Orientation::Forward || or == Orientation::Reversed {
@@ -301,6 +306,7 @@ impl FClass2d {
                                     i += i_step;
                                 }
                                 while i != i_end {
+                                    occt_parallel::tick();
                                     let p = c2d_ad.adaptor().value(discr.parameter(i)?)?;
                                     seq_pnt2d.push(p);
                                     i += i_step;
@@ -451,6 +457,7 @@ impl FClass2d {
         }
 
         loop {
+            occt_parallel::tick();
             let mut dedans = 1i32;
             let p = Pnt2d::new(u, v);
             let mut use_classifier = self.tab_orien[0] == -1;
@@ -567,6 +574,7 @@ impl FClass2d {
         }
 
         loop {
+            occt_parallel::tick();
             let mut dedans = 1i32;
             let p = Pnt2d::new(u, v);
             let a_status = if self.tab_orien[0] != -1 {

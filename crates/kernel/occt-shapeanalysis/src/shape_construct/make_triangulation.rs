@@ -142,6 +142,7 @@ impl MakeTriangulation {
         let mut llimits = [nb + 1; 2];
         let mut rlimits = [0; 2];
         loop {
+            occt_parallel::tick();
             if segments.len() > 4 * edges.len() {
                 return Err(Error::NotDone("ShapeConstruct_MakeTriangulation::Triangulate"));
             }
@@ -161,6 +162,7 @@ impl MakeTriangulation {
             let (mut lindex, mut rindex) = (prev(cindex), next(cindex));
             let mut seg = vec![pnt(lindex), pnt(cindex), pnt(rindex)];
             loop {
+                occt_parallel::tick();
                 cindex = prev(lindex);
                 if cindex == rindex {
                     self.add_facet(wire)?;
@@ -177,6 +179,7 @@ impl MakeTriangulation {
                 lindex = cindex;
             }
             loop {
+                occt_parallel::tick();
                 cindex = next(rindex);
                 if cindex == lindex {
                     self.add_facet(wire)?;
@@ -237,6 +240,7 @@ impl MakeTriangulation {
             b.add(&facet, &ledge.reversed())?;
             let mut k = l;
             while k != r {
+                occt_parallel::tick();
                 b.add(&facet, edge(k))?;
                 k = next(k);
             }
@@ -247,6 +251,7 @@ impl MakeTriangulation {
                 }
                 let mut k = pindex;
                 while k != l {
+                    occt_parallel::tick();
                     b.add(&rest, edge(k))?;
                     k = next(k);
                 }

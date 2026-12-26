@@ -181,6 +181,7 @@ impl WireSplitter {
             let mut v1_opt: Option<Shape> = None;
             let mut i = 0;
             while it_v.more() {
+                occt_parallel::tick();
                 let v = it_v.value().clone();
                 let is_in = v.orientation() == Orientation::Reversed;
                 smart_map
@@ -345,6 +346,7 @@ fn trace_path(
     let mut info_idx: Vec<(usize, usize)> = Vec::new();
 
     loop {
+        occt_parallel::tick();
         if ls.len() == 1 && ls[0].as_shape().is_same(e_out_a.as_shape()) {
             return Ok(());
         }
@@ -528,6 +530,7 @@ fn coord_2d(v: &occt_topo::Vertex, e: &Edge, f: &Face) -> Result<Pnt2d> {
 fn coord_2d_vf(e: &Edge, f: &Face) -> Result<Pnt2d> {
     let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
     while it.more() {
+        occt_parallel::tick();
         let vx = it.value();
         if vx.orientation() == Orientation::Forward {
             if let Some(v) = vx.as_vertex() {
@@ -555,6 +558,7 @@ fn angle_in(e_in: &Edge, lei: &[EdgeInfo]) -> f64 {
 fn get_next_vertex(v: &occt_topo::Vertex, e: &Edge) -> occt_topo::Vertex {
     let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
     while it.more() {
+        occt_parallel::tick();
         let vx = it.value();
         if !vx.is_equal(v.as_shape()) {
             if let Some(v1) = vx.as_vertex() {

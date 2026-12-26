@@ -104,10 +104,12 @@ fn fix_periodicity_troubles(pnt: &mut [Pnt2d; 4], idx: i32, period: f64, saved: 
     let (mut min_param, mut max_param) = (0.0, period);
     if saved.is_some() {
         while min_param > saved_param {
+            occt_parallel::tick();
             min_param -= period;
             max_param -= period;
         }
         while max_param < saved_param {
+            occt_parallel::tick();
             min_param += period;
             max_param += period;
         }
@@ -176,6 +178,7 @@ fn is_bspline_curve_invalid(curve: &HCurve, first: f64, last: f64) -> Result<boo
     let mut first_param = first;
     let mut idx = 1;
     while idx <= nb_knots && first_param < last {
+        occt_parallel::tick();
         if bspline.knot(idx)? > first {
             break;
         }
@@ -185,6 +188,7 @@ fn is_bspline_curve_invalid(curve: &HCurve, first: f64, last: f64) -> Result<boo
     let mut min_par_speed = INFINITE;
     let mut coeffs: Vec<f64> = Vec::new();
     while idx <= nb_knots && first_param < last {
+        occt_parallel::tick();
         let knot = bspline.knot(idx)?;
         let last_param = if knot < last { knot } else { last };
         let mut nb_int_pnts = NCONTROL as i32;
@@ -236,6 +240,7 @@ fn generate_curve_points(curve: &HCurve, first: f64, last: f64) -> Result<(Vec<P
         }
         let min_pnt = used_knots * (b.degree() as usize + 1);
         while nb < min_pnt {
+            occt_parallel::tick();
             nb += NCONTROL - 1;
         }
     }
@@ -696,6 +701,7 @@ impl ProjectCurveOnSurface {
         let tol_last = if tol_last < 0. { CONFUSION } else { tol_last };
         let mut i = 1;
         while let Some((s_preci, p3d, first_p2d, _, _, _, is_uiso)) = surf.singularity(i)? {
+            occt_parallel::tick();
             if s_preci <= CONFUSION && point_first.distance(&p3d) <= tol_first {
                 self.correct_extremity(surf, c3d, pts, true, &first_p2d, is_uiso)?;
             }
@@ -748,10 +754,12 @@ impl ProjectCurveOnSurface {
         let mut first = coord(&pts.p2d[0], index);
         if saved.is_none() {
             while first < min {
+                occt_parallel::tick();
                 first += period;
                 set_coord(&mut pts.p2d[0], index, first);
             }
             while first > max {
+                occt_parallel::tick();
                 first -= period;
                 set_coord(&mut pts.p2d[0], index, first);
             }
@@ -760,10 +768,12 @@ impl ProjectCurveOnSurface {
             let at = coord(&saved, index);
             let (mut min_param, mut max_param) = (min, max);
             while min_param > at {
+                occt_parallel::tick();
                 min_param -= period;
                 max_param -= period;
             }
             while max_param < at {
+                occt_parallel::tick();
                 min_param += period;
                 max_param += period;
             }
@@ -775,6 +785,7 @@ impl ProjectCurveOnSurface {
         let mut to_adjust = false;
         let mut k = 2;
         while k <= pts.p2d.len() {
+            occt_parallel::tick();
             let mut cur = coord(&pts.p2d[k - 1], index);
             if (cur - prev).abs() > period / 2. {
                 self.insert_additional_point_or_adjust(surf, &mut to_adjust, index, period, tol_on_period, &mut cur, prev, c3d, &mut k, pts)?;
@@ -818,6 +829,7 @@ impl ProjectCurveOnSurface {
         let mut start = true;
         let mut ind = 1;
         while ind <= n {
+            occt_parallel::tick();
             let cur = coord(&pts.p2d[ind - 1], index);
             if !surf.is_degenerated_pnt(pts.p3d[ind - 1], CONFUSION)? {
                 on_bound = ((cur - 0.5 * (max + min)).abs() - period / 2.).abs() <= P_CONFUSION;
@@ -838,10 +850,12 @@ impl ProjectCurveOnSurface {
         let mut bring = |j: usize| {
             let mut cur = coord(&pts.p2d[j - 1], index);
             while cur < prev - half {
+                occt_parallel::tick();
                 cur += period;
                 set_coord(&mut pts.p2d[j - 1], index, cur);
             }
             while cur > prev + half {
+                occt_parallel::tick();
                 cur -= period;
                 set_coord(&mut pts.p2d[j - 1], index, cur);
             }
@@ -943,6 +957,7 @@ impl ProjectCurveOnSurface {
                 let (mut first_t, mut last_t) = (prev_par, cur_par);
                 mid_coord = coord(&mid_p2d, ind_coord);
                 while (mid_coord - prev_coord).abs() >= period / 2. - tol_on_period || (*cur_coord - mid_coord).abs() >= period / 2. - tol_on_period {
+                    occt_parallel::tick();
                     if mid_par - first_t <= P_CONFUSION || last_t - mid_par <= P_CONFUSION {
                         success = false;
                         break;

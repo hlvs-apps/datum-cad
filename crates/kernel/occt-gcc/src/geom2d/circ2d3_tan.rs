@@ -97,6 +97,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier1.set(i, out1)?;
@@ -115,6 +116,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier1.set(i, out1)?;
@@ -138,6 +140,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier1.set(i, out1)?;
@@ -156,6 +159,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier1.set(i, out1)?;
@@ -184,6 +188,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier3.set(i, out1)?;
@@ -202,6 +207,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier2.set(i, out1)?;
@@ -225,6 +231,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier3.set(i, out1)?;
@@ -243,6 +250,7 @@ impl Circ2d3Tan {
                         s.nbr_sol = circ.nb_solutions()? as f64;
                         let mut i = 1;
                         while i as f64 <= s.nbr_sol {
+                            occt_parallel::tick();
                             {
                                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                                 s.qualifier1.set(i, out1)?;
@@ -341,6 +349,7 @@ impl Circ2d3Tan {
                     s.nbr_sol = circ.nb_solutions()? as f64;
                     let mut i = 1;
                     while i as f64 <= s.nbr_sol {
+                        occt_parallel::tick();
                         {
                             let (out1, out2, out3) = circ.which_qualifier(i)?;
                             s.qualifier1.set(i, out1)?;
@@ -359,6 +368,7 @@ impl Circ2d3Tan {
                     s.nbr_sol = circ.nb_solutions()? as f64;
                     let mut i = 1;
                     while i as f64 <= s.nbr_sol {
+                        occt_parallel::tick();
                         {
                             let (out1, out2, out3) = circ.which_qualifier(i)?;
                             s.qualifier1.set(i, out1)?;
@@ -382,6 +392,7 @@ impl Circ2d3Tan {
                     s.nbr_sol = circ.nb_solutions()? as f64;
                     let mut i = 1;
                     while i as f64 <= s.nbr_sol {
+                        occt_parallel::tick();
                         {
                             let (out1, out2, out3) = circ.which_qualifier(i)?;
                             s.qualifier2.set(i, out1)?;
@@ -400,6 +411,7 @@ impl Circ2d3Tan {
                     s.nbr_sol = circ.nb_solutions()? as f64;
                     let mut i = 1;
                     while i as f64 <= s.nbr_sol {
+                        occt_parallel::tick();
                         {
                             let (out1, out2, out3) = circ.which_qualifier(i)?;
                             s.qualifier1.set(i, out1)?;
@@ -487,6 +499,7 @@ impl Circ2d3Tan {
                 s.nbr_sol = circ.nb_solutions()? as f64;
                 let mut i = 1;
                 while i as f64 <= s.nbr_sol {
+                    occt_parallel::tick();
                     {
                         let (out1, out2, out3) = circ.which_qualifier(i)?;
                         s.qualifier1.set(i, out1)?;
@@ -505,6 +518,7 @@ impl Circ2d3Tan {
                 s.nbr_sol = circ.nb_solutions()? as f64;
                 let mut i = 1;
                 while i as f64 <= s.nbr_sol {
+                    occt_parallel::tick();
                     {
                         let (out1, out2, out3) = circ.which_qualifier(i)?;
                         s.qualifier1.set(i, out1)?;
@@ -577,6 +591,7 @@ impl Circ2d3Tan {
         s.nbr_sol = circ.nb_solutions()? as f64;
         let mut i = 1;
         while i as f64 <= s.nbr_sol {
+            occt_parallel::tick();
             {
                 let (out1, out2, out3) = circ.which_qualifier(i)?;
                 s.qualifier1.set(i, out1)?;
@@ -593,6 +608,7 @@ impl Circ2d3Tan {
     pub fn results_ana(&mut self, circ: &ana::Circ2d3Tan, rank1: i32, rank2: i32, rank3: i32) -> Result<()> {
         let mut j = 1;
         while j as f64 <= self.nbr_sol {
+            occt_parallel::tick();
             self.cirsol.set(j, circ.this_solution(j)?)?;
             let mut i1 = 0;
             let mut i2 = 0;

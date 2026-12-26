@@ -142,6 +142,7 @@ impl TransformedSurface {
         if let Some(a) = self.transformed.get() {
             return Ok(a);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let a = self.init_transformed_cache()?;
         Ok(self.transformed.get_or_init(|| a))
     }
@@ -614,6 +615,7 @@ impl SurfaceOfRevolutionAdaptor {
             let mut ratio = 1;
             let mut pp;
             loop {
+                occt_parallel::tick();
                 pp = self.basis.d0(first + (last - first) / ratio as f64)?;
                 let dist = Lin::new(self.axis).distance(&pp);
                 ratio += 1;

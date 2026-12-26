@@ -62,6 +62,7 @@ impl PaveFiller {
             let f = self.face(nf)?;
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
+                occt_parallel::tick();
                 if let Some(e) = exp.current().as_edge() {
                     if let Some(c) = missing_pcurve_on_plane(&e, &f) {
                         made.push((e, f.clone(), c));

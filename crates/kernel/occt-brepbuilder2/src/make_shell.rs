@@ -227,6 +227,7 @@ pub fn make_shell_bounds(s: &HSurface, umin: f64, umax: f64, vmin: f64, vmax: f6
     sh.set_closed(bt::is_closed(&sh));
     let mut ex = Explorer::find(&sh, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = edge(ex.current());
         ex.next();
         let (c, _, _, _) = bt::curve(&e);

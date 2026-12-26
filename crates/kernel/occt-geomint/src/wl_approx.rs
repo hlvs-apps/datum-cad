@@ -465,6 +465,7 @@ impl WLApprox {
         }
 
         loop {
+            occt_parallel::tick();
             let imin = self.knots[kind];
             let imax = self.knots[kind + 1];
             let my_multi_line = MultiLine::new(

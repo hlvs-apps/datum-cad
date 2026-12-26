@@ -247,12 +247,14 @@ impl PaveFiller {
                     continue;
                 }
                 while !lpb.is_empty() {
+                    occt_parallel::tick();
                     let mut lpbcb: Vec<PaveBlockHandle> = Vec::new();
                     let mut pm_first = Pnt::new(0.0, 0.0, 0.0);
                     let mut tol_e_first = 0.0;
 
                     let mut i = 0;
                     while i < lpb.len() {
+                        occt_parallel::tick();
                         let pb = lpb[i].clone();
                         if lpbcb.is_empty() {
                             let orig = pb.borrow().original_edge();

@@ -734,6 +734,7 @@ impl ShapeAnalysisCurve {
     pub fn is_periodic(curve: &HCurve) -> bool {
         let mut cur = curve;
         loop {
+            occt_parallel::tick();
             match cur.as_ref() {
                 Curve::Offset(o) => cur = o.basis_curve(),
                 Curve::Trimmed(t) => cur = t.basis_curve(),
@@ -745,6 +746,7 @@ impl ShapeAnalysisCurve {
     pub fn is_periodic_2d(curve: &HCurve2d) -> bool {
         let mut cur = curve;
         loop {
+            occt_parallel::tick();
             match cur.as_ref() {
                 Curve2d::Offset(o) => cur = o.basis_curve(),
                 Curve2d::Trimmed(t) => cur = t.basis_curve(),

@@ -307,6 +307,7 @@ impl GaussSingleIntegration {
         s.perform(f, lower, upper, order);
         let mut len = s.val;
         loop {
+            occt_parallel::tick();
             let old_len = len;
             len = 0.;
             nb_interval *= 2;
@@ -637,6 +638,7 @@ impl KronrodSingleIntegration {
         let mut values = vec![self.value];
         let mut count = 0;
         while self.error_reached > tolerance && self.nb_iter_reached < max_nb_iter {
+            occt_parallel::tick();
             let nbints = intervals.len() - 1;
             let mut nint = 0usize;
             let mut maxerr = 0.;

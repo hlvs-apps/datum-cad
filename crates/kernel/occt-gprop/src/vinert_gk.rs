@@ -209,6 +209,7 @@ impl TFunction<'_> {
             (self.surface.u_integration_order() / (u_knots.len() as i32 - 1) + 1).clamp(5, 15);
         let mut i = 0;
         while i + 1 < iu {
+            occt_parallel::tick();
             let u1 = u_knots[i];
             i += 1;
             let u2 = u_knots[i];
@@ -352,6 +353,7 @@ impl VinertGK {
             Some(d) => {
                 d.init();
                 while d.more() {
+                    occt_parallel::tick();
                     nb_curves += 1;
                     d.next();
                 }
@@ -383,6 +385,7 @@ impl VinertGK {
             }
         };
         while is_more {
+            occt_parallel::tick();
             match &mut dom {
                 None => surf.load_iso(false, IsoType::IsoU)?,
                 Some(d) => {
@@ -440,6 +443,7 @@ impl VinertGK {
                 tf.set_value_type(vt);
                 let mut i = 0;
                 while i + 1 < iu {
+                    occt_parallel::tick();
                     let t1 = t_knots[i];
                     i += 1;
                     let t2 = t_knots[i];

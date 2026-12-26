@@ -216,6 +216,7 @@ impl Circ2d2TanOnGeo {
                             if nnsol > 0 {
                                 let mut k = 1;
                                 while k <= nnsol && s.nbr_sol < NB_SOL_MAX {
+                                    occt_parallel::tick();
                                     s.nbr_sol += 1;
                                     s.cirsol
                                         .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(k)?))?;
@@ -371,6 +372,7 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             let center = *intp.point(j)?.value();
                             let dist1 = center.distance(&center1);
                             let mut ok = false;
@@ -517,6 +519,7 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             let center = *intp.point(j)?.value();
                             let dist1 = l1.distance(&center);
                             let dist2 = l2.distance(&center);
@@ -706,6 +709,7 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             let center = *intp.point(j)?.value();
                             radius = center.distance(point2);
                             let dist1 = center1.distance(&center);
@@ -841,6 +845,7 @@ impl Circ2d2TanOnGeo {
                 if !intp.is_empty()? {
                     let mut j = 1;
                     while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                        occt_parallel::tick();
                         let center = *intp.point(j)?.value();
                         let radius = l1.distance(&center);
                         let mut ok = false;
@@ -939,6 +944,7 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             let center = *intp.point(j)?.value();
                             let radius = point2.distance(&center);
                             s.nbr_sol += 1;

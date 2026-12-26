@@ -74,6 +74,7 @@ fn hermite_matrix(niv: i32) -> &'static [f64] {
     static M: [OnceLock<Vec<f64>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let niv = if (0..=2).contains(&niv) { niv } else { 0 };
     M[niv as usize].get_or_init(|| {
+        let _aside = occt_parallel::work::Aside::begin();
         let m = hermite_coefficients(-1., 1., niv, niv).ok().flatten().expect("Hermite matrix on [-1, 1]");
         let n = 2 * niv + 2;
         let mut v = Vec::with_capacity((n * n) as usize);

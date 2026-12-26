@@ -49,6 +49,7 @@ pub fn fun_ds_sort_on_parameter(list: &[HInterference], sorted: &mut ListOfInter
         let mut it = PointIterator::new(list);
         let mut itest = 0;
         while it.more() {
+            occt_parallel::tick();
             if !taken.get(itest).copied().unwrap_or(true) {
                 let par = it.parameter()?;
                 if par < parmin {
@@ -90,8 +91,10 @@ impl HDataStructure {
         let rank = self.ds.ancestor_rank_of(s);
         let mut e1 = ShapeExplorer::new(s, t1, ShapeEnum::Shape);
         while e1.more() {
+            occt_parallel::tick();
             let mut e2 = ShapeExplorer::new(e1.current(), t2, ShapeEnum::Shape);
             while e2.more() {
+                occt_parallel::tick();
                 if self.ds.has_shape(e2.current(), true) {
                     self.ds.add_shape_with_rank(e1.current(), rank);
                     break;
@@ -314,6 +317,7 @@ impl HDataStructure {
         let mut parmax = f64::MIN;
         let mut it = PointIterator::new(list);
         while it.more() {
+            occt_parallel::tick();
             let par = it.parameter()?;
             parmin = parmin.min(par);
             parmax = parmax.max(par);

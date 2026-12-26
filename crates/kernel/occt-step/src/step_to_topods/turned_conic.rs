@@ -46,6 +46,7 @@ fn turned_curve(made: &Surface) -> Option<&Curve> {
 fn swept_curve(model: &StepModel, surface: Ref<sg::Surface>) -> Option<Ref<sg::Curve>> {
     let mut turned = surface;
     while let Some(basis) = model.get::<sg::OffsetSurface>(turned).and_then(|o| o.basis_surface) {
+        occt_parallel::tick();
         turned = basis;
     }
     let swept = model.get::<sg::SurfaceOfRevolution>(turned)?.swept_curve?;

@@ -221,6 +221,7 @@ impl<'a> StepWriter<'a> {
     fn add_string(&mut self, text: &[u8], more: usize) {
         if text.len() + more <= STEP_LONG {
             while !self.line.can_get(text.len() + more) {
+                occt_parallel::tick();
                 self.flush(text.len() + more);
             }
             self.line.add(text);
@@ -228,6 +229,7 @@ impl<'a> StepWriter<'a> {
         }
         let mut rest = text;
         while !rest.is_empty() {
+            occt_parallel::tick();
             let need = if rest.len() + more <= STEP_LONG { rest.len() + more } else { 0 };
             if self.line.can_get(rest.len() + more) {
                 self.line.add(rest);
@@ -357,6 +359,7 @@ impl<'a> StepWriter<'a> {
         }
         let mut rest = &text[..];
         while rest.len() > STEP_LONG {
+            occt_parallel::tick();
             let head = &rest[..STEP_LONG];
             let stop = [b' ', b'\\', b'_'].iter().find_map(|c| head.iter().rposition(|b| b == c)).map_or(STEP_LONG, |i| i + 1);
             self.out.extend_from_slice(&rest[..stop]);

@@ -469,6 +469,7 @@ impl AlgoTools3D {
             let mut last_edge = e.clone();
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
+                occt_parallel::tick();
                 if exp.current().is_same(e.as_shape()) {
                     if let Some(ed) = exp.current().as_edge() {
                         last_edge = ed.clone();
@@ -484,6 +485,7 @@ impl AlgoTools3D {
         }
         let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(e.as_shape()) {
                 let mut er = e.clone();
                 er.set_orientation(exp.current().orientation());

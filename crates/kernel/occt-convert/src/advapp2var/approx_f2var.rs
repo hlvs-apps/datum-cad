@@ -892,6 +892,7 @@ fn mma2er2(
     let mut vecerr = vec![0.0; ndimen];
     let (mut nu, mut nv) = (u.1, v.1);
     loop {
+        occt_parallel::tick();
         if nv > v.0 {
             let bid0 = xmaxjv[nv - i2rdv];
             for nd in 0..ndimen {
@@ -1062,9 +1063,11 @@ pub(super) fn mma2fx6(ncfmxu: usize, ncfmxv: usize, ndimse: &[usize], iordru: us
     };
     let (mut ncfu, mut ncfv) = ncoef;
     while ncfu <= 2 * (iordru + 1) && ncfu > 2 && may_go(&|id, kv| patcan[ncfu - 1 + (kv + id * ncfmxv) * ncfmxu], ncfv) {
+        occt_parallel::tick();
         ncfu -= 1;
     }
     while ncfv <= 2 * (iordrv + 1) && ncfv > 2 && may_go(&|id, ku| patcan[ku + (ncfv - 1 + id * ncfmxv) * ncfmxu], ncfu) {
+        occt_parallel::tick();
         ncfv -= 1;
     }
     (ncfu.max(2), ncfv.max(2))

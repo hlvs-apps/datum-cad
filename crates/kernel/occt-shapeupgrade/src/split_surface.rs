@@ -419,8 +419,10 @@ impl SplitSurface {
         let mut first = values[0];
         let mut j = 1;
         while j < values.len() {
+            occt_parallel::tick();
             let last = values[j];
             while iknot <= last_ind {
+                occt_parallel::tick();
                 let knot = if in_u { b.u_knot(iknot)? } else { b.v_knot(iknot)? };
                 if knot <= first + CONFUSION {
                     iknot += 1;

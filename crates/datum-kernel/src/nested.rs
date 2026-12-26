@@ -18,6 +18,7 @@ use std::cell::OnceCell;
 use std::f64::consts::PI;
 
 use occt_gp::XYZ;
+use occt_parallel::work;
 
 use crate::boxes::{Aabb, Boxes, UP};
 use crate::doubts::{Doubts, Flat};
@@ -216,6 +217,7 @@ impl<'a> ClosedMesh<'a> {
             .first()
             .map_or(XYZ::new(0.0, 0.0, 0.0), |t| corners[t[0]]);
         for i in 0..triangles.len() {
+            work::tick();
             let t = out.at(i);
             let normal = normal_of(&t);
             out.volume += (t[0] - from).dot(normal) / 6.0;
@@ -380,6 +382,7 @@ impl<'a> ClosedMesh<'a> {
                 }
                 places.on |= !on.is_empty();
                 for k in on {
+                    work::tick();
                     let its = normal_of(&other.at(k));
                     let same = normal.dot(its) * if same_way { 1.0 } else { -1.0 };
                     // (Askew, on an edge of it, nothing is told.)
@@ -396,6 +399,7 @@ impl<'a> ClosedMesh<'a> {
         corners.sort_unstable();
         corners.dedup();
         for p in corners.iter().map(|&i| self.corners[i]) {
+            work::tick();
             if other.close_to(p).is_empty() {
                 look(&mut places, p);
             } else {
@@ -530,6 +534,7 @@ impl<'m> Itself<'m> {
         let mut planes: Vec<f64> = planes.map(|a| if a < 0.0 { a + PI } else { a }).collect();
         planes.sort_by(f64::total_cmp);
         for k in 0..planes.len() {
+            work::tick();
             let next = planes.get(k + 1).copied().unwrap_or(planes[0] + PI);
             let (angle, narrow) = (0.5 * (planes[k] + next), (0.5 * (next - planes[k])).sin());
             let to = x * angle.cos() + y * angle.sin();

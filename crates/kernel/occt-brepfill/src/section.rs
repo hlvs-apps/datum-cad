@@ -107,6 +107,7 @@ impl Section {
                 let mut itor = TIterator::new(&self.my_original_shape, true, true);
                 let mut itw = TIterator::new(self.wire.as_shape(), true, true);
                 while itor.more() && itw.more() {
+                    occt_parallel::tick();
                     if itor.value().is_same(the_shape) {
                         return itw.value().clone();
                     }
@@ -124,6 +125,7 @@ impl Section {
                     let mut exp_orig = Explorer::new(&self.my_original_shape, ShapeEnum::Vertex, ShapeEnum::Shape);
                     let mut exp_wire = Explorer::new(self.wire.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
                     while exp_orig.more() && exp_wire.more() {
+                        occt_parallel::tick();
                         if exp_orig.current().is_same(the_shape) {
                             return exp_wire.current().clone();
                         }

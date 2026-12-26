@@ -7,6 +7,7 @@ use occt_approx::GeomApiInterpolate;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_geom::{BSplineCurve, CurveType, GeomCurve};
 use occt_gp::{gp, Ax3, Dir, Pnt, Trsf, Vec3, XY};
+use occt_parallel::work;
 use occt_topo::brep::tool::degenerated;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum};
 
@@ -180,6 +181,7 @@ fn four_digits(v: f64) -> String {
 fn outline_points(face: &Face) -> Answer<Vec<XY>> {
     let mut out = Vec::new();
     for edge in Explorer::find(face, ShapeEnum::Edge) {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge);
         if degenerated(&edge) {
             continue;
@@ -198,6 +200,7 @@ fn outline_points(face: &Face) -> Answer<Vec<XY>> {
             CURVE_POINTS
         };
         for k in 0..n {
+            work::tick();
             add(from + (to - from) * k as f64 / (n - 1) as f64)?;
         }
         // These are centre + cos(u) major + sin(u) minor.
@@ -275,6 +278,7 @@ impl PointPath {
         let n = points.len();
         let mut params = vec![0.0];
         for i in 1..n + usize::from(closed) {
+            work::tick();
             let step = points[i - 1].distance(&points[i % n]);
             if step < SPACING {
                 fail!("points {} and {} coincide", i - 1, i % n);
@@ -327,6 +331,7 @@ impl<'a> UpField<'a> {
         };
         let mut units = Vec::with_capacity(ups.len());
         for &[x, y, z] in ups {
+            work::tick();
             let up = Vec3::new(x, y, z);
             let length = up.magnitude();
             if !length.is_finite() || length <= 1e-12 {
@@ -335,6 +340,7 @@ impl<'a> UpField<'a> {
             units.push(up.divided(length));
         }
         for i in 1..units.len() + usize::from(path.closed && units.len() > 1) {
+            work::tick();
             if units[i - 1].dot(&units[i % units.len()]) < 0.0 {
                 fail!(
                     "the `up` directions at points {} and {} differ by more than 90 degrees",
@@ -420,6 +426,7 @@ mod tests {
             (1e100, "1e+100"),
         ];
         for (v, text) in of_c {
+            work::tick();
             assert_eq!(four_digits(v), text);
         }
     }
@@ -437,6 +444,7 @@ mod tests {
             let up = UpField::new(&ups, &path).unwrap();
             let far = |a: Vec3, b: Vec3| (a - b).magnitude();
             for (k, u) in path.params.iter().enumerate() {
+                work::tick();
                 let [x, y, z] = ups.as_chunks::<3>().0[k % 4];
                 let given = Vec3::new(x, y, z).normalized().unwrap();
                 assert!(far(up.at(*u), given) < 1e-15, "point {k}");

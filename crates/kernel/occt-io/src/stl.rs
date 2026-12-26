@@ -335,6 +335,7 @@ pub fn stl_to_shape(mesh: &StlMesh, sew_tol: f64) -> Result<Shape> {
     let mut shells: Vec<Shell> = Vec::new();
     let mut ex = Explorer::find(&sewed, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         shells.push(Shell::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -399,6 +400,7 @@ fn tessellate_shape(
     let mut triangles = Vec::new();
     let mut ex = Explorer::find(shape, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let face = occt_topo::Face::from_shape_unchecked(ex.current().clone());
         ex.next();
 

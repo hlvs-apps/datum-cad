@@ -44,6 +44,7 @@ pub fn pnt(s: &Shape) -> Result<Pnt> {
 pub fn basis_curve(c: &HCurve) -> HCurve {
     let mut c = Arc::clone(c);
     loop {
+        occt_parallel::tick();
         let next = match &*c {
             occt_geom::Curve::Offset(o) => Arc::clone(o.basis_curve()),
             occt_geom::Curve::Trimmed(t) => Arc::clone(t.basis_curve()),
@@ -62,6 +63,7 @@ pub fn basis_curve_of_edge(e: &Edge) -> Result<Option<HCurve>> {
 pub fn basis_surface(s: &HSurface) -> HSurface {
     let mut s = Arc::clone(s);
     loop {
+        occt_parallel::tick();
         let next = match &*s {
             occt_geom::Surface::Offset(o) => Arc::clone(o.basis_surface()),
             occt_geom::Surface::RectangularTrimmed(t) => Arc::clone(t.basis_surface()),

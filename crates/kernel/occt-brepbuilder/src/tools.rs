@@ -22,6 +22,7 @@ pub fn is_really_closed(e: &occt_topo::Edge, f: &occt_topo::Face) -> bool {
     let mut nbocc = 0;
     let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(e.as_shape()) {
             nbocc += 1;
         }
@@ -35,6 +36,7 @@ pub fn detect_closedness(f: &occt_topo::Face) -> crate::Result<(bool, bool)> {
     let (mut uclosed, mut vclosed) = (false, false);
     let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = occt_topo::Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         if !bt::is_closed_on_face(&e, f) || !is_really_closed(&e, f) {
@@ -80,6 +82,7 @@ pub fn outer_wire(f: &occt_topo::Face) -> crate::Result<occt_topo::Wire> {
         if ex.more() {
             let (mut umin_, mut umax_, mut vmin_, mut vmax_) = uv_bounds_wire(f, &wres)?;
             while ex.more() {
+                occt_parallel::tick();
                 let w = occt_topo::Wire::from_shape_unchecked(ex.current().clone());
                 let (umin, umax, vmin, vmax) = uv_bounds_wire(f, &w)?;
                 if umin - umin_ <= pc && umax - umax_ >= -pc && vmin - vmin_ <= pc && vmax - vmax_ >= -pc {
@@ -99,6 +102,7 @@ pub fn update_face_uv_points(f: &occt_topo::Face) {
     let (surf, loc) = bt::surface(f);
     let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = ex.current().clone();
         ex.next();
         let ts = e.tshape().expect("edge");
@@ -124,6 +128,7 @@ pub fn update_face_uv_points(f: &occt_topo::Face) {
 pub fn update(s: &occt_topo::Shape) {
     let mut ex = occt_topo::Explorer::find(s, occt_topo::ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let f = occt_topo::Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         if !f.checked() {

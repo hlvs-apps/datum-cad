@@ -116,6 +116,7 @@ impl<B: UBBnd> UBTree<B> {
         let mut br = 0usize;
         let mut out_of_branch = self.nodes[br].bnd.is_out(bnd);
         loop {
+            occt_parallel::tick();
             if out_of_branch || self.nodes[br].children.is_none() {
                 let mut nb = bnd.clone();
                 nb.add(&self.nodes[br].bnd);
@@ -159,6 +160,7 @@ impl<B: UBBnd> UBTree<B> {
         let mut stack = vec![0usize];
         let mut n = 0;
         while let Some(i) = stack.pop() {
+            occt_parallel::tick();
             let node = &self.nodes[i];
             if sel.reject(&node.bnd) {
                 continue;

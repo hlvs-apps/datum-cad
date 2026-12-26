@@ -41,6 +41,7 @@ pub fn legalize(ds: &mut DataStructureOfDelaun, link_index: usize) -> Result<()>
     let mut stack = vec![link_index];
     let mut used = PackedMap::new();
     while let Some(link_index) = stack.pop() {
+        occt_parallel::tick();
         used.add(link_index);
         let link = *ds.get_link(link_index);
         let pair = *ds.elements_connected_to(link_index);
@@ -146,6 +147,7 @@ fn collect_triangles_on_free_links_around_nodes_of(
     used.add(start_link);
     let ends = [constraint.first_node(), constraint.last_node()];
     while let Some(index) = stack.pop() {
+        occt_parallel::tick();
         let link = ds.get_link(index);
         let touches = ends.contains(&link.first_node()) || ends.contains(&link.last_node());
         if link.movability() != DegreeOfFreedom::Free || !touches {

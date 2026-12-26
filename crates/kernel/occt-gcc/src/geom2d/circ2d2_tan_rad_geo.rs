@@ -152,6 +152,7 @@ impl Circ2d2TanRadGeo {
                 let d1 = Domain::default();
                 let mut jcote2 = 1;
                 while jcote2 <= nbrcote2 && s.nbr_sol < NB_SOL_MAX {
+                    occt_parallel::tick();
                     let h_cu2 = cu2;
                     let c2 = OffsetAdaptorCurve2d::new(h_cu2, -cote2.at(jcote2)?);
                     firstparam = cmax(c2.first_parameter(), thefirst);
@@ -169,6 +170,7 @@ impl Circ2d2TanRadGeo {
                         if !intp.is_empty()? {
                             let mut i = 1;
                             while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                                occt_parallel::tick();
                                 s.nbr_sol += 1;
                                 let center = *intp.point(i)?.value();
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -305,6 +307,7 @@ impl Circ2d2TanRadGeo {
             let mut intp: Intersection;
             let mut jcote1 = 1;
             while jcote1 <= nbrcote1 && s.nbr_sol < NB_SOL_MAX {
+                occt_parallel::tick();
                 let circ = circ2d(&c1.x_axis(), r1 + cote1.at(jcote1)?);
                 let mut d1 = Domain::new(
                     &elclib::value_circ2d(0.0, &circ),
@@ -333,6 +336,7 @@ impl Circ2d2TanRadGeo {
                         if !intp.is_empty()? {
                             let mut i = 1;
                             while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                                occt_parallel::tick();
                                 s.nbr_sol += 1;
                                 let center = *intp.point(i)?.value();
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -428,6 +432,7 @@ impl Circ2d2TanRadGeo {
             let mut intp: Intersection;
             let mut jcote1 = 1;
             while jcote1 <= nbrcote1 && s.nbr_sol < NB_SOL_MAX {
+                occt_parallel::tick();
                 let h_cu1 = cu1;
                 let cu2 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
                 firstparam = cmax(cu2.first_parameter(), thefirst);
@@ -445,6 +450,7 @@ impl Circ2d2TanRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -569,6 +575,7 @@ impl Circ2d2TanRadGeo {
                 let c1 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
                 let mut jcote2 = 1;
                 while jcote2 <= nbrcote2 && s.nbr_sol < NB_SOL_MAX {
+                    occt_parallel::tick();
                     let h_cu2 = cu2;
                     let c2 = OffsetAdaptorCurve2d::new(h_cu2, -cote2.at(jcote2)?);
                     intp.perform(&c1, &c2, tol, tol)?;
@@ -577,6 +584,7 @@ impl Circ2d2TanRadGeo {
                             let a_sq_approx_tol = precision::approximation() * precision::approximation();
                             let mut i = 1;
                             while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                                occt_parallel::tick();
                                 let mut a_u0 = intp.point(i)?.param_on_first();
                                 let mut a_v0 = intp.point(i)?.param_on_second();
                                 let a_u1 = a_u0 - precision::p_approximation();
@@ -764,6 +772,7 @@ fn prec_root(
         return Ok((the_ufinal, the_vfinal));
     }
     loop {
+        occt_parallel::tick();
         a_nb_iter += 1;
         let a_vuv = Vec2d::from_points(&cv.p, &cu.p);
         let a_sq_dist = a_vuv.square_magnitude();

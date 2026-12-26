@@ -119,6 +119,7 @@ impl Explorer {
         let new_f = MakeFace::surface(&surf, precision::confusion())?.face_result()?.clone();
         let mut exp = occt_topo::Explorer::find(f.as_shape(), ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             x.add_wire(&Wire::from_shape_unchecked(exp.current().clone()), &f, &new_f)?;
             exp.next();
         }
@@ -149,6 +150,7 @@ impl Explorer {
         exp.next()?;
 
         while exp.more() {
+            occt_parallel::tick();
             let edge = exp.current().clone();
             old_new.add(edge.as_shape(), edge.as_shape().clone());
             let mut c = curve_of(&edge, face)?;

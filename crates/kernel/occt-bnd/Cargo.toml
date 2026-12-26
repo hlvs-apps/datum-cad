@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 Bnd, BndLib/GeomBndLib and BRepBndLib: bounding boxes"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-bndbase = { path = "../occt-bndbase" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }

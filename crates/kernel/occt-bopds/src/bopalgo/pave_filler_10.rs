@@ -132,6 +132,7 @@ impl PaveFiller {
                 let mut cur = ind;
                 let mut steps = 0;
                 while let Some(&next) = sd.get(&cur) {
+                    occt_parallel::tick();
                     cur = next;
                     steps += 1;
                     if steps > max_steps {

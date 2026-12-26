@@ -51,6 +51,7 @@ impl BlockBuilder {
 
         ss.base_mut().init_start_elements();
         while ss.base().more_start_elements() {
+            occt_parallel::tick();
             let e = ss.base().start_element()?.clone();
             let extent = self.oriented_shape_map.extent();
             let mut eindex = self.add_element(&e);
@@ -58,10 +59,12 @@ impl BlockBuilder {
                 self.blocks.push(eindex);
                 let mut is_regular = true;
                 while eindex <= self.oriented_shape_map.extent() {
+                    occt_parallel::tick();
                     let e1 = self.oriented_shape_map.find_key(eindex).ok_or(OUT_OF_RANGE)?.clone();
                     is_regular = is_regular && ss.base().max_number_sub_shape(&e1) <= 2;
                     ss.init_neighbours(&e1)?;
                     while ss.base().more_neighbours() {
+                        occt_parallel::tick();
                         let n = ss.base().neighbour()?.clone();
                         self.add_element(&n);
                         ss.next_neighbour()?;

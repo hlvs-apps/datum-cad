@@ -24,6 +24,7 @@ use crate::tool::{closed_e, fc2d_curve_on_surface, fun_tool_bounds};
 /// `FUN_MoreSHAINT`: goes on to the next interference with a transition on shapes of type `sha`.
 fn fun_more_shaint(e_pit: &mut PointIterator, sha: ShapeEnum) -> bool {
     while let Some(i) = e_pit.value() {
+        occt_parallel::tick();
         let t = *i.get().transition();
         if t.shape_before() == sha && t.shape_after() == sha {
             return true;
@@ -129,6 +130,7 @@ impl Builder {
             let mut l = Vec::new();
             let mut e_pit = PointIterator::new(&l_ie);
             while fun_more_shaint(&mut e_pit, shape_interf) {
+                occt_parallel::tick();
                 l.extend(e_pit.value().cloned());
                 e_pit.next();
             }
@@ -143,6 +145,7 @@ impl Builder {
             let mut n_g = 0;
             tki.init();
             while let Some((kcur, gcur, _)) = tki.value() {
+                occt_parallel::tick();
                 n_g += 1;
                 if kcur != Kind::Point {
                     let v = bds.shape(gcur, true);
@@ -170,6 +173,7 @@ impl Builder {
 
         tki.init();
         while let Some((kcur, gcur, li_cur)) = tki.value() {
+            occt_parallel::tick();
             let li_cur = li_cur.to_vec();
             tki.next();
             if kcur == Kind::Vertex && kp1 == gcur {
@@ -206,6 +210,7 @@ impl Builder {
             let n2d = fun_ds_has_i2d(i_eds, &li_cur, &mut l2d_fecur)?;
             let mut it_cur = PointIterator::new(&li_cur);
             while let Some(i1) = it_cur.value().cloned() {
+                occt_parallel::tick();
                 let keepinterf1 = if is_ed {
                     true
                 } else if self.faces2d {

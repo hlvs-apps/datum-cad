@@ -75,6 +75,7 @@ fn surf_eval_geom(s: &HSurface) -> Result<SurfEval<'_>> {
     // ExtractBasisSurface: through nested RectangularTrimmedSurfaces.
     let mut b: &HSurface = s;
     while let Surface::RectangularTrimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_surface();
     }
     Ok(match &**b {
@@ -162,6 +163,7 @@ pub fn extrusion_grid(basis: &HCurve, direction: XYZ, us: &[f64], vs: &[f64]) ->
 }
 
 fn eval_surface(ev: &SurfEval<'_>, us: &[f64], vs: &[f64]) -> Result<Grid> {
+    occt_parallel::ticks(us.len().saturating_mul(vs.len()));
     let (nu, nv) = (us.len(), vs.len());
     if nu == 0 || nv == 0 {
         return Ok(Grid::default());
@@ -546,6 +548,7 @@ fn offset_surface_grid(o: &crate::OffsetSurface, us: &[f64], vs: &[f64]) -> Resu
     let mut g = Grid::new(us.len(), vs.len());
     let mut b = o.basis_surface();
     while let Surface::RectangularTrimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_surface();
     }
     let basis = surface_grid_d1(b, us, vs)?;
@@ -589,8 +592,10 @@ fn place(o: XYZ, a: f64, x: XYZ, b: f64, y: XYZ) -> XYZ {
 /// GeomGridEval_Curve(Handle(Geom_Curve)).EvaluateGrid, EvaluateGridD1 and EvaluateGridD2 for order 0, 1 and 2. What
 /// lies above the order is of no use to the caller.
 fn curve_grid(c: &HCurve, ps: &[f64], order: usize) -> Result<Vec<Jet>> {
+    occt_parallel::ticks(ps.len());
     let mut b: &HCurve = c;
     while let Curve::Trimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_curve();
     }
     if ps.is_empty() {

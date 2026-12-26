@@ -182,6 +182,7 @@ impl Mat2d {
         let nb_max_ite = nb_edges as i64 * nb_edges as i64;
         let mut nb_ite = 0;
         while self.edge_list.number() > 1 {
+            occt_parallel::tick();
             // Step 2.1: the geometry of the new bisectors.
             let nb_bis = self.bisector_map.len() - begin_bisector;
             for i in begin_bisector..self.bisector_map.len() {
@@ -219,6 +220,7 @@ impl Mat2d {
 
             // Steps 2.2 to 2.4: cut neighbouring bisectors; take back the older ones that a new one cuts.
             loop {
+                occt_parallel::tick();
                 self.to_remove.clear();
                 let repeats = match tool.rules() {
                     Rules::Repaired => {
@@ -339,6 +341,7 @@ impl Mat2d {
     fn take_back(&mut self, tool: &mut Tool2d, removal: &Removal) -> Result<()> {
         let mut to_remove = removal.one;
         loop {
+            occt_parallel::tick();
             self.number_of_bisectors -= 1;
             let mut list = self.pool[to_remove].list.clone();
             list.first();
@@ -350,6 +353,7 @@ impl Mat2d {
             self.pool[s].first_parameter = INF;
 
             while list.more() {
+                occt_parallel::tick();
                 let current = list.current()?;
                 let current_edge = self.pool[current].second_edge.ok_or(NO_EDGE)?;
                 self.edge_list.link_after(current_edge)?;
@@ -540,6 +544,7 @@ impl Mat2d {
                 previous = outer(&self.pool, previous)?;
             }
             while !self.pool[previous].list.is_empty() {
+                occt_parallel::tick();
                 previous = outer(&self.pool, previous)?;
                 let mut point = 0;
                 let distant;

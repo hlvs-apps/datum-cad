@@ -45,6 +45,7 @@ pub fn rough_bary_center(s: &Shape) -> Pnt {
     let mut i = 0;
     let mut ex = Explorer::find(s, ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         xyz += bt::pnt(&Vertex::from_shape_unchecked(ex.current().clone())).xyz();
         i += 1;
         ex.next();
@@ -62,6 +63,7 @@ pub fn linear_properties(s: &Shape, skip_shared: bool) -> Result<GProps> {
     let mut emap = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         if skip_shared && !emap.add(&e) {
@@ -98,6 +100,7 @@ fn surface_properties_impl(
     let mut fmap = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let f = Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         if skip_shared && !fmap.add(&f) {
@@ -150,6 +153,7 @@ fn faces_of(s: &Shape, avoid: Option<ShapeEnum>) -> Vec<Face> {
         None => Explorer::find(s, ShapeEnum::Face),
     };
     while ex.more() {
+        occt_parallel::tick();
         v.push(Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -230,6 +234,7 @@ fn volume_properties_impl(
         let mut seen = std::collections::HashSet::new();
         let mut ex = Explorer::find(s, ShapeEnum::Solid);
         while ex.more() {
+            occt_parallel::tick();
             if !seen.insert(ex.current().tshape_addr()) {
                 has_shared_solids = true;
                 break;
@@ -249,6 +254,7 @@ fn volume_properties_impl(
     let mut error_max = 0.0f64;
     let mut ex = Explorer::find(s, ShapeEnum::Solid);
     while ex.more() {
+        occt_parallel::tick();
         let solid = ex.current().clone();
         ex.next();
         let key = solid.tshape_addr();
@@ -314,6 +320,7 @@ fn closed_shells(s: &Shape, skip_shared: bool) -> Vec<Shape> {
     let mut map = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         let sh = ex.current().clone();
         ex.next();
         if skip_shared && !map.add(&sh) {
@@ -431,6 +438,7 @@ fn volume_properties_gk_any(
         let mut map = MapOfShape::default();
         let mut ex = Explorer::find(s, ShapeEnum::Shell);
         while ex.more() {
+            occt_parallel::tick();
             let sh = Shell::from_shape_unchecked(ex.current().clone());
             ex.next();
             if skip_shared && !map.add(&sh) {

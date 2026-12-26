@@ -453,6 +453,7 @@ impl BSplineCurve {
             let mut i1 = bsc::hunt(ck, newu);
             i1 = i1.min(n).max(1);
             while i1 < n && (ck[i1 as usize] - newu).abs() <= ptol {
+                occt_parallel::tick();
                 i1 += 1;
             }
             if (ck[(i1 - 1) as usize] - newu).abs() <= ptol {
@@ -466,6 +467,7 @@ impl BSplineCurve {
     /// Geom_BSplineCurve::Resolution: the parametric tolerance matching `tolerance3d`.
     pub fn resolution(&self, tolerance3d: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             if self.periodic {
                 let (_nk, np) = bsc::prepare_unperiodize(self.deg, &self.mults);
                 let n = self.poles.len();
@@ -918,10 +920,13 @@ impl BSplineCurve {
         let mut ul = self.last_parameter();
         let mut u = u_;
         let period = ul - uf;
+        u = occt_gp::few_turns(u, period);
         while tol < (uf - u) {
+            occt_parallel::tick();
             u += period;
         }
         while tol > (ul - u) {
+            occt_parallel::tick();
             u -= period;
         }
         if (u_ - u).abs() > tol {

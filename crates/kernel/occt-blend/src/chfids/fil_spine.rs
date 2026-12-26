@@ -568,6 +568,7 @@ fn mklaw(res: &mut Vec<LawFunc>, pr: &[XY], ends: &LawEnds, period: Option<(f64,
     // Of two points at one place the second stays.
     let mut i = 0;
     while i + 1 < npr.len() {
+        occt_parallel::tick();
         if (npr[i].x() - npr[i + 1].x()).abs() < tol3d {
             npr.remove(i);
         } else {

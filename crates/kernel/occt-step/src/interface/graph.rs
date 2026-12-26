@@ -79,6 +79,7 @@ impl Graph {
         let mut open = std::collections::BTreeSet::from([used]);
         let mut steps = 0;
         while let Some((at, seen, most)) = way.last_mut() {
+            occt_parallel::tick();
             let users = self.sharings(*at);
             let next = users.get(*seen).copied().filter(|_| *seen > 0 || found.len() <= *most);
             let Some(user) = next else {

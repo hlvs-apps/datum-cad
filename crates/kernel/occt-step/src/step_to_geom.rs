@@ -57,7 +57,7 @@ fn basis_surface(model: &StepModel, s: Ref<sg::Surface>) -> Handle<sg::Surface> 
     }
 }
 
-fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
+pub(crate) fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
     std::iter::successors(Some(first), |&c| next(c)).nth(DEEPEST).is_some()
 }
 
@@ -660,6 +660,10 @@ fn implied_spline_surface_data(model: &StepModel, s: Ref<sg::BSplineSurface>) ->
     let nb = |n: usize| i32::try_from(n).ok();
     let (nb_u, nb_v) = (nb(base.control_points_list.nb_rows())?, nb(base.control_points_list.nb_columns())?);
     let (du, dv) = (base.u_degree, base.v_degree);
+    // (No surface has another degree. A table of knots as long as a degree of 1e9 would be gigabytes.)
+    if !(1..=bsplclib::max_degree()).contains(&du) || !(1..=bsplclib::max_degree()).contains(&dv) {
+        return None;
+    }
     // `SetValue` on an array that the degree makes too short is no answer.
     if du.checked_add(nb_u)?.checked_add(1)? > i32::MAX / 2 || dv.checked_add(nb_v)?.checked_add(1)? > i32::MAX / 2 {
         return None;

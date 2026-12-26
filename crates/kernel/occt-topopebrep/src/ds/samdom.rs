@@ -41,6 +41,7 @@ impl SameDomains {
         l1.push(s.clone());
         let (mut nl1, mut nl2) = (l1.len(), l2.len());
         while nl1 > 0 || nl2 > 0 {
+            occt_parallel::tick();
             nl2 += self.complete(l1, nl1, l2);
             nl1 = self.complete(l2, nl2, l1);
             nl2 = 0;

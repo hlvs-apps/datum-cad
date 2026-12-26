@@ -77,6 +77,7 @@ impl InterferenceIterator {
     /// `Match()`: goes on to the next interference that matches.
     pub fn do_match(&mut self) {
         while let Some(i) = self.list.get(self.index) {
+            occt_parallel::tick();
             if self.match_interference(&i.get()) {
                 break;
             }

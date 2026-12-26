@@ -126,6 +126,7 @@ impl CompPolynomialToPoles {
         let stride = (max_degree.max(degree) + 1) as usize * dimension;
         for ii in 0..num_poles {
             while parameters[ii] >= true_intervals[tindex] && index <= num_curves {
+                occt_parallel::tick();
                 index += 1;
                 tindex += 1;
                 pindex += 1;

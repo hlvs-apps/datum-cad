@@ -40,6 +40,7 @@ fn check_points<const D: usize>(p: &[[f64; D]], tol: f64) -> bool {
     let mut result = true;
     let mut ii = 0;
     while result && ii + 1 < p.len() {
+        occt_parallel::tick();
         result = sq_dist(&p[ii], &p[ii + 1]) >= t2;
         ii += 1;
     }
@@ -51,6 +52,7 @@ fn check_tangents<const D: usize>(t: &[[f64; D]], flags: &[bool], tol: f64) -> b
     let mut result = true;
     let mut ii = 0;
     while result && ii < t.len() {
+        occt_parallel::tick();
         if flags[ii] {
             result = sq_mag(&t[ii]) >= t2;
         }
@@ -63,6 +65,7 @@ fn check_parameters(p: &[f64]) -> bool {
     let mut result = true;
     let mut ii = 0;
     while result && ii + 1 < p.len() {
+        occt_parallel::tick();
         result = p[ii + 1] - p[ii] >= REAL_SMALL;
         ii += 1;
     }
@@ -75,6 +78,7 @@ fn build_parameters<const D: usize>(periodic: bool, p: &[[f64; D]]) -> Vec<f64> 
     // OCCT reads ParametersPtr->Value(ii) with the point index ii: the same slot when the points start at 1.
     let mut ii = 0;
     while ii + 1 < p.len() {
+        occt_parallel::tick();
         let d = sq_dist(&p[ii], &p[ii + 1]).sqrt();
         par[ii + 1] = par[ii] + d;
         ii += 1;

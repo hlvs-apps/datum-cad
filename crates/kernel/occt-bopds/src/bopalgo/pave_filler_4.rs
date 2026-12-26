@@ -137,6 +137,7 @@ impl PaveFiller {
 
         let fuzz = self.options.fuzzy_value();
         while it.more() {
+            occt_parallel::tick();
             let (nv, nf) = it.value(self.ds());
             it.next();
             let on_contains = self

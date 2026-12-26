@@ -311,6 +311,7 @@ fn faces_of(s: &Shape) -> Vec<Face> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         v.push(Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -348,6 +349,7 @@ impl SolidExplorer {
             }
             let mut exe = Explorer::find(f, ShapeEnum::Edge);
             while exe.more() {
+                occt_parallel::tick();
                 let e = exe.current();
                 if !matches!(e.orientation(), Orientation::Internal | Orientation::External)
                     && !bt::degenerated(&Edge::from_shape_unchecked(e.clone()))
@@ -400,6 +402,7 @@ impl SolidExplorer {
         let face = face0.oriented(Orientation::Forward);
         let mut ex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let edge = Edge::from_shape_unchecked(ex.current().clone());
             ex.next();
             if bt::curve_on_surface(&edge, &face).0.is_none() {
@@ -425,6 +428,7 @@ impl SolidExplorer {
             let mut nb_edges = 0;
             let mut oex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
             while oex.more() {
+                occt_parallel::tick();
                 let other = Edge::from_shape_unchecked(oex.current().clone());
                 if other.orientation() != Orientation::External && !other.as_shape().is_equal(edge.as_shape()) {
                     let ae = BRepClassEdge::new(&other, &face);
@@ -450,6 +454,7 @@ impl SolidExplorer {
                 let classifier = FClass2d::new(&face, precision::confusion())?;
                 let s = BRepAdaptorSurface::new(&face, false)?;
                 loop {
+                    occt_parallel::tick();
                     param_init *= 0.41234;
                     let u = p.x() + param_init * t.x();
                     let v = p.y() + param_init * t.y();
@@ -527,8 +532,10 @@ impl SolidExplorer {
             let mid_v = (v1 + v2) * 0.5;
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -536,8 +543,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -545,8 +554,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -554,8 +565,10 @@ impl SolidExplorer {
             }
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -571,8 +584,10 @@ impl SolidExplorer {
             }
             let mut u = du + u1;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + v1;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -620,6 +635,7 @@ impl SolidExplorer {
         let mut restr = true;
         let mut test_invert = false;
         loop {
+            occt_parallel::tick();
             self.first_face += 1;
             let faces = faces_of(&self.shape);
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
@@ -701,6 +717,7 @@ impl SolidExplorer {
                     apoint = ap;
                 }
                 loop {
+                    occt_parallel::tick();
                     index_point += 1;
                     if self.point_in_the_face(
                         &face,
@@ -1030,6 +1047,7 @@ impl SolidClassifier {
         let mut faulty = true;
         let mut ind_face = 0;
         while faulty {
+            occt_parallel::tick();
             if ind_face == 0 {
                 se.first_face = 0;
             }
@@ -1255,6 +1273,7 @@ fn shells_of(s: &Shape) -> Vec<Vec<Face>> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         v.push(faces_of(ex.current()));
         ex.next();
     }
