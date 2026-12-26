@@ -6,7 +6,7 @@ use occt_bndbase::BndBox;
 use occt_bop::{Operation, SectionApi};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, WireExplorer};
 use occt_brepalgo::face_restrictor::FaceRestrictor;
-use occt_brepbnd::{add, add_optimal};
+use occt_brepbnd::{add, add_optimal, add_tight};
 use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder::tools::outer_wire;
