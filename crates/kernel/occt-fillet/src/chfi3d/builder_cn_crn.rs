@@ -2321,6 +2321,17 @@ impl Builder {
     /// The part of `PerformMoreThreeCorner` that approximates the plate, stores it, and finds its orientation.
     fn store_plate(&mut self, top: &Top<'_>, plating: &mut Plating, deuxconges: bool, i_vtx: i32) -> Result<Plate> {
         let dstr = top.dstr;
+        if self.repaired {
+            // The equations of the plate can have no good solution. Its surface may lie kilometres away then, and OCCT works on
+            // it for minutes.
+            let vertex = vertex_pnt(&top.v1)?;
+            let ends = plating.indpoint.iter().flatten().filter_map(|&i| dstr.point(i).ok());
+            let size = ends.map(|p| p.point().distance(&vertex)).fold(0.0, f64::max);
+            let off = plating.p_surf.g0_error();
+            if size > 0.0 && (off.is_nan() || off > size) {
+                return Err(Error::Construction("PerformMoreThreeCorner: the plate does not keep to its borders"));
+            }
+        }
         const TOLAPP: f64 = 1.0e-4;
         let (nbcarreau, degmax) = (9, 8);
         let s2d = plating.p_surf.disc_2d_contour()?;
