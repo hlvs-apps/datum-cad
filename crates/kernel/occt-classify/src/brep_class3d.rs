@@ -14,6 +14,7 @@
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
+use occt_extrema::curve_tool::CurveTool;
 use occt_extrema::{ExtPC, ExtPElC};
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_cc::ExtCC;
@@ -21,9 +22,9 @@ use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_extrema2::int_cs::{real_to_int, HInter, TransitionOnCurve};
 use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
-use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, Line};
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, Line};
 use occt_gp::precision::{self, REAL_LAST};
-use occt_gp::{elclib, Dir, Lin, Lin2d, Pnt, Pnt2d, Vec3, XYZ};
+use occt_gp::{elclib, Ax2, Dir, Lin, Lin2d, Pnt, Pnt2d, Vec3, XYZ};
 use occt_math::bullard::BullardGenerator;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
@@ -40,6 +41,34 @@ use crate::{Error, Result};
 /// An edge's curve for Extrema.
 fn edge_curve(e: &Edge) -> Result<AdCurve> {
     Ok(AdCurve::new(CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(e)?)))?)
+}
+
+/// Not in OCCT: whether a spline stays farther than `tol` from a line for certain. Seen along the line, each of its pieces lies
+/// within the box of its poles. (A crossing line where two surfaces touch may have a thousand pieces, and OCCT looks for the
+/// nearest places in each of them.)
+fn misses(c: &AdCurve, l: &Lin, tol: f64) -> Result<bool> {
+    if c.get_type() != CurveType::BSplineCurve {
+        return Ok(false);
+    }
+    let spline = c.bspline()?;
+    if spline.weights_opt().is_some_and(|weights| weights.iter().any(|w| *w <= 0.0)) {
+        return Ok(false);
+    }
+    let (from, across) = (l.location(), Ax2::from_pnt_dir(*l.location(), *l.direction()));
+    let ways = [*across.x_direction(), *across.y_direction()];
+    let flat = |p: &Pnt| ways.map(|w| (p.x() - from.x()) * w.x() + (p.y() - from.y()) * w.y() + (p.z() - from.z()) * w.z());
+    let mut poles: Vec<[f64; 2]> = spline.poles().iter().map(flat).collect();
+    let round = 1e-12 * poles.iter().flatten().fold(1.0, |m: f64, x| m.max(x.abs()));
+    let of_one = spline.degree() as usize + 1;
+    if GeomCurve::is_periodic(spline) {
+        poles.extend_from_within(..(of_one - 1).min(poles.len()));
+    }
+    let clear = |piece: &[[f64; 2]], i: usize| {
+        let (low, high) = piece.iter().fold((f64::MAX, f64::MIN), |(low, high), p| (low.min(p[i]), high.max(p[i])));
+        low > tol + round || high < -tol - round
+    };
+    // (A coordinate that is no number is on no side.)
+    Ok(poles.iter().flatten().all(|x| x.is_finite()) && poles.windows(of_one).all(|piece| clear(piece, 0) || clear(piece, 1)))
 }
 
 /// GeomAdaptor_Curve of a Geom_Line.
@@ -132,6 +161,9 @@ impl Selector<BndBox> for SelectorLine<'_> {
                 let mut tsq = bt::tolerance_edge(&e);
                 tsq *= tsq;
                 let c = edge_curve(&e)?;
+                if misses(&c, &self.l, tsq.sqrt())? {
+                    return Ok(false);
+                }
                 let (f, l) = bt::range(&e);
                 let lc = GeomAdaptorCurve::with_bounds(&line_curve(&self.l), self.lc_first, self.lc_last)?;
                 let ext = ExtCC::with_ranges(&c, &lc, f, l, self.lc_first, self.lc_last, 1.0e-10, 1.0e-10)?;
@@ -1321,4 +1353,51 @@ fn direct_children(s: &Shape) -> impl Iterator<Item = Shape> {
             s
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::BSplineCurve;
+
+    fn part(i: usize, k: usize) -> f64 {
+        ((i * 7919 + k * 104_729) % 10_007) as f64 / 10_007.0 - 0.5
+    }
+
+    /// A spline that is said to miss a line comes nowhere near it: open and closed ones, with weights and without.
+    #[test]
+    fn a_spline_that_misses_a_line_is_nowhere_near_it() {
+        let (mut missed, mut near) = (0, 0);
+        for i in 0..600 {
+            let closed = i % 2 == 1;
+            let n = 12;
+            let poles: Vec<Pnt> = (0..n).map(|k| Pnt::new(part(i, 3 * k), part(i, 3 * k + 1), part(i, 3 * k + 2))).collect();
+            let (knots, mults): (Vec<f64>, Vec<i32>) = if closed {
+                ((0..=n).map(|k| k as f64).collect(), vec![1; n + 1])
+            } else {
+                ((0..=n - 3).map(|k| k as f64).collect(), (0..=n - 3).map(|k| if k % (n - 3) == 0 { 4 } else { 1 }).collect())
+            };
+            let c = if i % 3 == 0 {
+                let weights = (0..n).map(|k| 1.0 + part(i, k + 90)).collect();
+                BSplineCurve::new_rational(poles, weights, knots, mults, 3, closed, false).unwrap()
+            } else {
+                BSplineCurve::new(poles, knots, mults, 3, closed).unwrap()
+            };
+            let adaptor = GeomAdaptorCurve::new(&HCurve::new(Curve::BSpline(c))).unwrap();
+            let c = AdCurve::new(CurveAdaptor::Geom(adaptor)).unwrap();
+            let way = Dir::new(part(i, 50), part(i, 51), part(i, 52)).unwrap();
+            let l = Lin::from_pnt_dir(Pnt::new(part(i, 53), part(i, 54), part(i, 55)), way);
+            let least = (0..=4000)
+                .map(|k| c.first_parameter() + (c.last_parameter() - c.first_parameter()) * k as f64 / 4000.0)
+                .map(|t| l.distance(&CurveTool::value(&c, t).unwrap()))
+                .fold(f64::MAX, f64::min);
+            if misses(&c, &l, 0.01).unwrap() {
+                missed += 1;
+                assert!(least > 0.01, "{i}: {least}");
+            } else {
+                near += 1;
+            }
+        }
+        assert!(missed > 100 && near > 100, "{missed} missed, {near} near");
+    }
 }

@@ -17,6 +17,7 @@ occt-classify = { path = "../occt-classify" }
 occt-gprop = { path = "../occt-gprop" }
 
 [dev-dependencies]
+occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

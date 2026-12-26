@@ -134,9 +134,14 @@ pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]
             one_by_one(others, Meet::Deep)?,
         ),
         _ => {
-            let others = others.iter().map(|other| welded(other, &mut welds));
+            // (What a solid shares with the far side lies within the box of it.)
+            let there = boxes_of(others)?;
+            let here = boxes_of(std::slice::from_ref(first))?;
+            let others = others
+                .iter()
+                .map(|other| welded(&near(other, &here)?, &mut welds));
             let tools = others.collect::<Answer<Vec<_>>>()?;
-            (vec![welded(first, &mut welds)?], tools)
+            (vec![welded(&near(first, &there)?, &mut welds)?], tools)
         }
     };
     let boolean = boolean_of_groups(kind, objects.clone(), tools.clone())?;
@@ -154,6 +159,46 @@ pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]
         welds,
         boolean: Some(boolean),
     })
+}
+
+/// The boxes of the solids of `operands`, or of an operand that is no group of them.
+fn boxes_of(operands: &[Shape]) -> Answer<Vec<BndBox>> {
+    let mut boxes = Vec::new();
+    for operand in operands {
+        work::tick();
+        let (solids, _) = solids_of(operand)?;
+        let parts = if solids.is_empty() {
+            std::slice::from_ref(operand)
+        } else {
+            &solids
+        };
+        for part in parts {
+            work::tick();
+            boxes.push(wide_box(part)?);
+        }
+    }
+    Ok(boxes)
+}
+
+/// `operand` without those of its solids that reach none of the boxes `there`, where some of its solids may overlap: to weld
+/// them would be the dearest part of a common that they have no part in. All of it where none reaches one.
+fn near(operand: &Shape, there: &[BndBox]) -> Answer<Shape> {
+    let (solids, meet) = solids_of(operand)?;
+    if meet != Meet::Deep {
+        return Ok(operand.clone());
+    }
+    let mut kept = Vec::new();
+    for solid in &solids {
+        work::tick();
+        let own = wide_box(solid)?;
+        if there.iter().any(|b| !own.is_out(b)) {
+            kept.push(solid.clone());
+        }
+    }
+    if kept.is_empty() || kept.len() == solids.len() {
+        return Ok(operand.clone());
+    }
+    compound_of(kept)
 }
 
 /// `operands`, those whose solids come this close to each other solid by solid.
@@ -317,6 +362,37 @@ mod tests {
             }
             assert!(known.iter().all(|k| *k), "{kind:?}: {known:?}");
         }
+    }
+
+    /// Boxes in a row, each running into the next, and a bar through the first two: the others are not welded.
+    #[test]
+    fn a_common_leaves_out_the_solids_that_the_other_side_does_not_reach() {
+        let row = (0..4).map(|i| cube([15.0 * f64::from(i), 0.0, 0.0], [20.0; 3]));
+        let row = compound_of(row).unwrap();
+        let solids: Vec<Shape> = Explorer::find(&row, ShapeEnum::Solid).collect();
+        let bar = cube([-1.0, 5.0, 5.0], [26.0, 10.0, 10.0]);
+        for (one, other) in [(&row, &bar), (&bar, &row)] {
+            let others = std::slice::from_ref(other);
+            let made = boolean_of_solids(Operation::Common, one, others).unwrap();
+            assert!((volume_of(made.shape()).unwrap() - 2500.0).abs() < 1e-9);
+            assert_eq!(Explorer::find(made.shape(), ShapeEnum::Solid).count(), 1);
+            let [weld] = &made.welds[..] else {
+                panic!("{} welds", made.welds.len())
+            };
+            let is_welded = |s: &Shape| {
+                weld.arguments()
+                    .iter()
+                    .chain(weld.tools())
+                    .any(|a| a.is_same(s))
+            };
+            assert_eq!(
+                solids.iter().map(is_welded).collect::<Vec<_>>(),
+                [true, true, false, false]
+            );
+        }
+        let far = cube([0.0, 0.0, 50.0], [10.0; 3]);
+        let nothing = boolean_of_solids(Operation::Common, &row, &[far]).unwrap();
+        assert!(!Explorer::find(nothing.shape(), ShapeEnum::Solid).more());
     }
 
     #[test]

@@ -323,12 +323,11 @@ impl PaveFiller {
         // is attached in that order.
         let simple = |t: &MpcTask| is_simple_edge(&t.e) && is_simple_face(&t.f);
         let long = !tasks.iter().all(simple);
-        let mut made = occt_parallel::map_mut(
+        let mut made = occt_inttools::context::map_mut(
             self.options.run_parallel(),
             long,
             &mut tasks,
             &mut self.context,
-            Context::new,
             |ctx, _, task| task.perform(ctx),
         );
         for (task, made) in tasks.iter().zip(&mut made) {

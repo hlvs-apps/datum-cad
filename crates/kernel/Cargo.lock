@@ -201,6 +201,7 @@ version = "0.1.0"
 dependencies = [
  "occt-bnd",
  "occt-brepadaptor",
+ "occt-brepbuilder",
  "occt-classify",
  "occt-geom",
  "occt-gp",

@@ -773,7 +773,7 @@ impl Builder {
         let run_parallel = self.run_parallel;
         let own = &mut self.context;
         let long = tasks.iter().any(|(_, af, le)| le.len() > 100 || !is_simple_face(af));
-        let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (idx, af, le)| {
+        let split = occt_inttools::context::map_mut(run_parallel, long, &mut tasks, own, |ctx, _, (idx, af, le)| {
             let mut bf = BuilderFace::new();
             bf.set_face(af);
             bf.set_shapes(le.clone());
@@ -955,7 +955,7 @@ impl Builder {
         let fuzzy = self.fuzzy_value;
         let long = to_check.iter().any(|(f1, f2)| !is_simple_face(f1) || !is_simple_face(f2));
         let own = &mut self.context;
-        let same = occt_parallel::map_mut(self.run_parallel, long, &mut to_check, own, Context::new, |ctx, _, (f1, f2)| {
+        let same = occt_inttools::context::map_mut(self.run_parallel, long, &mut to_check, own, |ctx, _, (f1, f2)| {
             Ok::<_, crate::error::Error>(tools::are_faces_same_domain(f1, f2, ctx, fuzzy)? && tools::are_faces_in_one_place(f1, f2, ctx, fuzzy)?)
         });
         for ((f1, f2), same) in to_check.iter().zip(same) {
@@ -1303,7 +1303,7 @@ impl Builder {
         let own = &mut self.context;
         let simple = |f: &Shape| f.as_face().is_some_and(|f| is_simple_face(&f));
         let long = tasks.iter().any(|(_, sfs)| sfs.len() > 50 || !sfs.iter().all(simple));
-        let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (_, sfs)| {
+        let split = occt_inttools::context::map_mut(run_parallel, long, &mut tasks, own, |ctx, _, (_, sfs)| {
             let mut bs = BuilderSolid::new();
             bs.set_shapes(sfs.clone());
             bs.set_run_parallel(run_parallel);

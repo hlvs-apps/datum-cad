@@ -967,7 +967,7 @@ pub fn classify_faces(
     // The solids do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
     let mut tasks: Vec<Solid> = solids.iter().filter_map(ShapeExt::as_solid).collect();
     let long = !faces.iter().all(|f| f.as_face().is_some_and(|f| is_simple_face(&f)));
-    let inside = occt_parallel::map_mut(run_parallel, long, &mut tasks, ctx, Context::new, |ctx, _, solid| {
+    let inside = occt_inttools::context::map_mut(run_parallel, long, &mut tasks, ctx, |ctx, _, solid| {
         let key = ShapeKey(solid.as_shape().clone());
         let bx = match shape_box_map.get(&key) {
             Some(b) => *b,

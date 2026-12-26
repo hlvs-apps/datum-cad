@@ -5,6 +5,7 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorSurface;
@@ -15,7 +16,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, HSurface, Surface, SurfaceType};
 use occt_gp::{gp, precision, Dir, Pnt, Trsf, Vec3};
 use occt_inttools::tools::Tools as IntTools;
-use occt_inttools::{Context, Curve3d, FaceFace};
+use occt_inttools::{Curve3d, FaceFace};
 use occt_intss::intsurf::PntOn2S;
 use occt_topo::brep::tool as bt;
 use occt_topo::nc_map::{IntMap, IntSet};
@@ -191,15 +192,25 @@ impl PaveFiller {
             });
         }
 
+        // The largest vertex of each face, looked for when it is first asked for. (OCCT does so for every pair: for a plate
+        // with a thousand holes that took longer than the crossings.)
+        let largest: HashMap<i32, OnceLock<f64>> =
+            tasks.iter().flat_map(|t| [t.nf1, t.nf2]).map(|nf| (nf, OnceLock::new())).collect();
+        let largest_vertex = |nf: i32, f: &Face| {
+            *largest[&nf].get_or_init(|| {
+                let _aside = occt_parallel::work::Aside::begin();
+                bt::max_tolerance(f.as_shape(), ShapeEnum::Vertex)
+            })
+        };
+
         let (fuzz, as_occt) = (self.options.fuzzy_value(), self.is_as_occt);
         let simple = |a: &Face, b: &Face| is_flat(a) && is_simple_face(b);
         let long = !tasks.iter().all(|t| simple(&t.f1, &t.f2) || simple(&t.f2, &t.f1));
-        let results = occt_parallel::map_mut(
+        let results = occt_inttools::context::map_mut(
             self.options.run_parallel(),
             long,
             &mut tasks,
             &mut self.context,
-            Context::new,
             |ctx, _, task| -> Result<FfResult> {
                 let mut ff = FaceFace::new();
                 ff.set_as_occt(as_occt);
@@ -225,8 +236,7 @@ impl PaveFiller {
                 let mut box_expand = task.tol_ff;
                 if !lines.is_empty() {
                     // The curve may extend beyond the box of the face by the size of its vertices.
-                    box_expand += bt::max_tolerance(task.f1.as_shape(), ShapeEnum::Vertex)
-                        .max(bt::max_tolerance(task.f2.as_shape(), ShapeEnum::Vertex));
+                    box_expand += largest_vertex(task.nf1, &task.f1).max(largest_vertex(task.nf2, &task.f2));
                 }
                 let mut curves = Vec::with_capacity(lines.len());
                 for ic in lines {
