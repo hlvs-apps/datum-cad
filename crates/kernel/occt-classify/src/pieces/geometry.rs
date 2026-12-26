@@ -57,7 +57,7 @@ impl Bend {
 }
 
 /// How much more than what was seen at a few places a second derivative may be between them.
-pub(super) const UNSEEN: f64 = 1.5;
+pub const UNSEEN: f64 = 1.5;
 
 /// Nearly `half`: on the end of a piece itself a spline is evaluated in the span that begins there, and may be bent in quite
 /// another way.

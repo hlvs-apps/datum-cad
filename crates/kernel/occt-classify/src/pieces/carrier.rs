@@ -60,6 +60,16 @@ impl Side<'_> {
 }
 
 impl Seen {
+    /// The distance, and which way it grows.
+    pub fn distance(&self) -> (f64, V) {
+        (self.distance, self.way)
+    }
+
+    /// Over ways that are short against this (mm) its slopes hold nearly.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
     /// The surface around the place nearest to `p`, sought from the middle of `piece`, one of this `sheet`, up to `wide` times
     /// its size from there. (Past an end of the sheet the surface goes on: what holds for that holds for the piece.)
     pub fn around(sheet: &Sheet, piece: &Piece, wide: f64, p: V) -> Result<Option<Seen>> {
@@ -227,7 +237,7 @@ impl Carrier {
         }
     }
 
-    fn seen(&self, q: V) -> Option<Seen> {
+    pub fn seen(&self, q: V) -> Option<Seen> {
         // From the axis: how far, which way, and round it.
         let around = |p: V, z: V| {
             let out = sub(q, p);
