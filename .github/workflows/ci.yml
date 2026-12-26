@@ -225,7 +225,17 @@ jobs:
       # else link the whole kernel into itself (10 GB instead of 2.6, and minutes of linking).
       # After the cache steps: their names hash the manifests of the repository.
       - name: Link the kernel once
-        run: printf '\n[lib]\ncrate-type = ["dylib"]\n' >> crates/datum-kernel/Cargo.toml
+        run: |
+          printf '\n[lib]\ncrate-type = ["dylib"]\n' >> crates/datum-kernel/Cargo.toml
+          # A shared library needs Rust's std shared too. cargo asks for that only when the library's
+          # package is not one it was told to build, and datum-kernel is one.
+          cat > /tmp/rustc-wrapper <<'EOF'
+          #!/bin/sh
+          case " $* " in *" --crate-name datum_kernel "*" --crate-type dylib "*) exec "$@" -C prefer-dynamic ;; esac
+          exec "$@"
+          EOF
+          chmod +x /tmp/rustc-wrapper
+          echo RUSTC_WRAPPER=/tmp/rustc-wrapper >> "$GITHUB_ENV"
       - name: Build all tests
         run: |
           cargo test -p datum-core --no-run --target-dir target/core --message-format=json-render-diagnostics > /tmp/core.json &
