@@ -3,6 +3,8 @@
 //! faces cross makes another spline of it, and another number of a face. What is asked for then is what does not depend on
 //! that: a body that the checker takes, the volume, the middle and the area, integrated until they stand still, and the
 //! history of the pieces, each known by its place and its size.
+#![allow(dead_code)] // (Each file of tests uses its own part.)
+
 use occt_gprop::{brep_gprop, GProps};
 use occt_topo::{brep::tool, top_exp, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
