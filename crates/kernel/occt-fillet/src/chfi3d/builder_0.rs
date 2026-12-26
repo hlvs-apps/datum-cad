@@ -3454,6 +3454,18 @@ fn vertex_with_tangent(cv: &HCurve, e: &Edge, first: f64, last: f64) -> Result<A
     Ok(Ax1::new(d.p, unchecked::dir(&d.d1)))
 }
 
+/// Do all poles of a curve lie on the line from its start to its end?
+fn is_straight(c: &BSplineCurve) -> Result<bool> {
+    let (a, b) = (c.pole(1)?, c.pole(c.nb_poles())?);
+    let along = Vec3::from_points(&a, &b);
+    let length = along.magnitude();
+    let mut straight = length > precision::confusion();
+    for i in 2..c.nb_poles() {
+        straight &= Vec3::from_points(&a, &c.pole(i)?).crossed(&along).magnitude() <= precision::confusion() * length;
+    }
+    Ok(straight)
+}
+
 /// `ChFi3d_PerformElSpine`, ChFi3d_Builder_0.cxx line 4813: makes the curve of an elementary spine: the edges of the
 /// spine in its range as one B-spline, longer at the ends where the range goes past the edges, and smooth.
 /// C++ defaults: `is_offset = false`. `near` is how near the curve stays to the edges when it is made smooth;
@@ -3711,8 +3723,8 @@ pub fn perform_el_spine(
     };
     // `PerformSetOfSurfOnElSpine` walks a hundredth of the range beyond both ends, where OCCT has only the polynomials of the
     // last pieces. The piece of an extension is short and the smoothing moves its poles: that far beside it, it is
-    // anything. For a chamfer the extension goes as far as the walk.
-    let beyond = if near.is_some() { 0.01 * (wl - wf) } else { 0.0 };
+    // anything. For a chamfer the extension goes as far as the walk, unless the edges are straight.
+    let beyond = if near.is_some() && !is_straight(&bspline)? { 0.01 * (wl - wf) } else { 0.0 };
     let mut covered = [false; 2];
     if !es.is_periodic() && !p_deb.is_equal(&bspline.pole(1)?, tol) {
         // Prolongement C3 au debut
@@ -3720,7 +3732,7 @@ pub fn perform_el_spine(
         // spine le prolongement se fait jusqu'a un point eloigne.
         let care = bspline.is_rational();
         let rabdist = wrefdeb - wf;
-        covered[0] = near.is_some();
+        covered[0] = beyond > 0.0;
         let bout = p_deb.translated(&vref_deb.multiplied(-(20.0 * rabdist).max(2.0 * beyond)));
         let newc = extended(&bspline, &bout, false, -rabdist, wrefdeb, &vref_deb, &mut wf)?;
         if care {
@@ -3734,7 +3746,7 @@ pub fn perform_el_spine(
         // Prolongement C3 en fin
         let care = bspline.is_rational();
         let rabdist = wl - wreffin;
-        covered[1] = near.is_some();
+        covered[1] = beyond > 0.0;
         let bout = p_fin.translated(&vref_fin.multiplied((20.0 * rabdist).max(2.0 * beyond)));
         let newc = extended(&bspline, &bout, true, rabdist, wreffin, &vref_fin, &mut wl)?;
         if care {

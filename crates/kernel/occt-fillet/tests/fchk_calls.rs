@@ -20,8 +20,11 @@ use common::{map, read, side_by_side};
 use occt_blend::chfids::ChamfMode;
 use occt_check::Analyzer;
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet, Result};
+use occt_geom::GeomCurve;
 use occt_gp::Pnt2d;
 use occt_gprop::brep_gprop;
+use occt_shapeupgrade::UnifySameDomain;
+use occt_topo::brep::tool as brep_tool;
 use occt_topo::{brep_tools, top_exp, topods, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
@@ -340,13 +343,12 @@ fn run(name: &str, bodies: Option<&[u64]>) -> Vec<Line> {
 }
 
 /// How many calls the plain port may end in another way than OCCT: where that throws in the projection of a curve
-/// (DEPARTURES.md, `has_seam`), or reads what it never wrote. `as_wrong` are calls whose volume is wrong in OCCT, too.
-fn check(name: &str, known: usize, as_wrong: &[(u64, u64)]) {
+/// (DEPARTURES.md, `has_seam`), or reads what it never wrote.
+fn check(name: &str, known: usize) {
     let lines = run(name, None);
     let list = |bad: &dyn Fn(&Line) -> bool| lines.iter().filter(|l| bad(l)).map(|l| l.text.to_string()).collect::<Vec<_>>();
     let other = list(&|l| !matches!(l.verdict, "same" | "other text" | "no answer of OCCT"));
-    let is_known = |l: &Line| l.verdict == "same" && as_wrong.iter().any(|&(n, call)| l.text[0] == n && l.text[1] == call);
-    let wrong = list(&|l| l.verdict == "panic" || matches!(l.repaired, "panic" | "wrong") && !is_known(l));
+    let wrong = list(&|l| l.verdict == "panic" || matches!(l.repaired, "panic" | "wrong"));
     println!("{name}: {} calls, {} end otherwise\n  {}", lines.len(), other.len(), other.join("\n  "));
     assert!(wrong.is_empty(), "{} panics or wrong volumes:\n  {}", wrong.len(), wrong.join("\n  "));
     assert!(other.len() <= known, "{} end otherwise, at most {known} are known", other.len());
@@ -355,21 +357,21 @@ fn check(name: &str, known: usize, as_wrong: &[(u64, u64)]) {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn hard_bodies_in_all_ways() {
-    check("fchk_calls", 10, &[]);
+    check("fchk_calls", 10);
 }
 
 /// The same on machine parts of `oracle/fchk2_calls.cpp`.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn machine_parts_in_all_ways() {
-    check("fchk2_calls", 1, &[(1144, 19)]);
+    check("fchk2_calls", 1);
 }
 
 /// A chamfer on the edge between a plane and a cone that meet at 75 degrees, 4 mm along the one and 0.966 mm along the
-/// other. Where one distance times the cosine of that angle is longer than the other distance, the chamfer stays as if it
-/// were not.
+/// other. Where one distance times the cosine of that angle is longer than the other distance, OCCT makes the chamfer as if
+/// it were not.
 #[test]
-#[ignore = "fault, as in OCCT: a chamfer by two distances between a plane and a cone is too small; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn a_chamfer_by_two_distances_on_a_cone() {
     let l = run("fchk2_calls", Some(&[1144])).swap_remove(19);
     assert!(l.repaired == "right", "{}", l.text);
@@ -451,15 +453,44 @@ fn chamfers_that_meet_at_the_end_of_a_rod() {
     all_made("fchk2_lost", &[9202]);
 }
 
-/// Six rounds of 0.2 to 0.8 mm in the edges of a letter A sunk into a rod, three of them at one vertex. OCCT gives that corner
-/// up. Each round alone changes the volume by less than 0.9 mm3.
+/// Rounds of the three edges at the tip of the hole in a letter A that stands on a rod. The seam of the rod begins at that
+/// tip, and the round of the hollow edge fills the tip, so the seam gets longer. On the same body with one face where the
+/// seam parts two, the corner is one between three faces, and the rounds change the volume by as much. OCCT gives the
+/// corner up, or it makes a border that crosses itself and takes 1 to 19 mm3 away.
 #[test]
-#[ignore = "fault: the corner has a border that crosses itself, and 9 mm3 are gone, but the shape is given out as sound"]
-fn a_corner_that_occt_gives_up() {
-    let made = run("fchk2_lost", Some(&[3383]));
-    let before = fine_volume(&read(&occt_testkit::golden("fchk2_lost").iter().find(|b| b["n"] == 3383).unwrap()["brep"]));
-    let after = made[0].text[11].as_f64().unwrap_or(before);
-    assert!(made[0].repaired == "refused" || made[0].repaired == "damaged" || (after - before).abs() < 3.0, "{before} before, {after} after");
+fn a_corner_where_a_seam_begins() {
+    let bodies = occt_testkit::golden("fchk2_lost");
+    let fresh = || read(&bodies.iter().find(|b| b["n"] == 3383).unwrap()["brep"]);
+    let s = fresh();
+    // It changes the edges of the body that it is given.
+    let mut unifier = UnifySameDomain::from_shape(fresh(), true, true, false);
+    unifier.build().unwrap();
+    let whole = unifier.shape().clone();
+    let (es, of_whole) = (map(&s, ShapeEnum::Edge), map(&whole, ShapeEnum::Edge));
+    let middle = |e: &Shape| {
+        let (c, from, to) = brep_tool::curve_transformed(&topods::edge(e).unwrap()).unwrap();
+        c.unwrap().value(0.5 * (from + to)).unwrap()
+    };
+    let same = |i: usize| of_whole.iter().find(|e| middle(e).distance(&middle(es.find_key(i))) < 1.0e-6).unwrap().clone();
+    let change = |s: &Shape, edges: [Shape; 3], radii: [f64; 3]| {
+        let mut m = MakeFillet::new(s, FilletShape::Rational);
+        for (e, r) in edges.iter().zip(radii) {
+            m.add_radius(r, &topods::edge(e).unwrap()).unwrap();
+        }
+        m.build().unwrap();
+        let made = m.shape().unwrap();
+        assert!(is_sound(&made), "{radii:?}");
+        fine_volume(&made) - fine_volume(s)
+    };
+    // The two edges round the tip, and the hollow one.
+    for radii in [[0.05; 3], [0.1; 3], [0.2, 0.3, 0.5], [0.4; 3], [0.5, 0.5, 0.2], [0.8; 3]] {
+        let with_seam = change(&s, [31, 35, 38].map(|i| es.find_key(i).clone()), radii);
+        let without = change(&whole, [31, 35, 38].map(same), radii);
+        // Both corners are surfaces that only the borders fix, and OCCT makes them in different ways. The volumes of the
+        // bodies are 3e-4 mm3 near.
+        let size = radii.iter().fold(0.0, |a: f64, r| a.max(*r)).powi(3);
+        assert!((with_seam - without).abs() < 0.5 * size + 1.0e-3, "{radii:?}: {with_seam} instead of {without}");
+    }
 }
 
 /// Corners where the sum of the normals of the faces does not tell on which side of the new face the body lies. In the first

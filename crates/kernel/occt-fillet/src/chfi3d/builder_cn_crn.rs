@@ -16,6 +16,7 @@ use std::sync::Arc;
 use occt_bnd::brep_bnd_lib::uv_bounds;
 use occt_bnd::geom_bnd_lib2d::add_curve2d;
 use occt_bnd::BndBox2d;
+use occt_approx::interpolate::Geom2dApiInterpolate;
 use occt_approx2::geomlib::tools::build_curve3d;
 use occt_approx2::plib_hermit_jacobi::hermite_coefficients;
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, HStripe, HSurfData, State as ChFiDSState};
@@ -24,13 +25,14 @@ use occt_brepalgo::NormalProjection;
 use occt_brepbuilder::{MakeEdge, MakeFace};
 use occt_bspl::plib::coefficients_poles;
 use occt_classify::lprop::CLProps2d;
+use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_extrema::ExtPC;
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_cc::ExtCC;
 use occt_faircurve::{AnalysisCode, Batten};
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::{
-    BezierCurve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
+    BezierCurve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
     Shape as GeomAbsShape, SurfaceType,
 };
 use occt_geomplate::{BuildPlateSurface, CurveConstraint, MakeApprox, PlateG0Criterion, Settings};
@@ -45,8 +47,8 @@ use occt_topopebrep::ds::{
 use super::builder::{surf_data_at, surface_in_ds};
 use super::builder_0::{
     angle_edge, bound_surf, cherche_bords_libres, cherche_edge, cherche_element, cherche_face1, cherche_vertex,
-    compute_arete, compute_curves, couture_on_vertex, edge_common_faces, fil_curve_in_ds, fil_point_in_ds,
-    fil_vertex_in_ds, index_of_surf_data, index_point_in_ds, nb_not_degenerated_edges, search_fd, there,
+    coefficient, compute_arete, compute_curves, couture_on_vertex, edge_common_faces, fil_curve_in_ds, fil_point_in_ds,
+    fil_vertex_in_ds, index_of_surf_data, index_point_in_ds, nb_not_degenerated_edges, parameters, search_fd, there,
     vertex_parameter, vertex_pnt,
 };
 use super::builder_c1::{
@@ -145,7 +147,7 @@ impl Projections {
 /// projections onto the faces that lie between them. `param` gets the parameters where it goes over the edges `ecom` from
 /// one face to the next. The projections are edges in `eproj`. `error` is their smallest tolerance or 1.e-30, which it
 /// always is. `repaired`: where the curve touches a face in one point only, it does not run over it. OCCT asks for a curve
-/// there and gives up.
+/// there and gives up. `hollow`: the curve may run beside its faces where the vertex is the corner of a hollow.
 fn curve_hermite(
     start: &HermiteEnd,
     end: &HermiteEnd,
@@ -156,6 +158,7 @@ fn curve_hermite(
     param: &mut [f64],
     error: &mut f64,
     repaired: bool,
+    hollow: bool,
 ) -> Result<Projections> {
     let at1 = start.curve.d1(start.par)?;
     let at2 = end.curve.d1(end.par)?;
@@ -229,6 +232,11 @@ fn curve_hermite(
         }
     }
 
+    if hollow && leaves_the_faces(&out, face.len().min(nbface)) {
+        over_a_hollow(&bezier, ecom, face, &mut out, param)?;
+        return Ok(out);
+    }
+
     // Where the projections on two faces meet.
     let border = |nb: usize| -> Result<Option<Pnt>> {
         if let Some(c) = out.at(nb).1 {
@@ -265,6 +273,121 @@ fn curve_hermite(
         }
     }
     Ok(out)
+}
+
+/// Does a curve run beside its faces somewhere? The parameters of its projections are its own, from 0 to 1.
+fn leaves_the_faces(on_faces: &Projections, nbface: usize) -> bool {
+    const LEAST: f64 = 1.0e-3;
+    let mut ranges: Vec<(f64, f64)> =
+        (0..nbface).filter_map(|i| on_faces.at(i).1).map(|c| (c.first_parameter(), c.last_parameter())).collect();
+    if ranges.is_empty() {
+        return false;
+    }
+    ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut covered = 0.0;
+    for (from, to) in ranges {
+        if from > covered + LEAST {
+            return true;
+        }
+        covered = f64::max(covered, to);
+    }
+    covered < 1.0 - LEAST
+}
+
+/// A curve of the parameters of a surface under a piece of a curve that lies near it, in the period where the face lies.
+fn beside_on_surface(c: &HCurve, (from, to): (f64, f64), f: &Face, s: &HSurface) -> Result<HCurve2d> {
+    const HALF: usize = 10;
+    let mut at = vec![];
+    for i in 0..=2 * HALF {
+        let t = from + (to - from) * i as f64 / (2 * HALF) as f64;
+        let (mut u, mut v) = (0.0, 0.0);
+        parameters(s, &c.value(t)?, &mut u, &mut v)?;
+        at.push((t, [u, v]));
+    }
+    let (umin, umax, vmin, vmax) = uv_bounds(f)?;
+    let periods = [s.is_u_periodic().then(|| s.u_period()), s.is_v_periodic().then(|| s.v_period())];
+    for (k, middle) in [0.5 * (umin + umax), 0.5 * (vmin + vmax)].into_iter().enumerate() {
+        let Some(period) = periods[k].clone().transpose()? else { continue };
+        // The middle comes near to that of the face, and from there each point near to the one beside it.
+        let mut bring = |i: usize, near: f64| -> f64 {
+            let x = &mut at[i].1[k];
+            *x += ((near - *x) / period).round() * period;
+            *x
+        };
+        let middle = bring(HALF, middle);
+        let (mut before, mut behind) = (middle, middle);
+        for i in 1..=HALF {
+            before = bring(HALF - i, before);
+            behind = bring(HALF + i, behind);
+        }
+    }
+    let direction = |(t, [u, v]): (f64, [f64; 2])| -> Result<Vec2d> {
+        let on = s.d1(u, v)?;
+        let (mut du, mut dv) = (0.0, 0.0);
+        coefficient(&c.d1(t)?.d1, &on.d1u, &on.d1v, &mut du, &mut dv)?;
+        Ok(Vec2d::new(du, dv))
+    };
+    let (params, points): (Vec<f64>, Vec<Pnt2d>) = at.iter().map(|&(t, [u, v])| (t, Pnt2d::new(u, v))).unzip();
+    let mut line = Geom2dApiInterpolate::with_parameters(&points, &params, false, precision::p_confusion())?;
+    line.load_ends(&direction(at[0])?, &direction(at[2 * HALF])?, false)?;
+    line.perform()?;
+    Ok(Arc::new(line.curve()?.into()))
+}
+
+/// The projections of a curve that runs over a hollow between its faces: three fillets fill the corner of a hollow, and the
+/// smooth edge `ecom` between two faces that begins at that corner gets longer. The curve is cut where it goes over the
+/// line of that edge, and each piece is projected on the surface of its face, not only on the face. `param` gets the
+/// parameters on the lines of the edges.
+fn over_a_hollow(bezier: &HCurve, ecom: &[Shape], face: &[Shape], out: &mut Projections, param: &mut [f64]) -> Result<()> {
+    const TOL: f64 = 1.0e-4;
+    let missing = Error::Construction("PerformMoreThreeCorner: the curve of a corner leaves the faces");
+    let mut from = 0.0;
+    for (nb, f) in face.iter().enumerate() {
+        let f = topods::face(f)?;
+        let s = surface_of(&f)?;
+        let mut to = 1.0;
+        if let Some(e) = ecom.get(nb).filter(|_| nb + 1 < face.len()) {
+            let e = topods::edge(e)?;
+            let line = edge_curve(&e)?.0;
+            // Other curves have no place beyond their ends.
+            if !matches!(GeomAdaptorCurve::new(&line)?.get_type(), CurveType::Line | CurveType::Circle | CurveType::Ellipse) {
+                return Err(missing);
+            }
+            // On which side of the line the curve lies, and the nearest parameter there.
+            let side = |t: f64| -> Result<(f64, f64)> {
+                let (mut u, mut v) = (0.0, 0.0);
+                parameters(&s, &bezier.value(t)?, &mut u, &mut v)?;
+                let on = s.d1(u, v)?;
+                let w = ProjectPointOnCurve::new(&on.p, &line)?.lower_distance_parameter()?;
+                let along = line.d1(w)?;
+                Ok((Vec3::from_points(&along.p, &on.p).dot(&on.d1u.crossed(&on.d1v).crossed(&along.d1)), w))
+            };
+            let before = out.at(nb).1.map_or(from, |c| f64::max(c.last_parameter(), from));
+            let behind = out.at(nb + 1).1.map_or(1.0, |c| c.first_parameter());
+            let (mut lo, mut hi) = (before, behind);
+            let first = side(lo)?.0;
+            if hi <= lo || (first < 0.0) == (side(hi)?.0 < 0.0) {
+                return Err(missing);
+            }
+            for _ in 0..60 {
+                to = 0.5 * (lo + hi);
+                let (off, w) = side(to)?;
+                *there(param.get_mut(nb), "CurveHermite: no parameter on an edge")? = w;
+                if (off < 0.0) == (first < 0.0) {
+                    lo = to;
+                } else {
+                    hi = to;
+                }
+            }
+        }
+        let pc = beside_on_surface(bezier, (from, to), &f, &s)?;
+        let adaptor = GeomAdaptorSurface::new(&s)?;
+        let built = build_curve3d(TOL, &on_surface(&pc, &adaptor)?, from, to, GeomAbsShape::C1, 14, 30)?;
+        out.cproj[nb] = Some(trimmed(there(built.curve.as_ref(), "GeomLib::BuildCurve3d")?, from, to)?);
+        out.proj2d[nb] = Some(trimmed2d(&pc, from, to)?);
+        from = to;
+    }
+    Ok(())
 }
 
 /// `CalculDroite`, ChFi3d_Builder_CnCrn.cxx line 534: the straight line from a point along (`xdir`, `ydir`), as long as
@@ -1420,6 +1543,7 @@ impl<'a> Top<'a> {
                 &mut seqpr,
                 error,
                 self.repaired,
+                self.repaired,
             )?;
             let mut ii = ic;
             for (ind, &par) in seqpr.iter().enumerate() {
@@ -1492,6 +1616,7 @@ impl<'a> Top<'a> {
                 &mut over.parcom,
                 error,
                 self.repaired,
+                false,
             )?;
             const ONE_FACE: &str = "PerformMoreThreeCorner: a curve over one face";
             let last = there(nbface.checked_sub(2), ONE_FACE)?;

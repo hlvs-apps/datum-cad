@@ -2071,6 +2071,11 @@ impl Builder {
             let sd = HSurfData::new(ChFiDSSurfData::new());
             let mut lsd: Vec<HSurfData> = Vec::new();
 
+            spine.change(|s| {
+                if let AnySpine::Chamf(c) = s {
+                    c.repair(self.repaired);
+                }
+            });
             if !sd.change(|d| chfikpart::compute(dstr, d, &as1, &as2, or1, or2, &spine.get(), iedge))? {
             } else if !self.split_kpart(&sd, &mut lsd, &spine, iedge, &as1, &it1, &as2, &it2, &mut intf, &mut intl)? {
                 lsd.clear();

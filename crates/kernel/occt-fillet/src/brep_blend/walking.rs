@@ -1415,8 +1415,10 @@ impl Walking {
         }
         let mut sol = self.sol.clone();
         (sol[i], sol[i + 1]) = (end[3], end[4]);
+        // A border that lies behind is the one where the walk came onto the face.
         Ok(self.recadre(func_inv, on_first, &sol, solrst, index, is_vtx, vtx, 0.0)?
-            && (solrst[2] - end[2]).abs() <= 10.0 * self.tolgui)
+            && (solrst[2] - end[2]).abs() <= 10.0 * self.tolgui
+            && self.sens * (solrst[2] - self.previous_p.parameter()) > self.tolgui)
     }
 
     /// `InternalPerform`. `false` when the walk was given up.
