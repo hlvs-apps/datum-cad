@@ -73,11 +73,36 @@ impl Table {
             }
         }
     }
-    fn rebuild(&mut self, keys: &[Shape]) {
-        self.slots.fill(0);
-        for (idx, k) in keys.iter().enumerate() {
-            let i = self.slot_for_insert(k.hash_code());
-            self.slots[i] = idx as u32 + 1;
+    /// The slot that holds the key of number `idx`.
+    fn slot_of(&self, keys: &[Shape], idx: usize) -> usize {
+        let mut i = (keys[idx].hash_code() as usize) & self.mask;
+        while self.slots[i] != idx as u32 + 1 {
+            i = (i + 1) & self.mask;
+        }
+        i
+    }
+    /// Takes the key of number `idx` out; the last one gets its number. `keys`: as they are before.
+    fn remove(&mut self, keys: &[Shape], idx: usize) {
+        let mut free = self.slot_of(keys, idx);
+        let mut i = free;
+        // What was put behind the free slot because that was taken moves up.
+        loop {
+            i = (i + 1) & self.mask;
+            let s = self.slots[i];
+            if s == 0 {
+                break;
+            }
+            let wanted = (keys[(s - 1) as usize].hash_code() as usize) & self.mask;
+            if (i.wrapping_sub(wanted) & self.mask) >= (i.wrapping_sub(free) & self.mask) {
+                self.slots[free] = s;
+                free = i;
+            }
+        }
+        self.slots[free] = 0;
+        let last = keys.len() - 1;
+        if idx != last {
+            let slot = self.slot_of(keys, last);
+            self.slots[slot] = idx as u32 + 1;
         }
     }
 }
@@ -141,17 +166,16 @@ impl IndexedMapOfShape {
     }
     /// NCollection_IndexedMap::RemoveLast
     pub fn remove_last(&mut self) {
-        if self.keys.pop().is_some() {
-            self.table.rebuild(&self.keys);
+        if !self.keys.is_empty() {
+            self.remove_from_index(self.keys.len());
         }
     }
     /// NCollection_IndexedMap::RemoveFromIndex: the last key takes the removed key's index (OCCT's swap).
     pub fn remove_from_index(&mut self, i: usize) {
         let n = self.keys.len();
         assert!(i >= 1 && i <= n, "NCollection_IndexedMap::RemoveFromIndex");
-        self.keys.swap(i - 1, n - 1);
-        self.keys.pop();
-        self.table.rebuild(&self.keys);
+        self.table.remove(&self.keys, i - 1);
+        self.keys.swap_remove(i - 1);
     }
     /// NCollection_IndexedMap::RemoveKey
     pub fn remove_key(&mut self, k: &Shape) -> bool {
@@ -266,11 +290,9 @@ impl<V> IndexedDataMapOfShape<V> {
     pub fn remove_from_index(&mut self, i: usize) {
         let n = self.keys.len();
         assert!(i >= 1 && i <= n, "NCollection_IndexedDataMap::RemoveFromIndex");
-        self.keys.swap(i - 1, n - 1);
-        self.values.swap(i - 1, n - 1);
-        self.keys.pop();
-        self.values.pop();
-        self.table.rebuild(&self.keys);
+        self.table.remove(&self.keys, i - 1);
+        self.keys.swap_remove(i - 1);
+        self.values.swap_remove(i - 1);
     }
     pub fn keys(&self) -> &[Shape] {
         &self.keys
