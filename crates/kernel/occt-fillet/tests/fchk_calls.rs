@@ -20,8 +20,11 @@ use common::{map, read, side_by_side};
 use occt_blend::chfids::ChamfMode;
 use occt_check::Analyzer;
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet, Result};
+use occt_geom::GeomCurve;
 use occt_gp::Pnt2d;
 use occt_gprop::brep_gprop;
+use occt_shapeupgrade::UnifySameDomain;
+use occt_topo::brep::tool as brep_tool;
 use occt_topo::{brep_tools, top_exp, topods, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
@@ -30,7 +33,8 @@ enum Answer {
     AddThrows(usize),
     Throws(String),
     NotDone(String, Option<Shape>),
-    Done(String, Shape, String),
+    /// Also a shape that the operation refuses because it is damaged: the last one tells.
+    Done(String, Shape, String, bool),
 }
 
 fn hash(s: &Shape) -> String {
@@ -94,7 +98,7 @@ fn finish(m: &mut impl LocalOperation, s: &Shape, told: String, bad: Option<Shap
         let x = all.find_key(i);
         history += &format!("{}{}{}", list(&m.generated(x)?), list(&m.modified(x)), if m.is_deleted(x) { "x" } else { "o" });
     }
-    Ok(Answer::Done(told, made, history))
+    Ok(Answer::Done(told, made, history, !m.is_done()))
 }
 
 fn chamfer(s: &Shape, c: &Value, repaired: bool) -> Result<Answer> {
@@ -219,7 +223,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
     let ours = call(&b["brep"], c, false);
     let took = start.elapsed().as_secs_f64();
     let mut note = json!("");
-    if let (Ok(folder), Ok(Answer::Done(_, s, _))) = (std::env::var("KEEP"), &ours) {
+    if let (Ok(folder), Ok(Answer::Done(_, s, _, _))) = (std::env::var("KEEP"), &ours) {
         std::fs::write(format!("{folder}/{}.brep", b["n"]), b["brep"].as_str().unwrap()).unwrap();
         std::fs::write(format!("{folder}/{}-{i}.brep", b["n"]), brep_tools::write(s)).unwrap();
     }
@@ -242,7 +246,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
                 "other part of a result"
             }
         }
-        (Ok(Answer::Done(told, s, history)), "done") => {
+        (Ok(Answer::Done(told, s, history, _)), "done") => {
             let [v, a] = sizes(s);
             let near = |x: f64, y: &Value| y.as_f64().is_some_and(|y| (x - y).abs() <= 1.0e-9 * y.abs().max(1.0e-9));
             note = json!([told, theirs[1], v, theirs[3], a, theirs[4], is_sound(s)]);
@@ -263,7 +267,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
                 Answer::AddThrows(j) => format!("add throws {j}"),
                 Answer::Throws(e) => format!("throws {e}"),
                 Answer::NotDone(t, _) => format!("not done {t}"),
-                Answer::Done(t, s, _) => format!("done {t} {:?} {}", sizes(s), is_sound(s)),
+                Answer::Done(t, s, _, _) => format!("done {t} {:?} {}", sizes(s), is_sound(s)),
             };
             note = json!([what, theirs]);
             if sound { "refused, sound in OCCT" } else { "other end" }
@@ -272,14 +276,14 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
     let start = Instant::now();
     let better = call(&b["brep"], c, true);
     let took2 = start.elapsed().as_secs_f64();
-    if let (Ok(folder), Ok(Answer::Done(_, s, _))) = (std::env::var("KEEP"), &better) {
+    if let (Ok(folder), Ok(Answer::Done(_, s, _, _))) = (std::env::var("KEEP"), &better) {
         std::fs::write(format!("{folder}/{}-{i}r.brep", b["n"]), brep_tools::write(s)).unwrap();
     }
     let right = c[4][0].as_f64().filter(|r| *r > 0.0);
     let tol = c[4][1].as_f64().unwrap_or(0.0);
     let mut volume = Value::Null;
     let plain = match (&ours, right) {
-        (Ok(Answer::Done(_, s, _)), Some(_)) => json!(fine_volume(s)),
+        (Ok(Answer::Done(_, s, _, _)), Some(_)) => json!(fine_volume(s)),
         _ => Value::Null,
     };
     let repaired = match &better {
@@ -287,11 +291,11 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
             note = json!([note, p]);
             "panic"
         }
-        // A shape that was told to be damaged comes from `finish`, too.
-        Ok(Answer::Done(_, s, _)) => {
+        Ok(Answer::Done(_, s, _, refused)) => {
             let v = if right.is_some() { fine_volume(s) } else { sizes(s)[0] };
             volume = json!(v);
             match (is_sound(s), right) {
+                (true, _) if *refused => "crossed",
                 (true, Some(r)) if (v - r).abs() > tol => "wrong",
                 (true, Some(_)) => "right",
                 (true, None) => "sound",
@@ -357,9 +361,30 @@ fn hard_bodies_in_all_ways() {
     check("fchk_calls", 10);
 }
 
+/// The same on machine parts of `oracle/fchk2_calls.cpp`.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn machine_parts_in_all_ways() {
+    check("fchk2_calls", 1);
+}
+
+/// A chamfer on the edge between a plane and a cone that meet at 75 degrees, 4 mm along the one and 0.966 mm along the
+/// other. Where one distance times the cosine of that angle is longer than the other distance, OCCT makes the chamfer as if
+/// it were not.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn a_chamfer_by_two_distances_on_a_cone() {
+    let l = run("fchk2_calls", Some(&[1144])).swap_remove(19);
+    assert!(l.repaired == "right", "{}", l.text);
+}
+
 /// Calls that OCCT and the plain port make sound, on these bodies: the operation as it is given out must make them, too.
 fn made_in_spite_of_the_repairs(bodies: &[u64]) {
-    let lost: Vec<String> = run("fchk_lost", Some(bodies))
+    all_made("fchk_lost", bodies);
+}
+
+fn all_made(name: &str, bodies: &[u64]) {
+    let lost: Vec<String> = run(name, Some(bodies))
         .iter()
         .inspect(|l| assert!(l.verdict == "same" && l.text[9] == 1, "{}", l.text))
         .filter(|l| !matches!(l.repaired, "sound" | "right"))
@@ -388,6 +413,103 @@ fn chamfers_along_rims_whose_curvature_jumps() {
 #[test]
 fn a_chamfer_on_a_cut_ring() {
     made_in_spite_of_the_repairs(&[300_123]);
+}
+
+/// A rod of 2.7 mm that ends beside the axis of another one of 4 mm, with fillets of 0.5 to 1.3 mm where they meet, and a
+/// smaller one with fillets of 0.04 and 0.06 mm. The surface has to be cut finer than 1e-4 mm at its end: a longer piece there
+/// has weights near 0, and the spline surface refuses them.
+#[test]
+fn fillets_between_rods_that_end_in_each_other() {
+    all_made("fchk2_lost", &[3217, 3382]);
+}
+
+/// Chamfers of 0.05 to 0.8 mm on edges that come out of a boolean as splines: a half disk with a round groove, and a loft that is
+/// cut off. The edges bend with 1.8 mm and more. One of them lies on the seam of a ring that the face uses once (1345), and
+/// at the corners of the loft edges go on in each other (9463).
+#[test]
+fn chamfers_on_spline_edges_of_booleans() {
+    all_made("fchk2_lost", &[1345, 9463]);
+}
+
+/// Chamfers of 0.2 mm on all edges of a loft whose rims go on in each other at the corners. The lines of two chamfers on the
+/// top run in one direction there, and roundings decide where the intersection sees them cross.
+#[test]
+fn chamfers_of_rims_that_go_on_in_each_other() {
+    all_made("fchk2_rims", &[20353]);
+}
+
+/// Chamfers on all edges of a raised letter O on a rod of 12.5 mm, by 0.5 mm where the edges bend with 4.8 mm and more, and
+/// on all edges of three lofts.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn chamfers_on_all_edges_of_lofts_and_letters() {
+    let of = |n: u64, call: u64| run("fchk2_calls", Some(&[n])).swap_remove(call as usize);
+    let lost: Vec<String> = [(1163, 1), (1163, 3), (1348, 1), (1348, 3), (9088, 3), (9148, 1)]
+        .iter()
+        .map(|&(n, call)| of(n, call))
+        .inspect(|l| assert!(l.verdict == "same" && l.text[9] == 1, "{}", l.text))
+        .filter(|l| l.repaired != "sound")
+        .map(|l| l.text.to_string())
+        .collect();
+    assert!(lost.is_empty(), "{} lost:\n  {}", lost.len(), lost.join("\n  "));
+}
+
+/// Chamfers of 0.5 mm on all edges of a rod with another one across. A corner needs the last sections of a walk that ends
+/// in the middle of a face.
+#[test]
+fn chamfers_that_meet_at_the_end_of_a_rod() {
+    all_made("fchk2_lost", &[9202]);
+}
+
+/// Rounds of the three edges at the tip of the hole in a letter A that stands on a rod. The seam of the rod begins at that
+/// tip, and the round of the hollow edge fills the tip, so the seam gets longer. On the same body with one face where the
+/// seam parts two, the corner is one between three faces, and the rounds change the volume by as much. OCCT gives the
+/// corner up, or it makes a border that crosses itself and takes 1 to 19 mm3 away.
+#[test]
+fn a_corner_where_a_seam_begins() {
+    let bodies = occt_testkit::golden("fchk2_lost");
+    let fresh = || read(&bodies.iter().find(|b| b["n"] == 3383).unwrap()["brep"]);
+    let s = fresh();
+    // It changes the edges of the body that it is given.
+    let mut unifier = UnifySameDomain::from_shape(fresh(), true, true, false);
+    unifier.build().unwrap();
+    let whole = unifier.shape().clone();
+    let (es, of_whole) = (map(&s, ShapeEnum::Edge), map(&whole, ShapeEnum::Edge));
+    let middle = |e: &Shape| {
+        let (c, from, to) = brep_tool::curve_transformed(&topods::edge(e).unwrap()).unwrap();
+        c.unwrap().value(0.5 * (from + to)).unwrap()
+    };
+    let same = |i: usize| of_whole.iter().find(|e| middle(e).distance(&middle(es.find_key(i))) < 1.0e-6).unwrap().clone();
+    let change = |s: &Shape, edges: [Shape; 3], radii: [f64; 3]| {
+        let mut m = MakeFillet::new(s, FilletShape::Rational);
+        for (e, r) in edges.iter().zip(radii) {
+            m.add_radius(r, &topods::edge(e).unwrap()).unwrap();
+        }
+        m.build().unwrap();
+        let made = m.shape().unwrap();
+        assert!(is_sound(&made), "{radii:?}");
+        fine_volume(&made) - fine_volume(s)
+    };
+    // The two edges round the tip, and the hollow one.
+    for radii in [[0.05; 3], [0.1; 3], [0.2, 0.3, 0.5], [0.4; 3], [0.5, 0.5, 0.2], [0.8; 3]] {
+        let with_seam = change(&s, [31, 35, 38].map(|i| es.find_key(i).clone()), radii);
+        let without = change(&whole, [31, 35, 38].map(same), radii);
+        // Both corners are surfaces that only the borders fix, and OCCT makes them in different ways. The volumes of the
+        // bodies are 3e-4 mm3 near.
+        let size = radii.iter().fold(0.0, |a: f64, r| a.max(*r)).powi(3);
+        assert!((with_seam - without).abs() < 0.5 * size + 1.0e-3, "{radii:?}: {with_seam} instead of {without}");
+    }
+}
+
+/// Rounds and chamfers of one to three edges whose surfaces cross, or run into another part of the body. `BRepCheck` finds
+/// nothing wrong, but the volume changes by 3 mm3 to three quarters of the body, and each edge alone by far less.
+#[test]
+fn bodies_whose_surfaces_cross_are_refused() {
+    let made = run("fchk2_crossed", None);
+    assert!(made.len() == 5);
+    for l in made {
+        assert!(l.verdict == "same" && l.text[9] == 1 && l.repaired == "crossed", "{}", l.text);
+    }
 }
 
 /// Corners where the sum of the normals of the faces does not tell on which side of the new face the body lies. In the first

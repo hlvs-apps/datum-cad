@@ -29,6 +29,13 @@ impl Splitter {
         }
     }
 
+    /// See [`Builder::as_occt`].
+    pub fn as_occt() -> Self {
+        let mut x = Self::new();
+        x.tp.builder = Builder::as_occt();
+        x
+    }
+
     pub fn clear(&mut self) {
         self.tp.clear();
     }
@@ -128,13 +135,7 @@ impl Splitter {
     pub fn perform(&mut self) {
         self.tp.builder.report.clear();
         let ls = self.tp.combined_arguments();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(ls);
-        pf.set_run_parallel(self.tp.builder.run_parallel);
-        pf.set_fuzzy_value(self.tp.builder.fuzzy_value);
-        pf.set_non_destructive(self.tp.builder.non_destructive);
-        pf.set_glue(self.tp.builder.glue);
-        pf.set_use_obb(self.tp.builder.use_obb);
+        let mut pf = self.tp.builder.new_filler(ls);
         pf.perform();
         self.perform_with_filler(pf);
     }

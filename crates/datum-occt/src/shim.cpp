@@ -6754,6 +6754,16 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
           angle <= 0.0) {
         throw std::runtime_error("sweep: degenerate arc parameters");
       }
+      // Beyond the axis the wall goes through itself, and the kernel says nothing. (A section may
+      // touch the axis.)
+      Bnd_Box reach;
+      BRepBndLib::AddOptimal(face, reach, Standard_False, Standard_False);
+      double rx0, ry0, rz0, rx1, ry1, rz1;
+      reach.Get(rx0, ry0, rz0, rx1, ry1, rz1);
+      if (rx1 > radius + 1e-6) {
+        throw std::runtime_error(
+            "sweep: the sweep folds on itself: the section reaches across its rotation axis");
+      }
       const gp_Pnt p0(0.0, 0.0, 0.0);
       const gp_Pnt pm(radius * (1.0 - std::cos(angle * 0.5)), 0.0,
                       radius * std::sin(angle * 0.5));
@@ -8438,6 +8448,10 @@ std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections, bool check_in
     }
     if (check_intersections) {
       solid = checked_surface_solid(solid);
+    } else if (signed_volume(solid) < 0.0) {
+      // The kernel has turned it by what is beyond one of its walls. So another wall faces the
+      // other way, and they cross.
+      throw std::runtime_error("the solid intersects itself");
     }
     return push(solid, FaceHist::made());
   } catch (const Standard_Failure& e) {

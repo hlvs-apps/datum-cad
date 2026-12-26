@@ -17,6 +17,7 @@ pub mod make_connected;
 pub mod make_periodic;
 pub mod maker_volume;
 pub mod operation;
+mod proof;
 pub mod remove_features;
 pub mod section;
 pub mod shell_splitter;

@@ -197,8 +197,8 @@ fn paths_on_the_edges_of_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn sharp_corners() {
-    // OCCT's answer changes from run to run.
-    of_parts("corner", "corner", &["corner-1-64-3", "corner-1-89-4"]);
+    // OCCT's answer changes from run to run. Its solid of 2-2 is inside out, see `solids_are_not_inside_out`.
+    of_parts("corner", "corner", &["corner-1-64-3", "corner-1-89-4", "corner-1-2-2"]);
 }
 
 /// Round paths and sections of lines and arcs: cylinders, cones, balls and rings.
@@ -210,7 +210,8 @@ fn walls_that_have_a_name() {
     // The same; 62 changes from run to run.
     let on_axis = ["pipe-1-30-part", "pipe-1-33-part", "pipe-1-62-part", "pipe-1-75-whole", "pipe-1-94-part", "pipe-1-158-whole", "pipe-1-174-whole"];
     of_parts("turned_pipe", "pipe", &on_axis);
-    of_parts("turned_loft", "loft", &[]);
+    // It crosses itself, and OCCT's solid has a negative volume (-2.459 for 2.459).
+    of_parts("turned_loft", "loft", &["loft-1-67-3-4"]);
 }
 
 /// The same paths and sections, with a law that takes the section to a point at an end or inside.
@@ -251,6 +252,17 @@ fn told(kind: &str, judge: impl Fn(&Value) -> std::result::Result<(), String>) {
         .collect();
     bad.iter().for_each(|b| println!("{b}"));
     assert!(bad.is_empty(), "{} of {} wrong", bad.len(), cases.len());
+}
+
+/// The shell of the solid is turned so that its inside is in: on a wall that bends within a millionth of its parameter, and
+/// where a path goes back along itself and makes the same wall twice. (OCCT turns the last of these inside out: which of two
+/// walls in one place comes first is a matter of the last digit there.)
+#[test]
+fn solids_are_not_inside_out() {
+    told("inside out", |c| {
+        let volume = occt_gprop::volume_properties(&built(c)?, false, false).map_err(|e| e.to_string())?.mass();
+        if volume > 0.0 { Ok(()) } else { Err(format!("volume {volume}")) }
+    });
 }
 
 /// `SameParameter` of BRepFill_Sweep asks for a curve that is not there. OCCT says then that the curves do not run

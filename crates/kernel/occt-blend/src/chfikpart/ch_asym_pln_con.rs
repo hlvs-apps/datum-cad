@@ -19,7 +19,9 @@ use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 use crate::linear::{dir2d_unchecked, dir_unchecked};
 
-/// Port of `ChFiKPart_MakeChAsym` (plane / cone, circular spine).
+/// Port of `ChFiKPart_MakeChAsym` (plane / cone, circular spine). `repaired`: `angle` may be a right one or larger, and a
+/// chamfer that is a cylinder has the right side on the wall of a hole, too. The C++ turns its line on the cone round there,
+/// and the body is damaged.
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_con(
     dstr: &DataStructure,
@@ -37,6 +39,7 @@ pub fn make_ch_asym_pln_con(
     ofpl: Orientation,
     plandab: bool,
     dis_on_p: bool,
+    repaired: bool,
 ) -> Result<bool> {
     let pos_pl = pln.position();
     let mut dpl = pos_pl.x_direction().crossed(pos_pl.y_direction())?;
@@ -84,7 +87,10 @@ pub fn make_ch_asym_pln_con(
             let dis11 = move_dist * tg_con;
             dis = dis_arg + dis11;
         } else {
-            move_dist = dis_arg * tgang / (1.0 + tg_con * tgang);
+            // From a right angle on the chamfer leans the other way.
+            iscylinder = repaired && (angle - FRAC_PI_2).abs() < precision::confusion();
+            is_con_par = repaired && !iscylinder && angle > FRAC_PI_2;
+            move_dist = if iscylinder { dis_arg / tg_con } else { dis_arg * tgang / (1.0 + tg_con * tgang) };
             let dis11 = move_dist * tg_con;
             dis = dis_arg - dis11;
         }
@@ -281,11 +287,7 @@ pub fn make_ch_asym_pln_con(
             dir_con.reverse();
         }
         let torevcon = norcon.dot(&dir_con) < 0.0;
-        let trans = if (torevcon && dedans) || (!torevcon && !dedans) {
-            Orientation::Reversed
-        } else {
-            Orientation::Forward
-        };
+        let trans = if torevcon == (repaired || dedans) { Orientation::Reversed } else { Orientation::Forward };
 
         let idx_con = index_curve_in_ds(Some(g_cir_con), dstr);
         if plandab {

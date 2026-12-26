@@ -136,8 +136,8 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. |
-| `sweep`, `analytic_sweep_sections` | own | done | `around.rs`: a circle or a helix in pieces, `MakePipeShell`, sewn. The arc of `sweep` is one pipe. |
+| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. An error where a wall goes through itself (`crossing_itself`); the C++ side takes it. An error where the volume is negative: that walls cross each other is not looked for in a loft of parallel sections. |
+| `sweep`, `analytic_sweep_sections` | own | done | `around.rs`: a circle or a helix in pieces, `MakePipeShell`, sewn. The arc of `sweep` is one pipe. An error for a section that reaches across the axis. |
 | `sweep_point_path` | own | done | `along.rs`; stations, upward direction and profile in `spine.rs`, walls and sewing in `stretch.rs`. |
 | `sweep_segment_path` | own | done | `segments.rs`: prisms, solids of revolution and pipes, sewn. |
 | `sample_point_path_spine` | call | done | `occt_approx::GeomApiInterpolate` |
@@ -165,7 +165,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | function | kind | state | |
 |---|---|---|---|
 | `distance`, `separation`, `separation_exceeds` | call | done | `occt_brepextrema::nearest`: `nearest`, `within`. Not `DistShapeShape`, which starts from a coarse grid (#180). One in the other: a corner of each piece, `Body::holds`. |
-| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though the faces cross (`crossing`). |
+| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though a place is found where the faces cross (`crossing`, a search that ends soon). The boolean looks for all such places and ends with an error itself where it cannot tell. |
 | `pair_query`, `exact_pairs` | own | done | On top of these. |
 | `interference_within`, `volume_overlaps` | own | done | Every pair within a shape, with its centre and box. The bodies of a mesh come from `skins.rs`, as solids with their cavities: the C++ side refuses a mesh with a cavity. |
 | `least_shared` | bound | done | The common itself. |
@@ -246,31 +246,11 @@ splines there are; none has anything left to write) is only declared.
 
 ## What the tests show of the kernel
 
-The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here the check is weaker:
-it sees only a result that its operands cannot allow. **So a wrong boolean can be a wrong part without a word.** Each of
-these has to be repaired in the kernel before anybody uses the feature for a part. 19 tests of `datum-occt` and one of
-`datum-cli` fail with the Rust kernel.
+The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here the kernel looks for every
+place where two faces cross, and says so itself when it cannot tell. The check of the result is weaker: it sees only what the
+operands cannot allow.
 
-A wrong number, and no error:
-
-| file | test |
-|---|---|
-| `boolean_operands` | `a_fuse_of_a_bar_and_a_twisted_loft_keeps_both_over_every_overlap`, `a_fuse_of_three_operands_keeps_every_one`, `cut_and_intersect_of_the_same_pair_are_right_too` |
-| `lost_overlaps` | `a_hollow_ball_and_a_post_are_one_solid`, `a_line_beside_an_edge_is_told_by_the_volume`, `a_result_whose_faces_do_not_meet_their_edges_is_wrong`, `two_bodies_in_one_place_share_their_volume`, `what_the_kernel_cannot_do_is_an_error` |
-| `common_volume_overlap` | `a_common_with_a_part_wrong_is_not_believed` |
-| `boolean_consistency` | `a_post_beside_a_swept_track_overlaps_only_by_its_pegs`: the whole post is taken for inside the track. |
-| `discharge` | `what_the_kernel_loses_decides_no_volume_wrongly`: **a volume obligation passes that should not.** |
-| `lost_overlaps` | `the_box_of_a_turned_body_is_no_larger_than_it_is`: 12.28 for 10.15. |
-| `datum-cli`, `cli_collision_curved` | `two_equal_parts_in_one_place_collide`: no collision is told. |
-
-An error where there is an answer:
-
-| file | test |
-|---|---|
-| `boolean_operands` | `a_common_volume_the_kernel_loses_is_never_measured_as_clear`, `a_wrong_solid_of_a_banked_rail_is_still_an_error`, `two_pieces_of_a_lane_that_overlap_end_to_end_weld_into_one` |
-| `lost_overlaps` | `a_plate_with_spline_walls_shares_what_it_shares`, `round_solids_that_overlap_share_what_they_share` |
-| `common_volume_overlap` | `triangles_bound_what_curved_solids_share` |
-| `section` | `a_ball_is_cut_a_hair_beside_its_middle` |
+No test of `datum-occt`, `datum-cli`, `datum-core`, `datum-param` and `datum-kernel` fails with the Rust kernel.
 
 A panic of the kernel is an error, and Rust's own message about it does not reach stderr: a hook in `error.rs` keeps quiet while
 the thread is in a call of the bridge or runs items of a loop of the kernel. Every other panic goes to the hook that was there before.

@@ -462,13 +462,18 @@ pub fn compute_state_face(
         let es = exp.current();
         if let Some(e) = es.as_edge() {
             if !brep_tool::degenerated(&e) && !bounds.contains(&ShapeKey(es.clone())) {
-                return compute_state_edge(&e, ref_solid, tol, ctx);
+                // OCCT takes the first one as it is. An edge may lie on the solid by less than the tolerance though its face
+                // does not, as the seam of a ball beside another ball: then the others are asked, and points of the face.
+                let state = compute_state_edge(&e, ref_solid, tol, ctx)?;
+                if matches!(state, State::In | State::Out) {
+                    return Ok(state);
+                }
             }
         }
         exp.next();
     }
 
-    // All edges are edges of the solid: a point inside the face decides, or one near an edge.
+    // All edges are edges of the solid, or lie on it: a point inside the face decides, or one near an edge.
     let mut found = AlgoTools3D::point_in_face(f, ctx).ok().flatten().map(|(p, _)| p);
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() && found.is_none() {
@@ -482,10 +487,20 @@ pub fn compute_state_face(
         }
         exp.next();
     }
-    match found {
-        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx),
-        None => Ok(State::Unknown),
+    let state = match found {
+        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx)?,
+        None => State::Unknown,
+    };
+    if state != State::On {
+        return Ok(state);
     }
+    let more = AlgoTools3D::more_points_in_face(f, ctx).unwrap_or_default();
+    for p in &more {
+        if let s @ (State::In | State::Out) = compute_state_pnt(p, ref_solid, tol, ctx)? {
+            return Ok(s);
+        }
+    }
+    Ok(state)
 }
 
 /// `BOPTools_AlgoTools::ComputeStateByOnePoint`.
@@ -720,32 +735,39 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
     let Some((p1, _)) = AlgoTools3D::point_in_face(f1, ctx)? else {
         return Ok(false);
     };
-    let mut tol_f1 = brep_tool::tolerance_face(f1);
-    let mut tol_f2 = brep_tool::tolerance_face(f2);
+    Ok(ctx.is_valid_point_for_face(&p1, f2, tolerance_of_two(f1, f2, fuzz))?)
+}
 
+/// Not in OCCT, whose [`are_faces_same_domain`] asks one point: whether more points of the first face are on the second
+/// one, for two faces with the same bounds. Two halves of balls that lie a hair beside each other have one line of bounds, and
+/// come together near it. (Two planes with the bounds of one another are the same.)
+pub(crate) fn are_faces_in_one_place(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> Result<bool> {
+    if ctx.surface_adaptor(f1)?.get_type() == SurfaceType::Plane && ctx.surface_adaptor(f2)?.get_type() == SurfaceType::Plane {
+        return Ok(true);
+    }
+    let tol = tolerance_of_two(f1, f2, fuzz);
+    for p in AlgoTools3D::more_points_in_face(f1, ctx)? {
+        if !ctx.is_valid_point_for_face(&p, f2, tol)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// How far a point of the first face may be off the second one, where both are one.
+fn tolerance_of_two(f1: &Face, f2: &Face, fuzz: f64) -> f64 {
     let mut tol_e_max = -1.0_f64;
     let mut exp = Explorer::find(f1.as_shape(), ShapeEnum::Edge);
     while exp.more() {
         occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             if !brep_tool::degenerated(&e) {
-                let te = brep_tool::tolerance_edge(&e);
-                if te > tol_e_max {
-                    tol_e_max = te;
-                }
+                tol_e_max = tol_e_max.max(brep_tool::tolerance_edge(&e));
             }
         }
         exp.next();
     }
-    if tol_e_max > tol_f1 {
-        tol_f1 = tol_e_max;
-    }
-    if tol_e_max > tol_f2 {
-        tol_f2 = tol_e_max;
-    }
-
-    let tol = tol_f1 + tol_f2 + fuzz.max(precision::confusion());
-    Ok(ctx.is_valid_point_for_face(&p1, f2, tol)?)
+    brep_tool::tolerance_face(f1).max(tol_e_max) + brep_tool::tolerance_face(f2).max(tol_e_max) + fuzz.max(precision::confusion())
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.

@@ -187,16 +187,38 @@ fn shape(s: &Shape) -> R<()> {
     }
     println!("== result\ncount compsolid {} solid {} shell {} face {} wire {} edge {} vertex {}\n{o}volume {:?}\narea {:?}", n[1], n[2], n[3], n[4], n[5], n[6], n[7],
         t(occt_gprop::brep_gprop::volume_properties(s, false, false))?.mass(), t(occt_gprop::surface_properties(s, false))?.mass());
-    println!("valid {}", occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid(s)).map_or("unknown".into(), |v| (v as i32).to_string()));
+    let analyzer = occt_check::Analyzer::new(s, true);
+    println!("valid {}", analyzer.as_ref().ok().and_then(|a| a.is_valid(s).ok()).map_or("unknown".into(), |v| (v as i32).to_string()));
+    // What is wrong with which shape: the edges and vertices in the order of the list above.
+    let Ok(analyzer) = analyzer else { return Ok(()) };
+    let mut numbers = [0; 9];
+    for x in m.iter() {
+        numbers[x.shape_type() as usize] += 1;
+        let Some(result) = analyzer.result(x) else { continue };
+        let good = |s: &[occt_check::Status]| s.iter().all(|s| *s == occt_check::Status::NoError);
+        for (on, status) in result.base().contexts().filter(|(_, status)| !good(status)) {
+            println!("fault {:?} {} in {:?}: {status:?}", x.shape_type(), numbers[x.shape_type() as usize], on.shape_type());
+        }
+    }
     Ok(())
+}
+/// A file, or a shape as `pair` takes it. `name#2` is the second solid of a file.
+pub fn operand(a: &str) -> R<Shape> {
+    if let Some((file, number)) = a.rsplit_once('#') {
+        let number: usize = number.parse().map_err(|_| format!("not the number of a solid: {number}"))?;
+        let solid = crate::shapes::each(&operand(file)?, ShapeEnum::Solid).into_iter().nth(number.wrapping_sub(1));
+        return solid.ok_or(format!("{file} has no solid {number}"));
+    }
+    match a {
+        a if a.ends_with(".step") => t(crate::commands::read_step(a)),
+        a if a.starts_with('(') => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
+        a if a.ends_with(".bin") => t(std::fs::read(a)).and_then(|bytes| t(occt_topo::bin_tools::read(&bytes))),
+        a => Ok(occt_shapediff::read_file(a.as_ref())?),
+    }
 }
 pub fn run(a: &[String]) -> R<()> {
     let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
-    let read = |file: &str| match file.ends_with(".bin") {
-        true => t(std::fs::read(file)).and_then(|bytes| t(occt_topo::bin_tools::read(&bytes))),
-        false => occt_shapediff::read_file(file.as_ref()),
-    };
-    let (s, q) = (read(a)?, read(b)?);
+    let (s, q) = (operand(a)?, operand(b)?);
     // "+": every sub-shape of the second file is a tool.
     let (op, tools) = match op.strip_suffix('+') {
         Some(op) => (op, occt_topo::topods::Iterator::new(&q, true, true).collect()),
@@ -224,7 +246,7 @@ pub fn run(a: &[String]) -> R<()> {
         return Err(e);
     }
     let r = occt_bopds::Algo::options(&f).report();
-    r.errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    r.errors().iter().for_each(|e| println!("error {} {}", e.kind.as_str(), e.why.as_deref().unwrap_or_default()));
     if let Some(why) = f.failure() {
         eprintln!("{why}");
     }
@@ -249,14 +271,16 @@ pub fn run(a: &[String]) -> R<()> {
     o.set_non_destructive(true);
     o.set_fuzzy_value(fuzzy);
     o.build_with_filler(f);
-    o.report().errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    o.report().errors().iter().for_each(|e| println!("error {} {}", e.kind.as_str(), e.why.as_deref().unwrap_or_default()));
     o.report().warnings().iter().for_each(|e| println!("warning {}", e.kind.as_str()));
     if o.has_errors() {
         return Ok(());
     }
     shape(o.shape())?;
+    println!("exact {:.9}", t(occt_gprop::brep_gprop::volume_properties_eps(o.shape(), 1e-6, false, false))?.0.mass());
     if let Some(w) = std::env::var_os("RESULT") {
         t(std::fs::write(w, occt_topo::brep_tools::write(o.shape())))?;
     }
     Ok(())
 }
+

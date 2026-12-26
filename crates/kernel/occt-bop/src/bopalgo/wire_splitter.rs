@@ -400,6 +400,7 @@ fn trace_path(
                         same_v2d = false;
                     }
                 }
+                same_v2d = same_v2d || is_one_place(&vb, bas, pa_prev, &pb)?;
             }
             if same_v && same_v2d {
                 found_loop = Some(idx);
@@ -465,7 +466,7 @@ fn trace_path(
                 } else {
                     if is_closed {
                         let p2dx = coord_2d_vf(&e_cand, face)?;
-                        if p2dx.square_distance(&pb) > tol_2d_sq {
+                        if p2dx.square_distance(&pb) > tol_2d_sq && !is_one_place(&vb, bas, &p2dx, &pb)? {
                             continue;
                         }
                     }
@@ -649,6 +650,17 @@ fn u_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
 
 fn v_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
     bas.v_resolution(brep_tool::tolerance_vertex(v))
+}
+
+/// Whether two parameters of a vertex are the same place of the surface. Not in OCCT, whose tolerance in `u` is that of the
+/// equator of a ball: a line that ends on the seam beside a pole is off by more. Near the pole itself all angles are one
+/// point, and nothing is said.
+fn is_one_place(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface, p: &Pnt2d, q: &Pnt2d) -> Result<bool> {
+    let g = bas.d1(p.x(), p.y())?;
+    let [u0, u1, v0, v1] = [bas.first_u_parameter(), bas.last_u_parameter(), bas.first_v_parameter(), bas.last_v_parameter()];
+    let tol = 2.0 * brep_tool::tolerance_vertex(v);
+    let within = |off: f64, slope: f64, range: f64| tol < 1e-3 * range * slope && off.abs() * slope <= tol;
+    Ok(within(p.x() - q.x(), g.d1u.magnitude(), u1 - u0) && within(p.y() - q.y(), g.d1v.magnitude(), v1 - v0))
 }
 
 fn refine_angles_map(

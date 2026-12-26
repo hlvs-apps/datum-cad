@@ -2,16 +2,17 @@
 //! What the checks and the boxes have to say, by formula and without a kernel: which balls, boxes and cylinders meet,
 //! which flat faces are sound, how far turned bodies reach.
 use occt_bnd::{BndBox, BndObb};
-use occt_bop::{ArgumentAnalyzer, CheckStatus};
+use occt_bop::{ArgumentAnalyzer, CheckStatus, Common};
 use occt_brepbnd::{add, add_obb, add_optimal};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_geom::{BSplineSurface, BezierCurve, HCurve, HSurface, Line, Plane};
+use occt_geom::{BSplineSurface, BezierCurve, Curve, HCurve, HSurface, Line, Plane};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3};
+use occt_gprop::volume_properties_eps;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool;
-use occt_topo::{Builder, Edge, Explorer, Location, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{topods, Builder, Edge, Explorer, Location, Orientation, Shape, ShapeEnum, Vertex};
 use std::sync::Arc;
 
 struct Rng(u64);
@@ -502,7 +503,6 @@ fn no_shape_is_no_crash() {
 /// A rod with a rim that has no curve in space, only those on its faces, as a damaged file gives it: not valid, no
 /// argument, and no crash. OCCT reads a null handle there (IntTools_EdgeEdge.cxx, ResolutionCoeff).
 #[test]
-#[ignore = "fault: the self check and the booleans panic on an edge without a 3D curve (occt-inttools edge_edge.rs, resolution_coeff)"]
 fn an_edge_without_a_curve_in_space_is_no_crash() {
     let rod = || MakeOneAxis::cylinder(3., 5.).solid().unwrap().as_shape().clone();
     let broken = rod();
@@ -524,9 +524,9 @@ fn an_edge_without_a_curve_in_space_is_no_crash() {
 }
 
 /// A flat sheet of many poles with one pole pulled up, as the relief of a scan or a letter gives it: the tight box
-/// reaches that pole, wherever it lies. The sheet is linear between its poles. OCCT's boxes are too low as well.
+/// reaches that pole, wherever it lies. The sheet is linear between its poles. `add_optimal` misses 23 of these hills, as
+/// OCCT does: they are smaller than a cell of its grid.
 #[test]
-#[ignore = "fault: AddOptimal misses hills smaller than a cell of its grid (occt-bndbase optimal.rs), as OCCT does"]
 fn tight_boxes_hold_a_narrow_hill() {
     let mut rng = Rng(15);
     let mut wrong = Vec::new();
@@ -542,14 +542,54 @@ fn tight_boxes_hold_a_narrow_hill() {
         let mults = |n: usize| -> Vec<i32> { (0..n).map(|k| if k == 0 || k == n - 1 { 2 } else { 1 }).collect() };
         let s = BSplineSurface::new(&poles, nv, &knots(nu), &knots(nv), &mults(nu), &mults(nv), 1, 1, false, false).unwrap();
         let f = MakeFace::surface(&(Arc::new(s.into()) as HSurface), 1e-7).unwrap().face_result().unwrap().as_shape().clone();
-        let mut b = BndBox::new();
-        add_optimal(&f, &mut b, false, false).unwrap();
-        let top = b.get().unwrap().5;
-        if top < high - 1e-6 {
-            wrong.push(format!("case {case}: {nu} by {nv} poles, the box ends at {top:.3} of {high:.3}"));
+        for (name, add) in [("tight", occt_brepbnd::add_tight as fn(&Shape, &mut BndBox) -> _), ("snug", occt_brepbnd::add_snug)] {
+            let mut b = BndBox::new();
+            add(&f, &mut b).unwrap();
+            let (low, top) = (b.get().unwrap().2, b.get().unwrap().5);
+            if low > 1e-9 || low < -0.05 || top < high || top > high + 0.05 {
+                wrong.push(format!("case {case}: {nu} by {nv} poles, the {name} box goes from {low:.3} to {top:.3}, not 0 to {high:.3}"));
+            }
         }
     }
-    eprintln!("{} of 60 wrong", wrong.len());
+    eprintln!("{} of 120 wrong", wrong.len());
     wrong.iter().take(20).for_each(|w| eprintln!("  {w}"));
     assert!(wrong.is_empty());
+}
+
+/// Two pipes of one size through each other cross in two ellipses, which cross each other in turn. The edges of what they
+/// share are pieces of those (and of the seams), not splines beside them.
+#[test]
+fn crossed_pipes_share_a_body_with_ellipses_for_edges() {
+    let pipe = |way: Dir| {
+        let axes = Ax2::from_pnt_dir(Pnt::new(-10.0 * way.x(), -10.0 * way.y(), -10.0 * way.z()), way);
+        MakeOneAxis::cylinder_axes(axes, 3.0, 20.0).solid().unwrap().into_shape()
+    };
+    for degrees in [90.0_f64, 70.0, 50.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let shared = Common::new(pipe(Dir::DZ), pipe(Dir::new(s, 0.0, c).unwrap())).shape().clone();
+        let volume = volume_properties_eps(&shared, 1e-9, false, false).unwrap().0.mass();
+        let right = 16.0 / 3.0 * 27.0 / s;
+        assert!((volume - right).abs() < 1e-6 * right, "{degrees}: {volume} instead of {right}");
+        for e in Explorer::new(&shared, ShapeEnum::Edge, ShapeEnum::Shape) {
+            let curve = tool::curve(&topods::edge(&e).unwrap()).0;
+            assert!(matches!(curve.as_deref(), Some(Curve::Ellipse(_) | Curve::Line(_))), "{degrees}: an edge is neither an ellipse nor a seam");
+        }
+    }
+}
+
+/// Two bodies in one, an edge of which goes to another corner. Faces 13 and 21 cross there, in a line that the grown ends
+/// of the edge cover. The self check made a point of that line, as a boolean does, and said that all is well.
+#[test]
+fn a_crossing_that_wide_corners_cover_is_told() {
+    let s = occt_topo::brep_tools::read(include_str!("../../goldens/bop_crossing_at_a_moved_corner.brep")).unwrap().shape;
+    let mut m = occt_topo::IndexedMapOfShape::new();
+    occt_topo::top_exp::map_shapes_all(&s, &mut m, true, true);
+    for mut check in [ArgumentAnalyzer::as_occt(), ArgumentAnalyzer::new()] {
+        check.set_shape1(s.clone());
+        check.self_inter_mode = true;
+        check.perform();
+        assert!(check.failure().is_none(), "{:?}", check.failure());
+        let told: Vec<Vec<usize>> = check.check_result().iter().map(|r| r.faulty[0].iter().map(|x| m.find_index(x)).collect()).collect();
+        assert!(told.iter().any(|t| t.contains(&13) && t.contains(&21)), "{told:?}");
+    }
 }

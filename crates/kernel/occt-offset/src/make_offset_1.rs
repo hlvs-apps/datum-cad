@@ -231,7 +231,7 @@ pub fn find_shape(the_s_what: &Shape, the_s_where: &Shape, the_analyse: Option<&
 
 /// `BuildSplitsOfTrimmedFace`: cuts the face along the edges and appends the pieces.
 pub fn build_splits_of_trimmed_face(the_face: &Face, the_edges: &Shape, the_lf_images: &mut Vec<Shape>) {
-    let mut splitter = Splitter::new();
+    let mut splitter = Splitter::as_occt();
     splitter.add_argument(the_face.as_shape().clone());
     splitter.add_argument(the_edges.clone());
     splitter.set_to_fill_history(false);
@@ -524,7 +524,7 @@ impl<'a> BuildOffsetFaces<'a> {
         if ls.len() < 2 {
             return Ok(());
         }
-        let mut gfe = BopBuilder::new();
+        let mut gfe = BopBuilder::as_occt();
         gfe.set_arguments(ls.clone());
         gfe.perform();
         if gfe.has_errors() {
@@ -1898,7 +1898,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 ls.push(f_sp.clone());
             }
         }
-        let mut mv = MakerVolume::new();
+        let mut mv = MakerVolume::as_occt();
         mv.builder.set_arguments(ls);
         mv.set_intersect(true);
         mv.perform();
@@ -3415,7 +3415,7 @@ impl<'a> BuildOffsetFaces<'a> {
             l_args.push(e.clone());
             lv_bounds.extend(Explorer::find(e, ShapeEnum::Vertex));
         }
-        let mut gf = BopBuilder::new();
+        let mut gf = BopBuilder::as_occt();
         gf.set_arguments(l_args);
         gf.perform();
         if gf.has_errors() {
@@ -3441,7 +3441,7 @@ impl<'a> BuildOffsetFaces<'a> {
             return Ok(());
         }
         // The common edges, cut by the others.
-        let mut gfce = BopBuilder::new();
+        let mut gfce = BopBuilder::as_occt();
         gfce.set_arguments(lce.clone());
         gfce.add_argument(ce_im.into_shape());
         gfce.perform();
@@ -3697,7 +3697,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut la_valid: Vec<Shape> = Vec::new();
         let mut la_bounds: Vec<Shape> = Vec::new();
         let bounds = self.get_bounds_to_update(&lf, &meb, &mut la_bounds, &mut la_valid)?;
-        let mut gf = BopBuilder::new();
+        let mut gf = BopBuilder::as_occt();
         gf.add_argument(bounds);
         gf.add_argument(splits.clone());
         gf.perform();
@@ -3753,7 +3753,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut is_cut = false;
         if ce_avoid.nb_children() > 0 {
             // Parts that lie on inside edges can be used for new pieces.
-            let mut bop = Bop::new();
+            let mut bop = Bop::as_occt();
             bop.add_argument(ce_avoid.as_shape().clone());
             bop.add_tool(inside_edges.into_shape());
             bop.set_operation(Operation::Cut);
@@ -3812,7 +3812,7 @@ impl<'a> BuildOffsetFaces<'a> {
             } else {
                 // The parts are fused, with the ends of the unbounded edge.
                 let mut mv = IndexedMapOfShape::new();
-                let mut gfe = BopBuilder::new();
+                let mut gfe = BopBuilder::as_occt();
                 for e_im in le_im {
                     gfe.add_argument(e_im.clone());
                     top_exp::map_shapes(e_im, ShapeEnum::Vertex, &mut mv);
@@ -3874,7 +3874,7 @@ impl<'a> BuildOffsetFaces<'a> {
         the_dme_or: &mut DataMapOfShapeListOfShape,
         the_melf: &mut DataMapOfShapeListOfShape,
     ) -> Result<Shape> {
-        let mut gfa = BopBuilder::new();
+        let mut gfa = BopBuilder::as_occt();
         gfa.set_arguments(the_la.to_vec());
         gfa.perform();
         if gfa.has_errors() {
@@ -4006,7 +4006,7 @@ impl<'a> BuildOffsetFaces<'a> {
     ) -> Result<()> {
         let mut dmve = IndexedDataMapOfShapeListOfShape::new();
         top_exp::map_shapes_and_ancestors(the_splits, ShapeEnum::Vertex, ShapeEnum::Edge, &mut dmve);
-        let mut sec = Section::new();
+        let mut sec = Section::as_occt();
         sec.add_argument(the_splits.clone());
         sec.add_argument(the_bounds.clone());
         sec.perform();

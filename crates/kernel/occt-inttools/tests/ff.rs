@@ -1,4 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+mod common;
+
 use std::sync::Arc;
 
 use occt_brepbuilder::{make_face, MakeFace};
@@ -161,6 +163,21 @@ fn inttools_ff_differential() {
                             assert!(err < 1e-7, "bez_bez surface residual {err:e}");
                         }
                         assert!(ic.tolerance() < 1e-6, "bez_bez tol {}", ic.tolerance());
+                    } else if ic.tolerance() < 0.1 * f(&ec["tol"]) {
+                        // OCCT's curve leaves the line by its tolerance. The port has a better one: it lies on both faces, has
+                        // the same ends and passes beside the point of OCCT's in the middle.
+                        let (p1, p2) = (ic.first_curve2d().unwrap(), ic.second_curve2d().unwrap());
+                        let line = common::Line::new(&**c3d, &**p1, &**p2);
+                        let [s1, s2] = [f1, f2].map(|f| occt_topo::brep::tool::surface_transformed(f).unwrap().unwrap());
+                        let off = line.off([&s1, &s2]);
+                        assert!(off < 1.001 * ic.tolerance().max(1e-7), "ff.{name}[{i}] is {off:e} off the faces");
+                        for (p, k) in [(pf, "pf"), (pl, "pl")] {
+                            let [x, y, z] = fa::<3>(&ec[k]);
+                            assert!(p.distance(&Pnt::new(x, y, z)) < 1e-12, "ff.{name}[{i}].{k} is {p:?}");
+                        }
+                        let [x, y, z] = fa::<3>(&ec["pm"]);
+                        let beside = line.distance(&Pnt::new(x, y, z));
+                        assert!(beside < f(&ec["tol"]), "ff.{name}[{i}] passes OCCT's point {beside:e} away");
                     } else {
                         ag.check(|| format!("ff.{name}[{i}].tol"), ic.tolerance(), f(&ec["tol"]));
                         ag.check_all(&format!("ff.{name}[{i}].pf"), &[pf.x(), pf.y(), pf.z()], &fa::<3>(&ec["pf"]));

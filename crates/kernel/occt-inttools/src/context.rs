@@ -3,6 +3,9 @@
 
 
 use occt_bnd::{BndBox, BndObb};
+use std::sync::Arc;
+
+use occt_classify::pieces::Part;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -72,17 +75,25 @@ enum FaceProjCache {
     General(Box<ExtPS>),
 }
 
+/// So many bytes the grids of samples of all faces may take together, but for that of the last one. (Each thread has a
+/// context of its own.)
+const MOST_OF_GRIDS: usize = 32 << 20;
+
 /// Cached geometric tools and intersection helpers (`IntTools_Context`).
 pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
+    /// Which of these hold a grid of samples, the one asked last at the end, and their bytes together.
+    grids: (Vec<usize>, usize),
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     obb_map: IndexedDataMapOfShape<BndObb>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
+    /// The surfaces of faces in pieces, for the crossings that OCCT loses.
+    pieces_map: IndexedDataMapOfShape<Arc<Part>>,
     hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
 }
@@ -99,12 +110,14 @@ impl Context {
             fclass2d_map: IndexedDataMapOfShape::new(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
+            grids: (Vec::new(), 0),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             obb_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
+            pieces_map: IndexedDataMapOfShape::new(),
             hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
         }
@@ -118,6 +131,7 @@ impl Context {
         self.my_p_on_s_tolerance = value;
         self.proj_ps_map.clear();
         self.face_proj_map.clear();
+        self.grids = (Vec::new(), 0);
     }
 
     pub fn bnd_box(&mut self, s: &Shape) -> Result<&BndBox> {
@@ -187,6 +201,22 @@ impl Context {
             return Ok(self.surf_adaptor_map.find_from_index(idx));
         }
         Ok(self.surf_adaptor_map.find_from_index(idx))
+    }
+
+    pub(crate) fn pieces_of_edge(&mut self, e: &Edge) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(e.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(e.as_shape(), Arc::new(Part::of_edge(e)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
+    }
+
+    pub(crate) fn pieces(&mut self, f: &Face) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(f.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(f.as_shape(), Arc::new(Part::without_outline(f)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
     }
 
     pub fn uv_bounds(&mut self, f: &Face) -> Result<(f64, f64, f64, f64)> {
@@ -273,6 +303,24 @@ impl Context {
             return Ok(self.proj_ps_map.change_from_index(idx));
         }
         Ok(self.proj_ps_map.change_from_index(idx))
+    }
+
+    /// Not in OCCT, which keeps the grid of every face until the end: 12 MB for the flank of a helical gear, 8 GB for the
+    /// union of two gears. Those that were asked longest ago give theirs back until the one with number `idx` has room.
+    fn make_room(&mut self, idx: usize) {
+        if !matches!(self.face_proj_map.change_from_index(idx), FaceProjCache::General(_)) || self.grids.0.last() == Some(&idx) {
+            return;
+        }
+        self.grids.0.retain(|i| *i != idx);
+        while self.grids.1 > MOST_OF_GRIDS && !self.grids.0.is_empty() {
+            occt_parallel::tick();
+            let oldest = self.grids.0.remove(0);
+            if let FaceProjCache::General(ext) = self.face_proj_map.change_from_index(oldest) {
+                self.grids.1 -= ext.size();
+                ext.forget();
+            }
+        }
+        self.grids.0.push(idx);
     }
 
     /// Perform cached world-space point-on-surface projection matching
@@ -374,6 +422,7 @@ impl Context {
             idx
         };
 
+        self.make_room(idx);
         let conf = precision::confusion();
         let cache = self.face_proj_map.change_from_index(idx);
         match cache {
@@ -438,7 +487,9 @@ impl Context {
                 select_best_pels(&ext, *uinf, *usup, *vinf, *vsup, *tol, true, true)
             }
             FaceProjCache::General(ext) => {
+                let had = ext.size();
                 ext.perform(p)?;
+                self.grids.1 += ext.size() - had;
                 if !ext.is_done() {
                     return Ok(None);
                 }

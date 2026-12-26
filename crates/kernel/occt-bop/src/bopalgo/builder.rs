@@ -23,6 +23,7 @@ use crate::bopalgo::builder_face::BuilderFace;
 use crate::bopalgo::builder_shape::BuilderShapeState;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
+use crate::bopalgo::proof;
 use crate::correct_tolerances::{correct_shape_tolerances, correct_tolerances};
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
@@ -50,6 +51,8 @@ pub struct Builder {
     pub(crate) non_destructive: bool,
     pub(crate) glue: GlueEnum,
     pub(crate) check_inverted: bool,
+    /// See [`Builder::as_occt`].
+    as_occt: bool,
 }
 
 impl Default for Builder {
@@ -77,7 +80,26 @@ impl Builder {
             non_destructive: false,
             glue: GlueEnum::Off,
             check_inverted: true,
+            as_occt: false,
         }
+    }
+
+    /// Not in OCCT: for callers that are no boolean and are to have the very result of OCCT, without the search for lost
+    /// crossings (see [`PaveFiller::as_occt`]) and without the proof that the pieces are right.
+    pub fn as_occt() -> Self {
+        Self { as_occt: true, ..Self::new() }
+    }
+
+    /// The pave filler for `arguments`, with the options of this algorithm.
+    pub(crate) fn new_filler(&self, arguments: Vec<Shape>) -> PaveFiller {
+        let mut pf = if self.as_occt { PaveFiller::as_occt() } else { PaveFiller::new() };
+        pf.set_arguments(arguments);
+        pf.set_run_parallel(self.run_parallel);
+        pf.set_fuzzy_value(self.fuzzy_value);
+        pf.set_non_destructive(self.non_destructive);
+        pf.set_glue(self.glue);
+        pf.set_use_obb(self.use_obb);
+        pf
     }
 
     pub fn clear(&mut self) {
@@ -228,13 +250,7 @@ impl Builder {
 
     pub fn perform(&mut self) {
         self.report.clear();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(self.arguments.clone());
-        pf.set_run_parallel(self.run_parallel);
-        pf.set_fuzzy_value(self.fuzzy_value);
-        pf.set_non_destructive(self.non_destructive);
-        pf.set_glue(self.glue);
-        pf.set_use_obb(self.use_obb);
+        let mut pf = self.new_filler(self.arguments.clone());
         pf.perform();
         self.perform_with_filler(pf);
     }
@@ -662,6 +678,18 @@ impl Builder {
                         is_closed = (is_u_closed && is_u_iso) || (is_v_closed && is_v_iso);
                     }
                 }
+                // Not in OCCT: a face that ends at the seam has it on one side only.
+                let mut is_one_sided = false;
+                if is_closed && matches!(ori_e, Orientation::Forward | Orientation::Reversed) {
+                    let mut others = Explorer::find(aff.as_shape(), ShapeEnum::Edge);
+                    is_one_sided = true;
+                    while is_one_sided && others.more() {
+                        occt_parallel::tick();
+                        let other = others.current();
+                        is_one_sided = other.orientation() == ori_e || !other.is_same(&es);
+                        others.next();
+                    }
+                }
                 let is_degen = brep_tool::degenerated(&e);
 
                 for sp_ref in &lie {
@@ -695,10 +723,14 @@ impl Builder {
                                     }
                                 }
                             }
-                            le.push(sp_s.oriented_shape(Orientation::Forward));
-                            le.push(sp_s.oriented_shape(Orientation::Reversed));
+                            if !is_one_sided {
+                                le.push(sp_s.oriented_shape(Orientation::Forward));
+                                le.push(sp_s.oriented_shape(Orientation::Reversed));
+                            }
                         }
-                        continue;
+                        if !is_one_sided {
+                            continue;
+                        }
                     }
                     let mut sp_oriented = sp_s.oriented_shape(ori_e);
                     if tools::is_split_to_reverse_with_warn(
@@ -726,7 +758,10 @@ impl Builder {
 
             if !self.non_destructive {
                 for e in le.iter().filter_map(ShapeExt::as_edge) {
-                    let _ = build_pcurve_for_edge_on_plane(&e, &aff);
+                    if build_pcurve_for_edge_on_plane(&e, &aff).is_err() {
+                        self.report.add_error(BopAlertKind::BuilderFailed);
+                        return;
+                    }
                 }
             }
 
@@ -741,22 +776,32 @@ impl Builder {
         let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (idx, af, le)| {
             let mut bf = BuilderFace::new();
             bf.set_face(af);
-            bf.set_shapes(std::mem::take(le));
+            bf.set_shapes(le.clone());
             bf.set_run_parallel(run_parallel);
             bf.set_context(std::mem::take(ctx));
             let done = bf.perform();
             if let Some(used) = bf.take_context() {
                 *ctx = used;
             }
-            done.map(|()| (*idx, bf.report().clone(), bf.areas().to_vec()))
+            done.map(|()| (*idx, bf.report().clone(), bf.areas().to_vec(), proof::faults(le, bf.areas(), ShapeEnum::Edge)))
         });
+        let mut idle: Vec<(i32, Shape)> = Vec::new();
         for done in split {
-            let Ok((idx, report, areas)) = done else {
+            let Ok((idx, report, areas, faults)) = done else {
                 self.report.add_error(BopAlertKind::BuilderFailed);
                 return;
             };
             self.report.merge(&report);
             faces_im.add(idx, areas);
+            if self.is_wrong("the pieces of a face do not fill it", faults.over) {
+                return;
+            }
+            idle.extend(faults.idle.into_iter().map(|e| (idx, e)));
+        }
+        let ds = self.pave_filler.as_ref().unwrap().ds();
+        let undivided = proof::undivided(ds, &idle, &mut self.context);
+        if self.is_wrong("a face is not divided where another one crosses it", undivided) {
+            return;
         }
 
         let ds = self.pave_filler.as_ref().unwrap().ds();
@@ -776,6 +821,14 @@ impl Builder {
                 .collect();
             self.images.insert(ShapeKey(af), out);
         }
+    }
+
+    /// Not in OCCT: if there is something `at` which the division is not right, there is no right result.
+    pub(crate) fn is_wrong(&mut self, what: &str, at: Option<Shape>) -> bool {
+        let Some(at) = at.filter(|_| !self.as_occt) else { return false };
+        let why = format!("{what}, {}", proof::place(&at));
+        self.report.add_error_with_shapes(BopAlertKind::WrongPieces, &[&at], why);
+        true
     }
 
     fn fill_same_domain_faces(&mut self) {
@@ -903,7 +956,7 @@ impl Builder {
         let long = to_check.iter().any(|(f1, f2)| !is_simple_face(f1) || !is_simple_face(f2));
         let own = &mut self.context;
         let same = occt_parallel::map_mut(self.run_parallel, long, &mut to_check, own, Context::new, |ctx, _, (f1, f2)| {
-            tools::are_faces_same_domain(f1, f2, ctx, fuzzy)
+            Ok::<_, crate::error::Error>(tools::are_faces_same_domain(f1, f2, ctx, fuzzy)? && tools::are_faces_in_one_place(f1, f2, ctx, fuzzy)?)
         });
         for ((f1, f2), same) in to_check.iter().zip(same) {
             let Ok(same) = same else {
@@ -1017,6 +1070,11 @@ impl Builder {
         let mut draft_solids: HashMap<ShapeKey, Shape> = HashMap::new();
         self.fill_in_3d_parts(&mut draft_solids);
         if self.has_errors() {
+            return;
+        }
+        let ds = self.pave_filler.as_ref().unwrap().ds();
+        let wrong = proof::wrong_side(ds, &self.images, &self.shapes_sd, &self.in_parts, &draft_solids, &mut self.context);
+        if wrong.is_some_and(|(what, e)| self.is_wrong(what, Some(e))) {
             return;
         }
         self.build_split_solids(&draft_solids);
@@ -1247,19 +1305,27 @@ impl Builder {
         let long = tasks.iter().any(|(_, sfs)| sfs.len() > 50 || !sfs.iter().all(simple));
         let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (_, sfs)| {
             let mut bs = BuilderSolid::new();
-            bs.set_shapes(std::mem::take(sfs));
+            bs.set_shapes(sfs.clone());
             bs.set_run_parallel(run_parallel);
             bs.set_context(std::mem::take(ctx));
             bs.perform();
             if let Some(used) = bs.take_context() {
                 *ctx = used;
             }
-            (bs.areas().to_vec(), bs.report().clone())
+            (bs.areas().to_vec(), bs.report().clone(), proof::faults(sfs, bs.areas(), ShapeEnum::Face))
         });
 
         let bb = BRepBuilder;
-        for ((sol_s, _), (areas, report)) in tasks.into_iter().zip(split) {
+        for ((sol_s, _), (areas, report, faults)) in tasks.into_iter().zip(split) {
             solids_im.add(ShapeKey(sol_s.clone()), areas);
+            if self.is_wrong("the pieces of a solid do not fill it", faults.over.filter(|_| proof::has_inside(&sol_s))) {
+                return;
+            }
+            let ds = self.pave_filler.as_ref().unwrap().ds();
+            let wall = proof::idle_walls(ds, &faults.idle, &self.images).filter(|_| proof::has_inside(&sol_s));
+            if self.is_wrong("a solid is not divided by a face inside it", wall) {
+                return;
+            }
 
             // Convert all BuilderSolid errors/warnings to warnings with compound(solid, shape).
             for alert in report
@@ -1897,7 +1963,7 @@ impl Builder {
 }
 
 /// The sub-shapes of a type, in the order of TopExp_Explorer.
-fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
+pub(crate) fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
     let mut exp = Explorer::find(s, t);
     let mut out = Vec::new();
     while exp.more() {
@@ -1967,7 +2033,10 @@ fn build_draft_face(
     let tol = brep_tool::tolerance_face(face);
     let draft_face = bb.make_face_empty();
     if let Some(s) = surf_opt {
-        let _ = bb.update_face(&draft_face, Some(s), &loc, tol);
+        if bb.update_face(&draft_face, Some(s), &loc, tol).is_err() {
+            report.add_error(BopAlertKind::BuilderFailed);
+            return None;
+        }
     }
 
     let mut vert_counter: HashMap<ShapeKey, Vec<Shape>> = HashMap::new();
@@ -2021,8 +2090,9 @@ fn build_draft_face(
                 }
                 if is_closed {
                     if let Some(sp_e) = sp.as_edge() {
-                        if !brep_tool::is_closed_on_face(&sp_e, face) {
-                            let _ = AlgoTools3D::do_split_seam_on_face(&sp_e, face);
+                        if !brep_tool::is_closed_on_face(&sp_e, face) && AlgoTools3D::do_split_seam_on_face(&sp_e, face).is_err() {
+                            report.add_error(BopAlertKind::BuilderFailed);
+                            return None;
                         }
                     }
                 }

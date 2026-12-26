@@ -287,6 +287,24 @@ fn a_plate_in_its_hole() {
     }
 }
 
+/// A cone in one of the same slope, moved aside and along: the play of the walls is known by formula, and it is told at once.
+#[test]
+fn a_cone_in_its_seat() {
+    for (play, by) in [(0.2, 0.0), (0.2, 0.1), (3.0, 0.7), (0.02, 0.005)] {
+        // (The wall leans by 3 in 20: over the way between the walls the radius grows by 1 / cos.)
+        let cos = 20.0 / 409.0f64.sqrt();
+        let outer = Solid::still(Kind::Cone(10.0 + play / cos, 7.0 + play / cos, 20.0)).shape();
+        let inner = Solid { kind: Kind::Cone(10.0 - 0.6, 7.0 + 0.6, 12.0), place: place([0.0, 0.0, 1.0], 0.3, [by, 0.0, 4.0]) }.shape();
+        let (x, y) = (Body::new(&outer).unwrap(), Body::new(&inner).unwrap());
+        let start = Instant::now();
+        let d = nearest(&x, &y, &Trsf::default()).unwrap().unwrap().distance;
+        let right = (play - by * cos).min(4.0);
+        assert!((d - right).abs() < 1e-9, "{d}, not {right}");
+        assert!(within(&x, &y, &Trsf::default(), 0.99 * right).unwrap().is_none());
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+    }
+}
+
 /// A ball in its socket, a ring in its groove, a cone in its seat, out of the middle by half of the play: as near all along but
 /// for that.
 #[test]
@@ -401,6 +419,9 @@ fn a_crossing_or_none() {
         (Solid::still(Kind::Block([9.0, 9.0, 3.0])), Solid { kind: Kind::Cylinder(2.0, 5.0), place: up(3.0 - 1e-9) }),
         (Solid::still(Kind::Block([20.0, 20.0, 3.0])), Solid { kind: Kind::Cylinder(5.0, 12.0), place: place([1.0, 0.0, 0.0], -PI / 2.0, [9.0, 2.0, 8.0 - 1e-9]) }),
         (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid::still(Kind::Cylinder(4.0, 9.0))),
+        // As near all along, or on a line or a circle.
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(4.0, 19.0), place: place([0.0, 0.0, 1.0], 1.3, [0.0, 0.0, -5.0]) }),
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(3.0, 12.0), place: place([0.0, 0.0, 1.0], 0.0, [7.0, 0.0, -1.0]) }),
     ] {
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
         assert!(crossing(&x, &y, &Trsf::default()).unwrap().is_none(), "{a:?}\n{b:?}");

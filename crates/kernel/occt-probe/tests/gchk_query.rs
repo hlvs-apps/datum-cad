@@ -44,6 +44,50 @@ impl Body {
         Ok(GeomAdaptorSurface::with_bounds(&bt::surface_transformed(&f)?.ok_or("no surface")?, u1, u2, v1, v2, 0.0, 0.0)?.into())
     }
 }
+/// The section of a body with the plane through a point with a normal, without or with approximation.
+fn section(x: &[f64], b: &[Body; 2]) -> R<occt_bop::SectionApi> {
+    let plane = occt_gp::Pln::from_pnt_dir(Pnt::new(x[0], x[1], x[2]), Dir::new(x[3], x[4], x[5])?);
+    let f = occt_brepbuilder::MakeFace::surface(&occt_brepbuilder::make_face::plane(&plane), precision::p_confusion())?.face_result()?.clone();
+    let mut a = occt_bop::SectionApi::new(b[0].s.clone(), f.into_shape(), false);
+    a.set_approximation(x[6] != 0.);
+    a.set_run_parallel(false);
+    a.set_non_destructive(true);
+    a.build();
+    Ok(a)
+}
+/// Whether the section has the edges of OCCT, or in the place of one that is off its line one that is on the line: it lies
+/// on the plane and on the body, and passes OCCT's point in the middle as near as that is to them.
+fn is_same_section(x: &[f64], b: &[Body; 2], ours: &[f64], theirs: &[f64]) -> R<bool> {
+    if ours.len() != theirs.len() || ours[..3] != theirs[..3] {
+        return Ok(false);
+    }
+    let plane = occt_gp::Pln::from_pnt_dir(Pnt::new(x[0], x[1], x[2]), Dir::new(x[3], x[4], x[5])?);
+    let distance = |p: &Pnt, s: &Shape| -> R<f64> {
+        let v = occt_brepbuilder::MakeVertex::new(p).into_shape();
+        DistShapeShape::new(&v, s, ExtFlag::MinMax, ExtAlgo::Grad, 1)?.value().map_err(|e| e.into())
+    };
+    let off = |p: &Pnt| -> R<f64> {
+        let far = b[0].f.iter().map(|f| distance(p, f)).collect::<R<Vec<f64>>>()?;
+        Ok(far.into_iter().fold(f64::INFINITY, f64::min).max(plane.distance(p)))
+    };
+    let made = section(x, b)?;
+    for (e, (mine, occt)) in map(made.shape(), ShapeEnum::Edge).iter().zip(ours[3..].chunks(6).zip(theirs[3..].chunks(6))) {
+        if mine.iter().zip(occt).all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0)) {
+            continue;
+        }
+        let c: occt_brepadaptor::CurveAdaptor = BRepAdaptorCurve::new(&Edge::try_from(e.clone())?)?.into();
+        let (from, to, middle) = (c.first_parameter(), c.last_parameter(), Pnt::new(occt[3], occt[4], occt[5]));
+        for i in 0..=16 {
+            if off(&c.value(from + (to - from) * i as f64 / 16.0)?)? > 1e-7 {
+                return Ok(false);
+            }
+        }
+        if mine[0] != occt[0] || distance(&middle, e)? > 1e-7 + 10.0 * off(&middle)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 fn uv(f: &Face) -> R<(f64, f64, f64, f64)> { Ok(occt_inttools::Context::new().uv_bounds(f)?) }
 fn count(s: &Shape) -> R<Vec<f64>> {
     let mut m = IndexedMapOfShape::new();
@@ -210,13 +254,7 @@ fn answer(k: &str, x: &[f64], b: &[Body; 2]) -> R<Vec<f64>> {
             for m in 0..4 { put(&mut o, s.value(t1 + (t2 - t1) * (0.1 + 0.27 * m as f64))?); }
         }
         "P" => {
-            let plane = occt_brepbuilder::make_face::plane(&occt_gp::Pln::from_pnt_dir(p(0), Dir::new(x[3], x[4], x[5])?));
-            let f = occt_brepbuilder::MakeFace::surface(&plane, precision::p_confusion())?.face_result()?.clone();
-            let mut a = occt_bop::SectionApi::new(b[0].s.clone(), f.into_shape(), false);
-            a.set_approximation(x[6] != 0.);
-            a.set_run_parallel(false);
-            a.set_non_destructive(true);
-            a.build();
+            let a = section(x, b)?;
             o.push(a.is_done() as i32 as f64);
             if a.is_done() {
                 let (e, v) = (map(a.shape(), ShapeEnum::Edge), map(a.shape(), ShapeEnum::Vertex));
@@ -287,6 +325,7 @@ fn differences(name: &str, kinds: &str) -> (Vec<String>, usize) {
                 (Ok(a), Some(b)) if "dDv".contains(k) => a.len() == b.len() && a.iter().zip(b).take(4).all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0)),
                 // The port integrates curves with many spans with more points than OCCT.
                 (Ok(a), Some(b)) if "aA".contains(k) => a.len() == b.len() && a.iter().zip(b).enumerate().all(|(i, (a, b))| if i < 8 { a == b } else { (a - b).abs() <= 1e-2 * b.abs() }),
+                (Ok(ours), Some(theirs)) if k == "P" => is_same_section(&x, &b, ours, theirs).unwrap(),
                 (Ok(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || a.is_nan() || (a - b).abs() <= 1e-9 * b.abs().max(1.0)),
                 (Err(_), None) => true,
                 _ => false,

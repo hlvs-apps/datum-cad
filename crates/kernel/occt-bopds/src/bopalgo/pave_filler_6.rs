@@ -191,7 +191,7 @@ impl PaveFiller {
             });
         }
 
-        let fuzz = self.options.fuzzy_value();
+        let (fuzz, as_occt) = (self.options.fuzzy_value(), self.is_as_occt);
         let simple = |a: &Face, b: &Face| is_flat(a) && is_simple_face(b);
         let long = !tasks.iter().all(|t| simple(&t.f1, &t.f2) || simple(&t.f2, &t.f1));
         let results = occt_parallel::map_mut(
@@ -202,6 +202,7 @@ impl PaveFiller {
             Context::new,
             |ctx, _, task| -> Result<FfResult> {
                 let mut ff = FaceFace::new();
+                ff.set_as_occt(as_occt);
                 ff.set_list(std::mem::take(&mut task.points));
                 ff.set_parameters(approx, c2d1, c2d2, approx_tol);
                 ff.set_fuzzy_value(fuzz);
@@ -247,12 +248,13 @@ impl PaveFiller {
         for (task, res) in tasks.iter().zip(results) {
             let mut ff = InterfFF::default();
             ff.set_indices(task.nf1, task.nf2);
-            let Ok(res) = res else {
-                self.ds_mut().change_interf_ff().push(ff);
-                let shape = |n: i32| self.ds().shape(n).clone();
-                let (f1, f2) = (shape(task.nf1), shape(task.nf2));
-                self.add_intersection_failed_warning(&f1, &f2);
-                continue;
+            let res = match res {
+                Ok(res) => res,
+                Err(e) => {
+                    self.ds_mut().change_interf_ff().push(ff);
+                    self.fail_at_pair(task.nf1, task.nf2, &e);
+                    continue;
+                }
             };
             if res.nb_curves > 0 || !res.points.is_empty() {
                 self.ds_mut().add_interf(task.nf1, task.nf2);
@@ -445,8 +447,8 @@ impl PaveFiller {
             let mut mv_tol: IntMap<f64> = IntMap::new();
             for j in 0..nb_c {
                 self.ds_mut().change_interf_ff()[cur].change_curves()[j].init_pave_block1();
-                let nc = self.ds().interf_ff()[cur].curves()[j].clone();
-                self.put_paves_on_curve(&mv_on_in, &mv_common, &nc, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv)?;
+                let all = self.ds().interf_ff()[cur].curves().to_vec();
+                self.put_paves_on_curve(&mv_on_in, &mv_common, &all, j, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv)?;
             }
             // The curves share their pave blocks with the data structure, so these copies stay up to date.
             let vnc = self.ds().interf_ff()[cur].curves().to_vec();
@@ -851,16 +853,18 @@ impl PaveFiller {
         &mut self,
         mv_on_in: &IntSet,
         mv_common: &IntSet,
-        nc: &Curve,
+        all: &[Curve],
+        j: usize,
         mi: &IntSet,
         mv_ef: &IntSet,
         mv_tol: &mut IntMap<f64>,
         dm_vlv: &mut IntMap<Vec<i32>>,
     ) -> Result<()> {
+        let nc = &all[j];
         let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
         // The points of the edge/face intersections first.
         for &nv in mv_ef {
-            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, 2)?;
+            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, Some((2, all)))?;
         }
         for &nv in mv_on_in {
             if mv_ef.contains(&nv) {
@@ -871,7 +875,7 @@ impl PaveFiller {
             {
                 continue;
             }
-            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, 1)?;
+            self.put_pave_on_curve(nv, tol_r3d, nc, mi, mv_tol, dm_vlv, Some((1, all)))?;
         }
         Ok(())
     }
@@ -976,11 +980,18 @@ impl PaveFiller {
         let mut mv = mv_ef.clone();
         remove_used_vertices(vnc, &mut mv);
         let c3d = nc.curve().curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?.clone();
+        // (Not in OCCT: a curve that goes from vertex to vertex misses none. What is left is a place beside it where an edge
+        // only touches the other face, and on the curve it would be one with a vertex of it, however far away.)
+        let near = GeomAdaptorCurve::new(&c3d)?.resolution(10.0 * precision::confusion());
+        let has_vertex = |end: f64| nc.pave_block1().borrow().ext_paves().iter().any(|pave| (pave.parameter() - end).abs() < near);
+        if has_vertex(c3d.first_parameter()) && has_vertex(c3d.last_parameter()) {
+            return Ok(());
+        }
         for &nv in &mv {
             let pv = bt::pnt(&self.vertex(nv)?);
             let proj = ProjectPointOnCurve::with_range(&pv, &c3d, c3d.first_parameter(), c3d.last_parameter())?;
             if proj.nb_points() > 0 {
-                self.put_pave_on_curve(nv, proj.lower_distance()?, nc, mi, mv_tol, dm_vlv, 0)?;
+                self.put_pave_on_curve(nv, proj.lower_distance()?, nc, mi, mv_tol, dm_vlv, None)?;
             }
         }
         Ok(())
@@ -1039,7 +1050,7 @@ impl PaveFiller {
                 };
                 let sc_pr = 1.0 - normal(&s1, c2d1)?.dot(&normal(&s2, c2d2)?).abs();
                 if sc_pr <= DSC_PR {
-                    self.put_pave_on_curve(nv, d2.sqrt(), nc, mi, mv_tol, dm_vlv, 0)?;
+                    self.put_pave_on_curve(nv, d2.sqrt(), nc, mi, mv_tol, dm_vlv, None)?;
                 }
             }
         }
@@ -1088,16 +1099,17 @@ impl PaveFiller {
         mi: &IntSet,
         mv_tol: &mut IntMap<f64>,
         dm_vlv: &mut IntMap<Vec<i32>>,
-        check_extend: i32,
+        extend: Option<(i32, &[Curve])>,
     ) -> Result<()> {
         let v = self.vertex(nv)?;
         let (pb, ic) = (nc.pave_block1(), nc.curve());
         let mut tol_v = mv_tol.get(&nv).copied().unwrap_or_else(|| bt::tolerance_vertex(&v));
         let tol_line = tol_r3d + self.options.fuzzy_value();
         let mut on_line = self.context.is_vertex_on_line_tol(&v, tol_v, ic, tol_line)?;
-        if on_line.is_none() && check_extend != 0 && !self.verts_to_avoid_extension.contains(&nv) {
+        if let Some((kind, all)) = extend.filter(|_| on_line.is_none() && !self.verts_to_avoid_extension.contains(&nv)) {
             let mut extra_tol = tol_v;
-            if self.extended_tolerance(nv, mi, &mut extra_tol, check_extend)? {
+            let is_other_end = !self.is_as_occt && leads_to(all, &bt::pnt(&v), ic, 10.0 * tol_line)?;
+            if !is_other_end && self.extended_tolerance(nv, mi, &mut extra_tol, kind)? {
                 on_line = self.context.is_vertex_on_line_tol(&v, extra_tol, ic, tol_line)?;
                 if let Some(p) = on_line.map(|t| ic.d0(t)).transpose()?.flatten() {
                     tol_v = p.distance(&bt::pnt(&v));
@@ -1271,4 +1283,18 @@ pub(crate) fn remove_used_vertices(vnc: &[Curve], mv: &mut IntSet) {
         mv.remove(&pb.pave1().index());
         mv.remove(&pb.pave2().index());
     }
+}
+
+/// Not in OCCT: whether one of the lines goes from the point `p` to an end of `line`. Then `p` is not that end, however
+/// near it is and however flat the edge that made it crosses the face.
+fn leads_to(all: &[Curve], p: &Pnt, line: &occt_inttools::Curve3d, tol: f64) -> Result<bool> {
+    let Some((_, _, from, to)) = line.bounds()? else { return Ok(false) };
+    for other in all.iter().filter(|o| !std::ptr::eq(o.curve(), line)) {
+        let Some((_, _, a, b)) = other.curve().bounds()? else { continue };
+        let is_way = |x: &Pnt, y: &Pnt| x.distance(p) < tol && y.distance(p) > tol && (y.distance(&from) < tol || y.distance(&to) < tol);
+        if is_way(&a, &b) || is_way(&b, &a) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

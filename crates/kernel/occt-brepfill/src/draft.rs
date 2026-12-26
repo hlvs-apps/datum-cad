@@ -343,19 +343,19 @@ impl Draft {
 
         let args = vec![sol1.clone(), sol2.clone()];
         let intersect = || {
-            let mut pf = PaveFiller::new();
+            let mut pf = PaveFiller::as_occt();
             pf.set_arguments(args.clone());
             pf.perform();
             (!pf.has_errors()).then_some(pf)
         };
         let Some(pf) = intersect() else { return Ok(false) };
-        let mut builder = BopBuilder::new();
+        let mut builder = BopBuilder::as_occt();
         builder.set_arguments(args.clone());
         builder.perform_with_filler(pf);
 
         // (OCCT makes the section from the same intersection.)
         let Some(pf) = intersect() else { return Ok(false) };
-        let mut section = Section::new();
+        let mut section = Section::as_occt();
         section.set_arguments(args.clone());
         section.perform_with_filler(pf);
         let edges = sub_shapes(section.shape(), ShapeEnum::Edge);
@@ -394,7 +394,7 @@ impl Draft {
             }
             if let Some(cut) = cut {
                 merge_from(&mut history, &sol1, &builder);
-                let mut gluer = BopBuilder::new();
+                let mut gluer = BopBuilder::as_occt();
                 gluer.set_arguments(vec![cut.clone(), sol2.clone()]);
                 gluer.set_glue(GlueEnum::Shift);
                 gluer.perform();

@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use occt_blend::chfids::ChFiDSCircSection;
 use occt_check::Analyzer;
+use occt_gprop::brep_gprop;
 use occt_topo::{Edge, Explorer, MapOfShape, Shape, ShapeEnum, State, Vertex};
 use occt_topopebrep::HBuilder;
 
@@ -31,6 +32,34 @@ pub struct MakeShape {
 /// Does `BRepCheck` find nothing wrong? A solid needs closed shells for that.
 fn is_sound(s: &Shape) -> Result<bool> {
     Ok(Analyzer::new(s, true)?.is_valid(s)?)
+}
+
+/// The volume of the solids, with a bound for the error of each when `eps` is one, and the sum of the errors.
+fn volume(s: &Shape, eps: Option<f64>) -> occt_gprop::Result<(f64, f64)> {
+    let (mut sum, mut error) = (0.0, 0.0);
+    for solid in Explorer::new(s, ShapeEnum::Solid, ShapeEnum::Shape) {
+        match eps {
+            None => sum += brep_gprop::volume_properties(&solid, false, false)?.mass(),
+            Some(eps) => {
+                let (v, e) = brep_gprop::volume_properties_eps(&solid, eps, false, false)?;
+                sum += v.mass();
+                error += e * v.mass().abs();
+            }
+        }
+    }
+    Ok((sum, error))
+}
+
+/// Has the operation taken away or added more than its surfaces enclose with the edges? `BRepCheck` does not see surfaces that
+/// cross each other, or a body that is turned inside out by them. A body whose volume cannot be told is not refused.
+fn changes_too_much(b: &Builder, made: &Shape) -> bool {
+    let differs = |eps: Option<f64>, most: f64| -> occt_gprop::Result<bool> {
+        let ((before, e1), (after, e2)) = (volume(b.given_shape(), eps)?, volume(made, eps)?);
+        Ok((after - before).abs() > most + 1.0e-4 * before.abs() + e1 + e2)
+    };
+    let Ok(most) = b.largest_change() else { return false };
+    // The plain sums can be a hundredth off beside faces that are splines.
+    differs(None, 1.1 * most).unwrap_or(false) && differs(Some(1.0e-5), 1.1 * most).unwrap_or(false)
 }
 
 /// `BRepFilletAPI_LocalOperation`.
@@ -119,8 +148,8 @@ pub trait LocalOperation {
         self.base().builder()
     }
 
-    /// `Build()`. A size that does not fit gives a damaged body in OCCT; here the operation is not done then, unless the
-    /// body given was damaged before.
+    /// `Build()`. A size that does not fit gives a damaged body in OCCT, or one whose surfaces cross; here the operation is not
+    /// done then, unless the body given was damaged before.
     fn build(&mut self) -> Result<()> {
         self.base_mut().compute()?;
         if self.base().is_done() {
@@ -129,7 +158,12 @@ pub trait LocalOperation {
             for f in Explorer::new(&shape, ShapeEnum::Face, ShapeEnum::Shape) {
                 map.add(&f);
             }
-            let damaged = !is_sound(&shape)? && is_sound(self.base().given_shape())?;
+            let given = self.base().given_shape();
+            let damaged = if is_sound(&shape)? {
+                self.base().is_repaired() && changes_too_much(self.base(), &shape) && is_sound(given)?
+            } else {
+                is_sound(given)?
+            };
             *self.make_shape_mut() = MakeShape { done: !damaged, shape, map, damaged };
         }
         Ok(())

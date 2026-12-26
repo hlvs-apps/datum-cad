@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use occt_check::analyzer::Analyzer;
-use occt_shapediff::{compare, read_text, Options, Verdict};
+use occt_shapediff::{compare, read_text, Category, Options, Verdict};
 use occt_geom::Curve;
 use occt_topo::brep::tool;
 use occt_topo::brep_tools::write;
@@ -79,6 +79,29 @@ pub fn compare_shape(name: &str, got: &Shape, want: &str) -> (Agree, String) {
         }
         Verdict::Different => (Agree::Different, format!("{first} | {worst}")),
     }
+}
+
+/// The same for a body that was cut: a line in which two faces cross may be another spline than OCCT's, for the port makes
+/// one anew that leaves the faces. Then the topology is the same, the port's tolerances are no larger, and the lines and faces
+/// are where OCCT's are, to twice the tolerance that OCCT gives its own ones (it looks at some points of a line only).
+pub fn compare_cut(name: &str, got: &Shape, want: &str) -> (Agree, String) {
+    let plain = compare_shape(name, got, want);
+    if plain.0 != Agree::Different {
+        return plain;
+    }
+    let theirs = read_text(want).expect("OCCT's text");
+    let r = compare(got, &theirs, &Options { tolerance: 1e-9, measures: false, ..Options::default() });
+    let same_topology = r.differences.iter().all(|d| match d.category {
+        Category::Structure | Category::Orientation | Category::Flags => !d.beyond,
+        Category::Type => d.what.contains("BSplineCurve: different number"),
+        _ => true,
+    });
+    let loosest = |s: &Shape| tool::max_tolerance(s, ShapeEnum::Vertex);
+    let (off, allowed) = (r.max_edge_distance.max(r.max_face_distance), loosest(&theirs));
+    if same_topology && off <= 2.0 * allowed && loosest(got) <= allowed {
+        return (Agree::Within(off), format!("other splines, OCCT's tolerance is {allowed:.1e}"));
+    }
+    (Agree::Different, format!("{} | {off:.1e} apart, OCCT's tolerance is {allowed:.1e}", plain.1))
 }
 
 fn on_an_offset_curve(s: &Shape) -> bool {

@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.3.0] - 2026-12-26
+
+### Fixed
+
+- **A sweep along an arc whose section reaches across the axis of the arc is refused (E0443).** It gave a body that goes
+  through itself, called it valid, and counted a part of its volume as negative. A section that only touches the axis is
+  swept as before.
+- **A loft that goes through itself so that its volume comes out negative is refused (E0443).** Its volume counted as 0.
+
+### Internal
+
+- **All tests of datum pass on the Rust kernel** (feature `rust-kernel`, still off by default). The kernel now looks for every
+  place where two faces cross and says so when it cannot tell. OpenCASCADE loses some of these places without a word.
+
 ## [0.44.2.0] - 2026-12-25
 
 ### Fixed

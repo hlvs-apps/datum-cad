@@ -19,7 +19,7 @@ fn ints(v: &Value) -> Vec<Vec<i64>> {
     v.as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()).collect()
 }
 fn ask(s1: &Shape, s2: Option<&Shape>, set: impl Fn(&mut ArgumentAnalyzer)) -> ArgumentAnalyzer {
-    let mut a = ArgumentAnalyzer::new();
+    let mut a = ArgumentAnalyzer::as_occt();
     a.set_shape1(s1.clone());
     if let Some(s2) = s2 {
         a.set_shape2(s2.clone());
@@ -90,7 +90,7 @@ fn run(name: &str) {
         mine.sort();
         met += mine.len();
         same("self", mine, ints(&c["self"]));
-        let mut checker = CheckerSI::new();
+        let mut checker = CheckerSI::as_occt();
         checker.set_arguments(vec![s.clone()]);
         checker.perform();
         let mine: Vec<&str> = checker.errors().iter().map(|e| e.as_str()).collect();
@@ -99,7 +99,7 @@ fn run(name: &str) {
             same(&format!("errors {mine:?} {:?} {occt:?}", checker.failure()), vec![], vec![vec![0]]);
         }
         // Turned boxes keep pairs apart that do not meet, and no others.
-        let mut by_obb = CheckerSI::new();
+        let mut by_obb = CheckerSI::as_occt();
         by_obb.set_use_obb(true);
         by_obb.set_arguments(vec![s.clone()]);
         by_obb.perform();

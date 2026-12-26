@@ -3,11 +3,11 @@
 
 use crate::measure::{measure, measure_mesh, say_box, TEST_POINTS};
 use crate::shape_text::parse;
-use crate::shapes::{boolean, build, distinct, strip_of_issue_162};
+use crate::shapes::{boolean, distinct, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
-use occt_brepextrema::nearest::{self, nearest};
+use occt_brepextrema::nearest::{self, nearest, within};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::inter::Inter;
 use occt_gp::{Dir, Lin, Pln, Pnt, Trsf};
@@ -20,7 +20,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
     let text = |i: usize| arguments.get(i).map(String::as_str).ok_or(format!("argument {i} is missing"));
     let number = |i: usize| Outcome::Ok(text(i)?.parse::<f64>()?);
     let numbers = |from: usize| arguments[from..].iter().map(|a| Ok(a.parse()?)).collect::<Outcome<Vec<f64>>>();
-    let shape = |i: usize| build(&parse(text(i)?)?);
+    let shape = |i: usize| crate::ds::operand(text(i)?);
     let known = |i: usize| Body::new(&parse(text(i)?)?);
     match text(0)? {
         what @ ("body" | "step" | "mesh") => {
@@ -43,7 +43,11 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
         }
         "whole" => {
             let s = shape(1)?;
-            measure(&s, "", None);
+            let formula = known(1).ok();
+            measure(&s, "", formula.as_ref().map(|b| b.test_points(TEST_POINTS)).as_deref());
+            if let Some(v) = formula.map(|b| b.volume(400)) {
+                say!("right_volume {} {:.1e}", v.value, v.error);
+            }
             crate::whole::check(&s, number(2)?, number(3).unwrap_or(200.0) as usize)?;
         }
         "pair" => {
@@ -61,9 +65,49 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             measure(&boolean(operation, vec![a, b])?, "", points.ok().as_deref());
         }
         "ds" => crate::ds::run(arguments)?,
+        "agree" => crate::agree::run(text(1)?, text(2)?, number(3)? as usize, number(4)? as u64, arguments.len() > 5)?,
+        "crosses" => {
+            // Whether faces of one body cross each other.
+            let mut check = occt_bop::ArgumentAnalyzer::new();
+            check.set_shape1(shape(1)?);
+            check.self_inter_mode = true;
+            check.perform();
+            say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
+        }
+        "crossing" => {
+            // A place where the two cross, as datum asks where a boolean says that they share nothing.
+            let (x, y) = (nearest::Body::new(&shape(1)?)?, nearest::Body::new(&shape(2)?)?);
+            let start = Instant::now();
+            let found = nearest::crossing(&x, &y, &Trsf::default())?;
+            say!("crossing {:?} {:.2} ms", found.map(|place| place.points[0]), start.elapsed().as_secs_f64() * 1e3);
+        }
+        "itself" => {
+            // A place where a face goes through itself.
+            for (k, face) in occt_topo::Explorer::find(&shape(1)?, ShapeEnum::Face).enumerate() {
+                let start = Instant::now();
+                let found = nearest::crossing_itself(&[occt_topo::Face::from_shape_unchecked(face)])?;
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                say!("itself {k} {:?} {ms:.2} ms", found.map(|place| (place.points[0], place.parameters)));
+            }
+        }
         "gap" => {
-            let place = nearest(&nearest::Body::new(&shape(1)?)?, &nearest::Body::new(&shape(2)?)?, &Trsf::default())?;
-            say!("gap {:.9}", place.ok_or("there is nothing to measure from")?.distance);
+            let (a, b) = (shape(1)?, shape(2)?);
+            let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);
+            let start = Instant::now();
+            let place = nearest(&x, &y, &Trsf::default())?.ok_or("there is nothing to measure from")?;
+            say!("gap {:.9}", place.distance);
+            if arguments.len() > 3 {
+                // Against the triangles of both, and whether they are nearer than a little less and a little more.
+                let off = number(3)?;
+                say!("gap_ms {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                say!("gap_triangles {:.9}", crate::apart::between(&a, &b, off)?);
+                for part in [0.98, 1.02] {
+                    let start = Instant::now();
+                    let found = within(&x, &y, &Trsf::default(), part * place.distance);
+                    let found = found.map_or("unknown".into(), |p| p.is_some().to_string());
+                    say!("within_{part} {found} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                }
+            }
         }
         "read" => {
             let s = read_step(text(1)?)?;
@@ -148,7 +192,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
     Ok(())
 }
 
-fn read_step(file: &str) -> Outcome<Shape> {
+pub fn read_step(file: &str) -> Outcome<Shape> {
     Ok(occt_step::for_datum::import_step(file, std::fs::read(file)?, &mut |s, _| Ok(s.clone()))?)
 }
 

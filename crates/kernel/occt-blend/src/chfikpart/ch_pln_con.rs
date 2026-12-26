@@ -17,7 +17,8 @@ use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
 use crate::linear::dir_unchecked;
 
-/// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine).
+/// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine). `repaired`: the angle of the chamfer on the side of
+/// `the_dis2` can be larger than a right one. OCCT takes the angle on the other side of the right one then.
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_con(
     dstr: &DataStructure,
@@ -35,6 +36,7 @@ pub fn make_chamfer_pln_con(
     first: f64,
     ofpl: Orientation,
     plandab: bool,
+    repaired: bool,
 ) -> Result<bool> {
     let angcon = con.semi_angle();
 
@@ -78,7 +80,9 @@ pub fn make_chamfer_pln_con(
     }
 
     let ouvert = dpl.dot(&dcon) >= 0.0;
-    let angle = if !ouvert {
+    let angle = if !ouvert && repaired {
+        (dis1 * angcon.cos()).atan2(dis2 - dis1 * sincon)
+    } else if !ouvert {
         if (dis1 - dis2 * sincon).abs() > precision::confusion() {
             let abscos = (dis2 - dis1 * sincon).abs();
             ((dis1 * angcon.cos()) / abscos).atan()
@@ -90,6 +94,6 @@ pub fn make_chamfer_pln_con(
     };
 
     make_ch_asym_pln_con(
-        dstr, data, pln, con, fu, lu, or1, or2, dis2, angle, spine, first, ofpl, plandab, false,
+        dstr, data, pln, con, fu, lu, or1, or2, dis2, angle, spine, first, ofpl, plandab, false, repaired,
     )
 }

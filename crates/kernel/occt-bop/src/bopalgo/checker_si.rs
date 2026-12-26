@@ -31,8 +31,17 @@ impl Default for CheckerSI {
 }
 
 impl CheckerSI {
+    /// The check that also looks for the lines that OCCT's intersector loses.
     pub fn new() -> Self {
-        let mut filler = PaveFiller::new();
+        Self::with(PaveFiller::new())
+    }
+
+    /// As OCCT does, without that search: see [`PaveFiller::as_occt`].
+    pub fn as_occt() -> Self {
+        Self::with(PaveFiller::as_occt())
+    }
+
+    fn with(mut filler: PaveFiller) -> Self {
         filler.set_non_destructive(true);
         filler.set_avoid_build_pcurve(true);
         CheckerSI { filler, level_of_check: DS::nb_interf_types() as i32 - 1, failure: None }

@@ -98,7 +98,7 @@ fn tangents_at(v: &Vertex, e1: &Edge, e2: &Edge) -> Result<(Vec3, Vec3)> {
 }
 
 fn boolean(args: Vec<Shape>, fuzzy: f64, parallel: bool) -> Option<Shape> {
-    let mut pf = PaveFiller::new();
+    let mut pf = PaveFiller::as_occt();
     pf.set_arguments(args.clone());
     pf.set_run_parallel(parallel);
     pf.set_fuzzy_value(fuzzy);
@@ -106,7 +106,7 @@ fn boolean(args: Vec<Shape>, fuzzy: f64, parallel: bool) -> Option<Shape> {
     if pf.has_errors() {
         return None;
     }
-    let mut b = BopBuilder::new();
+    let mut b = BopBuilder::as_occt();
     b.set_arguments(args);
     b.set_run_parallel(parallel);
     b.perform_with_filler(pf);
@@ -392,7 +392,7 @@ impl AdvancedEvolved {
     }
 
     fn make_volume(&self, faces: Vec<Shape>, fuzzy: Option<f64>) -> MakerVolume {
-        let mut mv = MakerVolume::new();
+        let mut mv = MakerVolume::as_occt();
         mv.builder.set_arguments(faces);
         if let Some(f) = fuzzy {
             mv.builder.set_fuzzy_value(f);
@@ -495,7 +495,7 @@ impl AdvancedEvolved {
         if kind == SurfaceType::Plane {
             let mut seen = MapOfShape::new();
             let edges: Vec<Shape> = Explorer::find(face, ShapeEnum::Edge).filter(|e| seen.add(e)).collect();
-            let mut pf = PaveFiller::new();
+            let mut pf = PaveFiller::as_occt();
             pf.set_arguments(edges.clone());
             pf.set_run_parallel(self.is_parallel);
             pf.perform();
@@ -503,7 +503,7 @@ impl AdvancedEvolved {
                 faces.push(whole);
                 return Ok(());
             }
-            let mut b = BopBuilder::new();
+            let mut b = BopBuilder::as_occt();
             b.set_arguments(edges);
             b.set_run_parallel(self.is_parallel);
             b.perform_with_filler(pf);
@@ -528,14 +528,14 @@ impl AdvancedEvolved {
         let mut all_edges = Vec::new();
         for w in children(&forward) {
             let edges: Vec<Shape> = Explorer::find(&w, ShapeEnum::Edge).collect();
-            let mut pf = PaveFiller::new();
+            let mut pf = PaveFiller::as_occt();
             pf.set_arguments(edges.clone());
             pf.set_fuzzy_value(self.fuzzy_value);
             pf.perform();
             if pf.has_errors() || pf.ds().nb_shapes() == pf.ds().nb_source_shapes() {
                 continue;
             }
-            let mut b = BopBuilder::new();
+            let mut b = BopBuilder::as_occt();
             b.set_arguments(edges.clone());
             b.set_run_parallel(self.is_parallel);
             b.set_non_destructive(true);

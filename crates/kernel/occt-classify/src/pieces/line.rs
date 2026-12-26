@@ -164,6 +164,10 @@ impl Crosser {
                     Settled::Unknown => {}
                 }
             }
+            // (Where two parts of a spline meet with one normal nothing is touched: the parts themselves tell the crossing.)
+            if node.reach < POINT && !self.part.bends_at(sheet, piece.middle)? {
+                continue;
+            }
             if node.reach < POINT || looks > MOST {
                 return Ok(Met::Touches(2.0 * POINT));
             }

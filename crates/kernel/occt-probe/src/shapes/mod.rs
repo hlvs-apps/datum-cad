@@ -145,7 +145,8 @@ pub fn boolean(op: Operation, mut s: Vec<Shape>) -> Outcome<Shape> {
     b.build();
     if b.has_errors() {
         let kinds: Vec<_> = b.report().errors().iter().map(|a| a.kind).collect();
-        return Err(format!("boolean: {kinds:?}").into());
+        let why = b.report().errors().iter().find_map(|a| a.why.clone()).unwrap_or_default();
+        return Err(format!("boolean: {kinds:?} {why}").into());
     }
     if !b.is_done() {
         return Err("boolean: not done".into());

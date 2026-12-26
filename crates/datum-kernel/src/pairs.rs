@@ -135,7 +135,8 @@ fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
 /// each other too, so that a place in two of `xs` counts once.
 fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
-    let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
+    let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))
+        .map_err(Failure::without_code)?;
     Ok(Shared {
         volume: measured_volume_of(made.shape())?,
         body: Some(made.shape().clone()),
@@ -220,7 +221,8 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
     Ok(least)
 }
 
-/// A place where a face of the one goes through the other.
+/// A place where a face of the one goes through the other, by a search of its own that ends soon. (The boolean looks for all
+/// of them, and says so itself when it cannot tell.)
 fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
     let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
     let point = place.map(|place| place.points[0].transformed(a.place().transformation()));

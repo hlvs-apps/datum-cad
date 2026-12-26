@@ -135,7 +135,7 @@ fn has_drawn_up_bezier(s: &Shape) -> bool {
 /// The faults that one mode of BOPAlgo_ArgumentAnalyzer finds: [status, numbers of the sub-shapes...].
 fn analyze(s: &Shape, set: impl Fn(&mut ArgumentAnalyzer)) -> Pairs {
     let m = map_of(s);
-    let mut a = ArgumentAnalyzer::new();
+    let mut a = ArgumentAnalyzer::as_occt();
     a.set_shape1(s.clone());
     a.operation = Operation::Fuse;
     set(&mut a);
