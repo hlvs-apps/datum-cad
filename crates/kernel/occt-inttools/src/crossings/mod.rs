@@ -30,7 +30,7 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
-use contact::{branches, sides, sides_within};
+use contact::{branches, parting, sides, sides_within};
 pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
@@ -83,6 +83,8 @@ pub(crate) struct Search<'a> {
     tracks: Vec<Track>,
     /// The numbers of the known curves that the first tracks are.
     known: Vec<usize>,
+    /// Those of them that are no line or circle or the like, but laid through points.
+    laid: Vec<usize>,
     lost: Lost,
 }
 
@@ -93,7 +95,7 @@ impl<'a> Search<'a> {
             [s.is_u_periodic().then(|| s.u_period().ok()).flatten(), s.is_v_periodic().then(|| s.v_period().ok()).flatten()]
         };
         let ([a0, a1], [b0, b1]) = (of(a), of(b));
-        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), known: Vec::new(), lost: Lost::default() }
+        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), known: Vec::new(), laid: Vec::new(), lost: Lost::default() }
     }
 
     /// A curve that is known already, with its number. No if it is too short to say that the line is known where it is.
@@ -133,6 +135,9 @@ impl<'a> Search<'a> {
         }
         self.tracks.push(Track(at));
         self.known.push(number);
+        if matches!(**c3, occt_geom::Curve::BSpline(_)) {
+            self.laid.push(number);
+        }
         Ok(true)
     }
 
@@ -196,6 +201,8 @@ impl<'a> Search<'a> {
         if let Some([a, b]) = parts.filter(|_| self.lost.left == 0) {
             self.look_at_pieces(a, b)?;
         }
+        self.drop_doubles();
+        self.drop_loose();
         self.go_on();
         self.at_touches();
         self.over_seams();
@@ -260,6 +267,10 @@ impl<'a> Search<'a> {
                 Verdict::Open(_) if small => self.lost.specks += 1,
                 verdict => {
                     let (first, across) = match verdict {
+                        _ if tips_meet((p, pp), (q, qq)) => {
+                            let first = p.reach >= q.reach;
+                            (first, if first { tip(p, pp) } else { tip(q, qq) }.map_or(0, |(across, _)| across))
+                        }
                         Verdict::Open(Some(cut)) | Verdict::Single(Some(cut)) => cut,
                         // The one that is bent more, unless it is much smaller already.
                         _ => {
@@ -302,6 +313,79 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Where the surfaces only touch, a line may lie anywhere between the places where they come apart, and OCCT finds some
+    /// twice: once along a seam, and once by its steps. The faces between the two would be slivers. One of them goes, first
+    /// the one that was laid through points.
+    fn drop_doubles(&mut self) {
+        for laid in [true, false] {
+            for k in (0..self.known.len()).rev().filter(|&k| self.laid.contains(&self.known[k]) == laid).collect::<Vec<_>>() {
+                occt_parallel::tick();
+                let track = self.tracks.remove(k);
+                let last = track.0.len() - 1;
+                let nine: [&Uv; 9] = std::array::from_fn(|i| &track.0[last * i / 8]);
+                // (How far they are together is not seen at an end that lies on a border.)
+                let together = nine[1..8].iter().try_fold(f64::INFINITY, |least, x| match parting(self.two, self.tol, x, 1e4) {
+                    Some([Some((a, near)), Some((b, far))]) if a == b => Some(least.min(near).min(far)),
+                    _ => None,
+                });
+                let goes_by = |x: &Uv, aside: f64| self.tracks.iter().any(|t| self.runs_beside(t, x, aside).next().is_some());
+                if together.is_some_and(|aside| nine.iter().all(|x| goes_by(x, aside))) {
+                    self.lost.gone.push(self.known.remove(k));
+                } else {
+                    self.tracks.insert(k, track);
+                }
+            }
+        }
+    }
+
+    /// Whether `x` is on the border of a face in this direction, or nearer to it than `near`.
+    fn is_at_border(&self, x: &Uv, i: usize, near: f64) -> bool {
+        let room = (x[i] - self.two.lo[i]).min(self.two.hi[i] - x[i]);
+        room < 1e-6 * self.two.width(i) || self.two.ders(x).is_some_and(|g| room * length(g.d[i]) < near)
+    }
+
+    /// Of a line where the surfaces only touch OCCT finds a stretch here and there, by the last digits. One that ends within
+    /// both faces, where nothing goes on, is the border of nothing: it goes, and then what went on from it alone. So does one
+    /// that comes back to where it began, but beside its own begin: that would be two corners, with no line between them.
+    fn drop_loose(&mut self) {
+        let near = 100.0 * self.tol;
+        // The known lines along which the surfaces only touch, with their ends that lie on no border. A seam is none.
+        let mut touching: Vec<(usize, [Option<V>; 2])> = Vec::new();
+        let mut places: Vec<Option<[V; 2]>> = Vec::new();
+        for (k, t) in self.tracks.iter().enumerate() {
+            let place = |x: Option<&Uv>| x.and_then(|x| self.two.ders(x)).map(|g| g.p);
+            let ends = place(t.0.first()).zip(place(t.0.last()));
+            places.push(ends.map(|(p, q)| [p, q]));
+            let Some((p, q)) = ends.filter(|(p, q)| k < self.known.len() && length(sub(*p, *q)) > self.tol) else { continue };
+            let (at, last) = (&t.0, t.0.len() - 1);
+            // (It may be no more than that in its middle, where two lines nearly meet.)
+            if last == 0 || !(1..8).all(|i| self.is_contact(&at[(last * i).div_ceil(8)])) {
+                continue;
+            }
+            // (Where they touch in a point alone it is a small loop, which may just not close: the surfaces do not come
+            // apart within it. A long line round a drum may just not close, too.)
+            let far = at.iter().filter_map(|x| Some(length(sub(place(Some(x))?, p)))).fold(0.0, f64::max);
+            let is_open = length(sub(p, q)) > 0.5 * self.size(at);
+            let ends = [(at[0], p), (at[last], q)].map(|(x, p)| {
+                let on_border = (0..4).any(|i| !self.two.closed[i] && self.is_at_border(&x, i, near));
+                let opens = || matches!(sides_within(self.two, 10.0 * self.tol, &x, 0.5 * far), Some([Some(_), Some(_)]));
+                (!on_border && self.is_contact(&x) && (is_open || opens())).then_some(p)
+            });
+            touching.push((k, ends));
+        }
+        loop {
+            occt_parallel::tick();
+            let goes_on = |k: usize, p: V| {
+                places.iter().enumerate().any(|(n, ends)| n != k && ends.iter().flatten().any(|q| length(sub(*q, p)) < near))
+            };
+            let loose = touching.iter().position(|(k, ends)| ends.iter().flatten().any(|p| !goes_on(*k, *p)));
+            let Some(n) = loose else { return };
+            let (k, _) = touching.swap_remove(n);
+            places[k] = None;
+            self.lost.gone.push(self.known[k]);
+        }
+    }
+
     /// Known lines that end inside both faces, where no other line begins and the surfaces do not touch, are followed on.
     fn go_on(&mut self) {
         let place = |x: &Uv| self.two.ders(x).map(|g| g.p);
@@ -331,27 +415,13 @@ impl<'a> Search<'a> {
                 }
                 continue;
             }
-            // Of a line where the surfaces only touch OCCT finds a stretch here and there, by the last digits. One that ends
-            // within both faces is the border of nothing.
-            let touches = self.is_contact(&at[last / 2]);
             for (x, beside) in [(at[0], at[1]), (at[last], at[last - 1])] {
                 let Some(g) = self.two.ders(&x) else { continue };
-                let at_border = |i: usize| {
-                    let room = (x[i] - self.two.lo[i]).min(self.two.hi[i] - x[i]);
-                    room < 1e-6 * self.two.width(i) || room * length(g.d[i]) < near
-                };
                 let goes_on = |(n, _, p): &(usize, Uv, V)| *n != k && length(sub(*p, g.p)) < near;
-                if (0..4).any(at_border) || ends.iter().any(goes_on) {
+                if (0..4).any(|i| self.is_at_border(&x, i, near)) || ends.iter().any(goes_on) {
                     continue;
                 }
-                if touches && self.is_contact(&x) {
-                    // (Where they touch in a point alone it is a small loop, which may just not close: the surfaces do not come
-                    // apart within it. A long line round a drum may just not close, too.)
-                    let from = place(&at[0]);
-                    let far = at.iter().filter_map(|x| Some(length(sub(place(x)?, from?)))).fold(0.0, f64::max);
-                    let opens = || matches!(sides_within(self.two, 10.0 * self.tol, &x, 0.5 * far), Some([Some(_), Some(_)]));
-                    let is_stretch = gap > 0.5 * self.size(at) || opens();
-                    self.lost.gone.extend(self.known.get(k).filter(|k| is_stretch && !self.lost.gone.contains(k)));
+                if self.is_contact(&at[last / 2]) && self.is_contact(&x) {
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
@@ -643,6 +713,11 @@ impl<'a> Search<'a> {
 
     /// The numbers of the steps of a line that go through `x`.
     fn runs_through<'b>(&'b self, t: &'b Track, x: &'b Uv) -> impl Iterator<Item = usize> + 'b {
+        self.runs_beside(t, x, 0.0)
+    }
+
+    /// The same for those that go by it no farther than `aside`.
+    fn runs_beside<'b>(&'b self, t: &'b Track, x: &'b Uv, aside: f64) -> impl Iterator<Item = usize> + 'b {
         let at = |x: &Uv| self.two.ders(x).map(|g| g.p);
         let place = at(x);
         let goes = move |n: usize, w: &[Uv]| -> Option<bool> {
@@ -657,7 +732,8 @@ impl<'a> Search<'a> {
                 let (low, high) = (a[i].min(b[i]), a[i].max(b[i]));
                 let room = 0.5 * (high - low) + 0.02 * self.two.width(i);
                 let off = |x: f64| x >= low - room && x <= high + room;
-                off(x[i]) || self.period[i].is_some_and(|p| off(x[i] - p) || off(x[i] + p))
+                let round = self.period[i].or_else(|| self.two.closed[i].then(|| self.two.width(i)));
+                off(x[i]) || round.is_some_and(|p| off(x[i] - p) || off(x[i] + p))
             });
             if !near {
                 return None;
@@ -671,14 +747,18 @@ impl<'a> Search<'a> {
             let dir = times(chord, 1.0 / size);
             let part = dot(sub(here, p), dir) / size;
             // (Beyond its ends a line is not known.)
-            let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
+            let beyond = |is_end: bool| if is_end { ((10.0 * self.tol).max(aside) / size).min(0.05) } else { 0.05 };
             let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
-            if !ends.contains(&part) || length(along(sub(here, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
+            let off = length(along(sub(here, p), -part * size, dir));
+            if !ends.contains(&part) || off > 0.3 * size + (10.0 * self.tol).max(aside) {
                 return None;
             }
             let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
-            let y = self.two.solve(guess, &Fix::Ahead(here, dir, 0.0)).and_then(|y| at(&y))?;
-            Some(length(sub(y, here)) < 2.0 * self.tol + 1e-3 * size.min(1e-3))
+            let Some(y) = self.two.solve(guess, &Fix::Ahead(here, dir, 0.0)).and_then(|y| at(&y)) else {
+                // (There may be none beside a seam where a surface ends.)
+                return Some(off < aside);
+            };
+            Some(length(sub(y, here)) < (2.0 * self.tol + 1e-3 * size.min(1e-3)).max(aside))
         };
         t.0.windows(2).enumerate().filter(move |(n, w)| goes(*n, w) == Some(true)).map(|(n, _)| n)
     }
@@ -769,6 +849,23 @@ pub(crate) fn is_finite(x: f64) -> bool {
 /// Which parameter to cut a piece across: the one it is bent along, if that is what matters.
 fn across(node: &Node, piece: &Piece) -> usize {
     piece.across(node, node.off > 0.02 * node.reach)
+}
+
+/// Whether the points in which both pieces end are in one place, for their size. Cuts through such a point leave pieces that
+/// meet there again, twice as many each time: only cuts round it part them.
+fn tips_meet(a: (&Node, &Piece), b: (&Node, &Piece)) -> bool {
+    tip(a.0, a.1).zip(tip(b.0, b.1)).is_some_and(|((_, p), (_, q))| length(sub(p, q)) < 0.1 * a.0.reach.min(b.0.reach))
+}
+
+/// Where a whole side of a piece is one point, as at the tip of a cone: the parameter that leads there, and the point.
+fn tip(node: &Node, piece: &Piece) -> Option<(usize, V)> {
+    let [uu, uv, vv] = piece.second;
+    let sides = [(0, 1, vv), (0, 1, vv), (1, 0, uu), (1, 0, uu)].into_iter().zip([-1.0, 1.0, -1.0, 1.0]);
+    sides.filter(|_| node.count > 1).find_map(|((k, to, bend), s)| {
+        let wide = length(node.axes[k]);
+        let point = along(along(node.centre, s, node.axes[to]), 0.5, bend);
+        (length(along(node.axes[k], s, uv)) < 1e-6 * wide).then_some((to, point))
+    })
 }
 
 fn solve3(mut m: [[f64; 4]; 3]) -> Option<V> {

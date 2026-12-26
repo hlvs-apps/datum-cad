@@ -66,6 +66,9 @@ fn contacts(r: f64) -> Vec<(&'static str, Body, Body, f64)> {
         twice("the same cone turned", cone([0., 0., 0.], Z, r, 1.5 * r, 6.)),
         twice("the same ring turned", ring([0., 0., 0.], Z, r + 2., 1.)),
         ("a ring in a ring that touch", ring([0., 0., 0.], Z, r + 2., 1.), ring([0., 0., 0.5], Z, r + 2., 0.5), PI * PI * (r + 2.) / 2.),
+        ("a ring on a ring aslant", ring([0., 0., 0.], Z, r + 2., 1.), ring([0., 0., 1.5 * 0.7f64.sin()], Z, r + 2. + 1.5 * 0.7f64.cos(), 0.5), 0.),
+        ("a cone in a cone that touch", cone([0., 0., 0.], Z, r + 3., r, 6.), cone([1., 0., 0.], Z, r + 2., r - 1., 6.), 2. * PI * ((r + 2.) * (r + 2.) + (r + 2.) * (r - 1.) + (r - 1.) * (r - 1.))),
+        ("a cone on the tip of a cone", cone([0., 0., 0.], Z, r, 0., 6.), cone([0., 0., 12.], [0., 0., -1.], r, 0., 6.), 0.),
         ("a ball on a block", plate(), ball([0., 0., r], r), 0.),
         ("a drum that lies on a block", plate(), drum([-3., 0., r], X, r, 6.), 0.),
         ("a drum that stands on a block", plate(), drum([0., 0., 0.], Z, r, 6.), 0.),
@@ -105,6 +108,11 @@ fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<Strin
 
 /// The same with the first or the second body as a copy with splines for surfaces.
 fn faults_as(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool; 2]) -> BTreeMap<String, Vec<u32>> {
+    faults_beside(name, places, size, splines, [0.; 3])
+}
+
+/// The same with the second body moved away by `aside`.
+fn faults_beside(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool; 2], aside: [f64; 3]) -> BTreeMap<String, Vec<u32>> {
     let mut bad = BTreeMap::<String, Vec<u32>>::new();
     for i in places {
         let r = [1.0, 2.0, 2.5, 5.0][(i % 4) as usize];
@@ -112,6 +120,9 @@ fn faults_as(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool
         for (body, _) in [(&mut a, splines[0]), (&mut b, splines[1])].into_iter().filter(|x| x.1) {
             body.0 = occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&body.0).unwrap().shape().clone();
         }
+        let mut hair = Trsf::default();
+        hair.set_translation(&Vec3::new(aside[0], aside[1], aside[2]));
+        b.0 = b.0.moved(&Location::new(&hair));
         let mut t = place(i);
         t.set_scale_factor(size).unwrap();
         let moved = |s: &Shape, copy: bool| match copy {
@@ -171,6 +182,29 @@ fn faces_that_touch_along_a_line_are_not_refused() {
         .flat_map(|name| [[false; 2], [false, true], [true, false], [true; 2]].map(|splines| (name, splines, faults_as(name, 1..3, 1., splines))))
         .filter(|(.., f)| !f.is_empty())
         .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// Rounding moves a body by a hair, and then OCCT finds a line of contact in stretches, twice, or as a loop that does not
+/// close. The ball that just fits into a ring was their whole common then, in OCCT too.
+#[test]
+fn bodies_that_miss_their_contact_by_a_hair_are_no_worse() {
+    let names = [
+        "a ball in a ring", "a ring on a ring aslant", "a ring in a ring that touch", "a ring round a drum", "a cone in a cone that touch",
+        "a cone on the tip of a cone", "a drum in a drum that touch",
+    ];
+    let hairs = [[3e-11, 1e-11, -2e-11], [-6e-10, 5e-10, 6e-10], [7e-9, 0., -7e-9]];
+    let mut bad = Vec::new();
+    for (name, aside) in names.iter().flat_map(|name| hairs.map(|aside| (name, aside))) {
+        for splines in [[false; 2], [true, false]] {
+            let faults = faults_beside(name, 1..3, 1., splines, aside);
+            if !faults.is_empty() {
+                bad.push((name, aside, splines, faults));
+            }
+        }
+    }
+    // (The angle between two faces that touch along their edge says nothing of which lies inside.)
+    bad.extend([(&"a ring on a ring", [0.; 3], [false; 2], faults("a ring on a ring", 0..4, 1.))].into_iter().filter(|x| !x.3.is_empty()));
     assert!(bad.is_empty(), "{bad:?}");
 }
 

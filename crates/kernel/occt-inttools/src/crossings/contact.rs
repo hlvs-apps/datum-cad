@@ -13,13 +13,18 @@ pub(super) fn sides(two: &Two, tol: f64, x: &Uv) -> Option<[Option<bool>; 2]> {
 
 /// The same no farther than `most` from the line.
 pub(super) fn sides_within(two: &Two, tol: f64, x: &Uv, most: f64) -> Option<[Option<bool>; 2]> {
+    parting(two, tol, x, most).map(|sides| sides.map(|side| side.map(|(above, _)| above)))
+}
+
+/// The same, with how far from the line that is.
+pub(super) fn parting(two: &Two, tol: f64, x: &Uv, most: f64) -> Option<[Option<(bool, f64)>; 2]> {
     let g = two.ders(x)?;
     let unit = |v: V| times(v, 1.0 / length(v));
     let (m, n) = (unit(cross(g.d[0], g.d[1])), unit(cross(g.d[2], g.d[3])));
     let line = cross(m, n);
     // (At a larger angle they are apart by the tolerance at once.)
     if length(line).is_nan() || length(line) > 0.01 {
-        return Some([Some(false), Some(true)]);
+        return Some([Some((false, 0.0)), Some((true, 0.0))]);
     }
     if length(line) == 0.0 {
         return Some([None; 2]);
@@ -36,7 +41,7 @@ pub(super) fn sides_within(two: &Two, tol: f64, x: &Uv, most: f64) -> Option<[Op
             let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
             let gap = gap_at(two, at, &mut below)?;
             if gap.abs() > room {
-                *above = Some(gap > 0.0);
+                *above = Some((gap > 0.0, far));
                 break;
             }
             let at = [at[0], at[1], below[0], below[1]];
