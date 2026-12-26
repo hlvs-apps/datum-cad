@@ -58,7 +58,8 @@ impl Point {
         // Where the surfaces touch the line goes on as it came.
         let t = if length(t) > 1e-7 { times(t, 1.0 / length(t)) } else { times(like, 1.0 / length(like)) };
         let way = if dot(t, like) < 0.0 { times(t, -1.0) } else { t };
-        Some(Point { p: g.p, x, way, rate: Two::rates(&g, way)? })
+        // (In the pole of a surface nothing says how fast the angle changes.)
+        Some(Point { p: g.p, x, way, rate: Two::rates(&g, way).unwrap_or([0.0; 4]) })
     }
 
     /// The point of the line between two that are near each other.
