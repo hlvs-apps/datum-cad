@@ -30,7 +30,7 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
-use contact::{branches, sides};
+use contact::{branches, sides, sides_within};
 pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
@@ -345,8 +345,12 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 if touches && self.is_contact(&x) {
-                    // (Where they touch in a point alone it is a small loop, which may just not close.)
-                    let is_stretch = gap > 0.5 * self.size(at);
+                    // (Where they touch in a point alone it is a small loop, which may just not close: the surfaces do not come
+                    // apart within it. A long line round a drum may just not close, too.)
+                    let from = place(&at[0]);
+                    let far = at.iter().filter_map(|x| Some(length(sub(place(x)?, from?)))).fold(0.0, f64::max);
+                    let opens = || matches!(sides_within(self.two, 10.0 * self.tol, &x, 0.5 * far), Some([Some(_), Some(_)]));
+                    let is_stretch = gap > 0.5 * self.size(at) || opens();
                     self.lost.gone.extend(self.known.get(k).filter(|k| is_stretch && !self.lost.gone.contains(k)));
                     continue;
                 }

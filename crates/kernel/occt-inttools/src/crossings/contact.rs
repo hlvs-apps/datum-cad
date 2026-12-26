@@ -8,6 +8,11 @@ use occt_intss::intpatch::intersection::two::{Two, Uv};
 /// Whether the first surface is above the second one on either side of the line that both have in `x`, where they first come
 /// farther apart than the tolerance. A side where they do not is told by None.
 pub(super) fn sides(two: &Two, tol: f64, x: &Uv) -> Option<[Option<bool>; 2]> {
+    sides_within(two, tol, x, 1e4)
+}
+
+/// The same no farther than `most` from the line.
+pub(super) fn sides_within(two: &Two, tol: f64, x: &Uv, most: f64) -> Option<[Option<bool>; 2]> {
     let g = two.ders(x)?;
     let unit = |v: V| times(v, 1.0 / length(v));
     let (m, n) = (unit(cross(g.d[0], g.d[1])), unit(cross(g.d[2], g.d[3])));
@@ -26,7 +31,7 @@ pub(super) fn sides(two: &Two, tol: f64, x: &Uv) -> Option<[Option<bool>; 2]> {
     let mut above = [None; 2];
     for (above, side) in above.iter_mut().zip([-1.0, 1.0]) {
         let (mut far, mut below) = (1e-5, [x[2], x[3]]);
-        while far < 1e4 {
+        while far < most {
             occt_parallel::tick();
             let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
             let gap = gap_at(two, at, &mut below)?;
