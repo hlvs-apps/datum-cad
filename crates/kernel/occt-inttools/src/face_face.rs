@@ -392,8 +392,19 @@ impl FaceFace {
     fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface, asked: [bool; 2]) -> Result<bool> {
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
         let astray = if asked == [true; 2] { crossings::ASTRAY } else { precision::confusion() };
+        let quadrics = quadric(hs1).and_then(|a| Ok([a, quadric(hs2)?])).ok();
         for c in &mut self.my_seq_of_curve {
             let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > astray) else { continue };
+            if let Some(q) = quadrics.as_ref().filter(|q| crossings::is_exact(c, q)) {
+                // OCCT's curve on a ball is that far off beside a pole. It is good for a line that goes through the pole.
+                if !crossings::passes_a_pole(c, q, self.my_tol, off)? {
+                    continue;
+                }
+                if let Some(new) = crossings::laid_anew(c, q, [s1, s2])? {
+                    *c = new;
+                    continue;
+                }
+            }
             let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
             match crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off)? {
                 Some(new) => *c = new,
@@ -1451,27 +1462,23 @@ fn is_treat_analytic(s1: &SurfaceAdaptor, s2: &SurfaceAdaptor, tol: f64) -> Resu
     }
 }
 
+fn quadric(hs: &GeomAdaptorSurface) -> Result<Quadric> {
+    Ok(match hs.get_type() {
+        SurfaceType::Plane => Quadric::from_plane(&hs.plane()?),
+        SurfaceType::Cylinder => Quadric::from_cylinder(&hs.cylinder()?),
+        SurfaceType::Cone => Quadric::from_cone(&hs.cone()?),
+        SurfaceType::Sphere => Quadric::from_sphere(&hs.sphere()?),
+        SurfaceType::Torus => Quadric::from_torus(&hs.torus()?),
+        _ => return Err(Error::Construction("FaceFace::Parameters")),
+    })
+}
+
 fn surf_parameters(
     hs1: &GeomAdaptorSurface,
     hs2: &GeomAdaptorSurface,
     ptref: &Pnt,
 ) -> Result<(f64, f64, f64, f64)> {
-    let q1 = match hs1.get_type() {
-        SurfaceType::Plane => Quadric::from_plane(&hs1.plane()?),
-        SurfaceType::Cylinder => Quadric::from_cylinder(&hs1.cylinder()?),
-        SurfaceType::Cone => Quadric::from_cone(&hs1.cone()?),
-        SurfaceType::Sphere => Quadric::from_sphere(&hs1.sphere()?),
-        SurfaceType::Torus => Quadric::from_torus(&hs1.torus()?),
-        _ => return Err(Error::Construction("FaceFace::Parameters")),
-    };
-    let q2 = match hs2.get_type() {
-        SurfaceType::Plane => Quadric::from_plane(&hs2.plane()?),
-        SurfaceType::Cylinder => Quadric::from_cylinder(&hs2.cylinder()?),
-        SurfaceType::Cone => Quadric::from_cone(&hs2.cone()?),
-        SurfaceType::Sphere => Quadric::from_sphere(&hs2.sphere()?),
-        SurfaceType::Torus => Quadric::from_torus(&hs2.torus()?),
-        _ => return Err(Error::Construction("FaceFace::Parameters")),
-    };
+    let (q1, q2) = (quadric(hs1)?, quadric(hs2)?);
     let (u1, v1) = q1.parameters(ptref);
     let (u2, v2) = q2.parameters(ptref);
     Ok((u1, v1, u2, v2))

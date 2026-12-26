@@ -163,6 +163,16 @@ impl Quadric {
         pp
     }
 
+    /// Not in OCCT: the places where every angle gives the same point: the poles of a ball, the tip of a cone.
+    pub fn points(&self) -> Vec<Pnt> {
+        let on_axis = |by: f64| self.ax3.location().translated(&(Vec3::from_dir(self.ax3.direction()) * by));
+        match self.typ {
+            SurfaceType::Sphere => vec![on_axis(self.prm1), on_axis(-self.prm1)],
+            SurfaceType::Cone => vec![on_axis(-self.prm1 / self.prm2.tan())],
+            _ => Vec::new(),
+        }
+    }
+
     /// Distance(P): the signed distance (plane: the plane equation; cone: divided by cos of the semi-angle).
     pub fn distance(&self, p: &Pnt) -> f64 {
         match self.typ {

@@ -9,16 +9,18 @@ use std::sync::Arc;
 
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_classify::pieces::vec3::{cross, dot, length, sub, times, V};
+use occt_extrema::ProjectPointOnCurve;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{BSplineCurve, Curve, GeomCurve, GeomSurface, HCurve, HSurface};
 use occt_geomint::knot_tools::define_par_type;
 use occt_geomint::WLApprox;
-use occt_gp::Pnt;
+use occt_gp::{Pnt, Pnt2d};
 use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 use occt_intss::intpatch::line::LineTrans;
 use occt_intss::intpatch::wline::WLine;
 use occt_intss::intsurf::line_on_2s::LineOn2S;
 use occt_intss::intsurf::pnt_on_2s::PntOn2S;
+use occt_intss::intsurf::quadric::Quadric;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
@@ -239,6 +241,117 @@ fn far_at(c: &Curve3d, surfaces: [&HSurface; 2], t: f64) -> Result<[f64; 2]> {
     let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok([0.0; 2]) };
     let (p, x, y) = (c3.d0(t)?, p1.d0(t)?, p2.d0(t)?);
     Ok([surfaces[0].d0(x.x(), x.y())?.distance(&p), surfaces[1].d0(y.x(), y.y())?.distance(&p)])
+}
+
+/// Whether the curve in space is a line, a circle or another conic that lies in both surfaces.
+pub(crate) fn is_exact(c: &Curve3d, surfaces: &[Quadric; 2]) -> bool {
+    let Some(c3) = c.curve() else { return false };
+    let whole = if let Curve::Trimmed(t) = &**c3 { t.basis_curve() } else { c3 };
+    if !matches!(**whole, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::Hyperbola(_) | Curve::Parabola(_)) {
+        return false;
+    }
+    let ts = samples(c);
+    !ts.is_empty() && ts.iter().all(|t| c3.d0(*t).is_ok_and(|p| surfaces.iter().all(|s| s.distance(&p).abs() <= ASTRAY)))
+}
+
+/// Whether the curve in space passes beside a pole of a ball or the tip of a cone, farther than `tol` from it but not much farther
+/// than its curves on the surfaces are `off`. Those may go through the pole then, or around it on the wrong side.
+pub(crate) fn passes_a_pole(c: &Curve3d, surfaces: &[Quadric; 2], tol: f64, off: f64) -> Result<bool> {
+    let Some(c3) = c.curve() else { return Ok(false) };
+    let (from, to) = (c3.first_parameter(), c3.last_parameter());
+    for p in surfaces.iter().flat_map(Quadric::points) {
+        let mut aside = c3.d0(from)?.distance(&p).min(c3.d0(to)?.distance(&p));
+        let on = ProjectPointOnCurve::with_range(&p, c3, from, to)?;
+        if on.nb_points() > 0 {
+            aside = aside.min(on.lower_distance()?);
+        }
+        if aside > tol && aside <= 2.0 * off {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The curve `c`, which is exact in space, with new curves on the surfaces where they are off by more than [`ASTRAY`]: cubic
+/// pieces, the shorter the faster the angle turns. None if that does not settle.
+pub(crate) fn laid_anew(c: &Curve3d, quadrics: &[Quadric; 2], surfaces: [&HSurface; 2]) -> Result<Option<Curve3d>> {
+    let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(None) };
+    let mut flat = [p1.clone(), p2.clone()];
+    for k in 0..2 {
+        let one = |t: f64| far_at(c, surfaces, t).map(|far| far[k]);
+        let far = samples(c).into_iter().map(one).collect::<Result<Vec<f64>>>()?;
+        if far.into_iter().fold(0.0, f64::max) > ASTRAY {
+            let Some(new) = laid_on(c3, &flat[k], &quadrics[k], surfaces[k])? else { return Ok(None) };
+            flat[k] = new;
+        }
+    }
+    let [a, b] = flat;
+    Ok(Some(Curve3d::new(Some(c3.clone()), Some(a), Some(b), c.tolerance(), c.tangential_tolerance())))
+}
+
+/// `old` tells how many turns to add to the angles.
+fn laid_on(c3: &HCurve, old: &HCurve2d, q: &Quadric, s: &HSurface) -> Result<Option<HCurve2d>> {
+    let period = [s.is_u_periodic().then(|| s.u_period()).transpose()?, s.is_v_periodic().then(|| s.v_period()).transpose()?];
+    // The parameters at `t` and how fast they change, with the angles as near as can be to `like`.
+    let at = |t: f64, like: [f64; 2]| -> Result<Option<[[f64; 2]; 2]>> {
+        let d = c3.d1(t)?;
+        let (u, v) = q.parameters(&d.p);
+        let mut x = [u, v];
+        for i in 0..2 {
+            x[i] -= period[i].map_or(0.0, |p| ((x[i] - like[i]) / p).round() * p);
+        }
+        let g = s.d1(x[0], x[1])?;
+        let [a, b, way] = [&g.d1u, &g.d1v, &d.d1].map(|w| [w.x(), w.y(), w.z()]);
+        let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+        let det = aa * bb - ab * ab;
+        let rate = [bb * dot(a, way) - ab * dot(b, way), aa * dot(b, way) - ab * dot(a, way)].map(|r| r / det);
+        Ok(rate.iter().all(|r| r.is_finite()).then_some([x, rate]))
+    };
+    let (from, to) = (c3.first_parameter(), c3.last_parameter());
+    let middle = 0.5 * (from + to);
+    let x = old.d0(middle)?;
+    let Some(start) = at(middle, [x.x(), x.y()])? else { return Ok(None) };
+    // Both ways from the middle, so that the angles follow each other.
+    let mut halves = [Vec::new(), Vec::new()];
+    for (half, end) in halves.iter_mut().zip([from, to]) {
+        let mut open: Vec<f64> = vec![end, middle + 0.75 * (end - middle), middle + 0.5 * (end - middle), middle + 0.25 * (end - middle)];
+        let mut last = (middle, start);
+        half.push(last);
+        while let Some(t) = open.pop() {
+            if half.len() + open.len() > MOST_POINTS {
+                return Ok(None);
+            }
+            let Some(next) = at(t, last.1[0])? else { return Ok(None) };
+            let step = t - last.0;
+            let mut good = (0..2).all(|i| period[i].is_none_or(|p| (next[0][i] - last.1[0][i]).abs() < 0.25 * p));
+            for w in [0.25, 0.5, 0.75] {
+                let x: [f64; 2] = std::array::from_fn(|i| {
+                    let (a, b, r, s) = (last.1[0][i], next[0][i], step * last.1[1][i], step * next[1][i]);
+                    a + w * (r + w * (3.0 * (b - a) - 2.0 * r - s + w * (r + s - 2.0 * (b - a))))
+                });
+                good = good && s.d0(x[0], x[1])?.distance(&c3.d0(last.0 + w * step)?) <= 0.1 * occt_gp::precision::confusion();
+            }
+            if good {
+                last = (t, next);
+                half.push(last);
+            } else {
+                open.extend([t, last.0 + 0.5 * step]);
+            }
+        }
+    }
+    let [before, after] = halves;
+    let on: Vec<(f64, [[f64; 2]; 2])> = before.into_iter().rev().chain(after.into_iter().skip(1)).collect();
+    let last = on.len() - 1;
+    let (mut poles, mut knots, mut mults) = (Vec::with_capacity(2 * on.len()), Vec::new(), Vec::new());
+    for (i, (t, [x, rate])) in on.iter().enumerate() {
+        let beside = |other: f64| Pnt2d::new(x[0] + (other - t) / 3.0 * rate[0], x[1] + (other - t) / 3.0 * rate[1]);
+        poles.extend((i > 0).then(|| beside(on[i - 1].0)));
+        poles.extend((i == 0 || i == last).then(|| Pnt2d::new(x[0], x[1])));
+        poles.extend((i < last).then(|| beside(on[i + 1].0)));
+        knots.push(*t);
+        mults.push(if i == 0 || i == last { 4 } else { 2 });
+    }
+    Ok(Some(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(poles, knots, mults, 3, false)?))))
 }
 
 /// How far the curves on the surfaces are from the curve in space at most. None where there is nothing to look at.
