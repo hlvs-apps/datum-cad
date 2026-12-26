@@ -21,7 +21,7 @@ use occt_topopebrep::ds::{Curve as DSCurve, DataStructure};
 use super::builder::surface_in_ds;
 use super::builder_0::{
     boite, bound_surf as chfi3d_bound_surf, compute_curves, compute_pcurv_uv, computes_int_pc_point, index_point_in_ds,
-    is_in_front, mkbound_geom, mkbound_points_curve, parameters, project_pcurv, search_pivot, there, trim_curve,
+    is_in_front, mkbound_geom, mkbound_points_curve, parameters, project_pcurv, projected, search_pivot, there, trim_curve,
 };
 use super::builder_c1::curve_in_ds;
 use super::fil_builder::failure;
@@ -146,7 +146,8 @@ impl Builder {
         let hds = self.hds();
         let dstr = hds.ds();
         let vtx = self.my_v_data_map.find_key(jndex)?;
-        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?)?;
+        let touching = self.repaired.then_some(self.tolapp3d);
+        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?, touching)?;
 
         // Analysis of the concavities of the 3 chamfers:
         //        - 2 are the same and 1 is the other way round.
@@ -437,6 +438,10 @@ impl Builder {
                 let gas = GeomAdaptorSurface::new(&gpl)?.into();
                 let (mut facepc1, mut facepc2) = (None, None);
                 project_pcurv(&gac, &facebid.to_surface(), &mut facepc1, self.tolapp3d, &mut 0.0)?;
+                if self.repaired && facepc1.is_none() {
+                    // OCCT leaves an edge on a spline face without its curve there.
+                    facepc1 = projected(&gac, &facebid.to_surface(), self.tolapp3d, &mut 0.0)?;
+                }
                 project_pcurv(&gac, &gas, &mut facepc2, self.tolapp3d, &mut 0.0)?;
                 on_face = Some((gcface, facepc1, facepc2));
             }

@@ -54,6 +54,7 @@ pub use fix_small_face::ShapeFixFixSmallFace;
 pub use fix_small_solid::ShapeFixFixSmallSolid;
 pub use free_bounds::ShapeFixFreeBounds;
 pub use intersection_tool::ShapeFixIntersectionTool;
+pub use poles::has_poles;
 pub use root::ShapeFixRoot;
 pub use shape::ShapeFixShape;
 pub use shape_tolerance::ShapeFixShapeTolerance;

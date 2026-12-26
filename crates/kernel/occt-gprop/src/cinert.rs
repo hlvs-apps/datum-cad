@@ -35,13 +35,10 @@ pub fn cinert(c: &BRepAdaptorCurve, loc: Pnt) -> Result<GProps> {
     let mut gw = Vector::new(1, order);
     gauss_points(order, &mut gp_);
     gauss_weights(order, &mut gw);
-    let mut nb_intervals = c.nb_intervals(Shape::CN)?;
+    // (OCCT asks for the intervals. Those of a spline of a high degree may hold many polynomials.)
+    let ti = c.spans(Shape::CN)?;
+    let mut nb_intervals = ti.len() as i32 - 1;
     let has_intervals = nb_intervals > 1;
-    let ti = if has_intervals {
-        c.intervals(Shape::CN)?
-    } else {
-        Vec::new()
-    };
     if !has_intervals {
         nb_intervals = 1;
     }

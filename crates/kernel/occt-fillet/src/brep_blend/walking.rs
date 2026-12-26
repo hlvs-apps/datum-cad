@@ -22,11 +22,14 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
-use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, step_inside, NormalBy};
 use super::{ext, BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// `CosRef3D` of `InternalPerform`: the guide may turn by 20 degrees in a step.
 const COS_REF3D: f64 = 0.88;
+
+/// So many steps a repaired walk may take, tries with a smaller step included.
+const MOST_STEPS: u32 = 100_000;
 
 /// Walks along the spine and computes the sections of a blend between two surfaces.
 pub struct Walking {
@@ -62,6 +65,8 @@ pub struct Walking {
     check: bool,
     twistflag1: bool,
     twistflag2: bool,
+    repaired: bool,
+    steps: u32,
 }
 
 impl Walking {
@@ -104,7 +109,14 @@ impl Walking {
             check: true,
             twistflag1: false,
             twistflag2: false,
+            repaired: false,
+            steps: 0,
         }
+    }
+
+    /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     pub fn is_done(&self) -> bool {
@@ -156,6 +168,7 @@ impl Walking {
         self.done = false;
         self.iscomplete = false;
         self.comptra = false;
+        self.steps = 0;
         let mut doextremities = true;
         if !self.has_line {
             self.line = Line::new();
@@ -240,8 +253,7 @@ impl Walking {
                 self.line.set_end_points(ptf1.clone(), ptf2.clone());
             }
         }
-        self.internal_perform(func, func_inv, pmax)?;
-        self.done = true;
+        self.done = self.internal_perform(func, func_inv, pmax)?;
         Ok(())
     }
 
@@ -528,8 +540,8 @@ impl Walking {
         self.param = self.previous_p.parameter();
         (self.sol[1], self.sol[2]) = self.previous_p.parameters_on_s1()?;
         (self.sol[3], self.sol[4]) = self.previous_p.parameters_on_s2()?;
-        self.internal_perform(func, func_inv, p)?;
-        Ok(true)
+        self.done = self.internal_perform(func, func_inv, p)?;
+        Ok(self.done)
     }
 
     pub fn continu_on(
@@ -568,7 +580,7 @@ impl Walking {
         } else {
             self.clason_s2 = false;
         }
-        self.internal_perform(func, func_inv, p)?;
+        self.done = self.internal_perform(func, func_inv, p)?;
         self.clason_s1 = true;
         self.clason_s2 = true;
         let newlength = self.line.nb_points() as i32;
@@ -613,9 +625,9 @@ impl Walking {
         self.param = self.previous_p.parameter();
         (self.sol[1], self.sol[2]) = self.previous_p.parameters_on_s1()?;
         (self.sol[3], self.sol[4]) = self.previous_p.parameters_on_s2()?;
-        self.internal_perform(func, func_inv, pmin)?;
-        self.iscomplete = true;
-        Ok(true)
+        self.done = self.internal_perform(func, func_inv, pmin)?;
+        self.iscomplete = self.done;
+        Ok(self.done)
     }
 
     pub fn classification_on_s1(&mut self, c: bool) {
@@ -1050,12 +1062,15 @@ impl Walking {
         // The start point
         let (mut ufirst, mut ulast) = BlendTool::bounds(&thecur);
         // The parameter is moved to an end that is near, which helps to find singular corners.
+        let crossing = pmin;
         if (pmin - ufirst).abs() < (ulast - ufirst).abs() / 1000.0 {
             pmin = ufirst;
         }
         if (pmin - ulast).abs() < (ulast - ufirst).abs() / 1000.0 {
             pmin = ulast;
         }
+        let first_try = *indexsol;
+        let from_end = self.repaired && pmin != crossing;
         if byinter {
             let last_param = self.previous_p.parameter();
             // Is the solution one of the known sections?
@@ -1188,6 +1203,8 @@ impl Walking {
             // Is it a solution?
             jalons_trouve = func_inv.is_solution(solrst, self.tolpoint3d)?;
         }
+        let mut start = solrst.clone();
+        start[1] = crossing;
         if !jalons_trouve {
             // Solve
             rsnld.perform_bounded(func_inv, solrst, &infb, &supb, false);
@@ -1204,38 +1221,62 @@ impl Walking {
         dist = (ulast - ufirst) / 100.0;
         if (!recadre) && (((pmin - ulast).abs() < dist) || ((pmin - ufirst).abs() < dist)) {
             *indexsol = self.arc_to_recadre(on_first, the_sol, *indexsol, &mut lastpt2d, &mut pt2d, &mut pmin)?;
-            if *indexsol == 0 {
+            if *indexsol == 0 && !from_end {
                 return Ok(false);
             }
+            if *indexsol != 0 {
+                iter.init();
+                nbarc = 1;
+                while nbarc < *indexsol {
+                    occt_parallel::tick();
+                    nbarc += 1;
+                    iter.next();
+                }
+                thearc = iter.value()?;
+                if on_first {
+                    thecur = thearc.clone();
+                } else {
+                    thecur = thearc.clone();
+                }
+                solrst[1] = pmin;
+                // The problem to solve
+                func_inv.set_curve(on_first, thecur.curve())?;
+                func_inv.get_bounds(&mut infb, &mut supb)?;
+                // With some margin
+                func_inv.get_tolerance(&mut toler, 0.1 * self.tolpoint3d)?;
+                let mut a_rsnld = FunctionSetRoot::with_tolerance(func_inv, &toler, 35);
+                // But the tests are done with the real tolerance.
+                toler *= 10.0;
+                // Solve
+                a_rsnld.perform_bounded(func_inv, solrst, &infb, &supb, false);
+                raised(func_inv)?;
+                if !a_rsnld.is_done() {
+                    recadre = false;
+                } else {
+                    *solrst = a_rsnld.root()?.clone();
+                    recadre = func_inv.is_solution(solrst, self.tolpoint3d)?;
+                }
+            }
+        }
+        if !recadre && from_end {
+            // The start at the end of the arc led away from the solution: from the crossing itself.
+            *indexsol = first_try;
             iter.init();
-            nbarc = 1;
-            while nbarc < *indexsol {
-                occt_parallel::tick();
-                nbarc += 1;
+            for _ in 1..first_try {
                 iter.next();
             }
             thearc = iter.value()?;
-            if on_first {
-                thecur = thearc.clone();
-            } else {
-                thecur = thearc.clone();
-            }
-            solrst[1] = pmin;
-            // The problem to solve
-            func_inv.set_curve(on_first, thecur.curve())?;
+            func_inv.set_curve(on_first, thearc.curve())?;
             func_inv.get_bounds(&mut infb, &mut supb)?;
-            // With some margin
+            infb[2] -= extrap;
+            supb[2] += extrap;
             func_inv.get_tolerance(&mut toler, 0.1 * self.tolpoint3d)?;
-            let mut a_rsnld = FunctionSetRoot::with_tolerance(func_inv, &toler, 35);
-            // But the tests are done with the real tolerance.
+            let mut solver = FunctionSetRoot::with_tolerance(func_inv, &toler, 35);
             toler *= 10.0;
-            // Solve
-            a_rsnld.perform_bounded(func_inv, solrst, &infb, &supb, false);
+            solver.perform_bounded(func_inv, &start, &infb, &supb, false);
             raised(func_inv)?;
-            if !a_rsnld.is_done() {
-                recadre = false;
-            } else {
-                *solrst = a_rsnld.root()?.clone();
+            if solver.is_done() {
+                *solrst = solver.root()?.clone();
                 recadre = func_inv.is_solution(solrst, self.tolpoint3d)?;
             }
         }
@@ -1366,12 +1407,39 @@ impl Walking {
         Ok(())
     }
 
+    /// The section `end` lies on the border of one face. Is it on that of the other one, `on_first`, too? `solrst` is the
+    /// section there then. OCCT looks only when the section of this step lies there: if that is a hair before the border, the
+    /// walk goes on beside the other face from here and finds nothing.
+    fn ends_there_too(
+        &mut self,
+        func_inv: &mut dyn BlendFuncInv,
+        on_first: bool,
+        end: &Vector,
+        tolerance: &Vector,
+        solrst: &mut Vector,
+        index: &mut i32,
+        is_vtx: &mut bool,
+        vtx: &mut Option<HVertex>,
+    ) -> Result<bool> {
+        let (domain, i) = if on_first { (&self.recdomain1, 1) } else { (&self.recdomain2, 3) };
+        if !domain.is_the_point_on(Pnt2d::new(end[3], end[4]), std_min(tolerance[i], tolerance[i + 1]), true)? {
+            return Ok(false);
+        }
+        let mut sol = self.sol.clone();
+        (sol[i], sol[i + 1]) = (end[3], end[4]);
+        // A border that lies behind is the one where the walk came onto the face.
+        Ok(self.recadre(func_inv, on_first, &sol, solrst, index, is_vtx, vtx, 0.0)?
+            && (solrst[2] - end[2]).abs() <= 10.0 * self.tolgui
+            && self.sens * (solrst[2] - self.previous_p.parameter()) > self.tolgui)
+    }
+
+    /// `InternalPerform`. `false` when the walk was given up.
     pub fn internal_perform(
         &mut self,
         func: &mut dyn BlendFunction,
         func_inv: &mut dyn BlendFuncInv,
         bound: f64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut cosi;
         let mut cosi2;
         let mut stepw = self.pasmax;
@@ -1390,7 +1458,7 @@ impl Walking {
         let mut tg_on_guide = r.d1;
         let mut prev_tg_on_guide = tg_on_guide;
         if self.sens * (parprec - bound) >= -self.tolgui {
-            return Ok(());
+            return Ok(true);
         }
         let mut state = BlendStatus::OnRst12;
         let mut situ1 = State::In;
@@ -1430,6 +1498,10 @@ impl Walking {
         )?;
         while !arrive {
             occt_parallel::tick();
+            if self.repaired && self.steps >= MOST_STEPS {
+                return Ok(false);
+            }
+            self.steps += 1;
             let r = self.hguide.d1(self.param)?;
             tg_on_guide = r.d1;
             // The deflection of the guide
@@ -1604,6 +1676,17 @@ impl Walking {
                             echecrecad = true;
                         }
                     }
+                }
+                if self.repaired && control && recad1 && self.clason_s2 {
+                    recad2 = self.ends_there_too(
+                        func_inv, false, &solrst1, &tolerance, &mut solrst2, &mut index2, &mut isvtx2, &mut vtx2,
+                    )?;
+                    w2 = solrst2[2];
+                } else if self.repaired && control && recad2 && self.clason_s1 {
+                    recad1 = self.ends_there_too(
+                        func_inv, true, &solrst2, &tolerance, &mut solrst1, &mut index1, &mut isvtx1, &mut vtx1,
+                    )?;
+                    w1 = solrst1[2];
                 }
                 if recad1 || recad2 {
                     echecrecad = false;
@@ -1820,7 +1903,7 @@ impl Walking {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // This cannot go beyond the bound.
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                         evalpinit(
                             &mut parinit,
@@ -2004,7 +2087,7 @@ impl Walking {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `AddSingularPoint`: a section that is known, for instance at a singular vertex. The list is sorted by parameter.

@@ -266,10 +266,14 @@ impl OcctCtx {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+            if let Some([x, y, z]) = cross {
+                let what = match kind {
+                    Operation::Common => "an empty one",
+                    _ => "one as if the operands shared nothing",
+                };
                 fail!(
                     code "E0417",
-                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                    "the geometry kernel returned a wrong solid: {what}, and the faces of the operands \
                      cross at ({x:.4}, {y:.4}, {z:.4}){}",
                     remedy_for(&[a, b])
                 );
@@ -709,5 +713,31 @@ mod tests {
         assert_eq!(allowed(Operation::Cut, &[10.0, 3.0, 9.0]), (0.0, 10.0));
         assert_eq!(allowed(Operation::Fuse, &[3.0, 10.0, 2.0]), (10.0, 15.0));
         assert_eq!(allowed(Operation::Common, &[10.0, 3.0]), (0.0, 3.0));
+    }
+
+    #[test]
+    fn a_cut_or_a_fuse_that_acts_as_if_nothing_were_shared_where_faces_cross_is_e0417() {
+        let mut owned = crate::context::empty_ctx();
+        let mut ctx = owned.pin_mut();
+        let a = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.translate(b, 5.0, 5.0, 5.0).unwrap();
+        let shapes = [ctx.at(a).unwrap().clone(), ctx.at(b).unwrap().clone()];
+        // (What the boolean would give had it lost all the lines, and what is right.)
+        for (kind, lost, right) in [
+            (Operation::Cut, 1000.0, 875.0),
+            (Operation::Fuse, 2000.0, 1875.0),
+        ] {
+            let held = |value| {
+                let volume = Integral { value, error: 0.0 };
+                ctx.require_volume(kind, &[a, b], &shapes, volume)
+            };
+            held(right).unwrap();
+            let error = format!("{:?}", held(lost).expect_err("they cross"));
+            assert!(
+                error.contains("E0417") && error.contains("as if the operands shared nothing"),
+                "{error}"
+            );
+        }
     }
 }

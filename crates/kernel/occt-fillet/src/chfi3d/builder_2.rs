@@ -44,7 +44,7 @@ use super::builder::{bind, degenerated_end, end_on_surf, is_degenerated, spine_o
 use super::builder_0::{
     bound_surf, compute_arete, compute_curves, compute_pcurv_geom, conexfaces, enlarge_box_by_edge,
     enlarge_box_by_surf_data, in_period, index_point_in_ds, int_traces, inter_plane_edge, kparticular, mkbound_curve,
-    mkbound_geom, mkbound_vec, mkbound_vec2d, perform_el_spine, reparam_pcurv, set_point_tolerance, solid_index,
+    mkbound_geom, mkbound_vec, mkbound_vec2d, perform_el_spine, reparam_pcurv, set_point_tolerance, solid_index, NearEdges,
 };
 use super::builder_1::surface_normal;
 use super::ch_fi3d::{concave_side, is_tangent_faces, next_side};
@@ -1107,6 +1107,20 @@ impl Builder {
         Ok(())
     }
 
+    /// The edge as `StartSol` asks each of its two faces for a pcurve: with both directions where both are one face. A face
+    /// that ends at the seam of its surface has the edge once, with two pcurves. OCCT takes the one of the edge as it is
+    /// given, which can lie a period beside the face; repaired, it is the one that the face uses.
+    fn start_edges(&self, e: &Edge, f1: &Face, f2: &Face) -> Result<[Edge; 2]> {
+        if f1.is_same(f2) {
+            return Ok([e.clone(), topods::edge(&e.reversed())?]);
+        }
+        let of = |f: &Face| -> Result<Edge> {
+            let used = if self.repaired { edge_in_face(e, &topods::face(&f.oriented(Orientation::Forward))?)? } else { None };
+            Ok(used.unwrap_or_else(|| e.clone()))
+        };
+        Ok([of(f1)?, of(f2)?])
+    }
+
     /// `ChFi3d_Builder::StartSol`, ChFi3d_Builder_2.cxx line 905: calculates a starting solution:
     ///  - one starts by parsing about ten points on the spine,
     ///  - in case of fail one finds the solution on neighbor faces; section plane of edges of the adjacent face and
@@ -1154,8 +1168,8 @@ impl Builder {
             }
 
             let woned = sp.parameter_on(iedge, w, true)?;
-            cured.set_orientation(Orientation::Forward);
-            let pc = get_curve_on_surface(&cured, &f1.oriented(Orientation::Forward));
+            let [on1, on2] = self.start_edges(&cured.oriented(Orientation::Forward), &f1, &f2)?;
+            let pc = get_curve_on_surface(&on1, &f1.oriented(Orientation::Forward));
             let pc = pc.ok_or(null("StartSol: no pcurve"))?;
             let i1 = Domain::from_face(s1.hs.face())?;
             let on_pc = pc.d1(woned)?;
@@ -1177,10 +1191,7 @@ impl Builder {
                     }
                 }
             }
-            if f1.is_same(&f2) {
-                cured.set_orientation(Orientation::Reversed);
-            }
-            s2.pp = value_on_face(&cured, &f2.oriented(Orientation::Forward), woned)?;
+            s2.pp = value_on_face(&on2, &f2.oriented(Orientation::Forward), woned)?;
             let i2 = Domain::from_face(s2.hs.face())?;
 
             let mut sol_dep = Vector::from_slice(1, &[s1.pp.x(), s1.pp.y(), s2.pp.x(), s2.pp.y()]);
@@ -1206,8 +1217,12 @@ impl Builder {
             self.conex_faces(&spine, iedge, &mut s1.hs, &mut s2.hs)?;
             let mut choix = choix_of(stripe, s1.hs.face(), s2.hs.face(), rc)?.0;
             let woned = sp.parameter_on(iedge, w, true)?;
-            s1.pp = value_on_face(cured, &s1.hs.face().oriented(Orientation::Forward), woned)?;
-            s2.pp = value_on_face(cured, &s2.hs.face().oriented(Orientation::Forward), woned)?;
+            let [on1, on2] = match (s1.hs.face(), s2.hs.face()) {
+                (f1, f2) if f1.is_same(f2) => [cured.clone(), cured.clone()],
+                (f1, f2) => self.start_edges(cured, f1, f2)?,
+            };
+            s1.pp = value_on_face(&on1, &s1.hs.face().oriented(Orientation::Forward), woned)?;
+            s2.pp = value_on_face(&on2, &s2.hs.face().oriented(Orientation::Forward), woned)?;
             let i1 = Domain::from_face(s1.hs.face())?;
             let i2 = Domain::from_face(s2.hs.face())?;
             let mut sol_dep = Vector::from_slice(1, &[s1.pp.x(), s1.pp.y(), s2.pp.x(), s2.pp.y()]);
@@ -2068,6 +2083,11 @@ impl Builder {
             let sd = HSurfData::new(ChFiDSSurfData::new());
             let mut lsd: Vec<HSurfData> = Vec::new();
 
+            spine.change(|s| {
+                if let AnySpine::Chamf(c) = s {
+                    c.repair(self.repaired);
+                }
+            });
             if !sd.change(|d| chfikpart::compute(dstr, d, &as1, &as2, or1, or2, &spine.get(), iedge))? {
             } else if !self.split_kpart(&sd, &mut lsd, &spine, iedge, &as1, &it1, &as2, &it2, &mut intf, &mut intl)? {
                 lsd.clear();
@@ -2156,13 +2176,16 @@ impl Builder {
         }
 
         // The distances of a chamfer are measured from the curve of the elementary spine.
-        let moves = (self.repaired && matches!(&*spine.get(), AnySpine::Chamf(_))).then_some(tolesp);
+        let near = match &*spine.get() {
+            AnySpine::Chamf(c) if self.repaired => Some(NearEdges { within: tolesp, reach: c.reach() }),
+            _ => None,
+        };
         for els in spine.get().el_spines() {
-            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false, moves)?;
+            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false, near)?;
         }
         if spine.get().mode() == ChamfMode::ConstThroatWithPenetrationChamfer {
             for els in spine.get().offset_el_spines() {
-                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true, moves)?;
+                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true, near)?;
             }
         }
         spine.change(|s| s.set_split_done(true));

@@ -14,13 +14,13 @@ use occt_gp::{Dir2d, Lin, Trsf2d};
 use occt_int2d::intres2d::IntersectionPoint;
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::{
-    adjust_by_period, adjust_to_period, ShapeAnalysisEdge, ShapeAnalysisSurface, TransferParametersProj,
+    adjust_by_period, adjust_to_period, ShapeAnalysisEdge, TransferParametersProj,
 };
 use occt_shapeanalysis::shape_construct::{curve_to_bspline_2d, geom_api};
 use occt_topo::brep::CurveRepresentation;
 
 use crate::edge::ShapeFixEdge;
-use crate::poles::{given_jumps, turn_at_poles, Turning};
+use crate::poles::{turn_at_poles, Turning};
 use crate::split_tool::ShapeFixSplitTool;
 use crate::wire::ShapeFixWire;
 use crate::Result;
@@ -361,7 +361,6 @@ impl ShapeFixWire {
         // Without the degenerated edges that have no pcurve. Indices from 1.
         let edges: Vec<Edge> = all.iter().filter(|e| !(bt::degenerated(e) && !sae.has_pcurve_face(e, &face))).cloned().collect();
         let nb = edges.len();
-        let turning = self.before_turning(&edges, &face, &mut surf)?;
         let edge = |i: usize| &edges[i - 1];
         let shift = |e: &Edge, du: f64, dv: f64| -> Result<bool> {
             let (Some(c), _, _) = sae.pcurve_face(e, &face, true) else { return Ok(false) };
@@ -528,8 +527,18 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        drop(surf);
-        self.turn_at_poles(&edges, turning)?;
+        self.long_at_pole.clear();
+        if self.goes_by_sectors() {
+            drop(surf);
+            if let Some(surf) = self.surface() {
+                let mut surf = surf.borrow_mut();
+                if let Some(turning) = Turning::of(&mut surf, prec)? {
+                    if turn_at_poles(&edges, &face, &mut surf, turning, prec, &mut self.long_at_pole)? {
+                        self.statuses.last_fix |= enc(Status::Done1);
+                    }
+                }
+            }
+        }
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
         if (umin + umax - suf - sul).abs() < u_range && (vmin + vmax - svf - svl).abs() < v_range && !self.last_fix_status(Status::Done) {
             return Ok(false);
@@ -553,32 +562,6 @@ impl ShapeFixWire {
             shift(e, du, dv)?;
         }
         Ok(true)
-    }
-
-    /// What `turn_at_poles` has to know of the curves as they stand before they are moved. `None`: there is no pole.
-    fn before_turning(&self, edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface) -> Result<Option<(Turning, Vec<Option<f64>>)>> {
-        let Some(turning) = Turning::of(surf, self.root.precision())? else { return Ok(None) };
-        Ok(Some((turning, given_jumps(edges, face, turning, |e| self.has_own_pcurve(e, face))?)))
-    }
-
-    /// Turns the wire at the poles to the side of its face, where that is known. `before`: what `before_turning` said, if
-    /// the curves were moved since then.
-    pub(crate) fn turn_at_poles(&mut self, edges: &[Edge], before: Option<(Turning, Vec<Option<f64>>)>) -> Result<()> {
-        let mut long = Vec::new();
-        if let (true, Some(surf)) = (self.side_is_known, self.surface()) {
-            let (mut surf, face) = (surf.borrow_mut(), self.face());
-            let before = match before {
-                Some(before) => Some(before),
-                None => self.before_turning(edges, &face, &mut surf)?,
-            };
-            if let Some((turning, given)) = before {
-                if turn_at_poles(edges, &face, &mut surf, turning, self.root.precision(), &given, &mut long)? {
-                    self.statuses.last_fix |= enc(Status::Done1);
-                }
-            }
-        }
-        self.long_at_pole = long;
-        Ok(())
     }
 
     /// FixDegenerated(num): adds the edge without length at a singular point, or turns the edge into one.
@@ -1169,8 +1152,7 @@ impl ShapeFixWire {
             }
             self.wire_data().add_edge(&edge, n2);
             self.statuses.last_fix |= enc(Status::Done2);
-            // Only on the surfaces that are turned at their poles.
-            if do_add_degen && nb > 2 && Turning::of(&mut surf.borrow_mut(), self.root.precision())?.is_some() {
+            if do_add_degen && nb > 2 && self.goes_by_sectors() {
                 // The edges before and after the new one were neighbours, and they may cross beside the pole. OCCT does not look
                 // at them again.
                 let after = n2 % (nb + 1) + 1;

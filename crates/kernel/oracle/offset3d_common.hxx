@@ -246,6 +246,7 @@ inline TopoDS_Shape compound(const List &l) {
 #include <unistd.h>
 namespace o3 {
 /// The text f gives, made in a process of its own: "crash" where OCCT ends it, does not come to an end or takes all memory.
+/// APART=<number> gives it other seconds of computing than 4.
 inline std::string apart(const std::function<std::string()> &f) {
   int p[2];
   if (pipe(p) != 0) return "\"crash\"";
@@ -253,7 +254,9 @@ inline std::string apart(const std::function<std::string()> &f) {
   pid_t pid = fork();
   if (pid == 0) {
     close(p[0]);
-    rlimit seconds{4, 4}, bytes{rlim_t(6) << 30, rlim_t(6) << 30};
+    const char *given = std::getenv("APART");
+    const rlim_t most = given ? rlim_t(std::atoi(given)) : 4;
+    rlimit seconds{most, most}, bytes{rlim_t(6) << 30, rlim_t(6) << 30};
     setrlimit(RLIMIT_CPU, &seconds);
     setrlimit(RLIMIT_AS, &bytes);
     std::string s = f();

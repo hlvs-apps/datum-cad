@@ -110,12 +110,16 @@ fn the_title_block_overall_is_the_tight_extent() {
     let ey = 40.0 * s + 20.0 * c;
     let ez = 40.0 * c + 20.0 * s;
 
-    // Guard: the fixture really separates the two boxes, so this test proves something.
-    let loose = b.measure_bbox(part).expect("loose bbox");
-    assert!(
-        loose.max[1] - loose.min[1] > ey + 1.0 && loose.max[2] - loose.min[2] > ez + 1.0,
-        "the conservative box must be loose on this fixture: {loose:?}"
-    );
+    // Guard: the fixture really separates the two boxes, so this test proves something. (The Rust kernel has
+    // only the tight one.)
+    #[cfg(not(feature = "rust-kernel"))]
+    {
+        let loose = b.measure_bbox(part).expect("loose bbox");
+        assert!(
+            loose.max[1] - loose.min[1] > ey + 1.0 && loose.max[2] - loose.min[2] > ez + 1.0,
+            "the conservative box must be loose on this fixture: {loose:?}"
+        );
+    }
 
     let (drawing, _) =
         project_drawing(&mut b, part, "tilted".to_string(), "test".to_string()).expect("draw");

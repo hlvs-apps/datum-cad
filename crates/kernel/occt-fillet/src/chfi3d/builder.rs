@@ -94,9 +94,6 @@ pub struct Builder {
 /// So many pieces a repaired builder allows a surface to have along its edge.
 pub(crate) const MOST_PIECES: i32 = 1000;
 
-/// So many steps a repaired builder allows a walk along an edge to have.
-pub(crate) const MOST_STEPS: f64 = 100_000.0;
-
 /// `Bind(K, I)` of a data map: takes the place of what the map has for the key.
 pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, item: V) {
     match map.change_seek(key) {
@@ -326,6 +323,10 @@ impl Builder {
     /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
     pub fn repair(&mut self, on: bool) {
         self.repaired = on;
+    }
+
+    pub fn is_repaired(&self) -> bool {
+        self.repaired
     }
 
     /// `myShape`: the body that gets the fillets.

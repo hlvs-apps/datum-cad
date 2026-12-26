@@ -10,10 +10,11 @@ use occt_brepextrema::DistShapeShape;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::fclass2d::FClass2d;
 use occt_classify::inter::Inter;
+use occt_extrema::gcpnts::AbscissaPoint;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::adaptor::GeomAdaptorCurve;
 use occt_geom::lprop::SLProps;
-use occt_geom::{CurveType, SurfaceType};
+use occt_geom::{CurveType, Shape as Continuity, SurfaceType};
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt, Pnt2d, Vec3, XYZ};
 use occt_parallel::work;
@@ -105,6 +106,15 @@ pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64
     }
     let curve = GeomAdaptorCurve::with_bounds(&curve, first, last)?;
     Ok(Some((curve, first, last)))
+}
+
+/// How long a curve is, measured from knot to knot.
+pub(crate) fn length_of(curve: &GeomAdaptorCurve) -> Answer<f64> {
+    let spans = curve.spans(Continuity::CN)?;
+    let (first, last) = (curve.first_parameter(), curve.last_parameter());
+    Ok(AbscissaPoint::length_over(
+        curve, &spans, first, last, None,
+    )?)
 }
 
 /// Whether the whole of `edge` lies in or on the solid: the middle of every piece between its crossings with

@@ -733,9 +733,8 @@ static TopoDS_Shape read_brep(const std::string& path) {
 }
 static std::string stem(const std::string& path) { return path.substr(0, path.rfind('.')); }
 
-static void generate(const int seed, const std::string& dir) {
+static void keep(const int seed, const Body& b, const std::string& dir) {
   const std::string name = dir + "/" + std::to_string(seed);
-  const Body b = make(seed);
   if (b.s.IsNull()) {
     std::printf("%d null %s\n", seed, b.text.c_str());
     return;
@@ -761,6 +760,7 @@ static void generate(const int seed, const std::string& dir) {
   }
   std::printf("%d made %s\n", seed, b.text.c_str());
 }
+static void generate(const int seed, const std::string& dir) { keep(seed, make(seed), dir); }
 static void read_step(const std::string& file, const std::string& out) {
   STEPControl_Reader r;
   if (r.ReadFile(file.c_str()) != IFSelect_RetDone) {

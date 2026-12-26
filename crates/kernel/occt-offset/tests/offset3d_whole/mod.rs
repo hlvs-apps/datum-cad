@@ -25,6 +25,8 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     ("offset3d_bodies_all", "b579", &[24]),
     // OCCT's section line is short of a seam (`close_seam_gaps`), and a shell of two faces that is not valid is left.
     ("offset3d_fault_other", "k2_600", &[0]),
+    // OCCT's box of a part of a ring is too small here, too. The offset is larger than the wall: nothing is right.
+    ("offset3d_second", "s3_31", &[8]),
 ];
 
 /// Runs that differ (with `OFFSET_RUN` they are compared all the same), because OCCT's own result changes from run to run:
@@ -42,7 +44,13 @@ pub fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
     let join = [JoinType::Arc, JoinType::Tangent, JoinType::Intersection][r["j"].as_u64().unwrap() as usize];
     let off = r["o"].as_f64().unwrap();
     let mut m = MakeOffset::new();
-    m.initialize(s, off, 1e-3, OffsetMode::Skin, r["i"] == 1, false, join, r["t"] == 1, r["r"] == 1);
+    let mode = [OffsetMode::Skin, OffsetMode::Pipe, OffsetMode::RectoVerso][r["mode"].as_u64().unwrap_or(0) as usize];
+    let tol = r["tol"].as_f64().unwrap_or(1e-3);
+    if let Some(before) = r["before"].as_f64() {
+        m.initialize(s, before, 1e-3, OffsetMode::Skin, false, false, JoinType::Arc, false, false);
+        let _ = m.make_offset_shape();
+    }
+    m.initialize(s, off, tol, mode, r["i"] == 1, r["self"] == 1, join, r["t"] == 1, r["r"] == 1);
     if r["k"] == 1 {
         m.allow_linearization(false);
     }
@@ -87,7 +95,10 @@ pub fn compare(golden_name: &str) {
             if one.is_some_and(|o| o != k) {
                 continue;
             }
-            let what = format!("{name} #{k} o{} j{} i{} t{} r{} c{} f{}", r["o"], r["j"], r["i"], r["t"], r["r"], r["c"], r["f"]);
+            let mut what = format!("{name} #{k} o{} j{} i{} t{} r{} c{} f{}", r["o"], r["j"], r["i"], r["t"], r["r"], r["c"], r["f"]);
+            for key in ["tol", "mode", "self", "before"].into_iter().filter(|key| r.get(key).is_some()) {
+                what += &format!(" {key} {}", r[key]);
+            }
             // OCCT ended there or was stopped after 4 s of computing: some take the port as long as OCCT, up to minutes.
             let crash = r["e"] == "crash";
             if crash && golden_name.contains("bodies") && !with_crashes {
@@ -125,6 +136,9 @@ pub fn compare(golden_name: &str) {
             let has_no_direction = why.contains("gp_Dir() - input vector has zero norm") || why.contains("gp_Vec::Normalize() - vector");
             if mine != theirs && has_no_direction {
                 no_direction += 1;
+                if r["m"][6] == 1 {
+                    println!("{what}: {why}, and OCCT has a valid body of the volume {}", r["m"][7]);
+                }
                 continue;
             }
             t.check(format!("{what}: error {why}"), &mine, &theirs);

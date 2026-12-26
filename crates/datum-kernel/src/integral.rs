@@ -246,8 +246,8 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
     fn new(face: &Face, about: &'a About) -> Answer<Self> {
         let surface = BRepAdaptorSurface::new(face, true)?;
         let (u, v) = (
-            surface.u_intervals(Continuity::CN)?,
-            surface.v_intervals(Continuity::CN)?,
+            surface.u_spans(Continuity::CN)?,
+            surface.v_spans(Continuity::CN)?,
         );
         // The parameter with fewer spans inside.
         let v_inside = u.len() > v.len();
@@ -463,7 +463,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
 
     /// Where a boundary curve has a knot of its own or crosses one of the surface.
     fn breaks(&self, curve: &Geom2dAdaptorCurve) -> Answer<Vec<f64>> {
-        let own = curve.intervals(Continuity::CN)?;
+        let own = curve.spans(Continuity::CN)?;
         let mut out = own.clone();
         let line = curve.get_type() == CurveType::Line;
         let steps = if line { 1 } else { 16 };
@@ -560,7 +560,7 @@ impl<'a, const T: usize> FaceIntegral<'a, T> {
         let start = line.first_parameter();
         let rate = (line.last_parameter() - start) / (last - first);
         let mut ends = ends.to_vec();
-        for t in line.intervals(Continuity::CN)? {
+        for t in line.spans(Continuity::CN)? {
             work::tick();
             ends.push((first + (t - start) / rate).max(first).min(last));
         }

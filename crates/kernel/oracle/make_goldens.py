@@ -142,6 +142,14 @@ PARTS = {
                       "chfi3d_corner_closed": ["SEED=5", "random", "random_12", "10"]},
     "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_small": ["small"], "chfi3d_surf_more": ["more"]},
     "fillet_designs": {"fillet_designs": ["0", "840"], "fillet_designs_small": ["0", "5"]},
+    "fchk_calls": {"fchk_calls": ["600+80", "840+80", "1160+80", "100012+60", "100252+60", "200006+40", "200206+40", "300000+40", "300120+21"],
+                   "fchk_lost": ["653:13", "1495:7", "300037:0", "300044:4", "442:15", "100446:1,3", "100608:5", "300123:15",
+                                 "1084:8", "300170:10"],
+                   "fchk_corners": ["852:7", "1535:9"]},
+    "fchk2_calls": {"fchk2_calls": ["1000+180", "1348", "3022", "3247", "9088", "9148"],
+                    "fchk2_lost": ["1345:7", "3217:20,34", "3382:30", "9202:3", "9463:1,3", "3383:25"],
+                    "fchk2_crossed": ["3082:30", "1285:35", "1038:35", "1101:27", "1136:21"],
+                    "fchk2_rims": ["20353:3"]},
     "fillet_surf": {"fillet_surf": [], "fillet_surf_small": ["small"]},
     "tob_hbuilder": {"tob_hbuilder": ["0", "5"], "tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs": ["pairs", "6", "3"],
                      "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_approx": ["approx", "0", "100"],
@@ -157,7 +165,10 @@ PARTS = {
     # Bodies of thirteen kinds in turn, and from 10000 on of seven with poles.
     "offset3d_check": {"offset3d_check": ["0", "259"], "offset3d_check_poles": ["10000", "10209"]},
     "offset3d_check_more": {f"offset3d_check_{k}": [k, "0", last] for k, last in
-                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]},
+                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]}
+                           | {"offset3d_second_draft": ["draft", "20000", "20029", "second"]},
+    # Fourteen kinds more, from 20000 on bodies beside seams, from 30000 on folded spline faces.
+    "offset3d_second": {"offset3d_second": ["0", "139"], "offset3d_second_seams": ["20000", "20059"], "offset3d_second_folded": ["30000", "30059"]},
     "offset3d_known": {"offset3d_known": ["0", "199"]},
     "offset3d_make": {"offset3d_make_ordered": []},
     "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
@@ -209,10 +220,14 @@ BY_HAND = {
        for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
     "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
     "check_sweeps_closed_guide": "two cases of check_sweeps",
+    "heal_check2_many": "bodies of heal_check2 and what heal_ops makes of them",
+    **{f"hlr_check_{k}": "drawings of many seeds, OCCT crashes on some: see the head of hlr_check.cpp" for k in ("designs", "parallels")},
     **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
        for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
     "offset3d_parts": "parts from STEP files",
     **{f"offset3d_fault_{k}": "runs of offset3d_check and offset3d_bodies" for k in ("panic", "crash", "hang", "other")},
+    "offset3d_fault_damaged": "bodies of offset3d_second in which one number is another",
+    "offset3d_second_draft_small": "runs of offset3d_second_draft",
     **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
     "step_write_booleans": "the bodies of the bench as .brep files",
     "step_write_corpus": "the bodies of heal_corpus and heal_wires",

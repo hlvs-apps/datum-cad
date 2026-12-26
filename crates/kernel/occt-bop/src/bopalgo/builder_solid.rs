@@ -292,7 +292,7 @@ impl BuilderSolid {
         if hole_shells.is_empty() {
             for sol in new_solids {
                 let mut bx = BndBox::new();
-                let _ = brep_bnd_lib::add(&sol, &mut bx, false);
+                brep_bnd_lib::add(&sol, &mut bx, false)?;
                 self.boxes.insert(ShapeKey(sol.clone()), bx);
                 self.base.areas.push(sol);
             }
@@ -357,9 +357,7 @@ impl BuilderSolid {
                     let _ = bb.add(&sol_s, h);
                 }
                 if let Some(sd) = sol_s.as_solid() {
-                    if let Ok(sc) = ctx.solid_classifier(&sd) {
-                        let _ = sc.load(&sol_s);
-                    }
+                    ctx.solid_classifier(&sd)?.load(&sol_s)?;
                 }
             }
             self.base.areas.push(sol_s);

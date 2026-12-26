@@ -758,7 +758,10 @@ impl Builder {
 
             if !self.non_destructive {
                 for e in le.iter().filter_map(ShapeExt::as_edge) {
-                    let _ = build_pcurve_for_edge_on_plane(&e, &aff);
+                    if build_pcurve_for_edge_on_plane(&e, &aff).is_err() {
+                        self.report.add_error(BopAlertKind::BuilderFailed);
+                        return;
+                    }
                 }
             }
 
@@ -2030,7 +2033,10 @@ fn build_draft_face(
     let tol = brep_tool::tolerance_face(face);
     let draft_face = bb.make_face_empty();
     if let Some(s) = surf_opt {
-        let _ = bb.update_face(&draft_face, Some(s), &loc, tol);
+        if bb.update_face(&draft_face, Some(s), &loc, tol).is_err() {
+            report.add_error(BopAlertKind::BuilderFailed);
+            return None;
+        }
     }
 
     let mut vert_counter: HashMap<ShapeKey, Vec<Shape>> = HashMap::new();
@@ -2084,8 +2090,9 @@ fn build_draft_face(
                 }
                 if is_closed {
                     if let Some(sp_e) = sp.as_edge() {
-                        if !brep_tool::is_closed_on_face(&sp_e, face) {
-                            let _ = AlgoTools3D::do_split_seam_on_face(&sp_e, face);
+                        if !brep_tool::is_closed_on_face(&sp_e, face) && AlgoTools3D::do_split_seam_on_face(&sp_e, face).is_err() {
+                            report.add_error(BopAlertKind::BuilderFailed);
+                            return None;
                         }
                     }
                 }

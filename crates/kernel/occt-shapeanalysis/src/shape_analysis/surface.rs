@@ -61,7 +61,7 @@ fn poles_inside(s: &SurfaceOfRevolution, vf: f64, vl: f64) -> Vec<(f64, f64)> {
         let v = -p.dot(&d) / d.dot(&d);
         vec![(v - 1.).max(vf), (v + 1.).min(vl)]
     } else {
-        let inner = meridian.intervals(Shape::CN).unwrap_or_default();
+        let inner = meridian.spans(Shape::CN).unwrap_or_default();
         std::iter::once(vf).chain(inner.into_iter().filter(|v| (vf..vl).contains(v))).chain([vl]).collect()
     };
     knots.dedup();
@@ -121,6 +121,7 @@ pub struct ShapeAnalysisSurface {
     ext_ps: Option<ExtPS>,
     ext_ok: bool,
     nb_deg: i32,
+    has_inner_poles: bool,
     preci: Vec<f64>,
     p3d: Vec<Pnt>,
     first_p2d: Vec<Pnt2d>,
@@ -159,6 +160,7 @@ impl ShapeAnalysisSurface {
             ext_ps: None,
             ext_ok: false,
             nb_deg: -1,
+            has_inner_poles: false,
             preci: vec![0.0; 4],
             p3d: vec![Pnt::new(0.0, 0.0, 0.0); 4],
             first_p2d: vec![Pnt2d::new(0.0, 0.0); 4],
@@ -353,9 +355,8 @@ impl ShapeAnalysisSurface {
             }
             _ => {}
         }
-        // OCCT only looks at the borders. A meridian that is a whole circle also meets the axis between them.
         let poles = match self.surf.as_ref() {
-            Surface::Revolution(s) => poles_inside(s, sv1, sv2),
+            Surface::Revolution(s) if self.has_inner_poles => poles_inside(s, sv1, sv2),
             _ => Vec::new(),
         };
         for (v, gap) in poles {
@@ -1385,6 +1386,13 @@ impl ShapeAnalysisSurface {
                 let _ = geom_bnd_lib::add_curve(&gac, precision::confusion(), &mut self.bnd_vl);
             }
         }
+    }
+
+    /// Counts the poles between the borders of a turned surface among its singularities, too: a meridian that is a whole circle
+    /// may meet the axis there. OCCT only looks at the borders.
+    pub fn count_inner_poles(&mut self) {
+        self.has_inner_poles = true;
+        self.nb_deg = -1;
     }
 
     pub fn box_uf(&mut self) -> &BndBox {

@@ -188,12 +188,6 @@ fn ends_of(s: &Surface) -> [Option<[f64; 2]>; 2] {
     }
 }
 
-/// The bounds of the pieces of a curve or surface on which it is smooth.
-fn smooth(intervals: impl Fn(Cont) -> occt_geom::Result<Vec<f64>>) -> Result<Vec<f64>> {
-    // (An offset curve cannot say it for all derivatives.)
-    [Cont::CN, Cont::C3].into_iter().find_map(|c| intervals(c).ok()).map_or_else(|| Ok(intervals(Cont::C2)?), Ok)
-}
-
 fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
     if range.iter().any(|x| occt_gp::precision::is_infinite(*x)) {
         return Err(Error::NotImplemented("the distance from a shape without an end"));
@@ -229,6 +223,10 @@ impl Part {
     /// The edge for these parameters only: it may have no end.
     pub fn of_curve(edge: &Edge, range: [f64; 2]) -> Result<Part> {
         Ok(Part { range: Some([range, [0.0; 2]]), ..Part::of_edge(edge)? })
+    }
+
+    pub fn of_face(face: &Face) -> Result<Part> {
+        Part::new(face.as_shape().clone())
     }
 
     /// The surface of a face, as far as the box of its outline goes.
@@ -374,11 +372,11 @@ impl Part {
                 let (pieces, kinks) = match &geometry {
                     Geometry::Curve(c) => {
                         let c = GeomAdaptorCurve::with_bounds(c, from, to)?;
-                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                        (c.spans(Cont::CN)?, c.spans(Cont::C1)?)
                     }
                     Geometry::CurveOnSurface(c, _) => {
                         let c = occt_geom::Geom2dAdaptorCurve::with_bounds(c, from, to)?;
-                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                        (c.spans(Cont::CN)?, c.spans(Cont::C1)?)
                     }
                     _ => (vec![from, to], Vec::new()),
                 };
@@ -409,8 +407,8 @@ impl Part {
                     }
                 }
                 let a = GeomAdaptorSurface::with_bounds(&s, range[0][0], range[0][1], range[1][0], range[1][1], 0.0, 0.0)?;
-                let pieces = [smooth(|k| a.u_intervals(k))?, smooth(|k| a.v_intervals(k))?];
-                let kinks = [a.u_intervals(Cont::C1)?, a.v_intervals(Cont::C1)?];
+                let pieces = [a.u_spans(Cont::CN)?, a.v_spans(Cont::CN)?];
+                let kinks = [a.u_spans(Cont::C1)?, a.v_spans(Cont::C1)?];
                 let mut lines: Vec<(HCurve, usize, f64)> = Vec::new();
                 for (i, kinks) in kinks.iter().enumerate() {
                     for &at in kinks.iter().take(kinks.len().saturating_sub(1)).skip(1) {
@@ -558,6 +556,18 @@ impl Piece {
         let [uu, _, vv] = self.bend.most;
         let long = |k: usize| dot(node.axes[k], node.axes[k]);
         usize::from(if bent { vv > uu } else { long(1) > long(0) })
+    }
+}
+
+impl Piece {
+    /// Across which parameter to cut it so that the ways along both turn less.
+    pub fn across_the_turn(&self, node: &Node) -> usize {
+        if node.count < 2 {
+            return 0;
+        }
+        let [uu, uv, vv] = self.bend.most;
+        let [u, v] = [0, 1].map(|k| length(node.axes[k]).max(1e-300));
+        usize::from(uv / u + vv / v > uu / u + uv / v)
     }
 }
 

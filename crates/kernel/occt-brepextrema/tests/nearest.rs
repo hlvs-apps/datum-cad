@@ -419,6 +419,9 @@ fn a_crossing_or_none() {
         (Solid::still(Kind::Block([9.0, 9.0, 3.0])), Solid { kind: Kind::Cylinder(2.0, 5.0), place: up(3.0 - 1e-9) }),
         (Solid::still(Kind::Block([20.0, 20.0, 3.0])), Solid { kind: Kind::Cylinder(5.0, 12.0), place: place([1.0, 0.0, 0.0], -PI / 2.0, [9.0, 2.0, 8.0 - 1e-9]) }),
         (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid::still(Kind::Cylinder(4.0, 9.0))),
+        // As near all along, or on a line or a circle.
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(4.0, 19.0), place: place([0.0, 0.0, 1.0], 1.3, [0.0, 0.0, -5.0]) }),
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(3.0, 12.0), place: place([0.0, 0.0, 1.0], 0.0, [7.0, 0.0, -1.0]) }),
     ] {
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
         assert!(crossing(&x, &y, &Trsf::default()).unwrap().is_none(), "{a:?}\n{b:?}");

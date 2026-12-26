@@ -74,6 +74,22 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             check.perform();
             say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
         }
+        "crossing" => {
+            // A place where the two cross, as datum asks where a boolean says that they share nothing.
+            let (x, y) = (nearest::Body::new(&shape(1)?)?, nearest::Body::new(&shape(2)?)?);
+            let start = Instant::now();
+            let found = nearest::crossing(&x, &y, &Trsf::default())?;
+            say!("crossing {:?} {:.2} ms", found.map(|place| place.points[0]), start.elapsed().as_secs_f64() * 1e3);
+        }
+        "itself" => {
+            // A place where a face goes through itself.
+            for (k, face) in occt_topo::Explorer::find(&shape(1)?, ShapeEnum::Face).enumerate() {
+                let start = Instant::now();
+                let found = nearest::crossing_itself(&[occt_topo::Face::from_shape_unchecked(face)])?;
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                say!("itself {k} {:?} {ms:.2} ms", found.map(|place| (place.points[0], place.parameters)));
+            }
+        }
         "gap" => {
             let (a, b) = (shape(1)?, shape(2)?);
             let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);

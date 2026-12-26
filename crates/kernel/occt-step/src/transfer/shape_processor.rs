@@ -65,6 +65,8 @@ pub struct ShapeOperations {
 #[derive(Clone, Default)]
 pub struct ShapeProcessor {
     pub parameters: ShapeFixParameters,
+    /// The surfaces of the faces that are put on the side that the file says, where OCCT may take the other one.
+    pub by_sectors: Vec<HSurface>,
     /// What became of the parts of the last shape that was healed (`GetContext()->Map()`).
     modified: IndexedDataMapOfShape<Shape>,
     /// What was done with them (`GetContext()->Messages()`).
@@ -129,6 +131,7 @@ impl ShapeProcessor {
         let mut context = ShapeContext::new(shape);
         context.until = p.detalization_level;
         context.non_manifold = p.non_manifold;
+        context.by_sectors.clone_from(&self.by_sectors);
         context.resources.set("FixShape.Tolerance3d", six_digits(p.tolerance3d));
         context.resources.set("FixShape.MaxTolerance3d", six_digits(p.max_tolerance3d));
         context.resources.set("FixShape.MinTolerance3d", six_digits(p.min_tolerance3d));

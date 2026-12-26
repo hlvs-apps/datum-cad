@@ -109,12 +109,8 @@ pub struct ShapeFixWire {
     /// The wire that was given, for the messages. None when a list of edges was given.
     pub(crate) shape: Option<Wire>,
     removed_segment: bool,
-    /// The edges whose curve on the surface was made here, and does not say on which side of a pole the face is.
-    projected: MapOfShape,
-    /// The curves on the surface say nothing at all about that: a tool has cut and moved them.
-    pub(crate) is_cut: bool,
-    /// The face lies to the left of the wire for certain. `ShapeFixFace` says so; a wire alone may come from a reversed face.
-    pub(crate) side_is_known: bool,
+    /// The surfaces of the faces whose wires go round the poles as far as the sectors of the face there do. OCCT has none.
+    pub by_sectors: Vec<HSurface>,
     /// What `turn_at_poles` leaves for the edges without length.
     pub(crate) long_at_pole: Vec<(Edge, Edge)>,
     pub(crate) max_tail_angle_sine: f64,
@@ -131,9 +127,7 @@ impl Default for ShapeFixWire {
             analyzer: ShapeAnalysisWire::new(),
             shape: None,
             removed_segment: false,
-            projected: MapOfShape::new(),
-            is_cut: false,
-            side_is_known: false,
+            by_sectors: Vec::new(),
             long_at_pole: Vec::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
@@ -157,6 +151,29 @@ fn pass_on(status: &mut i32, last: i32, done: Status, fail: Status) {
     }
 }
 
+/// Whether the surface of a face, or the one it is cut from, is one of those. The surfaces are compared as the faces hold
+/// them: with its location a face gives a new copy every time.
+pub(crate) fn is_one_of(face: &Face, all: &[HSurface]) -> bool {
+    if all.is_empty() {
+        return false;
+    }
+    let Some(surface) = bt::surface(face).0 else { return false };
+    let whole = match &*surface {
+        Surface::RectangularTrimmed(t) => t.basis_surface(),
+        _ => &surface,
+    };
+    all.iter().any(|s| std::sync::Arc::ptr_eq(s, whole) || std::sync::Arc::ptr_eq(s, &surface))
+}
+
+/// What a tool has to know of the surface of a face, with all its poles if the face goes by sectors.
+pub(crate) fn analysis_of(surface: &HSurface, by_sectors: bool) -> Result<HSurfaceAnalysis> {
+    let surf = HSurfaceAnalysis::from_surface(surface)?;
+    if by_sectors {
+        surf.borrow_mut().count_inner_poles();
+    }
+    Ok(surf)
+}
+
 impl ShapeFixWire {
     pub fn new() -> Self {
         Self::default()
@@ -178,7 +195,6 @@ impl ShapeFixWire {
 
     pub fn load(&mut self, wire: &Wire) {
         self.statuses = WireStatuses::default();
-        self.projected.clear();
         self.long_at_pole.clear();
         let w = match self.root.context() {
             Some(c) => as_w(&c.apply(wire)),
@@ -188,9 +204,9 @@ impl ShapeFixWire {
         self.shape = Some(wire.clone());
     }
 
-    /// Whether an edge had one curve on the surface from the beginning. Which one of a seam is on which side is not known.
-    pub(crate) fn has_own_pcurve(&self, e: &Edge, face: &Face) -> bool {
-        !self.is_cut && !self.projected.contains(e) && !bt::is_closed_on_face(e, face)
+    /// Whether the face that the tool works on is one of `by_sectors`.
+    pub(crate) fn goes_by_sectors(&self) -> bool {
+        !self.by_sectors.is_empty() && is_one_of(&self.face(), &self.by_sectors)
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
@@ -631,12 +647,8 @@ impl ShapeFixWire {
             while i <= nb {
                 occt_parallel::tick();
                 let is_seam = self.wire_data().is_seam(i);
-                let e = self.analyzer.edge(i);
-                self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
+                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision())?;
                 edge_status!(Done3, Fail3);
-                if self.fix_edge.status(Status::Done) {
-                    self.projected.add(&e);
-                }
                 if !is_seam && self.fix_edge.status(Status::Done2) {
                     if self.split_over_singularity(i, &face, &surf)? {
                         nb = self.nb_edges();

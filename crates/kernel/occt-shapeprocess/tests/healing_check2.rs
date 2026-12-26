@@ -104,7 +104,8 @@ fn balls_whose_wires_run_the_wrong_way() {
 fn healed_and_joined_bodies_have_their_size() {
     for c in &golden("heal_check3_sizes") {
         let (op, on) = (c["op"].as_str().unwrap(), c["body"].as_str().unwrap());
-        let s = ops::run(op, &read_text(c["text"].as_str().unwrap()).unwrap(), &mut String::new()).unwrap();
+        let text = read_text(c["text"].as_str().unwrap()).unwrap();
+        let s = ops::by_sectors(|| ops::run(op, &text, &mut String::new())).unwrap();
         assert!(occt_check::Analyzer::new(&s, true).unwrap().is_valid_shape().unwrap(), "{op} {on} is not valid");
         let (got, right) = match (c["area"].as_f64(), c["volume"].as_f64()) {
             (Some(a), _) => (occt_gprop::brep_gprop::surface_properties(&s, false).unwrap().mass(), a),
@@ -137,7 +138,7 @@ fn a_cap_of_a_cone_reaches_to_its_tip() {
             right += (q.x() - p.x()).abs() * (to_tip(p.y()) + 4. * to_tip(m.y()) + to_tip(q.y())) / 6.;
         }
     }
-    area_is(&ops::run("faces", &s, &mut String::new()).unwrap(), right);
+    area_is(&ops::by_sectors(|| ops::run("faces", &s, &mut String::new())).unwrap(), right);
 }
 
 const BOTH: &str = "heal_check2_occt_wrong_too";

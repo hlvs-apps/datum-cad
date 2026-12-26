@@ -64,12 +64,12 @@ pub fn crossing(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
 }
 
 /// Two points no farther apart than this (mm) are one place where two faces cross.
-const CROSS: f64 = 1e-9;
+pub(super) const CROSS: f64 = 1e-9;
 /// Two faces cross where the sine of the angle between them is more than this. (A cylinder that is pressed 1e-9 mm into a
 /// plane crosses it too, at a smaller one.)
 const STEEP: f64 = 0.01;
 /// So far (mm) from its ends and its outline a crossing lies well within an edge or a face.
-const WELL_WITHIN: f64 = 1e-3;
+pub(super) const WELL_WITHIN: f64 = 1e-3;
 /// So many pairs of pieces are looked at for a crossing.
 const FOR_A_CROSSING: usize = 5_000;
 
@@ -170,7 +170,7 @@ impl PartialEq for Pair<'_> {
 impl Eq for Pair<'_> {}
 
 /// Two parts with their sheets, as Newton's method takes them.
-type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
+pub(super) type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
@@ -192,43 +192,6 @@ impl<'a> Search<'a> {
             self.look_into(pair)?;
         }
         Ok(self.found)
-    }
-
-    /// Whether the two go through one another at a place where they meet.
-    fn goes_through(&self, sides: &Sides<'a>, at: [At; 2]) -> Result<bool> {
-        let mut ways = Vec::with_capacity(4);
-        for (k, ((part, sheet, _), at)) in sides.iter().zip(at).enumerate() {
-            let jet = sheet.geometry.jet(at)?;
-            // (On the outline: at a corner of a pocket the face goes on every way along its edges.)
-            if !part.is_within(sheet, at)? {
-                return Ok(false);
-            }
-            for i in 0..sheet.geometry.parameters() {
-                let size = length(jet.d[i]);
-                if size < 1e-12 {
-                    return Ok(false);
-                }
-                for off in [-WELL_WITHIN / size, WELL_WITHIN / size] {
-                    let mut beside = at;
-                    beside[i] += off;
-                    let [from, to] = sheet.range[i];
-                    if beside[i] < from || beside[i] > to || !part.is_within(sheet, beside)? {
-                        return Ok(false);
-                    }
-                }
-                let way = times(jet.d[i], 1.0 / size);
-                ways.push(if k == 0 { way } else { self.place.turned(way) });
-            }
-        }
-        // An edge that goes through a face, or two faces that are not side by side.
-        Ok(match (&ways[..], sides[0].0.parameters) {
-            ([e, u, v], 1) | ([u, v, e], 2) => dot(*e, cross(*u, *v)).abs() > STEEP * length(cross(*u, *v)),
-            ([u, v, w, x], _) => {
-                let (n, m) = (cross(*u, *v), cross(*w, *x));
-                length(cross(n, m)) > STEEP * length(n) * length(m)
-            }
-            _ => false,
-        })
     }
 
     fn is_enough(&self) -> bool {
@@ -379,7 +342,7 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        if self.through && !self.goes_through(sides, at)? {
+        if self.through && !goes_through(sides, &self.place, at)? {
             return Ok(());
         }
         self.best = distance;
@@ -461,12 +424,49 @@ impl<'a> Search<'a> {
     }
 }
 
+/// Whether the two go through one another at a place where they meet.
+pub(super) fn goes_through(sides: &Sides, place: &Move, at: [At; 2]) -> Result<bool> {
+    let mut ways = Vec::with_capacity(4);
+    for (k, ((part, sheet, _), at)) in sides.iter().zip(at).enumerate() {
+        let jet = sheet.geometry.jet(at)?;
+        // (On the outline: at a corner of a pocket the face goes on every way along its edges.)
+        if !part.is_within(sheet, at)? {
+            return Ok(false);
+        }
+        for i in 0..sheet.geometry.parameters() {
+            let size = length(jet.d[i]);
+            if size < 1e-12 {
+                return Ok(false);
+            }
+            for off in [-WELL_WITHIN / size, WELL_WITHIN / size] {
+                let mut beside = at;
+                beside[i] += off;
+                let [from, to] = sheet.range[i];
+                if beside[i] < from || beside[i] > to || !part.is_within(sheet, beside)? {
+                    return Ok(false);
+                }
+            }
+            let way = times(jet.d[i], 1.0 / size);
+            ways.push(if k == 0 { way } else { place.turned(way) });
+        }
+    }
+    // An edge that goes through a face, or two faces that are not side by side.
+    Ok(match (&ways[..], sides[0].0.parameters) {
+        ([e, u, v], 1) | ([u, v, e], 2) => dot(*e, cross(*u, *v)).abs() > STEEP * length(cross(*u, *v)),
+        ([u, v, w, x], _) => {
+            let (n, m) = (cross(*u, *v), cross(*w, *x));
+            length(cross(n, m)) > STEEP * length(n) * length(m)
+        }
+        _ => false,
+    })
+}
+
 /// Whether `at` is in the piece or not far from it.
 fn is_beside(piece: &Piece, at: At) -> bool {
     (0..2).all(|i| (at[i] - piece.middle[i]).abs() <= 2.0 * piece.half[i])
 }
 
-fn at_of(piece: &Piece, s: &[f64]) -> At {
+pub(super) fn at_of(piece: &Piece, s: &[f64]) -> At {
     let mut at = piece.middle;
     for (i, s) in s.iter().enumerate().take(2) {
         at[i] += s * piece.half[i];
@@ -475,7 +475,7 @@ fn at_of(piece: &Piece, s: &[f64]) -> At {
 }
 
 /// The way from a point of one node to one of another: `between + sum of s_i axes_i`, give or take `off`.
-struct Gap {
+pub(super) struct Gap {
     between: V,
     axes: [V; 6],
     count: usize,
@@ -486,7 +486,7 @@ struct Gap {
 }
 
 impl Gap {
-    fn new(a: &Node, b: &Node, place: &Move, between: V) -> Gap {
+    pub(super) fn new(a: &Node, b: &Node, place: &Move, between: V) -> Gap {
         let count = a.count + b.count;
         let mut axes = [[0.0; 3]; 6];
         axes[..a.count].copy_from_slice(&a.axes[..a.count]);
@@ -517,6 +517,38 @@ impl Gap {
             let room = spread + self.off * self.products[i][i].sqrt() + far * piece.bend.turn(k);
             self.towards[i].abs() > room * (1.0 + 1e-12) + 1e-300
         })
+    }
+
+    /// The sine of the angle between two faces, or an edge and a face, in the middle of two pieces, and how far that may turn
+    /// within them. The axes of the second piece start at `split`.
+    fn angle(&self, pieces: [&Piece; 2], split: usize) -> Option<(f64, [f64; 2])> {
+        // The way of an edge or the normal of a face in the middle, and by how much it may turn from there.
+        let way = |s: usize| {
+            let turn = |k: usize| pieces[s].bend.turn(k);
+            let u = self.axes[s * split];
+            let (way, off) = match if s == 0 { split } else { self.count - split } {
+                1 => (u, turn(0)),
+                2 => {
+                    let v = self.axes[s * split + 1];
+                    (cross(u, v), turn(0) * length(v) + turn(1) * length(u) + turn(0) * turn(1))
+                }
+                _ => return None,
+            };
+            let size = length(way);
+            (off < 0.5 * size).then(|| (times(way, 1.0 / size), (off / size).asin()))
+        };
+        let ((v, turn), (w, other)) = (way(0)?, way(1)?);
+        let sine = match self.count {
+            4 => length(cross(v, w)),
+            3 => dot(v, w).abs(),
+            _ => return None,
+        };
+        Some((sine.min(1.0).asin(), [turn, other]))
+    }
+
+    /// Whether the two run along each other in all of the two pieces: nowhere is the angle more than [`STEEP`].
+    pub(super) fn runs_along(&self, pieces: [&Piece; 2], split: usize) -> bool {
+        self.angle(pieces, split).is_some_and(|(angle, [turn, other])| angle + turn + other < STEEP)
     }
 
     /// What the two pieces hold of the places that are no farther than `limit` apart; the axes of the second start at
@@ -585,7 +617,7 @@ impl Gap {
 
     /// The least distance, that of the flat pieces, and where on the axes that is. (It is not sought to the end once it is
     /// known not to be below `limit`.)
-    fn measured(&self, limit: f64) -> (f64, f64, [f64; 6]) {
+    pub(super) fn measured(&self, limit: f64) -> (f64, f64, [f64; 6]) {
         let n = self.count;
         let mut s = [0.0; 6];
         let mut least: f64 = 0.0;
@@ -709,7 +741,7 @@ fn solve(mut m: [[f64; 7]; 6], n: usize) -> Option<[f64; 6]> {
 }
 
 /// From the parameters `at` downhill to where the two sheets are nearest within their ranges.
-fn descend(sides: &Sides, place: &Move, at: [At; 2]) -> Result<([At; 2], [V; 2])> {
+pub(super) fn descend(sides: &Sides, place: &Move, at: [At; 2]) -> Result<([At; 2], [V; 2])> {
     let geometry = [&sides[0].1.geometry, &sides[1].1.geometry];
     let ranges: [Range; 2] = [sides[0].1.range, sides[1].1.range];
     let count = [geometry[0].parameters(), geometry[1].parameters()];

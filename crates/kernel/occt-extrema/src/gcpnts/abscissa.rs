@@ -259,6 +259,11 @@ fn compute_type<C: GcCurve + ?Sized>(c: &C, ratio: &mut f64) -> Result<AbsType> 
     if c.nb_intervals(Shape::CN)? > 1 {
         return Ok(AbsType::AbsComposite);
     }
+    type_of_piece(c, ratio)
+}
+
+/// That of a curve that is one piece.
+fn type_of_piece<C: GcCurve + ?Sized>(c: &C, ratio: &mut f64) -> Result<AbsType> {
     Ok(match c.get_type() {
         CurveType::Line => {
             *ratio = 1.0;
@@ -469,30 +474,33 @@ pub struct AbscissaPoint {
 }
 
 impl AbscissaPoint {
-    /// GCPnts_AbscissaPoint::Length(C, U1, U2[, Tol]).
+    /// GCPnts_AbscissaPoint::Length(C, U1, U2[, Tol]), for whoever builds with it: one rule of integration for each of the
+    /// curve's intervals. Whoever measures gives the bounds of its spans to [`length_over`](Self::length_over).
     pub fn length<C: GcCurve + ?Sized>(c: &C, u1: f64, u2: f64, tol: Option<f64>) -> Result<f64> {
-        let mut ratio = 1.0;
-        match compute_type(c, &mut ratio)? {
-            AbsType::LengthParametrized => Ok((u2 - u1).abs() * ratio),
-            AbsType::Parametrized => CPntsAbscissaPoint::length(c, u1, u2, tol),
-            AbsType::AbsComposite => {
-                let nb = c.nb_intervals(Shape::CN)?;
-                let ti = c.intervals(Shape::CN)?;
-                let uu1 = u1.min(u2);
-                let uu2 = u1.max(u2);
-                let mut l = 0.0;
-                for i in 0..nb as usize {
-                    if ti[i] > uu2 {
-                        break;
-                    }
-                    if ti[i + 1] < uu1 {
-                        continue;
-                    }
-                    l += CPntsAbscissaPoint::length(c, ti[i].max(uu1), ti[i + 1].min(uu2), tol)?;
-                }
-                Ok(l)
-            }
+        Self::length_over(c, &c.intervals(Shape::CN)?, u1, u2, tol)
+    }
+
+    /// The length between two parameters, added up over the pieces between these bounds.
+    pub fn length_over<C: GcCurve + ?Sized>(c: &C, bounds: &[f64], u1: f64, u2: f64, tol: Option<f64>) -> Result<f64> {
+        if bounds.len() <= 2 {
+            let mut ratio = 1.0;
+            return match type_of_piece(c, &mut ratio)? {
+                AbsType::LengthParametrized => Ok((u2 - u1).abs() * ratio),
+                _ => CPntsAbscissaPoint::length(c, u1, u2, tol),
+            };
         }
+        let (uu1, uu2) = (u1.min(u2), u1.max(u2));
+        let mut l = 0.0;
+        for ti in bounds.windows(2) {
+            if ti[0] > uu2 {
+                break;
+            }
+            if ti[1] < uu1 {
+                continue;
+            }
+            l += CPntsAbscissaPoint::length(c, ti[0].max(uu1), ti[1].min(uu2), tol)?;
+        }
+        Ok(l)
     }
     /// GCPnts_AbscissaPoint::Length(C[, Tol]) on the curve's whole range.
     pub fn length_all<C: GcCurve + ?Sized>(c: &C, tol: Option<f64>) -> Result<f64> {

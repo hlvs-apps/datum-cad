@@ -88,6 +88,13 @@ impl TransformedCurve {
             Some(c) => c.intervals(s),
         }
     }
+    /// As [`GeomAdaptorCurve::spans`].
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        match &self.con_surf {
+            None => Ok(self.curve.spans(s)?),
+            Some(c) => c.spans(s),
+        }
+    }
     /// Trim: a new transformed curve on the sub-range, same transformation.
     pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<TransformedCurve> {
         let mut r = TransformedCurve { trsf: self.trsf, ..Default::default() };
@@ -395,6 +402,10 @@ impl CurveAdaptor {
     }
     pub fn intervals(&self, s: Shape) -> Result<Vec<f64>> {
         dispatch!(self, c => Ok(c.intervals(s)?), c.intervals(s))
+    }
+    /// As [`GeomAdaptorCurve::spans`].
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        dispatch!(self, c => Ok(c.spans(s)?), c.spans(s))
     }
     pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<CurveAdaptor> {
         Ok(match self {

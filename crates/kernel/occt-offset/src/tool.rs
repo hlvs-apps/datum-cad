@@ -1021,6 +1021,10 @@ pub fn inter_3d(
     let mut pf = PaveFiller::as_occt();
     pf.set_arguments(vec![f1.as_shape().clone(), f2.as_shape().clone()]);
     pf.perform();
+    // Damaged numbers: the filler stops before it has its data, and OCCT ends on the next line.
+    if pf.ds_opt().is_none() {
+        return Err(NullObject("BRepOffset_Tool::Inter3D: the pave filler did not start").into());
+    }
 
     let mut true_edges = IndexedMapOfShape::new();
     if !ref_edge.is_null() {

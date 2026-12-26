@@ -545,14 +545,26 @@ pub(crate) fn wire_edges_and_vertices(w: &Wire) -> Result<Vec<(Edge, Vertex)>> {
     Ok(res)
 }
 
-/// A solid of a closed shell, the shell turned when its inside is out.
+/// A solid of a closed shell, the shell turned when its inside is out. Where that is a matter of the last digit (a path that
+/// goes back along itself makes a wall twice), the volume decides.
 pub(crate) fn orient_closed_solid_shell(shell: &Shape) -> Result<Shape> {
     let bb = Builder;
     let mut solid = bb.make_solid();
     bb.add(solid.as_shape(), shell)?;
     let mut sc = occt_classify::brep_class3d::SolidClassifier::new(solid.as_shape())?;
     sc.perform_infinite_point()?;
-    if sc.state() == occt_topo::top_abs::State::In {
+    let mut inside_out = sc.state() == occt_topo::top_abs::State::In;
+    if sc.is_doubled() {
+        let volume = occt_gprop::volume_properties(solid.as_shape(), false, false).map(|g| g.mass());
+        let area = occt_gprop::surface_properties(solid.as_shape(), false).map(|g| g.mass());
+        if let (Ok(volume), Ok(area)) = (volume, area) {
+            // (A body as thin as nothing has no side to turn out.)
+            if volume.abs() > occt_gp::precision::confusion() * area {
+                inside_out = volume < 0.0;
+            }
+        }
+    }
+    if inside_out {
         solid = bb.make_solid();
         bb.add(solid.as_shape(), &shell.reversed())?;
     }

@@ -110,3 +110,16 @@ fn draft_angle() {
 fn other_bodies_as_occt() {
     compare("offset3d_check_draft");
 }
+
+/// Bores beside a seam, which the tilted side brings over it (`oracle/offset3d_second.cpp`), slanted prisms and parts of
+/// spline surfaces.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn drafts_beside_seams_as_occt() {
+    compare("offset3d_second_draft");
+}
+
+#[test]
+fn some_drafts_beside_seams() {
+    compare("offset3d_second_draft_small");
+}

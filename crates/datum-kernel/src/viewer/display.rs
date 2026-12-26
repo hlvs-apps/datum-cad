@@ -9,7 +9,7 @@
 
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder2::modifier::{CopyModification, Modification, Modifier, NewSurface};
-use occt_extrema::gcpnts::{AbscissaPoint, QuasiUniformDeflection};
+use occt_extrema::gcpnts::QuasiUniformDeflection;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{
     Curve, CurveType, GeomAdaptorCurve, HCurve, Shape as Continuous, Surface, SurfaceType,
@@ -37,6 +37,7 @@ use crate::context::{private_copy, UniquePtr};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_properties;
 use crate::meshed::{asked, sides_along, MeshedFace};
+use crate::regions::length_of;
 
 const OP: &str = "display_mesh";
 
@@ -697,7 +698,7 @@ impl DisplayModel {
         }
         out.first = c.d0(first)?.xyz().to_array();
         out.last = c.d0(last)?.xyz().to_array();
-        out.length = AbscissaPoint::length(&curve_of(&edge, k)?, first, last, None)?;
+        out.length = length_of(&curve_of(&edge, k)?)?;
         if !out.length.is_finite() {
             fail!("edge {k} could not be measured");
         }

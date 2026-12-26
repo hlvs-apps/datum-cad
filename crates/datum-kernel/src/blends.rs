@@ -6,7 +6,6 @@
 use std::cell::RefCell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use occt_extrema::gcpnts::AbscissaPoint;
 use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_gp::{Pnt, XYZ};
 use occt_gprop::brep_gprop::linear_properties;
@@ -21,7 +20,7 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::integral::area_properties;
-use crate::regions::{curve_of, edges_of_region};
+use crate::regions::{curve_of, edges_of_region, length_of};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
@@ -141,7 +140,7 @@ fn most_moved(solid: &Shape, edges: &[Edge], size: f64, chamfer: bool) -> Answer
         let back = back.max(size);
         let area = area.max(0.25 * size * size);
         let length = match curve_of(edge)? {
-            Some((curve, first, last)) => AbscissaPoint::length(&curve, first, last, None)?,
+            Some((curve, ..)) => length_of(&curve)?,
             None => 0.0,
         };
         most += 2.0 * area * (length + 2.0 * back);
@@ -551,7 +550,7 @@ fn diags(edges: &[Edge]) -> Answer<Vec<([f64; 4], String)>> {
         let measured = match curve_of(edge)? {
             Some((curve, first, last)) => {
                 let middle = curve.value(0.5 * (first + last))?.xyz();
-                let length = AbscissaPoint::length(&curve, first, last, None)?;
+                let length = length_of(&curve)?;
                 Some((middle, length))
             }
             None => None,

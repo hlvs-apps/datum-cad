@@ -80,8 +80,9 @@ pub fn get_shape(
     match s_shape {
         SectionShape::Rational => {
             let nb_span = ((3.0 * max_ang.abs() / 2.0 / PI).ceil()) as i32;
-            let nb_poles = 2 * nb_span + 1;
-            let nb_knots = nb_span + 1;
+            // Before any section `max_ang` is `RealFirst()`. The C++ cast of such a number wraps around here; only one span counts.
+            let nb_poles = nb_span.wrapping_mul(2).wrapping_add(1);
+            let nb_knots = nb_span.wrapping_add(1);
             let degree = 2;
             if nb_span == 1 {
                 (nb_poles, nb_knots, degree, ParameterisationType::TgtThetaOver2_1)
