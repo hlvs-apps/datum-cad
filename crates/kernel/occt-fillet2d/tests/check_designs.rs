@@ -335,13 +335,12 @@ fn like_occt_many() {
 /// Outlines with an offset curve, whose first corner is rounded: the new face has another plane, on which the offset
 /// curve has to be projected. Two corners between lines are rounded, too, in a case whose face comes out turned round.
 #[test]
-#[ignore = "fault: occt-extrema does not approximate an offset curve on a plane, and occt-topo drops the error; the rounded face is turned round (repaired by aab59360 on kernel/gaps)"]
 fn beside_an_offset_curve() {
     compare("check_fillet2d_designs", Some("offset curve"));
 }
 
 #[test]
-#[ignore = "fault: as beside_an_offset_curve; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn beside_an_offset_curve_many() {
     compare("check_fillet2d_designs_many", Some("offset curve"));
 }
