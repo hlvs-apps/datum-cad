@@ -81,6 +81,7 @@ impl MakeWire {
     pub fn add_wire(&mut self, w: &Wire) -> Result<()> {
         let mut it = TIter::of(w.as_shape());
         while it.more() {
+            occt_parallel::tick();
             self.add_edge(&Edge::from_shape_unchecked(it.value().clone()))?;
             if self.error != WireError::WireDone {
                 break;
@@ -106,6 +107,7 @@ impl MakeWire {
             self.edge = e.clone();
             let mut it = TIter::of(self.edge.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 self.vertices.add(it.value());
                 it.next();
             }
@@ -119,6 +121,7 @@ impl MakeWire {
             }
             let mut it = TIter::of(ee.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 let ve = Vertex::from_shape_unchecked(it.value().clone());
                 if self.vertices.contains(ve.as_shape()) {
                     connected = true;
@@ -151,6 +154,7 @@ impl MakeWire {
                 self.edge = ee.clone();
                 let mut it = TIter::of(ee.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     self.vertices.add(it.value());
                     it.next();
                 }
@@ -158,6 +162,7 @@ impl MakeWire {
                 self.edge = ee.empty_copied();
                 let mut it = TIter::of(ee.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     let ve = Vertex::from_shape_unchecked(it.value().clone());
                     let (pe, tole) = place(&ve);
                     let mut newvertex = false;

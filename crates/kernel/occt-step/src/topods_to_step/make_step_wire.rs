@@ -48,6 +48,7 @@ fn poly_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderPr
     let mut polygon = Vec::new();
     let mut edges = WireExplorer::with_face(w, &tool.current_face)?;
     while edges.more() {
+        occt_parallel::tick();
         let edge = edges.current();
         let (first, last) = top_exp::vertices(edge, false);
         let vertex = if edge.orientation() == Orientation::Forward { first } else { last };
@@ -129,6 +130,7 @@ fn is_whole_surface(wire: &WireData, face: &Face) -> bool {
         // The file has the curve without the ends that it was trimmed to.
         let mut meridian = s.basis_curve();
         while let Curve::Trimmed(c) = &**meridian {
+            occt_parallel::tick();
             meridian = c.basis_curve();
         }
         (v1, v2) = (meridian.first_parameter(), meridian.last_parameter());

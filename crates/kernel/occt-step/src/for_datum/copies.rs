@@ -82,6 +82,7 @@ impl Leaf {
 pub(super) fn collect_leaves(shape: &Shape, out: &mut Vec<Shape>) {
     let mut todo = vec![shape.clone()];
     while let Some(shape) = todo.pop() {
+        occt_parallel::tick();
         if shape.is_null() {
             continue;
         }

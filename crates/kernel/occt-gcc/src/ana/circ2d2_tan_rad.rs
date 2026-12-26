@@ -669,6 +669,7 @@ impl Circ2d2TanRad {
         let mut i: i32;
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             s.the_same2.set(i, 0)?;
             i += 1;
         }
@@ -971,6 +972,7 @@ impl Circ2d2TanRad {
                             if !intp.is_empty()? {
                                 i = 1;
                                 while i <= intp.nb_points()? {
+                                    occt_parallel::tick();
                                     s.nbr_sol += 1;
                                     let center = *intp.point(i)?.value();
                                     let axe = Ax2d::new(center, dirx);
@@ -1066,6 +1068,7 @@ impl Circ2d2TanRad {
         }
         i = 1;
         while i <= s.nbr_sol {
+            occt_parallel::tick();
             s.par1sol
                 .set(i, elclib::parameter_circ2d(&s.cirsol.at(i)?, &s.pnttg1sol.at(i)?))?;
             if s.the_same1.at(i)? == 0 {
@@ -1097,6 +1100,7 @@ impl Circ2d2TanRad {
         let mut i: i32;
         i = 1;
         while i <= 4 {
+            occt_parallel::tick();
             s.the_same1.set(i, 0)?;
             s.the_same2.set(i, 0)?;
             i += 1;
@@ -1197,6 +1201,7 @@ impl Circ2d2TanRad {
                         if !intp.is_empty()? {
                             i = 1;
                             while i <= intp.nb_points()? {
+                                occt_parallel::tick();
                                 s.nbr_sol += 1;
                                 let center = *intp.point(i)?.value();
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -1249,6 +1254,7 @@ impl Circ2d2TanRad {
         }
         i = 1;
         while i <= s.nbr_sol {
+            occt_parallel::tick();
             s.par1sol
                 .set(i, elclib::parameter_circ2d(&s.cirsol.at(i)?, &s.pnttg1sol.at(i)?))?;
             if s.the_same1.at(i)? == 0 {
@@ -1378,6 +1384,7 @@ impl Circ2d2TanRad {
                             if !intp.is_empty()? {
                                 let mut i = 1;
                                 while i <= intp.nb_points()? && s.nbr_sol < 2 {
+                                    occt_parallel::tick();
                                     s.nbr_sol += 1;
                                     let center = *intp.point(i)?.value();
                                     s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;

@@ -6,6 +6,7 @@
 use std::pin::Pin;
 use std::rc::Rc;
 
+use occt_parallel::work;
 use occt_step::for_datum::{self, StepTree};
 use occt_step::step_caf_control::Files;
 use occt_step::step_control::WorkSession;
@@ -68,6 +69,7 @@ fn is_pipe(_: &std::fs::Metadata) -> bool {
 }
 
 fn tree_of(path: &str, bytes: Vec<u8>) -> Answer<StepTree> {
+    crate::error::allow_for_bytes(bytes.len());
     StepTree::new(path, bytes, Some(Rc::new(OtherFiles))).map_err(failure)
 }
 
@@ -133,6 +135,7 @@ impl OcctCtx {
             let bodies = tree.bodies(&mut with_surfaces(&mut facets, false, ""));
             let mut names = Vec::new();
             for (body, name) in bodies.map_err(failure)? {
+                work::tick();
                 out_handles.push(self.push(body, FaceHist::Unknown)?);
                 names.push(name);
             }
@@ -195,6 +198,7 @@ pub fn import_step_product_with(
         let alone = !snapshot.is_empty() && tree.reader.files.is_empty();
         *reusable = alone && !carries_mesh(&found);
         for other in others {
+            work::tick();
             // Whatever is wrong with it is told by its own import.
             let bytes = message("import_step_product", || {
                 let shape = tree.product(other, &mut solids).map_err(failure)?;

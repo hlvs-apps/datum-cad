@@ -127,6 +127,7 @@ pub fn fun_reduce_edge_geometry1(
     // LI = list of the interferences at iEG whose Support() give the complex transition
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let (gt1, g1, st1, s1) = i1.get().gkgsks();
         if i1.get().transition().is_unknown() || gt1 != Kind::Edge {
             it1 += 1;
@@ -139,6 +140,7 @@ pub fn fun_reduce_edge_geometry1(
 
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2).cloned() {
+            occt_parallel::tick();
             let (gt2, g2, st2, s2) = i2.get().gkgsks();
             if i2.get().transition().is_unknown() || gt2 != gt1 || g2 != g1 || st2 != st1 {
                 it2 += 1;

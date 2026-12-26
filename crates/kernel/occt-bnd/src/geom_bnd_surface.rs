@@ -433,6 +433,7 @@ fn nb_samples_of_part(h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64) -> (i32,
 /// closed surface is followed through it, where OCCT takes points on a grid and misses what bulges out between them
 /// (DEPARTURES.md); so does the port where a part goes on beyond the ends of an open surface.
 fn bspline_box(g: &BSplineSurface, h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
+    occt_parallel::ticks(1 + g.nb_u_poles() as usize * g.nb_v_poles() as usize / 8);
     let (ufirst, ulast, vfirst, vlast) = g.bounds();
     let along_u = SplineWay {
         knots: g.u_knots(),

@@ -160,6 +160,7 @@ impl Uzawa {
         let rho = coef / normat;
         self.nb_iter = 1;
         while self.nb_iter <= nb_iterations {
+            occt_parallel::tick();
             for i in 0..nc {
                 let xian = eu[i];
                 dual_step(&mut eu[i], &ct[i * nl..(i + 1) * nl], &vd);

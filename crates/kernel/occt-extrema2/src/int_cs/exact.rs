@@ -161,6 +161,7 @@ impl<'a, C: Curve + ?Sized> ExactInter<'a, C> {
         let mut autre = 0;
         self.done = false;
         loop {
+            occt_parallel::tick();
             if autre == 1 {
                 uvap[3] = w0;
             } else if autre == 2 {
@@ -257,6 +258,7 @@ impl QuadCurvExact {
         let ints = c.intervals(Shape::C1)?;
         let mut ii = 1;
         while ii <= nb {
+            occt_parallel::tick();
             let u1 = ints[(ii - 1) as usize];
             let u2 = ints[ii as usize];
             let sample = FunctionSample::new(u1, u2, super::nb_samples(c, u1, u2)?);

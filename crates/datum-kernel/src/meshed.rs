@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::{Pnt, Pnt2d, XYZ};
 use occt_mesh::{IncrementalMesh, Parameters};
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{HTriangulation, Triangulation};
 use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors};
@@ -89,6 +90,7 @@ impl MeshedFace {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for face in Explorer::find(s, ShapeEnum::Face) {
+            work::tick();
             if let Some(face) = MeshedFace::of(&face)? {
                 if seen.insert(face.mesh.addr()) {
                     out.push(face);
@@ -108,6 +110,7 @@ impl MeshedFace {
         };
         let mut out = Vec::with_capacity(mesh.triangles.len());
         for t in &mesh.triangles {
+            work::tick();
             let [a, b, c] = t.map(|n| mesh.nodes[n - 1].xyz());
             let normal = (b - a).crossed(c - a);
             let size = normal.modulus();
@@ -132,6 +135,7 @@ impl MeshedFace {
     /// Splits triangles until all are within `limit` (mm) as `strayed` measures them. How far the worst is off then.
     pub(crate) fn split_to(&self, limit: f64) -> Answer<f64> {
         for pass in 0.. {
+            work::tick();
             let strayed = self.strayed()?;
             let worst = strayed.iter().copied().fold(0.0, f64::max);
             let bad: Vec<usize> = (0..strayed.len()).filter(|&t| strayed[t] > limit).collect();
@@ -161,6 +165,7 @@ impl MeshedFace {
         sides.dedup();
         let mut uses = vec![0; sides.len()];
         for side in mesh.triangles.iter().flat_map(|&t| sides_of(t)) {
+            work::tick();
             if let Ok(k) = sides.binary_search(&side) {
                 uses[k] += 1;
             }
@@ -168,6 +173,7 @@ impl MeshedFace {
         // By side the node in its middle; 0 for none.
         let mut middle = vec![0; sides.len()];
         for (k, side) in sides.iter().enumerate() {
+            work::tick();
             if uses[k] == 2 && edges.binary_search(side).is_err() {
                 let (u, v) = halfway(mesh.uv_nodes[side.0 - 1], mesh.uv_nodes[side.1 - 1]);
                 let at = surface.d0(u, v)?;
@@ -181,6 +187,7 @@ impl MeshedFace {
         }
         let mut out = Vec::with_capacity(mesh.triangles.len() + 3 * sides.len());
         for &t in &mesh.triangles {
+            work::tick();
             let m = sides_of(t).map(|side| sides.binary_search(&side).map_or(0, |k| middle[k]));
             divide(t, m, &mut out);
         }
@@ -197,6 +204,7 @@ impl MeshedFace {
         }
         let mut out = Vec::new();
         for edge in Explorer::find(&self.face, ShapeEnum::Edge) {
+            work::tick();
             let edge = Edge::from_shape_unchecked(edge);
             for orientation in [Orientation::Forward, Orientation::Reversed] {
                 // (An edge that a face has twice, as a cylinder its seam, has two lines.)
@@ -313,6 +321,7 @@ impl Border {
 
     /// Whether all of this has one of `sides` beside it that does not run its way.
     fn is_met(&self, sides: &[Border]) -> bool {
+        work::ticks(sides.len() / 16 + 1);
         // (How far a point is from a side has no greatest value between two points.)
         let met = sides.iter().any(|other| {
             let way = (self.to - self.from).dot(other.to - other.from);
@@ -321,7 +330,10 @@ impl Border {
                 && other.distance(self.to) <= GAP
         });
         let middle = (self.from + self.to) * 0.5;
+        // Far from the origin a short side has no point between its ends: halving it would not end.
         met || (self.length() > 0.01 * GAP
+            && middle != self.from
+            && middle != self.to
             && Border {
                 to: middle,
                 ..*self
@@ -339,6 +351,7 @@ impl Border {
 pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
     let mut bare = IndexedMapOfShape::default();
     for face in Explorer::find(s, ShapeEnum::Face) {
+        work::tick();
         if triangles_on(&face) == 0 {
             bare.add(&face);
         }
@@ -351,8 +364,11 @@ pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
     // Those that share an edge are one gap.
     let mut gap: Vec<usize> = (0..=bare.extent()).collect();
     for k in 1..=bare.extent() {
+        work::tick();
         for edge in Explorer::find(bare.find_key(k), ShapeEnum::Edge) {
+            work::tick();
             for face in on.seek(&edge).into_iter().flatten() {
+                work::tick();
                 let other = bare.find_index(face);
                 if other != 0 && gap[other] != gap[k] {
                     let (from, to) = (gap[other], gap[k]);
@@ -363,10 +379,12 @@ pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
     }
     let mut gaps: BTreeMap<usize, Vec<&Shape>> = BTreeMap::new();
     for (face, gap) in bare.iter().zip(&gap[1..]) {
+        work::tick();
         gaps.entry(*gap).or_default().push(face);
     }
     let mut missing = 0;
     for faces in gaps.values() {
+        work::tick();
         if !closes_without(faces, &on)? {
             missing += faces.len();
         }
@@ -385,18 +403,22 @@ fn closes_without(bare: &[&Shape], on: &IndexedDataMapOfShapeListOfShape) -> Ans
     let mut edges = IndexedMapOfShape::default();
     let mut area = 0.0;
     for face in bare {
+        work::tick();
         area += area_integral(face)?.value;
         map_shapes(face, ShapeEnum::Edge, &mut edges);
     }
     let mut sides = Vec::new();
     for edge in edges.iter() {
+        work::tick();
         if tool::degenerated(&Edge::from_shape_unchecked(edge.clone())) {
             continue;
         }
         let mut uses = 0;
         for face in on.seek(edge).into_iter().flatten() {
+            work::tick();
             let meshed = triangles_on(face) > 0;
             for own in Explorer::find(face, ShapeEnum::Edge).filter(|e| e.is_same(edge)) {
+                work::tick();
                 uses += 1;
                 if meshed && !add_borders(own, face, &mut sides) {
                     return Ok(false);
@@ -427,6 +449,7 @@ fn add_borders(edge: Shape, face: &Shape, sides: &mut Vec<Border>) -> bool {
     let mesh = mesh.read();
     let corner = |n: usize| mesh.nodes[n - 1].transformed(at.transformation()).xyz();
     for n in line.nodes.windows(2) {
+        work::tick();
         let (from, to) = (corner(n[0]), corner(n[1]));
         let side = Border { from, to };
         let back = Border { from: to, to: from };
@@ -448,6 +471,7 @@ pub(crate) struct Triangles {
 pub(crate) fn triangles_of(s: &Shape) -> Answer<Triangles> {
     let mut out = Triangles::default();
     for (k, face) in (0..).zip(Explorer::find(s, ShapeEnum::Face)) {
+        work::tick();
         let reversed = face.orientation() == Orientation::Reversed;
         let (mesh, at) = tool::triangulation(&Face::from_shape_unchecked(face));
         if let Some(mesh) = mesh {

@@ -65,6 +65,7 @@ fn utf8_to_unicode(text: &[u8], out: &mut Vec<u16>) {
     let start = out.len();
     let mut i = 0;
     while i < text.len() {
+        occt_parallel::tick();
         let more = match text[i] {
             0..=0xBF => 0,
             0xC0..=0xDF => 1,
@@ -124,6 +125,7 @@ pub(crate) fn clean_text(text: &[u8], page: CodePage, check: &mut Check) -> Box<
     let mut local = CodePage::Iso8859_1;
     let mut i = 0;
     while i < s.len() {
+        occt_parallel::tick();
         let c = s[i];
         let left = s.len() - i;
         if c == slash && left >= 4 {
@@ -214,6 +216,7 @@ pub(crate) fn clean_text_for_send(text: &[u8], out: &mut Vec<u8>) {
     let is = |i: usize, c: u8| text.get(i) == Some(&c);
     let mut i = 0;
     while i < text.len() {
+        occt_parallel::tick();
         let mut directive = 0;
         if text[i] == b'\\' {
             if is(i + 1, b'X') && is(i + 3, b'\\') {

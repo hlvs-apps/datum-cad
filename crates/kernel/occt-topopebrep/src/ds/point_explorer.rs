@@ -36,6 +36,7 @@ impl<'a> PointExplorer<'a> {
     fn find(&mut self) -> Result<()> {
         self.found = false;
         while self.index <= self.max {
+            occt_parallel::tick();
             self.found = if self.find_keep { self.is_point_keep(self.index)? } else { self.is_point(self.index) };
             if self.found {
                 break;
@@ -90,6 +91,7 @@ impl<'a> PointExplorer<'a> {
         self.find()?;
         let mut n = 0;
         while self.more() {
+            occt_parallel::tick();
             n += 1;
             self.next()?;
         }

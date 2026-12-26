@@ -240,6 +240,7 @@ impl IntConicCurve {
             let tab2 = c2.intervals()?;
             let mut num = 1;
             while ok && num <= nb_inter_c2 {
+                occt_parallel::tick();
                 let (mut pinf, mut psup) = (tab2[num as usize - 1], tab2[num as usize]);
                 if pinf > d2_last || psup < d2_first {
                     ok = false;
@@ -657,6 +658,7 @@ impl GInter {
         }
         // The recursion over the C2 intervals is a loop here.
         loop {
+            occt_parallel::tick();
             for i in 1..=nb_inter_c1 {
                 self.internal_composite_perform_no_recurs(
                     nb_inter_c2, c2, num_c2, tab2, d2, nb_inter_c1, c1, i, tab1, d1, tol_conf, tol,

@@ -500,6 +500,7 @@ fn note(labels: &mut ShapeLabels, shape: &Shape, label: Option<Label>) {
 fn fill_shapes_map(shape: &Shape, map: &mut MapOfShape) {
     let mut todo = vec![shape.located(Location::default())];
     while let Some(shape) = todo.pop() {
+        occt_parallel::tick();
         if !shape.is_null() && map.add(&shape) && shape.shape_type() == ShapeEnum::Compound {
             todo.extend(Children::of(&shape).map(|s| s.located(Location::default())));
         }
@@ -532,6 +533,7 @@ fn propagate_color_to_parts(doc: &mut Document) {
     for label in doc.free_shapes() {
         let mut way: Vec<(usize, usize)> = doc.product_of(label).map(|p| (p, 0)).into_iter().collect();
         while let Some((assembly, i)) = way.last_mut() {
+            occt_parallel::tick();
             let above = &doc.products[*assembly];
             let Some(part) = above.components.get(*i).map(|c| c.product) else {
                 way.pop();
@@ -640,6 +642,7 @@ fn set_style(
     let mut chain = vec![style];
     let mut there = BTreeSet::from([style]);
     while let Some(over) = chain.last().and_then(|&s| ws.model.get::<OverRidingStyledItem>(s)?.over_ridden_style) {
+        occt_parallel::tick();
         if !there.insert(over) {
             break;
         }
@@ -735,6 +738,7 @@ fn set_shuo_into_doc(
     let mut there = BTreeSet::from([shuo]);
     let mut at = shuo;
     while let Some(below) = ws.tp.graph.sharings_of::<SpecifiedHigherUsageOccurrence>(model, at).next() {
+        occt_parallel::tick();
         let label = model[below].next_usage.and_then(|n| Reader::find_instance(n, doc, ws, labels));
         let Some(label) = label.filter(|_| there.insert(below)) else { break };
         path.push(label);
@@ -754,6 +758,7 @@ fn collect_representation_items(
     let mut todo = vec![representation];
     let mut nb = 0;
     while let Some(representation) = todo.pop() {
+        occt_parallel::tick();
         nb += 1;
         if nb > MOST {
             return Err(StepError::Limit("too many representations are related to each other".into()));

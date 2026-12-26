@@ -233,6 +233,7 @@ impl BezierCurve {
     /// Geom_BezierCurve::Resolution.
     pub fn resolution(&self, tolerance3d: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             bsc::resolution_poles::<Pnt, 3>(&self.poles, self.weights_opt(), self.knot_sequence(), self.degree(), 1.0)
         });
         tolerance3d * inv

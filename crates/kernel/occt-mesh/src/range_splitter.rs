@@ -665,6 +665,7 @@ fn grid_lines(first: f64, step: f64, end: f64) -> Result<Vec<f64>> {
     let mut lines = Vec::new();
     let mut at = first;
     while at < end {
+        occt_parallel::tick();
         lines.push(at);
         check_nodes(lines.len(), 1)?;
         at += step;
@@ -716,6 +717,7 @@ fn filter_parameters(source: &[f64], min_dist: f64, filter_dist: f64) -> Vec<f64
     let mut candidate = None;
     let mut i = 1;
     while i + 1 < params.len() {
+        occt_parallel::tick();
         if params[i] - last_added > filter_dist {
             // The last one that was near enough, and then this one again.
             last_added = candidate.take().unwrap_or_else(|| {
@@ -763,6 +765,7 @@ impl AnalyticalFilter<'_> {
             let mut prev = control(&iso, first)?;
             let mut i = 1;
             while i < control_params.len() {
+                occt_parallel::tick();
                 i += self.check_control_point(&iso, param, &mut prev, i, control_params, &mut to_remove)?;
             }
         }

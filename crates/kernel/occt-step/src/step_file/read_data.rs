@@ -216,6 +216,7 @@ impl<'a> ReadData<'a> {
                 return;
             }
             while self.subs.len() < self.num_sub {
+                occt_parallel::tick();
                 let sub = self.make(format!("${}", self.subs.len() + 1).as_bytes());
                 self.subs.push(sub);
             }
@@ -324,9 +325,11 @@ impl Records {
         let mut data = StepReaderData::new(file, self.nb_head as i32, self.nb_rec, self.arguments.len(), code_page);
         let mut at = self.first_rec;
         while let Some(r) = self.records.get(at as usize) {
+            occt_parallel::tick();
             data.add_record(r.ident, r.step_type);
             let mut a = r.first;
             while let Some(arg) = self.arguments.get(a as usize) {
+                occt_parallel::tick();
                 data.add_param(arg.value, arg.kind);
                 a = arg.next;
             }

@@ -67,6 +67,7 @@ fn free_form(s: &SurfaceAdaptor) -> Result<HSurface> {
     };
     let mut h = shown.ok_or(Error::NullObject("GeomAdaptor::MakeSurface"))?;
     while let Surface::RectangularTrimmed(t) = &**h {
+        occt_parallel::tick();
         h = t.basis_surface();
     }
     Ok(h.clone())

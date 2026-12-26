@@ -414,9 +414,11 @@ fn recadre(surf: &Surface, u1: &mut f64, v1: &mut f64) -> Result<()> {
             return Err(Error::DomainError("Contap_Contour: Recadre"));
         }
         while *x < f {
+            occt_parallel::tick();
             *x += PI + PI;
         }
         while *x > l {
+            occt_parallel::tick();
             *x -= PI + PI;
         }
         Ok(())
@@ -937,6 +939,7 @@ fn compute_internal_points_on_rstr(line: &mut ContapLine, paramf: f64, paraml: f
     let mut vecref = None;
     let mut paraminf = 0.0;
     while indexinf <= nbpnts && vecref.is_none() {
+        occt_parallel::tick();
         paraminf = at(indexinf);
         vecref = test_at(paraminf)?.0;
         if vecref.is_none() {
@@ -1021,6 +1024,7 @@ fn compute_internal_points(line: &mut ContapLine, sfunc: &mut SurfFunction, ures
     let mut indexinf = 1;
     let mut start = None;
     while indexinf <= nbpnts && start.is_none() {
+        occt_parallel::tick();
         let (t, x) = test_at(sfunc, line, indexinf)?;
         start = t.map(|t| (t, x));
         if start.is_none() {
@@ -1031,6 +1035,7 @@ fn compute_internal_points(line: &mut ContapLine, sfunc: &mut SurfFunction, ures
     let mut indexsup = indexinf + 1;
     let mut paramp = 0.0;
     while indexsup <= nbpnts {
+        occt_parallel::tick();
         let (t, mut xsup) = test_at(sfunc, line, indexsup)?;
         let Some(vectest) = t else {
             indexsup += 1;

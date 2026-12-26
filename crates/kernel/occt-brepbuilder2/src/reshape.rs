@@ -294,6 +294,7 @@ impl ReShape {
         let mut visited = HashSet::new();
         visited.insert(tkey(&cur));
         loop {
+            occt_parallel::tick();
             let next = self.value(&cur);
             if next.is_null() || next.is_same(&cur) || !visited.insert(tkey(&next)) {
                 return next;
@@ -461,6 +462,7 @@ impl ReShape {
             let mut modified = Vec::new();
             let mut i = 0;
             while i < intermediates.len() {
+                occt_parallel::tick();
                 match self.map.seek(&intermediates[i]) {
                     None => add(&mut modified, &intermediates[i]),
                     Some(r) if r.kind != Kind::Remove && !r.result.is_null() => add(&mut intermediates, &r.result),

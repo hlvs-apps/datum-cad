@@ -16,6 +16,7 @@ use occt_extrema::gcpnts::AbscissaPoint;
 use occt_geom::Shape as Continuity;
 use occt_gp::{precision, Pnt, Pnt2d, XY, XYZ};
 use occt_mesh::IncrementalMesh;
+use occt_parallel::work;
 use occt_topo::brep::tool::{self, degenerated};
 use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, State};
 
@@ -63,6 +64,7 @@ fn point_inside(kept: &Operands, outer: &Shape, inner: &Shape) -> Answer<Option<
         return Ok(None);
     }
     for vertex in Explorer::find(inner, ShapeEnum::Vertex) {
+        work::tick();
         if kept.holds(&outer, &kept.of(&vertex)?)? {
             return Ok(Some(tool::pnt(&occt_topo::Vertex::from_shape_unchecked(
                 vertex,
@@ -123,7 +125,9 @@ fn places(c: &CurveAdaptor) -> Answer<Vec<f64>> {
     let parts = 16.max(64 / spans.max(1));
     let mut out = vec![ends[0]];
     for two in ends.windows(2) {
+        work::tick();
         for k in 1..=parts {
+            work::tick();
             out.push(two[0] + (two[1] - two[0]) * k as f64 / parts as f64);
         }
     }
@@ -146,6 +150,7 @@ fn root_near(c: &CurveAdaptor, near: XYZ, f: impl Fn(f64) -> Answer<f64>) -> Ans
     };
     let mut before = f(ts[0])?;
     for two in ts.windows(2) {
+        work::tick();
         let after = f(two[1])?;
         if before == 0.0 {
             offer(two[0])?;
@@ -175,6 +180,7 @@ fn root_near(c: &CurveAdaptor, near: XYZ, f: impl Fn(f64) -> Answer<f64>) -> Ans
 fn nearest_place(c: &CurveAdaptor, near: XYZ) -> Answer<f64> {
     let (mut best, mut at) = (f64::INFINITY, c.first_parameter());
     for t in places(c)? {
+        work::tick();
         let d = (value(c, t)? - near).square_modulus();
         if d < best {
             (best, at) = (d, t);
@@ -260,6 +266,7 @@ fn start_on(face: &Shape, p: XYZ) -> Answer<XY> {
     let mut best = f64::INFINITY;
     let mut out = XY::new(0.0, 0.0);
     for i in 1..=mesh.nb_triangles() {
+        work::tick();
         let mut c = [XYZ::new(0.0, 0.0, 0.0); 3];
         let mut uv = [(0.0, 0.0); 3];
         let Some(corners) = mesh.triangle(i) else {
@@ -398,6 +405,7 @@ fn border_on_plane(face: &Shape, n: XYZ, offset: f64, near: XYZ) -> Answer<XYZ> 
     let mut best = f64::INFINITY;
     let mut out = None;
     for edge in Explorer::find(face, ShapeEnum::Edge) {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge);
         if degenerated(&edge) {
             continue;

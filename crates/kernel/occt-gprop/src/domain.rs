@@ -45,6 +45,7 @@ impl Domain {
         let Some(e) = &mut self.explorer else { return };
         e.next();
         while e.more() {
+            occt_parallel::tick();
             let o = e.current().orientation();
             if o == Orientation::Forward || o == Orientation::Reversed {
                 return;

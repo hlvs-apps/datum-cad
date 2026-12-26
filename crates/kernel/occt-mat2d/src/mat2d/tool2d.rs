@@ -527,6 +527,7 @@ impl Tool2d {
                     let dir = Dir2d::new(p2.x() - p1.x(), p2.y() - p1.y())?;
                     let mut dist = 0.;
                     while dist <= length + TOLCONF {
+                        occt_parallel::tick();
                         let p = p1.translated(&(dist * Vec2d::from_dir(&dir)));
                         let (ok, d) = self.is_same_distance(edges, &p)?;
                         if ok {

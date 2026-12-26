@@ -270,6 +270,7 @@ impl UnifySameDomain {
         let mut is_seam = false;
         let mut j = 0;
         while j < faces.len() {
+            occt_parallel::tick();
             let face = faces[j].clone();
             let mut pieces: Vec<Piece> = Vec::new();
             let mut current_type = CurveType::OtherCurve;
@@ -473,6 +474,7 @@ impl UnifySameDomain {
             let point_first = point_of(&v[0])?;
             // Two directions in the plane that are far enough from a half circle.
             while (param_last - param_first).abs() > 7. * PI / 8. {
+                occt_parallel::tick();
                 param_last = (param_first + param_last) / 2.;
             }
             let point_last = BRepAdaptorCurve::new(&fe)?.d0(param_last)?;
@@ -587,6 +589,7 @@ impl UnifySameDomain {
             // To the front from the begin, then to the back from the end.
             for j in 0..2 {
                 'grow: while !v[j].is_null() {
+                    occt_parallel::tick();
                     for next in find(&map_ve, &v[j])? {
                         if used.contains(next) {
                             continue;

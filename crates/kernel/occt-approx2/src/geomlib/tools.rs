@@ -255,8 +255,10 @@ pub fn remove_points_from_array(num_points: i32, input: &[f64]) -> Vec<f64> {
     let mut ii = 1;
     let mut jj = 0;
     while ii < up && jj < num_points {
+        occt_parallel::tick();
         let mut add = 0;
         while ii < up && input[ii as usize] < cur {
+            occt_parallel::tick();
             ii += 1;
             add = 1;
         }
@@ -274,8 +276,10 @@ pub fn remove_points_from_array(num_points: i32, input: &[f64]) -> Vec<f64> {
     ii = 1;
     jj = 0;
     while ii < up && jj < num_points {
+        occt_parallel::tick();
         let mut add = 0;
         while ii < up && input[ii as usize] < cur {
+            occt_parallel::tick();
             ii += 1;
             add = 1;
         }
@@ -309,7 +313,9 @@ pub fn densify_array1_of_real(min_num_points: i32, input: &[f64]) -> Vec<f64> {
             cur += delta;
             let mut ii = 1usize;
             while index <= num && ii <= up {
+                occt_parallel::tick();
                 while cur < input[ii] && index <= num {
+                    occt_parallel::tick();
                     out[index - 1] = cur;
                     index += 1;
                     cur += delta;
@@ -332,6 +338,7 @@ pub fn fuse_intervals(i1: &[f64], i2: &[f64], epspar: f64, adjust_to_first: bool
     let mut seq = Vec::new();
     let (mut a, mut b) = (0usize, 0usize);
     while a < i1.len() && b < i2.len() {
+        occt_parallel::tick();
         let (v1, v2) = (i1[a], i2[b]);
         if (v1 - v2).abs() <= epspar {
             seq.push(if adjust_to_first { v1 } else { (v1 + v2) / 2. });

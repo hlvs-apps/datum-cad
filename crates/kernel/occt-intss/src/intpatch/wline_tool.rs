@@ -104,6 +104,7 @@ fn make_new_wline(w: &WLine, hash: &mut [i32], is_outer: bool) -> Result<WLine> 
     let upper = hash.len() as i32 - 1;
     let mut i = 1;
     while i <= upper {
+        occt_parallel::tick();
         if hash[i as usize] == 0 {
             let p = *w.point(i).value();
             let sq_dist_prev = pprev.square_distance(&pold);
@@ -212,6 +213,7 @@ fn delete_outer_points(
     let mut last_geom_idx = nb;
     let mut i = nb;
     while i >= 1 {
+        occt_parallel::tick();
         let (x1, y1, x2, y2) = w.point(i).parameters();
         let st1 = dom1.classify(&Pnt2d::new(x1, y1), precision::confusion(), true);
         let st2 = dom2.classify(&Pnt2d::new(x2, y2), precision::confusion(), true);
@@ -441,6 +443,7 @@ pub fn compute_purged_wline(
     // I: Delete equal points.
     let mut i = 1;
     while i <= line.nb_points() {
+        occt_parallel::tick();
         let start_index = i + 1;
         let mut end_index = i + 5;
         nb = line.nb_points();
@@ -451,6 +454,7 @@ pub fn compute_purged_wline(
         }
         let mut k = start_index;
         while k <= end_index {
+            occt_parallel::tick();
             if i != k {
                 let p1 = *line.value(i);
                 let p2 = *line.value(k);
@@ -628,6 +632,7 @@ fn extend_last(w: &mut WLine, added: &PntOn2S) {
     let new_nb = w.nb_pnts();
     let mut i = w.nb_vertex();
     while i >= 1 {
+        occt_parallel::tick();
         let vert = w.vertex_mut(i);
         if vert.parameter_on_line() != nb_pnts as f64 {
             break;
@@ -796,6 +801,7 @@ fn remove_end_vertices(w: &mut WLine, at_start: bool) -> Result<()> {
     let idx = |w: &WLine| if at_start { 1 } else { w.nb_vertex() };
     let prm = vtx(w, idx(w))?.parameter_on_line();
     while vtx(w, idx(w))?.parameter_on_line() == prm {
+        occt_parallel::tick();
         let i = idx(w);
         w.remove_vertex(i)?;
     }
@@ -885,6 +891,7 @@ fn extend_two_wl_first_last(
     let nb_pts = wl2.nb_pnts();
     let mut npt = nb_pts - 1;
     while npt >= 1 {
+        occt_parallel::tick();
         let p = *wl2.point(npt);
         wl1.curve_mut().insert_before(1, &p);
         npt -= 1;
@@ -897,6 +904,7 @@ fn extend_two_wl_first_last(
     }
     let mut nv = wl2.nb_vertex();
     while nv >= 1 {
+        occt_parallel::tick();
         let v = wl2.vertex(nv).clone();
         wl1.add_vertex(&v, true);
         nv -= 1;
@@ -978,12 +986,14 @@ fn extend_two_wl_last_last(
     let nb_pts = wl1.nb_pnts() + wl2.nb_pnts();
     let mut npt = wl2.nb_pnts() - 1;
     while npt >= 1 {
+        occt_parallel::tick();
         let p = *wl2.point(npt);
         wl1.curve_mut().add(&p);
         npt -= 1;
     }
     let mut nv = wl2.nb_vertex();
     while nv >= 1 {
+        occt_parallel::tick();
         let v = wl2.vertex_mut(nv);
         let cur = v.parameter_on_line();
         v.set_parameter(nb_pts as f64 - cur);
@@ -1013,6 +1023,7 @@ pub fn join_wlines(slin: &mut Vec<Line>, spnt: &mut Vec<Point>, s1: &Surface, s2
 
     let mut n1: i32 = 1;
     while n1 <= slin.len() as i32 {
+        occt_parallel::tick();
         let Some(wl1) = slin[(n1 - 1) as usize].as_wline() else {
             n1 += 1;
             continue;
@@ -1023,6 +1034,7 @@ pub fn join_wlines(slin: &mut Vec<Line>, spnt: &mut Vec<Point>, s1: &Surface, s2
 
         let mut np: i32 = 1;
         while np <= spnt.len() as i32 {
+            occt_parallel::tick();
             let cur = *spnt[(np - 1) as usize].pnt_on_2s();
             if cur.is_same(&pf1, precision::confusion(), -1.0) || cur.is_same(&pl1, precision::confusion(), -1.0) {
                 spnt.remove((np - 1) as usize);
@@ -1175,6 +1187,7 @@ pub fn extend_two_wlines(
     let mut has_been_joined_counter = 0u32;
     let mut n1: i32 = 1;
     while n1 <= slin.len() as i32 {
+        occt_parallel::tick();
         if has_been_joined_counter > 0 {
             n1 -= 1;
         }
@@ -1245,6 +1258,7 @@ pub fn extend_two_wlines(
 
             let mut n2 = n1 + 1;
             while n2 <= slin.len() as i32 {
+                occt_parallel::tick();
                 'inner: {
                     let (head, tail) = slin.split_at_mut((n2 - 1) as usize);
                     let Some(wl2) = tail[0].as_wline_mut() else { break 'inner };

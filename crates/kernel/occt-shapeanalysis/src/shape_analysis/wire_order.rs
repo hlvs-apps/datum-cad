@@ -181,6 +181,7 @@ impl WireOrder {
         edge_seq.push(1);
 
         loop {
+            occt_parallel::tick();
             let mut best_joint_type = 3i32;
             let mut best_min3d = precision::REAL_LAST;
             let mut best_edge_num = 0usize; // 1-based
@@ -346,6 +347,7 @@ impl WireOrder {
         } else {
             let mut m = loops.remove(0);
             while !loops.is_empty() {
+                occt_parallel::tick();
                 let mut min_dist1 = precision::REAL_LAST;
                 let mut loop_num1 = 0usize;
                 let mut cur_loop_it1 = 0usize;

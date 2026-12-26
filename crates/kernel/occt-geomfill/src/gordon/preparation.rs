@@ -81,6 +81,7 @@ fn compact_parameters(p: &mut Vec<f64>) {
 fn add_interval_midpoints(p: &mut Vec<f64>, min_size: usize) {
     compact_parameters(p);
     while p.len() < min_size && p.len() > 1 {
+        occt_parallel::tick();
         let mut split = 0;
         let mut max_gap = -1.0;
         for i in 1..p.len() {
@@ -434,6 +435,7 @@ fn reparametrize_exactly(c: &BSplineCurve, law: &ScalarLaw) -> Result<Option<BSp
     let mut next = 0;
     for (&knot, &mult) in c.knots().iter().zip(c.multiplicities()) {
         while next < n && law.source[next] < knot - p_confusion() {
+            occt_parallel::tick();
             knots.push(law.target[next]);
             mults.push(degree);
             next += 1;

@@ -56,33 +56,41 @@ fn recadre(
     let (u1p, v1p, u2p, v2p) = wlin.point(param).parameters();
     if is_periodic_type(type_s1) {
         while *u1 < (u1p - 1.5 * PI) {
+            occt_parallel::tick();
             *u1 += PI + PI;
         }
         while *u1 > (u1p + 1.5 * PI) {
+            occt_parallel::tick();
             *u1 -= PI + PI;
         }
     }
     if type_s1 == SurfaceType::Torus {
         while *v1 < (v1p - 1.5 * PI) {
+            occt_parallel::tick();
             *v1 += PI + PI;
         }
         while *v1 > (v1p + 1.5 * PI) {
+            occt_parallel::tick();
             *v1 -= PI + PI;
         }
     }
     if is_periodic_type(type_s2) {
         while *u2 < (u2p - 1.5 * PI) {
+            occt_parallel::tick();
             *u2 += PI + PI;
         }
         while *u2 > (u2p + 1.5 * PI) {
+            occt_parallel::tick();
             *u2 -= PI + PI;
         }
     }
     if type_s2 == SurfaceType::Torus {
         while *v2 < (v1p - 1.5 * PI) {
+            occt_parallel::tick();
             *v2 += PI + PI;
         }
         while *v2 > (v2p + 1.5 * PI) {
+            occt_parallel::tick();
             *v2 -= PI + PI;
         }
     }
@@ -113,6 +121,7 @@ fn coincide_on_arc(
     domain.initialize_arc(a)?;
     domain.init_vertex_iterator();
     while domain.more_vertex() {
+        occt_parallel::tick();
         let vtx1 = domain.vertex()?;
         let prm = hinter_tool::parameter(&vtx1, a)?;
         let p2d = a.value(prm)?;
@@ -152,6 +161,7 @@ fn verify_tgline(wlin: &WLine, param: i32, tol: f64, tgl: &mut Vec3) {
         } else {
             let mut i = param - 1;
             while i >= 1 {
+                occt_parallel::tick();
                 let t = Vec3::from_points(wlin.point(i).value(), wlin.point(param).value());
                 if !tiny(&t, tol) {
                     *tgl = t;
@@ -269,6 +279,7 @@ fn find_parameter(
             let mut found = false;
             let mut is = 0;
             while is < 3 && !found {
+                occt_parallel::tick();
                 let mut p1 = *wlin.point(inf[is]).value();
                 let mut v1 = Vec3::from_points(ptsom, &p1);
                 let mut norm1 = v1.square_magnitude();
@@ -280,6 +291,7 @@ fn find_parameter(
                 }
                 let mut i = inf[is] + 1;
                 while i <= sup[is] && !found {
+                    occt_parallel::tick();
                     let p2 = *wlin.point(i).value();
                     let v2 = Vec3::from_points(ptsom, &p2);
                     let norm2 = v2.square_magnitude();
@@ -460,6 +472,7 @@ pub fn put_vertex_on_line(
         domain.initialize_arc(arc)?;
         domain.init_vertex_iterator();
         while domain.more_vertex() {
+            occt_parallel::tick();
             let vtx = domain.vertex()?;
             let prm = hinter_tool::parameter(&vtx, arc)?;
             if (prm - p_first).abs() < precision::p_confusion() {
@@ -522,12 +535,14 @@ pub fn put_vertex_on_line(
         let (a_ref_ou, a_ref_ov) = (offset_u, offset_v);
 
         loop {
+            occt_parallel::tick();
             if indice_offset_bi_periodic == 1 {
                 offset_v = a_ref_ov - PI - PI;
             } else if indice_offset_bi_periodic == 2 {
                 offset_v = a_ref_ov + PI + PI;
             }
             loop {
+                occt_parallel::tick();
                 if indice_offset_periodic == 1 {
                     offset_u = a_ref_ou - PI - PI;
                 } else if indice_offset_periodic == 2 {
@@ -803,6 +818,7 @@ pub fn put_vertex_on_line(
                                         // Nbvtx grows inside this loop when a vertex is added (as in OCCT).
                                         let mut k = 1;
                                         while k <= nbvtx {
+                                            occt_parallel::tick();
                                             if k != ivtx {
                                                 ptline = l.vertex(k).clone();
                                                 if is_vertex_on(&ptline, on_first)

@@ -129,6 +129,7 @@ impl CLPropsBase2d {
         let tol_sq = self.lin_tol * self.lin_tol;
         let mut order = 0;
         while order < 4 {
+            occt_parallel::tick();
             order += 1;
             if self.cn >= order {
                 let v = match order {

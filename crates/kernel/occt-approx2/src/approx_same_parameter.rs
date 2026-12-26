@@ -70,6 +70,7 @@ fn project_point_on_curve(init: f64, a_point: &Pnt, tolerance: f64, num_iteratio
     let mut param = init;
     let mut status = false;
     loop {
+        occt_parallel::tick();
         num_iter += 1;
         let r = curve.d2(param)?;
         let vector = Vec3::from_points(&r.p, a_point);
@@ -429,6 +430,7 @@ impl SameParameter {
         let mut interpolok;
         let mut has_count_changed = false;
         loop {
+            occt_parallel::tick();
             self.trace.loop_passes += 1;
             let num_knots = data.nb_pnt + 7;
             let num_poles = data.nb_pnt + 3;
@@ -551,14 +553,17 @@ impl SameParameter {
         let iv = |i: i32| c1[(i - 1) as usize];
         let mut inter = 1;
         while inter <= nb_int && iv(inter) <= data.c3d_pf + self.delta_min {
+            occt_parallel::tick();
             inter += 1;
         }
         while nb_int > 0 && iv(nb_int) >= data.c3d_pl - self.delta_min {
+            occt_parallel::tick();
             nb_int -= 1;
         }
         let mut new_par = vec![data.c3d_pf];
         let mut ii = 1usize;
         while inter <= nb_int || (ii < NB_SAMPLES && inter <= len) {
+            occt_parallel::tick();
             if ii > NB_SAMPLES {
                 // OCCT reads its uninitialised sample array here (undefined behaviour).
                 return Err(Error::Failure("Approx_SameParameter: C1 breaks walk past the samples (undefined in OCCT)"));

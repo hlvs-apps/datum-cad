@@ -204,6 +204,7 @@ impl Graph {
             // Several entries at infinity.
             roots.first();
             while roots.more() {
+                occt_parallel::tick();
                 let current = self.make_arc(pool, roots.current()?, &mut ind_tab_arcs, 0)?;
                 let end = self.new_node(0, current, precision::infinite());
                 self.node_pool[end.0].index = ind_tab_nodes;
@@ -231,6 +232,7 @@ impl Graph {
             let mut previous = first;
             roots.next();
             while roots.more() {
+                occt_parallel::tick();
                 current = self.make_arc(pool, roots.current()?, &mut ind_tab_arcs, 0)?;
                 self.arc_mut(current).second_node = Some(end);
                 self.arc_mut(current).set_neighbour(Side::Left, end, Some(previous))?;
@@ -277,6 +279,7 @@ impl Graph {
         let mut s = vec![la];
         let mut next = self[la].neighbour(n, Side::Left)?;
         while let Some(ca) = next {
+            occt_parallel::tick();
             if ca == la || s.len() > self.arc_pool.len() {
                 break;
             }
@@ -485,6 +488,7 @@ impl Graph {
             let mut previous = current;
             let mut next = current;
             while pool[bisector].list.more() {
+                occt_parallel::tick();
                 let child = pool[bisector].list.current()?;
                 next = self.make_arc(pool, child, ind_tab_arcs, depth + 1)?;
                 self.arc_mut(next).second_node = Some(end);
@@ -524,6 +528,7 @@ impl Zone {
         let mut next_node = node_for_turn(g, current, elt, Side::Left)?;
         let start_node = g[current].the_other_node(next_node)?;
         while !g.pending_node(next_node)? && next_node != start_node {
+            occt_parallel::tick();
             current = g[current].neighbour(next_node, Side::Left)?.ok_or(Error::NoSuchObject("MAT_Zone::Perform"))?;
             z.frontier.push(current);
             next_node = g[current].the_other_node(next_node)?;
@@ -539,6 +544,7 @@ impl Zone {
             z.frontier.push(current);
             next_node = node_for_turn(g, current, elt, Side::Right)?;
             while !g[next_node].infinite() {
+                occt_parallel::tick();
                 current = g[current].neighbour(next_node, Side::Right)?.ok_or(Error::NoSuchObject("MAT_Zone::Perform"))?;
                 z.frontier.push(current);
                 next_node = g[current].the_other_node(next_node)?;

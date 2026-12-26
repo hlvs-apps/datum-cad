@@ -122,6 +122,7 @@ impl CompBezierSurfacesToBSplineSurface {
             let mut tol = tolerance / 2.;
             mult_u = s.u_mults[(ii - 1) as usize] - 1;
             while ok && mult_u > minus {
+                occt_parallel::tick();
                 ok = surface.remove_u_knot(ii, mult_u, tol)?;
                 mult_u -= 1;
                 tol /= 2.;
@@ -133,6 +134,7 @@ impl CompBezierSurfacesToBSplineSurface {
             let mut tol = tolerance / 2.;
             let mut mult_v = s.v_mults[(ii - 1) as usize] - 1;
             while ok && mult_u > minus {
+                occt_parallel::tick();
                 if mult_v < 0 {
                     // RemoveVKnot with a negative multiplicity succeeds without change: OCCT loops forever.
                     return Err(Error::Failure("GeomConvert_CompBezierSurfacesToBSplineSurface: endless knot removal"));

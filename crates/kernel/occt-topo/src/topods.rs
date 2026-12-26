@@ -562,6 +562,7 @@ impl Shape {
         let mut seen = HashSet::new();
         let mut todo = vec![Arc::new(vec![self.clone()])];
         while let Some(shapes) = todo.pop() {
+            occt_parallel::tick();
             for t in shapes.iter().filter_map(Shape::tshape) {
                 if t.last_change.load(Ordering::Acquire) > n {
                     return true;

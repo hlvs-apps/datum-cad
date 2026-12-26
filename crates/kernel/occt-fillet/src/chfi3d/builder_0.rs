@@ -1687,6 +1687,7 @@ pub(crate) fn cut_edge(v: &Vertex, sd: &HSurfData, dstr: &DataStructure, ons: i3
     // process them checking that it has not been done already.
     let mut ex = Explorer::find(&e, ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         let vv = topods::vertex(ex.current())?;
         if vv.is_same(v) {
             let or = vv.orientation().reverse();
@@ -1730,6 +1731,7 @@ pub(crate) fn find_index_point(dstr: &DataStructure, fd: &HSurfData, on_s: i32, 
 pub(crate) fn orientation_in_edge(v: &Vertex, e: &Edge) -> Orientation {
     let mut ex = Explorer::find(&e.oriented(Orientation::Forward), ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         if v.is_same(ex.current()) {
             return ex.current().orientation();
         }
@@ -2207,9 +2209,11 @@ pub fn fil_ds(
                 boutde_vtx = v3.vertex()?.clone();
 
                 while num_edge <= spine.nb_edges() && !trouve {
+                    occt_parallel::tick();
                     arcspine = spine.edges(num_edge)?.clone();
                     let mut ex = Explorer::find(&arcspine.oriented(Orientation::Forward), ShapeEnum::Vertex);
                     while ex.more() && !trouve {
+                        occt_parallel::tick();
                         if boutde_vtx.is_same(ex.current()) {
                             o_vtx = ex.current().orientation();
                             trouve = !(closed && num_edge == 1) || spine.nb_edges() == 1;
@@ -2453,6 +2457,7 @@ pub(crate) fn curve_cleaner(bs: &mut BSplineCurve, tol: f64, mult_min: i32) -> R
 
     let mut mult = bs.degree();
     while mult > mult_min {
+        occt_parallel::tick();
         tol *= 0.5; // Progressive reduction
         for ii in (2..=nb_k).rev() {
             if bs.multiplicity(ii)? == mult {
@@ -2492,6 +2497,7 @@ fn smooth_knot(bs: &mut BSplineCurve, ii: i32, mult: i32, far: f64, near: Option
     let before = if ii == 1 { bs.knot(nb)? - bs.knot(nb - 1)? } else { u - bs.knot(ii - 1)? };
     let mut half = 0.5 * before.min(bs.knot(ii + 1)? - u);
     while half > 1.0e3 * precision::p_confusion() {
+        occt_parallel::tick();
         if let Some(c) = bridge_knot(bs, ii, mult, half, near)? {
             *bs = c;
             break;
@@ -2920,6 +2926,7 @@ pub fn compute_curves(
 
     let mut step = 0.1;
     loop {
+        occt_parallel::tick();
         // Attention the parameters of arrow for the path and
         // the tolerance for the approximation can't be taken as those of the
         // Builder, so they are reestimated as much as possible.
@@ -3317,8 +3324,10 @@ pub fn search_fd(
         Ok(front)
     };
     while !found {
+        occt_parallel::tick();
         let mut i = id1;
         while i * sens1 <= if1 * sens1 && !found && !fini2 {
+            occt_parallel::tick();
             found = try_pair(i, if2, i1, i2)?;
             i += sens1;
         }
@@ -3332,6 +3341,7 @@ pub fn search_fd(
 
         let mut i = id2;
         while i * sens2 <= if2 * sens2 && !found && !fini1 {
+            occt_parallel::tick();
             found = try_pair(if1, i, i1, i2)?;
             i += sens2;
         }
@@ -3799,6 +3809,7 @@ pub fn perform_el_spine(
     let mult_min = (bspline.degree() - 4).max(1);
     let mut ii = fk;
     while ii <= lk {
+        occt_parallel::tick();
         let mut added = 0;
         if bspline.multiplicity(ii)? > mult_max {
             let before = bspline.nb_knots();
@@ -4104,6 +4115,7 @@ pub fn is_pseudo_seam(e: &Edge, f: &Face) -> Result<bool> {
     let (vf, vl) = top_exp::vertices(e, false);
     let mut explo = Explorer::find(f, ShapeEnum::Edge);
     while explo.more() {
+        occt_parallel::tick();
         let ecur = topods::edge(explo.current())?;
         if !ecur.is_same(e) {
             let (v1, v2) = top_exp::vertices(&ecur, false);

@@ -2746,6 +2746,10 @@ fn message_err(msg: &str) -> GeometryError {
             return GeometryError::new(message).with_between([low, high]);
         }
     }
+    // The Rust kernel has a limit of work. Whatever the operation, its error says so.
+    if let Some((_, rest)) = msg.split_once("E0519:") {
+        return GeometryError::new(rest.trim()).with_code("E0519");
+    }
     match msg.split_once("E0417:") {
         Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
         None => GeometryError::new(msg),

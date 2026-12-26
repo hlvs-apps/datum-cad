@@ -2261,6 +2261,7 @@ pub fn fill_contours(
         for w in topods::Iterator::of(&face) {
             let mut wexp = WireExplorer::with_face(&topods::wire(&w)?, &face)?;
             while wexp.more() {
+                occt_parallel::tick();
                 let edge = wexp.current().clone();
                 wexp.next()?;
                 if bt::degenerated(&edge) {
@@ -2274,10 +2275,12 @@ pub fn fill_contours(
         }
     }
     while !edges.is_empty() {
+        occt_parallel::tick();
         let start_edge = edges.remove(0);
         let (start_vertex, mut cur_vertex) = top_exp::vertices(&start_edge, true);
         let mut contour = vec![start_edge.into_shape()];
         while !cur_vertex.is_same(&start_vertex) {
+            occt_parallel::tick();
             let next = edges.iter().position(|e| {
                 let (v1, v2) = top_exp::vertices(e, false);
                 v1.is_same(&cur_vertex) || v2.is_same(&cur_vertex)
@@ -2813,6 +2816,7 @@ pub fn get_sub_shapes(the_shape: &Shape, the_ss_type: ShapeEnum) -> Result<Optio
     }
     let result = Builder.make_compound();
     while ex.more() {
+        occt_parallel::tick();
         Builder.add(&result, ex.current())?;
         ex.next();
     }
@@ -2843,11 +2847,13 @@ pub fn remove_seam_and_degenerated_edges(the_face: &Face, the_old_face: &Face) -
         bb.remove(&face, w)?;
     }
     while !eseq.is_empty() {
+        occt_parallel::tick();
         let new_wire = bb.make_wire();
         let cur_edge = eseq.remove(0);
         bb.add(&new_wire, &cur_edge)?;
         let (first_vertex, mut cur_vertex) = top_exp::vertices(&cur_edge, true);
         while !cur_vertex.is_same(&first_vertex) {
+            occt_parallel::tick();
             let next = eseq.iter().position(|e| top_exp::vertices(e, true).0.is_same(&cur_vertex));
             // Without a next edge the wire stays open.
             let Some(next) = next else {

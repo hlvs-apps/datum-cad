@@ -125,6 +125,7 @@ fn near_index(t: f64, tab: &[f64], eps: f64) -> (usize, i32) {
     }
     let (mut beg, mut fin) = (0, last);
     while beg + 1 < fin {
+        occt_parallel::tick();
         let mid = (beg + fin + 2) / 2 - 1;
         if t >= tab[beg] && t <= tab[mid] {
             fin = mid;
@@ -525,12 +526,14 @@ impl Variational {
         let mut is_near;
 
         'cutting: loop {
+            occt_parallel::tick();
             // The estimations are made better until they fit.
             let mut to_estimate = true;
             let mut assemble = true;
             let mut nb_est = 0;
             j.set_curve(&current)?;
             loop {
+                occt_parallel::tick();
                 let new = self.empty_copy(&current);
                 j.set_parameters(&ti);
                 let eps_degree = (quality * 0.1).min(length * 0.001);
@@ -598,6 +601,7 @@ impl Variational {
             let mut iter = 1;
             let mut to_optimize = iter < self.nb_iterations && is_near;
             while to_optimize {
+                occt_parallel::tick();
                 iter += 1;
                 old_val = val;
                 old_max = err.max;
@@ -725,6 +729,7 @@ impl Variational {
         for el in 0..nb_elements {
             let held = |i: usize| ti[self.held[i].point];
             while next + 1 < self.held.len() && held(next) <= c.knots[el] {
+                occt_parallel::tick();
                 next += 1;
             }
             if self.held.is_empty() || held(next) <= c.knots[el] || held(next) >= c.knots[el + 1] {
@@ -758,6 +763,7 @@ impl Variational {
             let mut dist = distance(&val);
             let (mut converged, mut iter) = (0, 0);
             loop {
+                occt_parallel::tick();
                 iter += 1;
                 let (t0, dist0) = (t, dist);
                 c.d2(t, &mut der2);
@@ -820,7 +826,8 @@ impl Variational {
             ti[0] = 0.;
             let mut ipnt = 1;
             while ipnt <= last {
-                while held.next_if(|&p| p < ipnt).is_some() {}
+                occt_parallel::tick();
+                while held.next_if(|&p| p < ipnt).is_some() { occt_parallel::tick(); }
                 let mut t = ti[ipnt];
                 if t >= test || held.peek() == Some(&ipnt) {
                     if ti[last] - t <= 1.0e-2 * delta {
@@ -830,6 +837,7 @@ impl Variational {
                     let mut u = c.length(ti[0], t)?;
                     u /= length;
                     while c.knots[el + 1] < t && el + 1 < last_knot {
+                        occt_parallel::tick();
                         el += 1;
                     }
                     let inverse = 1. / (t - t_old);
@@ -895,6 +903,7 @@ impl Variational {
         let mut j1 = (self.criterium[0] / free).sqrt();
         let mut iter = 0;
         loop {
+            occt_parallel::tick();
             iter += 1;
             let old = (self.criterium, self.max_error, self.average_error);
             if j1 > test {
@@ -1127,6 +1136,7 @@ impl Variational {
         let max = i32::try_from(self.max_segment).unwrap_or(i32::MAX);
         let mut nb_elem = (asked + free - 1) / free;
         while nb_elem > max && free < room {
+            occt_parallel::tick();
             free += 1;
             nb_elem = (asked + free - 1) / free;
         }
@@ -1146,12 +1156,14 @@ impl Variational {
         let mut index = 0;
         let mut nb = 0;
         while nb_elem - nb > 1 {
+            occt_parallel::tick();
             index += 1;
             nb += 1;
             if plus == 0 {
                 per_element -= 1;
             }
             while n_beg < per_element && beg < fin {
+                occt_parallel::tick();
                 beg += 1;
                 n_beg += size(beg)?;
             }
@@ -1171,6 +1183,7 @@ impl Variational {
             }
             nb += 1;
             while n_fin < per_element && beg < fin {
+                occt_parallel::tick();
                 fin -= 1;
                 n_fin += size(fin)?;
             }

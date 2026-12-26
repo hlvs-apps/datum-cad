@@ -69,11 +69,15 @@ fn wrap_0_2pi_side(u2: f64) -> f64 {
     }
     let mut uu = u2;
     if u2 > DBLPI {
+        uu = occt_gp::few_turns(uu, DBLPI);
         while uu > DBLPI {
+            occt_parallel::tick();
             uu -= DBLPI;
         }
     } else {
+        uu = occt_gp::few_turns(uu, DBLPI);
         while uu < 0.0 {
+            occt_parallel::tick();
             uu += DBLPI;
         }
     }
@@ -95,12 +99,16 @@ pub(super) fn adjust_u_first(u1: f64, u2: f64) -> f64 {
         u = wrap_0_2pi_side(u2);
     } else {
         if u1 < 0.0 {
+            u = occt_gp::few_turns(u, DBLPI);
             while u < 0.0 {
+                occt_parallel::tick();
                 u += DBLPI;
             }
         }
         if u1 > DBLPI {
+            u = occt_gp::few_turns(u, DBLPI);
             while u > DBLPI {
+                occt_parallel::tick();
                 u -= DBLPI;
             }
         }
@@ -173,11 +181,15 @@ pub(super) fn adjust_u(uu: f64) -> f64 {
     let mut u = uu;
     if u < 0.0 || u > DBLPI {
         if u < 0.0 {
+            u = occt_gp::few_turns(u, DBLPI);
             while u < 0.0 {
+                occt_parallel::tick();
                 u += DBLPI;
             }
         } else {
+            u = occt_gp::few_turns(u, DBLPI);
             while u > DBLPI {
+                occt_parallel::tick();
                 u -= DBLPI;
             }
         }
@@ -315,6 +327,7 @@ pub(super) fn to_smooth(line: &mut LineOn2S, is_reversed: bool, quad: &Quadric, 
     let mut ddu = 0.0;
     let mut ip = startp;
     while ip <= nb_test_pnts {
+        occt_parallel::tick();
         let (uc, _) = quad_uv(line.value(ip), is_reversed);
         let (un, _) = quad_uv(line.value(ip + 1), is_reversed);
         ddu += (uc.abs() - un.abs()).abs();
@@ -757,6 +770,7 @@ pub(super) fn decompose_result(
     if the_line.arc_type() == IType::Walking {
         let mut is_inserted = true;
         while is_inserted {
+            occt_parallel::tick();
             let a_nb_pnts = a_ssline.nb_points();
             let mut a_ptypes = vec![0i32; a_nb_pnts as usize + 1];
             search_vertices(&a_ssline, &a_vline, &mut a_ptypes);
@@ -774,6 +788,7 @@ pub(super) fn decompose_result(
     let mut a_pre_point_exist = SpecPntType::None;
     let mut pre_point = PntOn2S::new();
     while fl_next_line {
+        occt_parallel::tick();
         fl_next_line = false;
         let mut is_decomposited = false;
         let mut sline = LineOn2S::new();
@@ -807,6 +822,7 @@ pub(super) fn decompose_result(
             )? {
                 sline.add(&pre_point);
                 while a_findex <= a_lindex {
+                    occt_parallel::tick();
                     if !pre_point.is_same(ss.value(a_findex), the_tol_tang, -1.0) {
                         break;
                     }
@@ -819,6 +835,7 @@ pub(super) fn decompose_result(
         a_pre_point_exist = SpecPntType::None;
         let mut k = a_findex;
         while k <= a_lindex {
+            occt_parallel::tick();
             if k == a_findex {
                 pre_point = *ss.value(k);
                 sline.add(&pre_point);

@@ -279,6 +279,7 @@ fn fill_box<C: Adaptor3dCurve + ?Sized>(b: &mut BndBox, c: &C, first: f64, last:
 
 /// SplineHelpers::ReduceSplineBox (all poles): the sampled box clipped by the poles' box.
 fn reduce_spline_box(poles: &[Pnt], orig: &BndBox, reduced: &mut BndBox) {
+    occt_parallel::ticks(1 + poles.len() / 8);
     let mut pb = BndBox::new();
     for p in poles {
         pb.add_pnt(p);

@@ -150,16 +150,22 @@ impl PeriodicInterval {
     }
     pub fn normalize(&mut self) {
         if !self.isnull {
+            self.binf = occt_gp::few_turns(self.binf, PIPPI);
             while self.binf > PIPPI {
+                occt_parallel::tick();
                 self.binf -= PIPPI;
             }
             while self.binf < 0.0 {
+                occt_parallel::tick();
                 self.binf += PIPPI;
             }
+            self.bsup = occt_gp::few_turns(self.bsup, PIPPI);
             while self.bsup < self.binf {
+                occt_parallel::tick();
                 self.bsup += PIPPI;
             }
             while self.bsup >= (self.binf + PIPPI) {
+                occt_parallel::tick();
                 self.bsup -= PIPPI;
             }
         }
@@ -177,12 +183,14 @@ impl PeriodicInterval {
         }
         if pinter.bsup <= self.binf {
             while pinter.binf <= self.binf && pinter.bsup <= self.binf {
+                occt_parallel::tick();
                 pinter.binf += PIPPI;
                 pinter.bsup += PIPPI;
             }
         }
         if pinter.binf >= self.bsup {
             while pinter.binf >= self.bsup && pinter.bsup >= self.bsup {
+                occt_parallel::tick();
                 pinter.binf -= PIPPI;
                 pinter.bsup -= PIPPI;
             }
@@ -269,10 +277,13 @@ pub(crate) fn normalize_unchecked(v: &mut Vec2d) {
 /// NormalizeOnCircleDomain (IntCurve_IntConicConic_Tool.cxx).
 pub(crate) fn normalize_on_circle_domain(param: f64, d: &Domain) -> f64 {
     let mut p = param;
+    p = occt_gp::few_turns(p, PIPPI);
     while p < d.fp() {
+        occt_parallel::tick();
         p += PIPPI;
     }
     while p > d.lp() {
+        occt_parallel::tick();
         p -= PIPPI;
     }
     p
@@ -284,10 +295,13 @@ pub(crate) fn normalize_on_domain(param: f64, d: &Domain) -> f64 {
     if d.is_closed() {
         let (t, mut periode) = d.equivalent_parameters();
         periode -= t;
+        m = occt_gp::few_turns(m, periode);
         while m < d.fp() && m + periode < d.lp() {
+            occt_parallel::tick();
             m += periode;
         }
         while m > d.lp() && m - periode > d.fp() {
+            occt_parallel::tick();
             m -= periode;
         }
     }

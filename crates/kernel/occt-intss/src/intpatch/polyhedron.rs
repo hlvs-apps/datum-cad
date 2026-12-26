@@ -288,7 +288,9 @@ fn radix(links: &mut [(u32, usize)], digit: i32) {
     let low = |l: &(u32, usize)| l.0 & (1 << digit) == 0;
     let (mut first, mut last) = (0, links.len());
     loop {
+        occt_parallel::tick();
         while first != last && low(&links[first]) {
+            occt_parallel::tick();
             first += 1;
         }
         if first == last {
@@ -296,6 +298,7 @@ fn radix(links: &mut [(u32, usize)], digit: i32) {
         }
         last -= 1;
         while first != last && !low(&links[last]) {
+            occt_parallel::tick();
             last -= 1;
         }
         if first == last {
@@ -323,6 +326,7 @@ fn pairs(p1: &Polyhedron, p2: &Polyhedron, of_itself: bool) -> Vec<(i32, i32)> {
     };
     let mut todo = vec![(0, 0)];
     while let Some((a, b)) = todo.pop() {
+        occt_parallel::tick();
         let kids: Vec<(usize, usize)> = match (t1.nodes[a].kids, t2.nodes[b].kids) {
             (Err([a0, a1]), Err([b0, b1])) => {
                 if !apart(a, b) {
@@ -800,6 +804,7 @@ impl Interference {
     fn insert_zone(&mut self, mut new: Vec<SectionPoint>) {
         // Every zone it is joined to is taken out of the list and put in again, so this ends.
         while let Some(joined) = self.join_zone(&new) {
+            occt_parallel::tick();
             new = joined;
         }
         self.zones.push(new);
@@ -839,6 +844,7 @@ impl Interference {
             let mut zone = self.zones.remove(z);
             let mut k = (l2 + 1) % n;
             while k != l {
+                occt_parallel::tick();
                 zone.insert(at, new[k]);
                 if !same {
                     at += 1;

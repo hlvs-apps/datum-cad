@@ -26,6 +26,7 @@ fn check_edges(
     if shape.shape_type() != ShapeEnum::Edge {
         let mut it = TIter::new(shape, true, true);
         while it.more() {
+            occt_parallel::tick();
             if check_edges(it.value(), bads, dirs, revs, ints) {
                 res = true;
             }
@@ -80,6 +81,7 @@ impl ShapeAnalysisShell {
         } else {
             let mut exs = Explorer::find(shape, ShapeEnum::Shell);
             while exs.more() {
+                occt_parallel::tick();
                 self.shells.add(exs.current());
                 exs.next();
             }
@@ -97,6 +99,7 @@ impl ShapeAnalysisShell {
         let mut ints = IndexedMapOfShape::new();
         let mut exs = Explorer::find(shape, ShapeEnum::Shell);
         while exs.more() {
+            occt_parallel::tick();
             let sh = exs.current();
             if check_edges(sh, &mut self.bad, &mut dirs, &mut revs, &mut ints) {
                 // NCollection_IndexedMap::Add gives the index, which is never 0: also for a shell that is loaded already.

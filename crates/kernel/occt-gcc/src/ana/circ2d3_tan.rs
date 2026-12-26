@@ -214,6 +214,7 @@ impl Circ2d3Tan {
         // obtained by exclusion of R from source systems
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             if i == 1 || i == 4 || i == 5 || i == 8 {
                 if (r1 - r2).abs() > tolerance {
                     beta2.set(i, (x1 - x2) / (r1 - r2))?;
@@ -285,6 +286,7 @@ impl Circ2d3Tan {
         cur_sol = 1;
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             a2_2 = a2.at(i)?;
             a3_2 = a3.at(i)?;
             b2_2 = b2.at(i)?;
@@ -341,6 +343,7 @@ impl Circ2d3Tan {
                 if y_roots.is_done() && !y_roots.infinite_roots() {
                     k = 1;
                     while k <= y_roots.nb_solutions() {
+                        occt_parallel::tick();
                         // For each y solution:
                         y = y_roots.value(k)?;
                         // Searching for solution of the equation Ax2 + Bx + C = 0
@@ -354,6 +357,7 @@ impl Circ2d3Tan {
                             if x_roots.is_done() && !x_roots.infinite_roots() {
                                 j = 1;
                                 while j <= x_roots.nb_solutions() {
+                                    occt_parallel::tick();
                                     x = x_roots.value(j)?;
                                     if j != 2 || (x - x_roots.value(1)?).abs() > 10.0 * tolerance {
                                         x_sol.set(cur_sol, x)?;
@@ -389,11 +393,13 @@ impl Circ2d3Tan {
                     if y_roots1.is_done() && !y_roots1.infinite_roots() {
                         k = 1;
                         while k <= y_roots1.nb_solutions() {
+                            occt_parallel::tick();
                             y = y_roots1.value(k)?;
                             // Whether this value was found before.
                             is_same = false;
                             l = 1;
                             while l < k {
+                                occt_parallel::tick();
                                 if (y - y_roots1.value(l)?).abs() <= 10.0 * tolerance {
                                     is_same = true;
                                 }
@@ -418,12 +424,14 @@ impl Circ2d3Tan {
                 if y_roots1.is_done() && !y_roots1.infinite_roots() {
                     k = 1;
                     while k <= y_roots1.nb_solutions() {
+                        occt_parallel::tick();
                         y = y_roots1.value(k)?;
                         // Whether this value was found before.
                         is_same = false;
                         first_index = if i == 1 { 1 } else { first_sol.at(i)? };
                         l = first_index;
                         while l < cur_sol {
+                            occt_parallel::tick();
                             if (y - y_sol.at(l)?).abs() <= 10.0 * tolerance {
                                 is_same = true;
                             }
@@ -454,6 +462,7 @@ impl Circ2d3Tan {
                     if y_roots.is_done() && !y_roots.infinite_roots() {
                         k = 1;
                         while k <= y_roots.nb_solutions() {
+                            occt_parallel::tick();
                             // For each y solution:
                             y = y_roots.value(k)?;
                             p = -(b2_2 * y + d2_2) / a2_2;
@@ -473,6 +482,7 @@ impl Circ2d3Tan {
                                 if x_roots.is_done() && !x_roots.infinite_roots() {
                                     l = 1;
                                     while l <= x_roots.nb_solutions() {
+                                        occt_parallel::tick();
                                         // For each x solution:
                                         x = x_roots.value(l)?;
                                         if l != 2 || (x - x_roots.value(1)?).abs() > 10.0 * tolerance {
@@ -506,6 +516,7 @@ impl Circ2d3Tan {
                         if y_roots1.is_done() && !y_roots1.infinite_roots() {
                             k = 1;
                             while k <= y_roots1.nb_solutions() {
+                                occt_parallel::tick();
                                 y = y_roots1.value(k)?;
                                 p = -(b2_2 * y + d2_2) / a2_2;
                                 q = (c2_2 * (y * y) + 2.0 * e2_2 * y + f2_2) / a2_2;
@@ -514,6 +525,7 @@ impl Circ2d3Tan {
                                 first_index = if i == 1 { 1 } else { first_sol.at(i)? };
                                 l = first_index;
                                 while l < cur_sol {
+                                    occt_parallel::tick();
                                     if (y - y_sol.at(l)?).abs() <= 10.0 * tolerance {
                                         is_same = true;
                                     }
@@ -536,6 +548,7 @@ impl Circ2d3Tan {
                                         if x_roots.is_done() && !x_roots.infinite_roots() {
                                             l = 1;
                                             while l <= x_roots.nb_solutions() {
+                                                occt_parallel::tick();
                                                 // For each x solution:
                                                 x = x_roots.value(l)?;
                                                 if l != 2 || (x - x_roots.value(1)?).abs() > 10.0 * tolerance {
@@ -556,6 +569,7 @@ impl Circ2d3Tan {
                     if y_roots.is_done() && !y_roots.infinite_roots() {
                         k = 1;
                         while k <= y_roots.nb_solutions() {
+                            occt_parallel::tick();
                             // For each y solution:
                             y = y_roots.value(k)?;
                             p = -(b2_2 * y + d2_2) / a2_2;
@@ -564,6 +578,7 @@ impl Circ2d3Tan {
                             is_same = false;
                             l = 1;
                             while l < k {
+                                occt_parallel::tick();
                                 if (y - y_roots.value(l)?).abs() <= 10.0 * tolerance {
                                     is_same = true;
                                 }
@@ -582,6 +597,7 @@ impl Circ2d3Tan {
                                 if x_roots.is_done() && !x_roots.infinite_roots() {
                                     l = 1;
                                     while l <= x_roots.nb_solutions() {
+                                        occt_parallel::tick();
                                         // For each x solution:
                                         x = x_roots.value(l)?;
                                         if l != 2 || (x - x_roots.value(1)?).abs() > 10.0 * tolerance {
@@ -606,9 +622,11 @@ impl Circ2d3Tan {
         cur_sol = 1;
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             first_sol1.set(i, cur_sol)?;
             j = first_sol.at(i)?;
             while j < first_sol.at(i + 1)? {
+                occt_parallel::tick();
                 x = x_sol.at(j)?;
                 y = y_sol.at(j)?;
                 // In some cases when R1 = R2 :
@@ -693,9 +711,11 @@ impl Circ2d3Tan {
         cur_sol = 1;
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             first_sol.set(i, cur_sol)?;
             j = first_sol1.at(i)?;
             while j < first_sol1.at(i + 1)? {
+                occt_parallel::tick();
                 x = x_sol1.at(j)?;
                 y = y_sol1.at(j)?;
                 r = r_sol1.at(j)?;
@@ -771,8 +791,10 @@ impl Circ2d3Tan {
         // We have found all solutions. We have to calculate some parameters for each one
         i = 1;
         while i <= 8 {
+            occt_parallel::tick();
             j = first_sol.at(i)?;
             while j < first_sol.at(i + 1)? {
+                occt_parallel::tick();
                 if qualified1.is_enclosed() && r_sol.at(j)? > r1 || qualified1.is_enclosing() && r_sol.at(j)? < r1 {
                     j += 1;
                     continue;
@@ -2096,6 +2118,7 @@ impl Circ2d3Tan {
         let mut kk: i32;
         kk = 1;
         while kk <= s.nbr_sol {
+            occt_parallel::tick();
             let cc = s.cirsol.at(kk)?;
             let nr = cc.location().distance(point3);
             if (nr - cc.radius()).abs() > tol {
@@ -2108,9 +2131,11 @@ impl Circ2d3Tan {
         let tol2 = tol * tol;
         kk = 1;
         while kk < s.nbr_sol {
+            occt_parallel::tick();
             let pk = *s.cirsol.at(kk)?.location();
             let mut ll = kk + 1;
             while ll <= s.nbr_sol {
+                occt_parallel::tick();
                 let pl = *s.cirsol.at(ll)?.location();
                 if pk.square_distance(&pl) < tol2 {
                     for mm in ll + 1..=s.nbr_sol {

@@ -87,6 +87,7 @@ impl EdgeInterferenceTool {
         let mut oritan = None;
         let mut it = TopoIterator::new(e, false, true);
         while it.more() {
+            occt_parallel::tick();
             if it.value().is_same(v) {
                 oritan = Some(it.value().orientation());
                 break;

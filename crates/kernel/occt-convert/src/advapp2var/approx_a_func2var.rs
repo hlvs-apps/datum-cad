@@ -223,6 +223,7 @@ impl ApproxAFunc2Var {
     fn compute_patches(&mut self, u_choice: &dyn Cutting, v_choice: &dyn Cutting, func: &dyn EvaluatorFunc2Var) -> Result<()> {
         // The constraints may cut the grid in front of the patch; the index stays, as in OCCT.
         while let Some(first_na) = self.result.first_not_approx() {
+            occt_parallel::tick();
             self.compute_constraints(u_choice, v_choice, func, true)?;
             let (num_dec, u_dec, v_dec) = self.prepare_patch(first_na, u_choice, v_choice, func, [3, 4])?;
             let patch = self.result.change_patch(first_na);
@@ -239,6 +240,7 @@ impl ApproxAFunc2Var {
     fn compute_patches_with(&mut self, u_choice: &dyn Cutting, v_choice: &dyn Cutting, func: &dyn EvaluatorFunc2Var, crit: &dyn Criterion) -> Result<()> {
         let crit_abs = crit.kind() == CriterionType::Absolute;
         while let Some(first_na) = self.result.first_not_approx() {
+            occt_parallel::tick();
             self.compute_constraints(u_choice, v_choice, func, !crit_abs)?;
             let (mut num_dec, u_dec, v_dec) = self.prepare_patch(first_na, u_choice, v_choice, func, [1, 2])?;
             let nb_int = self.result.nb_patch_in_u();
@@ -264,6 +266,7 @@ impl ApproxAFunc2Var {
     /// criterion: then an iso stays as it is.
     fn compute_constraints(&mut self, u_choice: &dyn Cutting, v_choice: &dyn Cutting, func: &dyn EvaluatorFunc2Var, may_cut: bool) -> Result<()> {
         while let Some((kind, index_iso, index_strip)) = self.constraints.first_not_approx() {
+            occt_parallel::tick();
             let ind_n1 = self.constraints.first_node(kind, index_iso, index_strip);
             let ind_n2 = self.constraints.last_node(kind, index_iso, index_strip);
             let mut n1 = self.constraints.node(ind_n1)?.clone();

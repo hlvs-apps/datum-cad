@@ -72,6 +72,7 @@ fn perform<C: GcCurve + ?Sized>(
     params[index] = uu1;
     let mut not_done = true;
     while not_done {
+        occt_parallel::tick();
         let mut ui = params[index] + delta;
         if ui > uu2 {
             ui = uu2;
@@ -128,6 +129,7 @@ fn perform_length_parametrized<C: GcCurve + ?Sized>(
     params[index] = uu1;
     let mut not_done = true;
     while not_done {
+        occt_parallel::tick();
         index += 1;
         let ui = params[index - 1] + delta;
         if (ui - uu2).abs() <= eps {
@@ -299,6 +301,7 @@ impl QuasiUniformAbscissa {
             s.params[1] = u1;
             for i in 2..nb_points {
                 while lp[index].0 < corde {
+                    occt_parallel::tick();
                     index += 1;
                 }
                 let alpha = (corde - lp[index - 1].0) / (lp[index].0 - lp[index - 1].0);

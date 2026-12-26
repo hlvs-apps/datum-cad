@@ -104,6 +104,7 @@ impl Circ2dTanOnRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -196,6 +197,7 @@ impl Circ2dTanOnRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -289,6 +291,7 @@ impl Circ2dTanOnRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -382,6 +385,7 @@ impl Circ2dTanOnRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -485,6 +489,7 @@ impl Circ2dTanOnRadGeo {
                     if !intp.is_empty()? {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                            occt_parallel::tick();
                             s.nbr_sol += 1;
                             let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
@@ -553,6 +558,7 @@ impl Circ2dTanOnRadGeo {
                 if !intp.is_empty()? {
                     let mut i = 1;
                     while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
+                        occt_parallel::tick();
                         s.nbr_sol += 1;
                         let center = *intp.point(i)?.value();
                         s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;

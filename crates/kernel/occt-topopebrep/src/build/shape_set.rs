@@ -53,6 +53,7 @@ pub trait ShapeSetClass {
     /// `FindNeighbours()`: goes on to the next subshape of the current element that has neighbours.
     fn find_neighbours(&mut self) -> Result<()> {
         while self.base().sub_shape_explorer.more() {
+            occt_parallel::tick();
             let v = self.base().sub_shape_explorer.current().clone();
             let e = self.base().current_shape.clone();
             let l = self.make_neighbours_list(&e, &v)?;
@@ -160,6 +161,7 @@ impl ShapeSet {
         self.omes.add(s);
         let mut ex = ShapeExplorer::new(s, self.sub_shape_type, ShapeEnum::Shape);
         while ex.more() {
+            occt_parallel::tick();
             let i = self.sub_shape_map.add(ex.current(), Vec::new());
             self.sub_shape_map.change_from_index(i).push(s.clone());
             ex.next();
@@ -230,6 +232,7 @@ impl ShapeSet {
         let mut m = 0;
         let mut se = ShapeExplorer::new(shape, self.sub_shape_type, ShapeEnum::Shape);
         while se.more() {
+            occt_parallel::tick();
             if let Some(l) = self.sub_shape_map.seek(se.current()) {
                 m = m.max(l.len() as i32);
             }

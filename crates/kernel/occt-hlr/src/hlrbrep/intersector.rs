@@ -205,6 +205,7 @@ impl Intersector {
             Ok(Domain::new(&pa, c.parameter_2d(a), ta as f64, &pb, c.parameter_2d(b), tb as f64))
         };
         loop {
+            occt_parallel::tick();
             let d1 = domain(e1, da1, db1, &mut a1e, &mut b1e)?;
             let d2 = domain(e2, da2, db2, &mut a2e, &mut b2e)?;
             let mut pas_bon = false;

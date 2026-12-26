@@ -294,6 +294,7 @@ impl<'a> ALineToWLine<'a> {
         };
 
         while parameter < lpar {
+            occt_parallel::tick();
             let mut step = (lpar - parameter) / (self.nb_points_in_wline - 1) as f64;
             if step < epsilon(lpar) {
                 break;
@@ -314,6 +315,7 @@ impl<'a> ALineToWLine<'a> {
             let mut prev_param = parameter;
 
             'steps: while !is_last {
+                occt_parallel::tick();
                 'body: {
                     let mut pon2s;
                     if lpar <= parameter {
@@ -654,6 +656,7 @@ impl<'a> ALineToWLine<'a> {
         *step = step.max(min_step);
         let mut nb_iter = 0;
         loop {
+            occt_parallel::tick();
             nb_iter += 1;
             let p1 = pon2s.value().xyz();
             let p2 = aline.value(cur_param + *step)?.xyz();

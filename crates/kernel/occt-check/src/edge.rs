@@ -280,6 +280,7 @@ impl EdgeCheck {
         let tol = bt::tolerance_edge(&Edge::from_shape_unchecked(me.clone()));
         let mut exp = Explorer::find(s, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -302,8 +303,10 @@ impl EdgeCheck {
                 let mut nbconnection = 0;
                 let mut ef = Explorer::find(s, ShapeEnum::Face);
                 while ef.more() {
+                    occt_parallel::tick();
                     let mut e2 = Explorer::find(ef.current(), ShapeEnum::Edge);
                     while e2.more() {
+                        occt_parallel::tick();
                         if e2.current().is_same(&me) {
                             nbconnection += 1;
                         }

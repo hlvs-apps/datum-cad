@@ -41,6 +41,7 @@ impl Explorer {
     fn find(&mut self) {
         self.b = false;
         while self.i <= self.n && !self.b {
+            occt_parallel::tick();
             let ds = self.hds.ds();
             if ds.keep_shape(self.i, self.fk) {
                 let t = ds.shape(self.i, false).shape_type();

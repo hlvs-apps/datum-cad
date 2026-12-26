@@ -10,6 +10,7 @@ use occt_convert::geom_convert::{curve_to_bspline_curve, surface_to_bspline_surf
 use occt_convert::ParameterisationType;
 use occt_geom::{Curve, HCurve, HSurface, RectangularTrimmedSurface, Surface, TrimmedCurve};
 use occt_gp::{Dir, Pnt, XYZ};
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, Vertex};
 
@@ -109,6 +110,7 @@ impl OcctCtx {
             let mut around: Option<Aabb> = None;
             let mut proven = true;
             for part in parts {
+                work::tick();
                 match proven_box(&part)? {
                     Proven::Box(own) => around = Some(around.map_or(own, |all| all.with(&own))),
                     Proven::Nothing => {}
@@ -267,6 +269,7 @@ mod tests {
         ];
         let tool = ctx.box3(5.0, 6.0, 7.0).unwrap();
         for k in 0..made.len() {
+            work::tick();
             let turned = ctx.rotate(made[k], 1.0, 0.3, -0.5, 0.6).unwrap();
             made.push(turned);
             made.push(ctx.cut(turned, tool).unwrap());
@@ -280,6 +283,7 @@ mod tests {
         let ctx = &mut *ctx.pin_mut();
         let mut kinds = std::collections::BTreeSet::new();
         for h in bodies(ctx) {
+            work::tick();
             let s = ctx.at(h).unwrap().clone();
             for part in [ShapeEnum::Face, ShapeEnum::Edge]
                 .into_iter()

@@ -418,6 +418,7 @@ impl DS {
         for pb_list in &mut self.pave_blocks_pool {
             let mut i = 0;
             while i < pb_list.len() {
+                occt_parallel::tick();
                 if !pb_list[i].borrow().is_to_update() {
                     i += 1;
                     continue;
@@ -481,9 +482,11 @@ impl DS {
         for pk in group_order {
             let mut lpbx = mpk_lpb.remove(&pk).unwrap_or_default();
             while !lpbx.is_empty() {
+                occt_parallel::tick();
                 let mut lpbx_n: Vec<PaveBlockHandle> = Vec::new();
                 let mut i = 0;
                 while i < lpbx.len() {
+                    occt_parallel::tick();
                     if !lpbx_n.is_empty() {
                         let pbx = lpbx[i].clone();
                         let pbcx = lpbx_n[0].clone();
@@ -917,6 +920,7 @@ impl DS {
         let max_steps = self.shapes_sd.len();
         let mut steps = 0;
         while let Some(&sd) = self.shapes_sd.get(&result) {
+            occt_parallel::tick();
             result = sd;
             has_sd = true;
             steps += 1;
@@ -936,6 +940,7 @@ impl DS {
         let max_steps = self.shapes_sd.len();
         let mut steps = 0;
         while let Some(&sd) = self.shapes_sd.get(&result) {
+            occt_parallel::tick();
             result = sd;
             steps += 1;
             if steps > max_steps {
@@ -1432,6 +1437,7 @@ fn update_pb_with_sd(pb: &PaveBlockHandle, sd: &IntMap<i32>) {
     let resolve = |mut idx: i32| {
         let mut steps = 0;
         while let Some(&next) = sd.get(&idx) {
+            occt_parallel::tick();
             idx = next;
             steps += 1;
             if steps > max_steps {

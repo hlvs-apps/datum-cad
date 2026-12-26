@@ -217,6 +217,7 @@ fn deflection_pass(
         j = 1;
         let mut b_cont = true;
         while j < nb - 1 && b_cont {
+            occt_parallel::tick();
             if flg[j as usize] {
                 j += 1;
                 continue;
@@ -224,6 +225,7 @@ fn deflection_pass(
             let p1 = value(par(j), t1)?;
             k = j + 2;
             while k <= nb {
+                occt_parallel::tick();
                 let p2 = value(par(k), t1)?;
                 if p1.square_distance(&p2) <= tol {
                     k += 1;
@@ -272,6 +274,7 @@ fn deflection_pass(
             // insert in the bigger segment
             let mut i = 2;
             loop {
+                occt_parallel::tick();
                 let f = *flg.get((i - 1) as usize).ok_or(Error::OutOfRange("Adaptor3d_TopolTool::BSplSamplePnts"))?;
                 i += 1;
                 if f {
@@ -995,6 +998,7 @@ impl<'a> TopolTool<'a> {
         }
         let mut i = ui2;
         while i > ui1 {
+            occt_parallel::tick();
             if usup <= bs.u_knot(i)? && usup > bs.u_knot(i - 1)? {
                 ui2 = i;
                 break;
@@ -1009,6 +1013,7 @@ impl<'a> TopolTool<'a> {
         }
         let mut i = vi2;
         while i > vi1 {
+            occt_parallel::tick();
             if vsup <= bs.v_knot(i)? && vsup > bs.v_knot(i - 1)? {
                 vi2 = i;
                 break;
@@ -1070,6 +1075,7 @@ impl<'a> TopolTool<'a> {
                     let dt = (t2 - t1) / nbi as f64;
                     let mut j = 1;
                     loop {
+                        occt_parallel::tick();
                         k += 1;
                         *pars.get_mut(k - 1).ok_or(Error::OutOfRange("Adaptor3d_TopolTool::BSplSamplePnts"))? = t1;
                         t1 += dt;

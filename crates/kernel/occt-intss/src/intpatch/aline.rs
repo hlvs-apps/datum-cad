@@ -130,6 +130,7 @@ impl ALine {
     }
     fn sort_with_indices(&mut self, nbvtx: i32) {
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             for i in 2..=nbvtx {
                 if self.v(i - 1).parameter_on_line() > self.v(i).parameter_on_line() {
@@ -199,15 +200,18 @@ impl ALine {
 
         for on_first in [true, false] {
             loop {
+                occt_parallel::tick();
                 let mut a_point_deleted = false;
                 let mut i = 1;
                 while i <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     let vi = self.v(i);
                     let (vi_on, vi_other) =
                         if on_first { (vi.is_on_dom_s1(), vi.is_on_dom_s2()) } else { (vi.is_on_dom_s2(), vi.is_on_dom_s1()) };
                     if vi_on && !vi_other {
                         let mut j = 1;
                         while j <= nbvtx && !a_point_deleted {
+                            occt_parallel::tick();
                             if i != j {
                                 let vi = self.v(i);
                                 let vj = self.v(j);
@@ -251,6 +255,7 @@ impl ALine {
 
         // Sort and remove superfluous vertices.
         loop {
+            occt_parallel::tick();
             nbvtx = self.nb_vertex();
             if sort_again {
                 self.sort_with_indices(nbvtx);
@@ -259,8 +264,10 @@ impl ALine {
             let mut sort_is_ok = true;
             let mut i = 2;
             while i <= nbvtx && sort_is_ok {
+                occt_parallel::tick();
                 let mut j = 1;
                 while j < i && sort_is_ok {
+                    occt_parallel::tick();
                     let vtx = self.v(i);
                     let vtxm1 = self.v(j);
                     let mut kill = false;
@@ -390,6 +397,7 @@ impl ALine {
         // Two vertices of the same parameter: share the restriction data and the 3D point.
         nbvtx = self.nb_vertex();
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             for i in 2..=nbvtx {
                 let iu = (i - 1) as usize;

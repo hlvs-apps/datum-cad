@@ -50,6 +50,7 @@ fn section_geometry(section: &Shape) -> Result<Section> {
     let mut exp = Explorer::new(section, ShapeEnum::Edge, ShapeEnum::Shape);
     let mut first: Option<Curve> = None;
     while exp.more() && first.is_none() {
+        occt_parallel::tick();
         first = trimmed(&topods::edge(exp.current())?)?;
         exp.next();
     }
@@ -65,6 +66,7 @@ fn section_geometry(section: &Shape) -> Result<Section> {
     }
     let mut conv = CompCurveToBSplineCurve::with_curve(&first, ParameterisationType::TgtThetaOver2)?;
     while exp.more() {
+        occt_parallel::tick();
         let e = topods::edge(exp.current())?;
         if let Some(c) = trimmed(&e)? {
             let (vf, vl) = top_exp::vertices(&e, false);

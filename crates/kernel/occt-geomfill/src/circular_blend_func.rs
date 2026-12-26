@@ -31,6 +31,7 @@ fn fus_int(i1: &[f64], i2: &[f64]) -> Vec<f64> {
     let (mut a, mut b) = (0, 0);
     let mut seq = Vec::with_capacity(i1.len() + i2.len());
     while a < i1.len() && b < i2.len() {
+        occt_parallel::tick();
         let (v1, v2) = (i1[a], i2[b]);
         if (v1 - v2).abs() <= epspar {
             seq.push((v1 + v2) / 2.);

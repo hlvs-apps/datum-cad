@@ -77,6 +77,7 @@ impl PackedMap {
         let old = std::mem::replace(&mut self.heads, vec![NONE; nb]);
         for mut at in old {
             while at != NONE {
+                occt_parallel::tick();
                 let b = &mut self.blocks[at as usize];
                 let next = b.next;
                 let to = &mut self.heads[bucket(b.key, nb)];
@@ -93,6 +94,7 @@ impl PackedMap {
         }
         let mut at = self.heads[bucket(key, self.heads.len())];
         while at != NONE && self.blocks[at as usize].key != key {
+            occt_parallel::tick();
             at = self.blocks[at as usize].next;
         }
         at
@@ -152,6 +154,7 @@ impl PackedMap {
                 self.heads[bucket(key, nb)] = next;
             } else {
                 while self.blocks[q as usize].next != at {
+                    occt_parallel::tick();
                     q = self.blocks[q as usize].next;
                 }
                 self.blocks[q as usize].next = next;
@@ -223,6 +226,7 @@ impl IntBoolMap {
     pub fn clear(&mut self) {
         for (i, w) in self.used.iter_mut().enumerate() {
             while *w != 0 {
+                occt_parallel::tick();
                 self.heads[i * 64 + w.trailing_zeros() as usize] = NONE;
                 *w &= *w - 1;
             }
@@ -246,6 +250,7 @@ impl IntBoolMap {
         self.used = vec![0; nb.div_ceil(64)];
         for mut at in old {
             while at != NONE {
+                occt_parallel::tick();
                 let n = &mut self.nodes[at as usize];
                 let next = n.next;
                 let k = bucket(n.key, nb);
@@ -260,6 +265,7 @@ impl IntBoolMap {
     fn find(&self, key: usize) -> u32 {
         let mut at = self.heads[bucket(key as u32, self.heads.len())];
         while at != NONE && self.nodes[at as usize].key != key as u32 {
+            occt_parallel::tick();
             at = self.nodes[at as usize].next;
         }
         at
@@ -315,6 +321,7 @@ impl IntBoolMap {
         } else {
             let mut q = self.heads[k];
             while self.nodes[q as usize].next != at {
+                occt_parallel::tick();
                 q = self.nodes[q as usize].next;
             }
             self.nodes[q as usize].next = next;
@@ -408,6 +415,7 @@ impl Lists {
     pub fn remove(&mut self, list: &mut List, value: usize) -> bool {
         let (mut prev, mut at) = (NONE, list.first);
         while at != NONE {
+            occt_parallel::tick();
             let Item { value: v, next } = self.items[at as usize];
             if v == value as u32 {
                 if prev == NONE {
@@ -488,6 +496,7 @@ fn adjust_heap<T: Copy>(v: &mut [T], mut hole: usize, value: T, less: &impl Fn(&
     let (top, len) = (hole, v.len());
     let mut child = hole;
     while len > 0 && child < (len - 1) / 2 {
+        occt_parallel::tick();
         child = 2 * (child + 1);
         if less(&v[child], &v[child - 1]) {
             child -= 1;
@@ -501,6 +510,7 @@ fn adjust_heap<T: Copy>(v: &mut [T], mut hole: usize, value: T, less: &impl Fn(&
         hole = child - 1;
     }
     while hole > top {
+        occt_parallel::tick();
         let parent = (hole - 1) / 2;
         if !less(&v[parent], &value) {
             break;

@@ -414,6 +414,7 @@ impl Walking {
                 self.recdomain1.init();
                 nbarc = 1;
                 while nbarc < index1 {
+                    occt_parallel::tick();
                     nbarc += 1;
                     self.recdomain1.next();
                 }
@@ -429,6 +430,7 @@ impl Walking {
                 self.recdomain2.init();
                 nbarc = 1;
                 while nbarc < index2 {
+                    occt_parallel::tick();
                     nbarc += 1;
                     self.recdomain2.next();
                 }
@@ -445,6 +447,7 @@ impl Walking {
             self.recdomain1.init();
             nbarc = 1;
             while nbarc < index1 {
+                occt_parallel::tick();
                 nbarc += 1;
                 self.recdomain1.next();
             }
@@ -467,6 +470,7 @@ impl Walking {
             self.recdomain2.init();
             nbarc = 1;
             while nbarc < index2 {
+                occt_parallel::tick();
                 nbarc += 1;
                 self.recdomain2.next();
             }
@@ -960,6 +964,7 @@ impl Walking {
         (*lastpt2d).set_coord(uprev, vprev);
         iter.init();
         while iter.more() {
+            occt_parallel::tick();
             nbarc += 1;
             ok = false;
             if on_first {
@@ -1034,6 +1039,7 @@ impl Walking {
         iter.init();
         let mut nbarc = 1;
         while nbarc < *indexsol {
+            occt_parallel::tick();
             nbarc += 1;
             iter.next();
         }
@@ -1081,6 +1087,7 @@ impl Walking {
                 }
                 let mut ii = 1;
                 while ii <= (self.jalons.len() as i32) && cherche {
+                    occt_parallel::tick();
                     let t = (self.jalons[(ii - 1) as usize]).parameter();
                     if ((t1 < t) && (t2 > t)) || (t == self.param) {
                         jalons_trouve = true;
@@ -1283,6 +1290,7 @@ impl Walking {
             iter.init_vertex_iterator(&thearc)?;
             *is_vtx = !iter.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(iter.vertex()?);
                 // An upper bound of the tolerance
                 let mut vtol = 0.4 * (ulast - ufirst).abs();
@@ -1346,6 +1354,7 @@ impl Walking {
         iter.init();
         let mut nbarc = 1;
         while nbarc < index {
+            occt_parallel::tick();
             nbarc += 1;
             iter.next();
         }
@@ -1380,9 +1389,11 @@ impl Walking {
         iter.init();
         extrem.set_vertex(vtx.clone().ok_or(NULL)?);
         while iter.more() {
+            occt_parallel::tick();
             let arc = iter.value()?;
             iter.init_vertex_iterator(&arc)?;
             while iter.more_vertex() {
+                occt_parallel::tick();
                 if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
                     let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc)?;
                     self.transition(on_first, &arc, prm, &mut tline, &mut tarc)?;
@@ -1459,6 +1470,7 @@ impl Walking {
             self.clason_s2,
         )?;
         while !arrive {
+            occt_parallel::tick();
             if self.repaired && self.steps >= MOST_STEPS {
                 return Ok(false);
             }
@@ -1720,6 +1732,7 @@ impl Walking {
                         self.recdomain1.init();
                         nbarc = 1;
                         while nbarc < index1 {
+                            occt_parallel::tick();
                             nbarc += 1;
                             self.recdomain1.next();
                         }
@@ -1743,6 +1756,7 @@ impl Walking {
                         self.recdomain2.init();
                         nbarc = 1;
                         while nbarc < index2 {
+                            occt_parallel::tick();
                             nbarc += 1;
                             self.recdomain2.next();
                         }
@@ -2048,6 +2062,7 @@ impl Walking {
         let mut ti = self.jalons[0].parameter();
         let (mut ii, mut jj) = (1, 1);
         while ii <= self.jalons.len() && tp > ti {
+            occt_parallel::tick();
             jj = ii;
             ti = self.jalons[jj - 1].parameter();
             ii += 1;
@@ -2127,6 +2142,7 @@ impl Walking {
             let period = guide.period()?;
             let sign = if new_param < the_param { 1.0 } else { -1.0 };
             while (new_param - the_param).abs() > period / 2.0 {
+                occt_parallel::tick();
                 new_param += sign * period;
             }
         }
@@ -2225,6 +2241,7 @@ fn recadre_if_periodic(new: &mut f64, old: f64, period: f64) -> Result<()> {
         let sign = if *new < old { 1.0 } else { -1.0 };
         let mut turns = 0;
         while (*new - old).abs() > period / 2.0 {
+            occt_parallel::tick();
             if turns == MAX_TURNS {
                 return Err(Error::OutOfRange("BRepBlend_Walking: RecadreIfPeriodic"));
             }

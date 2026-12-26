@@ -18,6 +18,7 @@ use crate::error::Result;
 pub fn basis_curve2d(c: &HCurve2d) -> HCurve2d {
     let mut c = Arc::clone(c);
     loop {
+        occt_parallel::tick();
         let next = match &*c {
             Curve2d::Offset(o) => Arc::clone(o.basis_curve()),
             Curve2d::Trimmed(t) => Arc::clone(t.basis_curve()),

@@ -210,6 +210,7 @@ impl SimpleApprox {
         for (param, constr) in [(first, 0), (last, 1)] {
             let mut derive = niv;
             while derive >= 0 {
+                occt_parallel::tick();
                 let ec = evaluator.evaluate(dimension, first_last, param, derive, &mut result)?;
                 if ec != 0 {
                     return Ok(());
@@ -290,6 +291,7 @@ impl SimpleApprox {
         let mut sum = 0.;
         let mut k = 0;
         while k <= degree_q {
+            occt_parallel::tick();
             for idim in 1..=td {
                 sum = 0.;
                 for i in 1..=half as usize {
@@ -301,6 +303,7 @@ impl SimpleApprox {
         }
         k = 1;
         while k <= degree_q {
+            occt_parallel::tick();
             for idim in 1..=td {
                 sum = 0.;
                 for i in 1..=half as usize {
@@ -315,6 +318,7 @@ impl SimpleApprox {
             for idim in 1..=td {
                 let mut k = 0;
                 while k <= degree_q {
+                    occt_parallel::tick();
                     sum += w(0, k) * self.som_tab[idim - 1];
                     self.coeff[(k + degree_r + 1) as usize * td + idim - 1] = sum;
                     k += 2;
@@ -463,6 +467,7 @@ fn prepare_convert(
         }
         let mut iordre = 1;
         while iordre <= continuity_order && is_ci {
+            occt_parallel::tick();
             let toler = 1.0e-5;
             let pi1 = polynomial_intervals[(icurve - 1) as usize];
             let pi2 = polynomial_intervals[icurve as usize];
@@ -480,6 +485,7 @@ fn prepare_convert(
             let mut v2 = half + (iordre as usize) * d;
             let mut ii = 1;
             while ii <= num1dss && is_ci {
+                occt_parallel::tick();
                 let eps = local_tolerance[idim] * 0.01;
                 let a = result[v1 + ii as usize - 1] * facteur1;
                 let b = result[v2 + ii as usize - 1] * facteur2;
@@ -502,6 +508,7 @@ fn prepare_convert(
             v2 += num1dss as usize;
             ii = 1;
             while ii <= num2dss && is_ci {
+                occt_parallel::tick();
                 let eps = local_tolerance[idim] * 0.01;
                 let (x1, y1) = (result[v1] * facteur1, result[v1 + 1] * facteur1);
                 let (x2, y2) = (result[v2] * facteur2, result[v2 + 1] * facteur2);
@@ -524,6 +531,7 @@ fn prepare_convert(
             }
             ii = 1;
             while ii <= num3dss && is_ci {
+                occt_parallel::tick();
                 let eps = local_tolerance[idim] * 0.01;
                 let (x1, y1, z1) = (result[v1] * facteur1, result[v1 + 1] * facteur1, result[v1 + 2] * facteur1);
                 let (x2, y2, z2) = (result[v2] * facteur2, result[v2 + 1] * facteur2, result[v2 + 2] * facteur2);
@@ -612,6 +620,7 @@ pub fn approximation<E: From<Error>>(
     let max_degree = num_max_coeffs - 1;
     let mut approx = SimpleApprox::new(total_dimension, total_num_ss, continuity, work_degree, nb_gauss_points, &jacobi_base)?;
     while nupil - num_curves != 0 {
+        occt_parallel::tick();
         approx.perform(
             local_dimension,
             local_tolerances,
@@ -644,6 +653,7 @@ pub fn approximation<E: From<Error>>(
                 let ilong = nupil - num_curves - 1;
                 let mut ii = ilong;
                 while ii >= 0 {
+                    occt_parallel::tick();
                     tabint[ideb + 1 + ii as usize] = tabint[ideb + ii as usize];
                     ii -= 1;
                 }

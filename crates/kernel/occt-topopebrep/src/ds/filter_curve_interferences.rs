@@ -21,6 +21,7 @@ impl Filter<'_> {
             };
             let mut it1 = 0;
             while let Some(k1) = li.get(it1).map(key) {
+                occt_parallel::tick();
                 if k1.0 == Kind::Vertex {
                     let mut n = 0;
                     li.retain(|i| {

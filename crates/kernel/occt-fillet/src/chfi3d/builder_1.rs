@@ -346,9 +346,11 @@ fn ends<T>(l: &[T]) -> (Option<&T>, Option<&T>) {
 /// `ConcatCurves`, ChFi3d_Builder_1.cxx line 121: joins the curves that touch each other to B-splines.
 pub(crate) fn concat_curves(the_curves: &mut Vec<HCurve>, the_new_curves: &mut Vec<HCurve>) -> Result<()> {
     while !the_curves.is_empty() {
+        occt_parallel::tick();
         let mut concat = CompCurveToBSplineCurve::new(ParameterisationType::TgtThetaOver2);
         let mut i = 0;
         while i < the_curves.len() {
+            occt_parallel::tick();
             let curve = &the_curves[i];
             if !matches!(**curve, Curve::Trimmed(_) | Curve::BSpline(_) | Curve::Bezier(_)) {
                 // The C++ goes on with a null handle.
@@ -758,6 +760,7 @@ impl Builder {
         // A contour that runs into a circle of edges beside its start would go round in it without end.
         let most_edges = 2 * self.my_ef_map.extent() as i32;
         while !fini {
+            occt_parallel::tick();
             cur_st = ChFiDSState::FreeBoundary;
             let wl = brep_tool::parameter(&v_ec, &ec)?;
             let degene_on_ec = tangent_on_vertex(&v_ec, &ec, &self.my_ef_map, ta)?;

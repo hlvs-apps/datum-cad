@@ -46,6 +46,7 @@ impl OffsetCurve2d {
         let mut checking = c;
         let mut is_trimmed = false;
         loop {
+            occt_parallel::tick();
             match &*checking {
                 Curve2d::Trimmed(t) => {
                     let b = t.basis_curve().clone();
@@ -291,6 +292,7 @@ fn adjust_derivative(c: &Curve2d, max_derivative: usize, u: f64, d: &mut [Vec2d;
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= tol && index < max_deriv_order) {

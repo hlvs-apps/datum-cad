@@ -435,6 +435,7 @@ impl GuideTrihedronPlan {
             ideb = ifin - 1;
         }
         while ideb + 1 != ifin {
+            occt_parallel::tick();
             let idemi = (ideb + ifin) / 2;
             let val = self.pole[idemi].x();
             if val < param {

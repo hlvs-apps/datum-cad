@@ -435,6 +435,7 @@ pub fn select_stripe(stripes: &[HStripe], it: &mut usize, vtx: &Vertex, the_prep
         return Ok(true);
     }
     while let Some(stripe) = stripes.get(*it) {
+        occt_parallel::tick();
         let mut sens = 0;
         index_of_surf_data(vtx, stripe, &mut sens)?;
         if spine_of(stripe)?.get().status(sens == 1) == ChFiDSState::OnSame {
@@ -485,6 +486,7 @@ fn contain_v(f1: &Face, v: &Vertex) -> bool {
 fn contain_e(f1: &Face, e: &Edge) -> bool {
     let mut ex = Explorer::find(f1, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(e) {
             return true;
         }
@@ -625,6 +627,7 @@ impl<'a> End<'a> {
         let mut num = index_of_surf_data(&vtx, &stripe, &mut sens)?;
         let isfirst = sens == 1;
         loop {
+            occt_parallel::tick();
             let st = stripe.get();
             let seq = st.set_of_surf_data();
             let more = if isfirst { num < seq.len() as i32 } else { num > 1 };
@@ -804,6 +807,7 @@ impl<'a> End<'a> {
         let mut exp = Explorer::find(&fv.oriented(Orientation::Forward), ShapeEnum::Edge);
         let cv = self.cv(ad);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(cv.arc()?) {
                 let et = exp.current().orientation().compose(cv.transition_on_arc()?);
                 return Ok(if ad == 1 { et.reverse() } else { et });
@@ -1228,6 +1232,7 @@ impl Builder {
         // Now the missing curves are constructed.
         let mut ex = Explorer::find(&arcprol.oriented(Orientation::Forward), ShapeEnum::Vertex);
         while ex.more() {
+            occt_parallel::tick();
             if vtx.is_same(ex.current()) {
                 o_vtx = ex.current().orientation();
             }
@@ -1336,6 +1341,7 @@ impl End<'_> {
         // modify degenerated edge
         let mut explo = Explorer::find(fv, ShapeEnum::Edge);
         while explo.more() {
+            occt_parallel::tick();
             let ecur = topods::edge(explo.current())?;
             explo.next();
             if !brep_tool::degenerated(&ecur) {
@@ -1573,6 +1579,7 @@ impl End<'_> {
             nb = 1;
             let mut ei = row.edge[0].clone();
             while !v1.is_same(vtx) {
+                occt_parallel::tick();
                 cherche_element(&v1, &ei, f1, &mut last.e, &mut last.v2)?;
                 v1 = last.v2.clone();
                 ei = last.e.clone();
@@ -1592,6 +1599,7 @@ impl End<'_> {
             let mut ei = last.e.clone();
             let mut v1 = last.v2.clone();
             while !v1.is_same(&vfin) {
+                occt_parallel::tick();
                 cherche_element(&v1, &ei, f2, &mut last.e, &mut last.v2)?;
                 ei = last.e.clone();
                 v1 = last.v2.clone();
@@ -1629,6 +1637,7 @@ impl End<'_> {
         let mut f3 = f1.clone();
         let mut nb = 0;
         loop {
+            occt_parallel::tick();
             nb += 1;
             if nb >= NN {
                 return Err(TOO_MANY_FACES);

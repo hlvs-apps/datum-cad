@@ -5,6 +5,7 @@ use std::f64::consts::FRAC_PI_2;
 use occt_brepfill::api::MakePipeShell;
 use occt_geom::{BSplineCurve, GeomCurve};
 use occt_gp::{gp, Ax1, Dir, Pnt, Trsf, Vec3, XYZ};
+use occt_parallel::work;
 use occt_prim::prism::MakePrism;
 use occt_prim::MakeRevol;
 use occt_topo::Shape;
@@ -158,6 +159,7 @@ fn spline(numbers: &mut Numbers, start: &mut Station, end: &mut Station) -> Answ
     let ends = [Vec3(numbers.three()?), Vec3(numbers.three()?)];
     let (mut points, mut params) = (Vec::new(), Vec::new());
     for _ in 0..count {
+        work::tick();
         params.push(numbers.one()?);
         points.push(Pnt(numbers.three()?));
     }
@@ -191,6 +193,7 @@ fn pieces(joints: &[f64], kinds: &[usize], data: &[f64]) -> Answer<Vec<Piece>> {
     let mut next = joint(&mut joints)?;
     let mut pieces = Vec::with_capacity(kinds.len());
     for kind in kinds {
+        work::tick();
         let mut start = next;
         next = joint(&mut joints)?;
         let mut end = next;
@@ -238,9 +241,11 @@ pub(super) fn swept(
     let mut stretches = Vec::new();
     let mut turned = vec![0.0];
     for piece in &pieces {
+        work::tick();
         let parts = piece.parts(TURN);
         let steps = ((piece.length / parts as f64 / step).ceil() as usize).max(4);
         for part in 0..parts {
+            work::tick();
             let stations = (part * steps..=(part + 1) * steps)
                 .map(|k| piece.station(k, parts * steps))
                 .collect::<Answer<Vec<Station>>>()?;
@@ -252,6 +257,7 @@ pub(super) fn swept(
     }
     // On an arc the bend is the same everywhere, and on a transition it is narrowest at one end.
     for piece in &pieces {
+        work::tick();
         profile.require_no_fold(&piece.start)?;
         profile.require_no_fold(&piece.end)?;
     }
@@ -265,12 +271,14 @@ pub(super) fn swept(
 
     let mut all = Vec::new();
     for piece in &pieces {
+        work::tick();
         let parts = match piece.way {
             Way::Arc { .. } => piece.parts(FRAC_PI_2),
             _ => piece.parts(TURN),
         };
         let ends = (0..=parts).map(|k| piece.station(k, parts));
         for ends in ends.collect::<Answer<Vec<Station>>>()?.windows(2) {
+            work::tick();
             all.push(piece.walls([&ends[0], &ends[1]], profile)?);
         }
     }

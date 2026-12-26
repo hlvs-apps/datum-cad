@@ -90,6 +90,8 @@ impl PairTraverse for Overlaps<'_> {
         let (a, b) = (*self.sets[0].element(i), *self.sets[1].element(j));
         let meets = !(self.is_same && a >= b) && !self.sets[0].bvh_box(i).is_out(self.sets[1].bvh_box(j));
         if meets {
+            // Triangles that lie over one another in thousands give millions of pairs: they count, and for their memory.
+            occt_parallel::ticks(16);
             self.out.push((a, b));
         }
         meets
@@ -149,6 +151,7 @@ pub fn crossings(sheets: &[Sheet], touch: f64, in_parallel: bool) -> Vec<Cross> 
         let (a, b) = (a as usize, b as usize);
         let (Some(first), Some(second)) = (&trees[a], &trees[b]) else { return Vec::new() };
         let cross = |(i, j): (u32, u32)| {
+            occt_parallel::ticks(4);
             let (i, j) = (i as usize, j as usize);
             crossing(&sheets[a].triangles[i], &sheets[b].triangles[j], touch).map(|line| ([(a, i), (b, j)], line))
         };

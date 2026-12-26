@@ -230,6 +230,7 @@ impl<'a> Two<'a> {
         let inside = |x: &Uv| (0..4).all(|i| x[i] >= self.lo[i] - 1e-9 && x[i] <= self.hi[i] + 1e-9);
         let mut beyond: Option<(Uv, V)> = None;
         let last = loop {
+            occt_parallel::tick();
             let x = *points.next()?;
             if inside(&x.0) {
                 break x;

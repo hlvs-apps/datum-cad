@@ -133,6 +133,7 @@ pub fn contour_area(wire: &Wire) -> Result<f64> {
     let mut total = XYZ::new(0.0, 0.0, 0.0);
     let mut ite = TIter::new(wire.as_shape(), false, true);
     while ite.more() {
+        occt_parallel::tick();
         let edge_sh = ite.value().clone();
         ite.next();
         let Some(edge) = edge_sh.clone().try_into().ok() else { continue };
@@ -184,6 +185,7 @@ pub fn outer_wire(face: &Face) -> Result<Wire> {
     af.set_orientation(Orientation::Forward);
     let mut it = Explorer::find(af.as_shape(), ShapeEnum::Wire);
     while it.more() {
+        occt_parallel::tick();
         let wire = Wire::from_shape_unchecked(it.current().clone());
         it.next();
         if !it.more() {
@@ -210,6 +212,7 @@ pub fn get_face_uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
     let sae = ShapeAnalysisEdge::new();
     let sac = ShapeAnalysisCurve::new();
     while ex.more() {
+        occt_parallel::tick();
         if let Ok(edge) = ex.current().clone().try_into() {
             let (c2d, f, l) = sae.pcurve_face(&edge, face, false);
             if let Some(c2d) = c2d {

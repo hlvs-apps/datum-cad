@@ -112,12 +112,14 @@ impl BuilderSolid {
         let mut mef: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
 
         loop {
+            occt_parallel::tick();
             let mut found = false;
             mef.clear();
             for f in &self.base.shapes {
                 if !self.base.shapes_to_avoid.contains(&ShapeKey(f.clone())) {
                     let mut exp = Explorer::find(f, ShapeEnum::Edge);
                     while exp.more() {
+                        occt_parallel::tick();
                         mef.entry_or_default(ShapeKey(exp.current().clone()))
                             .push(f.clone());
                         exp.next();
@@ -242,10 +244,12 @@ impl BuilderSolid {
             let mut queue = vec![ff];
             let mut qi = 0;
             while qi < queue.len() {
+                occt_parallel::tick();
                 let f = queue[qi].clone();
                 qi += 1;
                 let mut exp = Explorer::find(&f, ShapeEnum::Edge);
                 while exp.more() {
+                    occt_parallel::tick();
                     if let Some(lf) = ef_map.get(&ShapeKey(exp.current().clone())) {
                         for fl in lf {
                             if added.insert(ShapeKey(fl.clone())) {
@@ -465,10 +469,12 @@ fn make_internal_shells(mf: &IndexedSet<ShapeKey>) -> Vec<Shape> {
         let mut queue = vec![ff];
         let mut qi = 0;
         while qi < queue.len() {
+            occt_parallel::tick();
             let f = queue[qi].clone();
             qi += 1;
             let mut exp = Explorer::find(&f, ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 if let Some(lf) = mef.get(&ShapeKey(exp.current().clone())) {
                     for fl in lf {
                         if added.insert(ShapeKey(fl.clone())) {

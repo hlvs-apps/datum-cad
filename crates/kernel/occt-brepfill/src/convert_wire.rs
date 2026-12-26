@@ -43,6 +43,7 @@ pub fn convert_wire(wire: &Wire, angle_tol: f64, face: &Face) -> Result<Wire> {
 
     let mut exp = WireExplorer::with_face(wire, face)?;
     while exp.more() {
+        occt_parallel::tick();
         let edge = exp.current().clone();
         let c = BRepAdaptorCurve2d::new(&edge, face)?;
         let tol = bt::tolerance_edge(&edge).max(MINIMAL_TOLERANCE);

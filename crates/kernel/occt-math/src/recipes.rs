@@ -31,6 +31,7 @@ fn sub_products<'a>(mut sum: f64, row: &[f64], col: impl Iterator<Item = &'a f64
 /// LU_Decompose(a, indx, d, vv, TINY): Crout's LU with implicit partial pivoting. `a` is n x n row-major,
 /// `indx` and `vv` have n items (indx receives 1-based pivot rows).
 pub fn lu_decompose_slice(a: &mut [f64], n: usize, indx: &mut [i32], d: &mut f64, vv: &mut [f64], tiny: f64) -> i32 {
+    occt_parallel::ticks(1 + n * n * n / 32);
     // The sizes that intersections solve over and over get code of their own, with the loops unrolled.
     match n {
         2 => lu_decompose_sized(a, 2, indx, d, vv, tiny),
@@ -101,6 +102,7 @@ fn lu_decompose_sized(a: &mut [f64], n: usize, indx: &mut [i32], d: &mut f64, vv
 
 /// LU_Solve(a, indx, b): forward and back substitution in place in `b` (n items, any lower bound in OCCT).
 pub fn lu_solve_slice(a: &[f64], n: usize, indx: &[i32], b: &mut [f64]) {
+    occt_parallel::ticks(1 + n * n / 32);
     match n {
         2 => lu_solve_sized(a, 2, indx, b),
         3 => lu_solve_sized(a, 3, indx, b),
@@ -207,6 +209,7 @@ fn sign(a: f64, b: f64) -> f64 {
 /// SVD_Decompose(a, w, v, rv1): Golub-Kahan-Reinsch. `a` is m x n (row-major) and becomes U, `w` (n) the singular
 /// values, `v` (n x n) the right vectors, `rv1` (n) scratch.
 pub fn svd_decompose_slice(a: &mut [f64], m: usize, n: usize, w: &mut [f64], v: &mut [f64], rv1: &mut [f64]) -> i32 {
+    occt_parallel::ticks(1 + m * n * n / 8);
     if (m, n) != (2, 2) {
         return svd_decompose_sized(a, m, n, w, v, rv1);
     }
@@ -686,6 +689,7 @@ fn eigen_sort(d: &mut [f64], v: &mut [f64], n: usize) {
 
 /// DACTCL_Decompose(a, indx, MinPivot): skyline (profile) LDL^T of a symmetric matrix stored by columns.
 pub fn dactcl_decompose(a: &mut Vector, indx: &IntegerVector, min_pivot: f64) -> i32 {
+    occt_parallel::ticks(1 + a.length() as usize / 8);
     let neq = indx.length();
     let a = a.as_mut_slice();
     let indx = indx.as_slice();
@@ -758,6 +762,7 @@ pub fn dactcl_decompose(a: &mut Vector, indx: &IntegerVector, min_pivot: f64) ->
 
 /// DACTCL_Solve(a, b, indx, MinPivot)
 pub fn dactcl_solve(a: &Vector, b: &mut Vector, indx: &IntegerVector, min_pivot: f64) -> i32 {
+    occt_parallel::ticks(1 + a.length() as usize / 8);
     let neq = indx.length();
     let a = a.as_slice();
     let b = b.as_mut_slice();

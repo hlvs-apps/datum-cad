@@ -109,6 +109,7 @@ impl BndRange {
         }
         let mut v = prev + p;
         while v <= self.last {
+            occt_parallel::tick();
             list.push(mk(prev, v));
             prev = v;
             v += p;

@@ -46,6 +46,7 @@ impl TrigRoots {
         let (mut cc, mut sc, mut c, mut s, mut cte) = (cc0, sc0, c0, s0, cte0);
         let mut nbessai = 1;
         while nbessai <= 2 && !r.done {
+            occt_parallel::tick();
             let m = TrigonometricFunctionRoots::new(cc, sc, c, s, cte, binf, bsup);
             if m.is_done() {
                 r.done = true;
@@ -75,6 +76,7 @@ impl TrigRoots {
                         }
                     }
                     loop {
+                        occt_parallel::tick();
                         let mut sorted = true;
                         for i in 1..sv {
                             let j = i - 1;

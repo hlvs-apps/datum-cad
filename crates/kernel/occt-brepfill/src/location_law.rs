@@ -84,6 +84,7 @@ impl LocationLaw {
             let mut found = None;
             let mut exp = Explorer::new(surf, ShapeEnum::Face, ShapeEnum::Shape);
             while exp.more() && found.is_none() {
+                occt_parallel::tick();
                 let f = occt_topo::topods::face(exp.current())?;
                 if let (Some(c), first, last, _) = tool::curve_on_surface(e, &f) {
                     found = Some((c, first, last, BRepAdaptorSurface::new(&f, true)?.to_surface()));
@@ -576,6 +577,7 @@ impl LocationLaw {
         let mut trouve = false;
         let mut iedge = 1usize;
         while iedge <= nb_e && !trouve {
+            occt_parallel::tick();
             if self.my_length[iedge] >= abscissa {
                 trouve = true;
             } else {

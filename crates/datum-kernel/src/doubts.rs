@@ -10,6 +10,7 @@
 //! place.
 
 use occt_gp::XYZ;
+use occt_parallel::work;
 
 use crate::boxes::{Aabb, Boxes, UP};
 use crate::nested::{least_and_most, normal_of, unit};
@@ -132,6 +133,7 @@ fn are_apart(a: &Flat, b: &Flat, same: &[Option<usize>; 3], room: f64) -> bool {
                 }
             };
             for (x, y) in x.iter().flat_map(|x| y.iter().map(move |y| (x, y))) {
+                work::tick();
                 touch(x.crossed(*y));
             }
             touch(a.normal);
@@ -227,6 +229,7 @@ impl Doubts {
         let area = |k: usize| normal_of(&flats[k].at).square_modulus();
         let mut seen = doubted.clone();
         for first in 0..flats.len() {
+            work::tick();
             if seen[first] {
                 continue;
             }
@@ -234,8 +237,10 @@ impl Doubts {
             let mut patch = vec![first];
             let mut at = 0;
             while let Some(&k) = patch.get(at) {
+                work::tick();
                 at += 1;
                 for side in sides[k].iter().filter(|side| side.along == 0) {
+                    work::tick();
                     if let Some(next) = side.next.filter(|&next| !seen[next]) {
                         seen[next] = true;
                         patch.push(next);

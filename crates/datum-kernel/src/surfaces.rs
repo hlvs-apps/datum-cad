@@ -11,6 +11,7 @@ use occt_geom::{BSplineSurface, HSurface, Surface};
 use occt_gp::precision::confusion;
 use occt_gp::Pnt;
 use occt_offset::MakeThickSolid;
+use occt_parallel::work;
 use occt_sewing::Sewing;
 use occt_topo::brep::tool::{is_closed, surface, surface_transformed};
 use occt_topo::{Explorer, Face, Shape, ShapeEnum, Shell};
@@ -57,6 +58,7 @@ impl OcctCtx {
     pub fn face_surface_types(&mut self, h: usize, out: &mut Vec<u8>) -> Result<()> {
         called("face_surface_types", || {
             for face in faces_of(self.shape(h)?).iter() {
+                work::tick();
                 let face = Face::from_shape_unchecked(face.clone());
                 out.push(BRepAdaptorSurface::new(&face, true)?.get_type() as u8);
             }
@@ -130,6 +132,7 @@ impl OcctCtx {
             sewing.set_max_tolerance(SEAM);
             let mut patches = Vec::new();
             for &h in faces {
+                work::tick();
                 let patch = private_copy(face_of(self.at(h)?)?.as_shape())?;
                 sewing.add(&patch)?;
                 patches.push((h, patch));
@@ -180,6 +183,7 @@ impl OcctCtx {
             let hist = FaceHist::table(&solid, &[(face, patch)], |patch, take| {
                 let Some(patch) = on(patch) else { return };
                 for wall in Explorer::find(&solid, ShapeEnum::Face) {
+                    work::tick();
                     if on(&wall).is_some_and(|wall| Arc::ptr_eq(&wall, &patch)) {
                         take(&wall);
                     }

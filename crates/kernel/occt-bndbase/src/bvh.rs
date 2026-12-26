@@ -200,6 +200,7 @@ impl<D> BoxSet<D> {
         links.iter().enumerate().for_each(|(at, l)| place[l.1 as usize] = at);
         let mut i = 0;
         while i < place.len() {
+            occt_parallel::tick();
             let to = place[i];
             if to == i {
                 i += 1;
@@ -259,6 +260,7 @@ impl<D> BoxSet<D> {
         }
         let (mut at, mut metric) = (0u32, V::Metric::default());
         loop {
+            occt_parallel::tick();
             let mut next = None;
             match self.nodes[at as usize].kind {
                 Kind::Inner { left, right } if v.accept_metric(&metric) => {
@@ -296,6 +298,7 @@ impl<D> BoxSet<D> {
             (at, metric) = match next {
                 Some(n) => n,
                 None => loop {
+                    occt_parallel::tick();
                     let Some(n) = stack.pop() else { return accepted };
                     if !v.reject_metric(&n.1) {
                         break n;
@@ -317,11 +320,13 @@ impl<D> BoxSet<D> {
         };
         let mut at = (0u32, 0u32);
         loop {
+            occt_parallel::tick();
             let mut kept: Vec<(u32, u32, V::Metric)> = Vec::new();
             let mut children = |v: &mut V, a: u32, b: u32| {
                 if let Some(m) = look(v, a, b) {
                     let mut to = kept.len();
                     while to > 0 && v.is_metric_better(&m, &kept[to - 1].2) {
+                        occt_parallel::tick();
                         to -= 1;
                     }
                     kept.insert(to, (a, b, m));
@@ -360,6 +365,7 @@ impl<D> BoxSet<D> {
             let next = match first {
                 Some(n) => n,
                 None => loop {
+                    occt_parallel::tick();
                     let Some(n) = stack.pop() else { return accepted };
                     if !v.reject_metric(&n.2) {
                         break n;
@@ -422,7 +428,9 @@ fn radix(links: &mut [(u32, u32)], digit: i32) {
     let left = |l: &(u32, u32)| l.0 & (1 << digit) == 0;
     let (mut first, mut last) = (0, links.len());
     loop {
+        occt_parallel::tick();
         while first != last && left(&links[first]) {
+            occt_parallel::tick();
             first += 1;
         }
         if first == last {
@@ -430,6 +438,7 @@ fn radix(links: &mut [(u32, u32)], digit: i32) {
         }
         last -= 1;
         while first != last && !left(&links[last]) {
+            occt_parallel::tick();
             last -= 1;
         }
         if first == last {

@@ -90,6 +90,7 @@ pub fn fdscnx_prepare(hds: &Rc<HDataStructure>) {
         let elf = if rf == 1 { &mut c.elf1 } else { &mut c.elf2 };
         let mut exe = Explorer::find(&f, ShapeEnum::Edge);
         while exe.more() {
+            occt_parallel::tick();
             let e = exe.current();
             if bds.has_shape(e, true) {
                 append(&mut c.fle, &f, e);

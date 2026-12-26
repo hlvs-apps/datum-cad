@@ -77,6 +77,7 @@ fn value_on_face(edge: &Edge, face: &Face, w: f64) -> Result<Pnt2d> {
 pub(crate) fn edge_in_face(edge: &Shape, face: &Face) -> Result<Option<Edge>> {
     let mut ex = Explorer::find(face, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(edge) {
             return Ok(Some(topods::edge(ex.current())?));
         }
@@ -89,6 +90,7 @@ pub(crate) fn edge_in_face(edge: &Shape, face: &Face) -> Result<Option<Edge>> {
 pub(crate) fn has_vertex(edge: &Shape, vertex: &Vertex) -> bool {
     let mut ex = Explorer::find(edge, ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(vertex) {
             return true;
         }
@@ -200,6 +202,7 @@ pub(crate) fn bon_voisin(
 
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let ecur = topods::edge(ex.current())?;
         ex.next();
         if ecur.is_same(cured) {
@@ -327,9 +330,11 @@ pub(crate) fn is_input(vec: &Vec3, ve: &Vertex, fa: &Face) -> Result<bool> {
     // Find edges and compute 3D vectors
     let mut face_exp = Explorer::find(fa, ShapeEnum::Wire);
     while face_exp.more() && trouve < 2 {
+        occt_parallel::tick();
         trouve = 0;
         let mut wire_exp = WireExplorer::new(&topods::wire(face_exp.current())?)?;
         while wire_exp.more() && trouve < 2 {
+            occt_parallel::tick();
             let e = wire_exp.current();
             let (vf, vl) = top_exp::vertices(e, false);
             let at_first = vf.is_same(ve);
@@ -392,6 +397,7 @@ pub(crate) fn is_g1(the_map: &ChFiDSMap, e: &Edge, f_ref: &Face, f_voi: &mut Fac
     let mut orient = None;
     let mut ex = Explorer::find(f_ref, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let ed = ex.current();
         if ed.is_same(e) {
             match orient {
@@ -1451,6 +1457,7 @@ impl Builder {
         let mut facereg = Face::default();
         let mut ex1 = Explorer::find(&fref.oriented(Orientation::Forward), ShapeEnum::Edge);
         while ex1.more() && newedge.is_null() {
+            occt_parallel::tick();
             let cured = topods::edge(ex1.current())?;
             ex1.next();
             if cured.is_same(ehc) {
@@ -1458,6 +1465,7 @@ impl Builder {
             }
             let mut ex2 = Explorer::find(&cured, ShapeEnum::Vertex);
             while ex2.more() && newedge.is_null() {
+                occt_parallel::tick();
                 if ex2.current().is_same(vcp) {
                     if is_g1(&self.my_ef_map, &cured, fref, &mut fv)? {
                         edgereg = cured.clone();
@@ -1493,6 +1501,7 @@ impl Builder {
                 s.hs_ref.initialize(fref, true)?;
                 let mut ex1 = Explorer::find(&facereg, ShapeEnum::Edge);
                 while ex1.more() && newedge.is_null() {
+                    occt_parallel::tick();
                     let cured = topods::edge(ex1.current())?;
                     ex1.next();
                     if cured.is_same(&edgereg) {
@@ -1500,6 +1509,7 @@ impl Builder {
                     }
                     let mut ex2 = Explorer::find(&cured, ShapeEnum::Vertex);
                     while ex2.more() {
+                        occt_parallel::tick();
                         if ex2.current().is_same(vcp) && !is_g1(&self.my_ef_map, &cured, fref, &mut fv)? {
                             newedge = cured.clone();
                         }
@@ -1741,6 +1751,8 @@ impl Builder {
         let mut firstsov = 0.0;
         let (mut intf, mut intl) = (0, 0);
         while !fini {
+            // Every change of the stripe copies its whole list of surfaces, and a walk that gets nowhere makes it long.
+            occt_parallel::ticks(1 + 8 * stripe.get().set_of_surf_data().len());
             // are these the ends (no extension on periodic).
             let (mut ok1, mut ok2) = (true, true);
             if !spine_is_periodic {

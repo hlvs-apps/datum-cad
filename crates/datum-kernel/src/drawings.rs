@@ -19,6 +19,7 @@ use occt_gp::{Ax2, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
 use occt_hlr::hlralgo::projector::Projector;
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_mat2d::JoinType;
+use occt_parallel::work;
 use occt_prim::api::MakeBox;
 use occt_shapeanalysis::shape_analysis::free_bounds::FreeBounds;
 use occt_shapeupgrade::UnifySameDomain;
@@ -77,6 +78,7 @@ fn face_on_plane(face: &Shape, axis: usize, offset: f64) -> Answer<bool> {
 
 fn any_face_on_plane(shape: &Shape, axis: usize, offset: f64) -> Answer<bool> {
     for face in Explorer::find(shape, ShapeEnum::Face) {
+        work::tick();
         if face_on_plane(&face, axis, offset)? {
             return Ok(true);
         }
@@ -111,6 +113,7 @@ fn section_edge(edge: &Edge, face: f64, out: &mut Vec<f64>) -> Answer<()> {
         let n = if q.is_done() { q.nb_points()? } else { 0 };
         if (2..=SECTION_MAX_POINTS).contains(&n) {
             for i in 1..=n {
+                work::tick();
                 points.push(q.value(i)?);
             }
         } else {
@@ -119,6 +122,7 @@ fn section_edge(edge: &Edge, face: f64, out: &mut Vec<f64>) -> Answer<()> {
                 fail!("a cut-face boundary edge could not be tessellated");
             }
             for i in 1..=even.nb_points()? {
+                work::tick();
                 points.push(c.value(even.parameter(i)?)?);
             }
         }
@@ -136,6 +140,7 @@ fn section_edge(edge: &Edge, face: f64, out: &mut Vec<f64>) -> Answer<()> {
         points.reverse();
     }
     for two in points.windows(2) {
+        work::tick();
         let (a, b) = (two[0], two[1]);
         out.extend([face, a.x(), a.y(), a.z(), b.x(), b.y(), b.z()]);
     }
@@ -152,6 +157,7 @@ fn laser_wire(wire: &Wire, index: f64, data: &mut Vec<f64>) -> Answer<()> {
     let mut vertex = |p: Pnt, bulge: f64| data.extend([index, p.x(), p.y(), bulge]);
     let mut walk = WireExplorer::new(wire)?;
     while walk.more() {
+        work::tick();
         count += 1;
         let edge = walk.current();
         let curve = CurveAdaptor::from(BRepAdaptorCurve::new(edge)?);
@@ -168,6 +174,7 @@ fn laser_wire(wire: &Wire, index: f64, data: &mut Vec<f64>) -> Answer<()> {
                 let up = curve.circle()?.axis().direction().z() > 0.0;
                 let sign = if up { 1.0 } else { -1.0 };
                 for i in 0..n {
+                    work::tick();
                     vertex(
                         curve.d0(a + f64::from(i) * delta)?,
                         (sign * delta / 4.0).tan(),
@@ -183,6 +190,7 @@ fn laser_wire(wire: &Wire, index: f64, data: &mut Vec<f64>) -> Answer<()> {
                 }
                 let n = sample.nb_points()?;
                 for i in 1..n {
+                    work::tick();
                     vertex(sample.value(if reverse { n + 1 - i } else { i })?, 0.0);
                 }
             }
@@ -218,6 +226,7 @@ fn plate_outline(shape: &Shape) -> Answer<Vec<f64>> {
     let (lo, hi) = tight_box(&solid)?;
     let (mut top, mut bottom) = (None, None);
     for face in Explorer::find(&solid, ShapeEnum::Face) {
+        work::tick();
         // (A flat end of a thickened patch can be a spline or an offset surface.)
         if face_extent_on_plane(&face, 2, lo[2])? {
             bottom = Some(face.clone());
@@ -254,6 +263,7 @@ fn plate_outline(shape: &Shape) -> Answer<Vec<f64>> {
     let mut data = vec![thickness];
     let mut index = 0;
     for wire in Explorer::find(&top, ShapeEnum::Wire) {
+        work::tick();
         if !wire.is_same(outer.as_shape()) {
             laser_wire(
                 &Wire::from_shape_unchecked(wire),
@@ -305,6 +315,7 @@ fn page_projector(d: [f64; 3], [ux, uy, uz]: [f64; 3]) -> Answer<Projector> {
 fn hidden_lines(shapes: &[Shape], projector: Projector) -> Answer<Algo> {
     let mut algo = Algo::new();
     for shape in shapes {
+        work::tick();
         algo.add(shape, 0);
     }
     algo.set_projector(projector);
@@ -348,6 +359,7 @@ fn page_segments(edge: &Shape, kind: f64, out: &mut Vec<f64>) -> Answer<()> {
         return Ok(());
     }
     for i in 1..even.nb_points()? {
+        work::tick();
         segment(
             curve.d0(even.parameter(i)?)?,
             curve.d0(even.parameter(i + 1)?)?,
@@ -362,6 +374,7 @@ fn page_drawing(algo: &mut Algo, of: Option<&Shape>) -> Answer<Vec<f64>> {
     for visible in [true, false] {
         for kind in [Kind::Sharp, Kind::OutLine] {
             for edge in drawn_edges(algo, of, kind, visible)? {
+                work::tick();
                 page_segments(&edge, f64::from(u8::from(!visible)), &mut out)?;
             }
         }
@@ -381,6 +394,7 @@ fn wire_area(wire: &Wire) -> Answer<Option<f64>> {
 fn widest_wire(wires: impl IntoIterator<Item = Shape>) -> Answer<Option<(Wire, f64)>> {
     let mut best: Option<(Wire, f64)> = None;
     for wire in wires {
+        work::tick();
         if wire.is_null() || wire.shape_type() != ShapeEnum::Wire {
             continue;
         }
@@ -414,6 +428,7 @@ fn parallel(wire: &Wire, by: f64) -> Answer<Shape> {
     restrict.perform()?;
     let mut parallels = Vec::new();
     while restrict.is_done() && restrict.more() {
+        work::tick();
         let mut off = OffsetWire::new(&restrict.current()?, JoinType::Arc, false)?;
         off.perform(by, 0.0)?;
         if off.is_done() && !off.shape().is_null() {
@@ -438,6 +453,7 @@ fn offset_curves_to_bsplines(wire: Wire) -> Answer<Wire> {
     let mut made = MakeWire::new();
     let mut walk = WireExplorer::new(&wire)?;
     while walk.more() {
+        work::tick();
         let edge = walk.current().clone();
         walk.next()?;
         let (curve, at, first, last) = tool_curve(&edge);
@@ -626,6 +642,7 @@ impl OcctCtx {
             // named twice is one shape.
             let mut shapes: Vec<Shape> = Vec::new();
             for (i, &h) in bodies.iter().enumerate() {
+                work::tick();
                 let shape = self.at(h)?;
                 if shape.is_null() {
                     fail!("a body is null");
@@ -638,6 +655,7 @@ impl OcctCtx {
             }
             let mut wires = Vec::new();
             for line in lines.as_chunks::<6>().0 {
+                work::tick();
                 let edge = MakeEdge::from_points(
                     &Pnt::new(line[0], line[1], line[2]),
                     &Pnt::new(line[3], line[4], line[5]),
@@ -653,6 +671,7 @@ impl OcctCtx {
             let mut algo = hidden_lines(&shapes, projector)?;
             let mut out = Vec::new();
             for shape in &shapes {
+                work::tick();
                 let own = page_drawing(&mut algo, Some(shape))?;
                 out.push(own.len() as f64);
                 out.extend(own);
@@ -710,6 +729,7 @@ impl OcctCtx {
             let half = half.as_shape().clone();
             let mut cap = None;
             for face in Explorer::find(&half, ShapeEnum::Face) {
+                work::tick();
                 if face_on_plane(&face, axis, offset)? {
                     cap = Some(face);
                     break;
@@ -722,6 +742,7 @@ impl OcctCtx {
             let mut kept: Vec<Shape> = Vec::new();
             let mut cut_faces: Vec<Shape> = Vec::new();
             for solid in &solids {
+                work::tick();
                 let (slo, shi) = tight_box(solid)?;
                 let (whole, dropped) = if keep_above {
                     (
@@ -753,6 +774,7 @@ impl OcctCtx {
                 let mut faces = IndexedMapOfShape::default();
                 top_exp::map_shapes(result, ShapeEnum::Face, &mut faces);
                 for face in made.modified(&cap) {
+                    work::tick();
                     if faces.contains(&face)
                         && face.shape_type() == ShapeEnum::Face
                         && face_on_plane(&face, axis, offset)?
@@ -769,7 +791,9 @@ impl OcctCtx {
                 );
             }
             for (i, face) in cut_faces.iter().enumerate() {
+                work::tick();
                 for edge in Explorer::find(face, ShapeEnum::Edge) {
+                    work::tick();
                     section_edge(&Edge::from_shape_unchecked(edge), i as f64, out_faces)?;
                 }
             }
@@ -816,6 +840,7 @@ impl OcctCtx {
             top_exp::map_shapes(cut.shape(), ShapeEnum::Edge, &mut edges);
             let mut out = Vec::new();
             for i in 1..=edges.extent() {
+                work::tick();
                 let edge = Edge::from_shape_unchecked(edges.find_key(i).clone());
                 if degenerated(&edge) {
                     continue;
@@ -838,11 +863,13 @@ impl OcctCtx {
                     let n = if q.is_done() { q.nb_points()? } else { 0 };
                     if (17..=4001).contains(&n) {
                         for k in 1..=n {
+                            work::tick();
                             points.push(q.value(k)?);
                         }
                     } else {
                         let m = if n > 4001 { 4001 } else { 17 };
                         for k in 0..m {
+                            work::tick();
                             let u = a + (b - a) * f64::from(k) / f64::from(m - 1);
                             points.push(c.d0(u)?);
                         }
@@ -850,6 +877,7 @@ impl OcctCtx {
                 }
                 out.push(points.len() as f64);
                 for p in points {
+                    work::tick();
                     out.extend([p.x(), p.y(), p.z()]);
                 }
             }

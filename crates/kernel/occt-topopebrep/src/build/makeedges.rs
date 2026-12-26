@@ -29,6 +29,7 @@ impl Builder {
         let mut nloop = 0;
         edbu.init_vertex();
         while edbu.more_vertex() {
+            occt_parallel::tick();
             nloop += 1;
             edbu.next_vertex();
         }
@@ -40,6 +41,7 @@ impl Builder {
 
         edbu.init_vertex();
         while edbu.more_vertex() {
+            occt_parallel::tick();
             let mut v = edbu.vertex()?;
             let par_v = edbu.parameter()?;
             edbu.next_vertex();
@@ -75,6 +77,7 @@ impl Builder {
     pub fn gedbu_make_edges(&self, ef: &Shape, edbu: &mut EdgeBuilder, loe: &mut Vec<Shape>) -> Result<()> {
         edbu.init_edge();
         while edbu.more_edge() {
+            occt_parallel::tick();
             if let Some(new) = self.new_edge(ef, edbu)? {
                 let count = |o: Orientation| new.added.iter().filter(|(_, ori)| *ori == o).count();
                 if count(Orientation::Forward) == 1 && count(Orientation::Reversed) == 1 {

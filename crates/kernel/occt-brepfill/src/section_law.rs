@@ -440,6 +440,7 @@ impl SectionLaw for ShapeLaw {
             suivant = tool::degenerated(&e);
         }
         while suivant {
+            occt_parallel::tick();
             it.next()?;
             if !it.more() {
                 break;
@@ -1009,6 +1010,7 @@ impl SectionLaw for NSections {
             suivant = tool::degenerated(&e);
         }
         while suivant {
+            occt_parallel::tick();
             it.next()?;
             if !it.more() {
                 break;

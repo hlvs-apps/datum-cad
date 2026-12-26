@@ -76,6 +76,7 @@ pub fn polygon_of_edge(e: &Edge) -> Option<(Vec<Pnt>, f64)> {
 pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let f = Face::from_shape_unchecked(ex.current().clone());
         let (gs_opt, _) = bt::surface(&f);
         if use_triangulation || gs_opt.is_none() {
@@ -98,6 +99,7 @@ pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
                     add_face_surface(&f, ftol, b)?;
                 } else {
                     while ex2.more() {
+                        occt_parallel::tick();
                         let e = Edge::from_shape_unchecked(ex2.current().clone());
                         if bt::is_geometric_edge(&e) {
                             add_edge(&e, bt::tolerance_edge(&e), b)?;
@@ -112,6 +114,7 @@ pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
     }
     let mut ex = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         let is_geometric = bt::is_geometric_edge(&e);
         let polygon = if use_triangulation || !is_geometric { polygon_of_edge(&e) } else { None };
@@ -125,6 +128,7 @@ pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
     }
     let mut ex = Explorer::new(s, ShapeEnum::Vertex, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let v = Vertex::from_shape_unchecked(ex.current().clone());
         b.add_pnt(&bt::pnt(&v));
         b.enlarge(bt::tolerance_vertex(&v));
@@ -137,6 +141,7 @@ pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
 pub fn add_close(s: &Shape, b: &mut BndBox) -> Result<()> {
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         if bt::is_geometric_edge(&e) {
             add_edge(&e, 0., b)?;
@@ -145,6 +150,7 @@ pub fn add_close(s: &Shape, b: &mut BndBox) -> Result<()> {
     }
     let mut ex = Explorer::new(s, ShapeEnum::Vertex, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         b.add_pnt(&bt::pnt(&Vertex::from_shape_unchecked(ex.current().clone())));
         ex.next();
     }

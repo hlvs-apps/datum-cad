@@ -200,6 +200,7 @@ fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
     let mut it = TIterator::new(s, true, true);
     while it.more() {
+        occt_parallel::tick();
         v.push(it.value().clone());
         it.next();
     }
@@ -857,6 +858,7 @@ pub fn is_really_closed(e: &Edge, f: &Face) -> bool {
     let mut n = 0;
     let mut ex = top_exp::Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(e) {
             n += 1;
         }
@@ -871,6 +873,7 @@ pub fn build_curves_3d(s: &Shape) -> Result<()> {
     let mut seen = occt_topo::MapOfShape::new();
     let mut ex = top_exp::Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = as_edge(ex.current());
         if seen.add(&e) && tool::curve(&e).0.is_none() {
             if !check_same_range(&e, precision::confusion()) {
@@ -882,6 +885,7 @@ pub fn build_curves_3d(s: &Shape) -> Result<()> {
             // A degenerated edge whose pcurve is on a plane would get a 3D curve by GeomLib::To3d.
             let mut i = 1;
             while let Some((_, Some(surf), ..)) = tool::curve_on_surface_index(&e, i) {
+                occt_parallel::tick();
                 if matches!(&*surf, occt_geom::Surface::Plane(_))
                     || matches!(&*surf, occt_geom::Surface::RectangularTrimmed(t) if matches!(&**t.basis_surface(), occt_geom::Surface::Plane(_)))
                 {

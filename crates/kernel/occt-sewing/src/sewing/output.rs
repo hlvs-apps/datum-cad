@@ -34,6 +34,7 @@ fn get_seq_edges(e: &Shape, seq: &mut List, vert_edge: &IndexedDataMapOfShape<Li
             let mut index = 1;
             let mut i = 1;
             while i <= seq.len() && !contained {
+                occt_parallel::tick();
                 contained = seq[i - 1].is_same(edge1);
                 if !contained && seq[i - 1].is_same(e) {
                     index = i;
@@ -361,6 +362,7 @@ impl Sewing {
                 let mut index_merged: Vec<bool> = vec![false; nb_old + 1];
                 let mut nb_merged = 0;
                 while nb_merged < nb_old {
+                    occt_parallel::tick();
                     let mut new_shell = Shape::default();
                     let mut new_edges = MapOfShape::new();
                     for i in 1..=nb_old {
@@ -497,6 +499,7 @@ fn first_faces(s: &Shape) -> (Shape, i32) {
     let mut numf = 0;
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() && numf < 2 {
+        occt_parallel::tick();
         fc = ex.current().clone();
         numf += 1;
         ex.next();

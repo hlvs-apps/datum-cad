@@ -181,6 +181,7 @@ fn cut_interval(intervals: &mut Vec<(f64, f64)>, to_add: (f64, f64), period: f64
     for j in 0..2 {
         let mut i = 0;
         while i < intervals.len() {
+            occt_parallel::tick();
             let interval = intervals[i];
             let shift = adjust_by_period(if j != 0 { to_add.0 } else { to_add.1 }, 0.5 * (interval.0 + interval.1), period);
             let add = (to_add.0 + shift, to_add.1 + shift);
@@ -702,6 +703,7 @@ impl ShapeFixFace {
                             let mut cur = w;
                             let mut left = reordered.extent();
                             while let (Some(f), true) = (reordered.seek(&cur), left > 0) {
+                                occt_parallel::tick();
                                 c.replace(&cur, f);
                                 cur = f.clone();
                                 left -= 1;
@@ -818,6 +820,7 @@ impl ShapeFixFace {
             let sae = ShapeAnalysisEdge::new();
             let mut i = 0;
             while i < nb {
+                occt_parallel::tick();
                 let mut sbwd = WireData::from_wire(&as_w(&ws[i]), true, true).0;
                 let mut joined = false;
                 for j in 1..=sbwd.nb_edges() {
@@ -1156,6 +1159,7 @@ impl ShapeFixFace {
         let (mut isdeg1, mut isdeg2) = (0, 0);
         let mut i = 1;
         while i <= ws.len() {
+            occt_parallel::tick();
             let wire = ws[i - 1].clone();
             let Some((isuopen, isvopen, isdeg)) = check_wire(&wire, &self.face, u_range, v_range)? else {
                 i += 1;
@@ -1598,6 +1602,7 @@ impl ShapeFixFace {
         } else {
             let mut i = 0;
             while i < seq.len() {
+                occt_parallel::tick();
                 let (v1, v2) = ends(&seq[i]);
                 let mate = (i + 1..seq.len()).find(|&j| {
                     let (v21, v22) = ends(&seq[j]);
@@ -1617,10 +1622,12 @@ impl ShapeFixFace {
             } else {
                 let mut i = 0;
                 while i < seq.len() {
+                    occt_parallel::tick();
                     let mut wire = seq[i].clone();
                     let (mut v1, mut v2) = ends(&wire);
                     let mut j = i + 1;
                     while j < seq.len() {
+                        occt_parallel::tick();
                         let (v21, v22) = ends(&seq[j]);
                         if v1.is_same(&v21) || v1.is_same(&v22) || v2.is_same(&v21) || v2.is_same(&v22) {
                             wire = joined(&wire, &seq[j])?;
@@ -1796,6 +1803,7 @@ impl ShapeFixFace {
 fn find_next(vert: &Shape, edge: &Shape, vertices: &IndexedMapOfShape, vertex_edges: &IndexedDataMapOfShape<Vec<Shape>>, small: &MapOfShape, seams: &MapOfShape, used: &mut MapOfShape, wd: &mut WireData) {
     let (mut vert, mut edge) = (vert.clone(), edge.clone());
     loop {
+        occt_parallel::tick();
         let other = TIter::of(&edge).find(|v| !v.is_same(&vert));
         if other.is_none() && !small.contains(&edge) {
             return;

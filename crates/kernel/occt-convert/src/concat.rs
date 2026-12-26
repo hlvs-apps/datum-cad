@@ -413,6 +413,7 @@ pub fn concat_c1<S: Spline>(
     let mut index = 0;
     let mut group0 = 0;
     while index < n {
+        occt_parallel::tick();
         let k = smooth(&g1, index.min(n - 1));
         nb_group += 1;
         if index == 0 {
@@ -489,6 +490,7 @@ fn c0_bspline_to_array_of_c1<S: Spline>(bs: &S, angular_toler: f64, toler: f64) 
     for _ in 0..nb {
         let u1 = u2;
         while j < last && mults[j - 1] < degree {
+            occt_parallel::tick();
             j += 1;
         }
         u2 = *knots.get(j - 1).ok_or(Error::OutOfRange("C0BSplineToArrayOfC1BSplineCurve"))?;

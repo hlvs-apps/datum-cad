@@ -189,6 +189,7 @@ fn internal_vertices(e: &Shape) -> Result<Vec<Vertex>> {
     let mut r = Vec::new();
     let mut exi = Explorer::find(e, ShapeEnum::Vertex);
     while exi.more() {
+        occt_parallel::tick();
         if exi.current().orientation() == Orientation::Internal {
             r.push(topods::vertex(exi.current())?);
         }
@@ -671,6 +672,7 @@ impl BuildTool {
             let per = c.period()?;
             let mut ex_v = Explorer::find(&e, ShapeEnum::Vertex);
             while ex_v.more() && !ex_v.current().is_same(&v) {
+                occt_parallel::tick();
                 ex_v.next();
             }
             if ex_v.more() && ex_v.current().orientation() == Orientation::Reversed && p < f {

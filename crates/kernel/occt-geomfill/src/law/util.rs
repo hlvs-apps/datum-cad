@@ -160,6 +160,7 @@ pub fn reparametrize(
 
     for i in 2..nb_points {
         while index < n2 - 1 && cumdist[index] < corde {
+            occt_parallel::tick();
             index += 1;
         }
         let alpha = if index > 0 {

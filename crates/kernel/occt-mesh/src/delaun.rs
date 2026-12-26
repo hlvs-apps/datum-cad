@@ -330,6 +330,7 @@ impl Delaun {
 
         poly.clear();
         while let Some(e) = external_edges.pop_front() {
+            occt_parallel::tick();
             let pair = *self.mesh_data.elements_connected_to(e);
             if !pair.is_empty() {
                 self.delete_triangle(pair.first_index() as usize, poly);
@@ -337,6 +338,7 @@ impl Delaun {
         }
         self.remove_free_links(poly);
         while let Some(info) = loop_edges.pop_front() {
+            occt_parallel::tick();
             if self.mesh_data.get_link(id(info)).movability() != DegreeOfFreedom::Deleted {
                 self.mesh_left_polygon_of(id(info), info > 0, None)?;
             }
@@ -377,6 +379,7 @@ impl Delaun {
                 let e = self.mesh_data.get_element(c).edges();
                 e.into_iter().any(|e| loop_edges.is_bound(e))
             }) {
+                occt_parallel::tick();
                 let triangle = circles.remove(at);
                 self.delete_triangle(triangle, &mut loop_edges);
             }
@@ -414,6 +417,7 @@ impl Delaun {
         let mut stack = vec![ref_link];
         let mut visited: Vec<usize> = Vec::new();
         while let Some(current) = stack.pop() {
+            occt_parallel::tick();
             let pair = self.mesh_data.elements_connected_to(current);
             if pair.is_empty() {
                 return false;
@@ -455,6 +459,7 @@ impl Delaun {
     /// cleanupMesh: takes away free triangles from outside.
     fn cleanup_mesh(&mut self) {
         loop {
+            occt_parallel::tick();
             let mut loop_edges = IntBoolMap::new();
             let mut del_triangles = PackedMap::new();
             for free_edge in self.get_edges_by_type(DegreeOfFreedom::Free).iter() {
@@ -572,6 +577,7 @@ impl Delaun {
         self.leprous_links.add(start_edge);
         let mut is_skip_leprous = true;
         while pivot_node != first_node {
+            occt_parallel::tick();
             let next = self.find_next_polygon_link(
                 first_node,
                 pivot_node,
@@ -776,6 +782,7 @@ impl Delaun {
             let mut nodes: Vec<usize> = Vec::new();
             let mut victim = Some(kill.vertices[i]);
             while let Some(v) = victim {
+                occt_parallel::tick();
                 let before = nodes.len();
                 self.kill_triangles_around_vertex(v, &mut kill, &mut nodes)?;
                 if nodes.len() > before {
@@ -802,6 +809,7 @@ impl Delaun {
         // (Links leave the list while it is walked.)
         let mut at = self.mesh_data.links_from(zombie);
         while let Some(link_id) = self.mesh_data.link_at(at) {
+            occt_parallel::tick();
             self.kill_link_at_vertex(link_id, zombie, kill, victims)?;
             at = self.mesh_data.link_after(at);
         }
@@ -891,6 +899,7 @@ impl Delaun {
     fn kill_triangles_from(&mut self, nodes: &[usize], kill: &mut Kill) {
         let mut stack: Vec<(usize, Cursor, bool)> = nodes.iter().map(|&n| (n, self.mesh_data.links_from(n), true)).collect();
         while let Some((node, at, is_first)) = stack.last_mut() {
+            occt_parallel::tick();
             if !std::mem::take(is_first) {
                 *at = self.mesh_data.link_after(*at);
             }
@@ -986,6 +995,7 @@ impl Delaun {
         let mut parts: VecDeque<Polygon> = VecDeque::new();
         let mut current = std::mem::take(polygon);
         loop {
+            occt_parallel::tick();
             let cut = self.decompose_simple_polygon(&mut current)?;
             if cut.len() > 0 {
                 parts.push_back(cut);
@@ -1004,6 +1014,7 @@ impl Delaun {
         let is_frontier = |ds: &DataStructureOfDelaun, info: i32| ds.get_link(id(info)).movability() == DegreeOfFreedom::Frontier;
         let mut at = 0;
         'links: while at + 1 < polygon.len() {
+            occt_parallel::tick();
             let info = polygon.links[at];
             if !is_frontier(&self.mesh_data, info) {
                 at += 1;
@@ -1014,6 +1025,7 @@ impl Delaun {
             let mut cur_pnts = cur_nodes.map(|n| self.coord(n));
             let mut next_at = at + 1;
             while next_at < polygon.len() {
+                occt_parallel::tick();
                 let next_info = polygon.links[next_at];
                 if !is_frontier(&self.mesh_data, next_info) {
                     next_at += 1;
@@ -1242,6 +1254,7 @@ impl Delaun {
         polygon.push(oriented(edge_id, is_positive), box_of(&self.coord(last_node), &self.coord(pivot_node)));
         loop_edges.unbind(edge_id);
         while pivot_node != last_node {
+            occt_parallel::tick();
             let next = self.mesh_data.links_connected_to(pivot_node).find(|&l| l != edge_id && loop_edges.is_bound(l));
             if let Some(link) = next {
                 edge_id = link;

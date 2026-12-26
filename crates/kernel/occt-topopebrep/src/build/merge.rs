@@ -51,6 +51,7 @@ fn children(s: &Shape) -> Vec<Shape> {
     let mut l = Vec::new();
     let mut it = Iterator::new(s, false, false);
     while it.more() {
+        occt_parallel::tick();
         l.push(it.value().clone());
         it.next();
     }
@@ -69,6 +70,7 @@ fn correct_edge_orientation(a_wire: &mut Shape) -> Result<()> {
     let mut true_edge_list = vec![first];
     let mut append = true;
     while !edge_list.is_empty() && append {
+        occt_parallel::tick();
         let mut aux_list = Vec::new();
         for cur_edge in edge_list {
             append = true;
@@ -182,6 +184,7 @@ impl Builder {
         self.build_tool.make_shell(&mut new_shell)?;
         sobu.init_face()?;
         while sobu.more_face() {
+            occt_parallel::tick();
             self.build_tool.add_shell_face(&mut new_shell, &sobu.face()?)?;
             sobu.next_face();
         }
@@ -192,10 +195,12 @@ impl Builder {
     pub fn make_solids(&mut self, sobu: &mut SolidBuilder, l: &mut Vec<Shape>) -> Result<()> {
         sobu.init_solid();
         while sobu.more_solid() {
+            occt_parallel::tick();
             let mut new_solid = Shape::default();
             self.build_tool.make_solid(&mut new_solid)?;
             sobu.init_shell();
             while sobu.more_shell() {
+                occt_parallel::tick();
                 let mut new_shell = self.shell_of(sobu)?;
                 self.build_tool.closed(&mut new_shell, true)?;
                 self.build_tool.add_solid_shell(&mut new_solid, &new_shell)?;
@@ -211,6 +216,7 @@ impl Builder {
     pub fn make_shells(&mut self, sobu: &mut SolidBuilder, l: &mut Vec<Shape>) -> Result<()> {
         sobu.init_shell();
         while sobu.more_shell() {
+            occt_parallel::tick();
             l.push(self.shell_of(sobu)?);
             sobu.next_shell();
         }
@@ -222,6 +228,7 @@ impl Builder {
         let new_surface = self.data_structure.as_ref().and_then(|hds| hds.ds().new_surface(a_face));
         fabu.init_face();
         while fabu.more_face() {
+            occt_parallel::tick();
             let mut new_face = Shape::default();
             self.build_tool.copy_face(a_face, &mut new_face)?;
             if let Some(su) = &new_surface {
@@ -229,6 +236,7 @@ impl Builder {
             }
             fabu.init_wire();
             while fabu.more_wire() {
+                occt_parallel::tick();
                 let mut new_wire = Shape::default();
                 if fabu.is_old_wire()? {
                     new_wire = fabu.old_wire()?;
@@ -236,6 +244,7 @@ impl Builder {
                     self.build_tool.make_wire(&mut new_wire)?;
                     fabu.init_edge()?;
                     while fabu.more_edge() {
+                        occt_parallel::tick();
                         let e = fabu.edge()?;
                         if new_surface.is_some() {
                             self.build_tool.update_surface_of_edge(&e, a_face, &new_face)?;
@@ -268,6 +277,7 @@ impl Builder {
     pub fn make_edges(&mut self, an_edge: &Shape, edbu: &mut EdgeBuilder, l: &mut Vec<Shape>) -> Result<()> {
         edbu.init_edge();
         while edbu.more_edge() {
+            occt_parallel::tick();
             if let Some(new) = self.new_edge(an_edge, edbu)? {
                 if !new.added.is_empty() {
                     l.push(new.edge);

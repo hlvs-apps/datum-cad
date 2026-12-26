@@ -20,6 +20,7 @@ use occt_gp::precision::{confusion, p_confusion};
 use occt_gp::{gp, Ax2, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
 use occt_int2d::InterCurveCurve;
 use occt_offset::{JoinType, MakeWireOffset};
+use occt_parallel::work;
 use occt_prim::prism::MakePrism;
 use occt_prim::MakeRevol;
 use occt_topo::brep::tool::{degenerated, is_closed, parameter, pnt};
@@ -93,6 +94,7 @@ fn outline_wire(corners: &[[f64; CORNER]], vertices: &mut Vec<Vertex>) -> Answer
     vertices.extend(loop_.iter().cloned());
     let mut edges = Vec::with_capacity(corners.len());
     for (i, &[x, y, kind, ax, ay, bx, by]) in corners.iter().enumerate() {
+        work::tick();
         let j = (i + 1) % corners.len();
         let [p, a, b] = [(x, y), (ax, ay), (bx, by)].map(|(x, y)| Pnt::new(x, y, 0.0));
         let q = Pnt::new(corners[j][0], corners[j][1], 0.0);
@@ -139,6 +141,7 @@ fn sound_face(face: Shape) -> Answer<Shape> {
 fn joined(edges: impl IntoIterator<Item = MakeEdge>) -> Answer<Wire> {
     let mut wire = MakeWire::new();
     for edge in edges {
+        work::tick();
         if !edge.is_done() {
             fail!("could not build an outline edge ({:?})", edge.error());
         }
@@ -197,6 +200,7 @@ fn meets_itself_only_at_its_ends(curve: &HCurve) -> Answer<()> {
         fail!("could not establish a simple outline (crossing or tangency)");
     }
     for at in meets.intersector().points() {
+        work::tick();
         let (a, b) = (at.param_on_first(), at.param_on_second());
         // A third branch through the ends is still an error: it meets them at another parameter.
         if (a.min(b) - curve.first_parameter()).abs() > p_confusion()
@@ -231,6 +235,7 @@ pub(crate) fn section_face(s: &Shape) -> Answer<Face> {
 fn edges_box(s: &Shape) -> Answer<BndBox> {
     let mut out = BndBox::default();
     for edge in Explorer::find(s, ShapeEnum::Edge) {
+        work::tick();
         if !degenerated(&Edge::from_shape_unchecked(edge.clone())) {
             add_optimal(&edge, &mut out, false, false)?;
         }
@@ -267,6 +272,7 @@ impl OcctCtx {
             let mut vertices = Vec::new();
             let mut wires = Vec::new();
             for &n in loops {
+                work::tick();
                 let Some((loop_, rest)) = corners.split_at_checked(n) else {
                     fail!("a loop is longer than its vertices");
                 };
@@ -278,6 +284,7 @@ impl OcctCtx {
             };
             let mut face = MakeFace::surface_wire(&ground(), outer, true)?;
             for hole in holes {
+                work::tick();
                 face.add(hole)?;
             }
             let face = face.face_result()?.clone().into_shape();
@@ -465,6 +472,7 @@ impl OcctCtx {
                     fail!("the fillet radius must be positive and finite");
                 }
                 for (vertex, edges) in at.iter() {
+                    work::tick();
                     let vertex = Vertex::from_shape_unchecked(vertex.clone());
                     if is_corner(&vertex, edges)? {
                         chosen.push((vertex, radius));
@@ -475,6 +483,7 @@ impl OcctCtx {
                 }
             }
             for &[x, y, r] in corners {
+                work::tick();
                 if !finite(&[x, y]) || !positive(&[r]) {
                     fail!("a corner radius must be positive and finite");
                 }
@@ -488,6 +497,7 @@ impl OcctCtx {
                 chosen.push((vertex.clone(), r));
             }
             for (vertex, radius) in &chosen {
+                work::tick();
                 rounded.add_fillet(vertex, *radius)?;
                 if rounded.status() != ConstructionError::IsDone {
                     let p = pnt(vertex);

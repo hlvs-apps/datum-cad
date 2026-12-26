@@ -168,6 +168,7 @@ pub(super) fn parse(scanner: &mut Scanner, data: &mut ReadData) -> Result<(), St
     let mut errors = 0u8;
     let mut next: Option<Token> = None;
     while let Some(&state) = stack.last() {
+        occt_parallel::tick();
         if let Some(stop) = data.stop.take() {
             return Err(stop);
         }
@@ -217,6 +218,7 @@ pub(super) fn parse(scanner: &mut Scanner, data: &mut ReadData) -> Result<(), St
         // Back to a state that goes on after an error.
         errors = 3;
         loop {
+            occt_parallel::tick();
             let Some(&state) = stack.last() else { return Err(gives_up(data)) };
             let i = i32::from(PACT[state]) + ERROR;
             let found = at(&CHECK, i) == Some(ERROR) && i32::from(PACT[state]) != PACT_NINF;

@@ -99,6 +99,7 @@ impl AreaBuilder {
         self.area.clear();
         ls.init_loop()?;
         while ls.more_loop() {
+            occt_parallel::tick();
             let l = ls.current_loop()?;
             let as_block = !l.get().is_shape() || force_class;
             let what = if as_block { LoopEnum::AnyLoop } else { LoopEnum::Block };

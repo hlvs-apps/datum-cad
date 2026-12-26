@@ -153,6 +153,7 @@ impl<I: Inspector> CellFilter<I> {
         // Latest added first; a purged target leaves the list.
         let mut i = v.len();
         while i > 0 {
+            occt_parallel::tick();
             i -= 1;
             if ins.inspect(&v[i]) == Action::Purge {
                 v.remove(i);
@@ -168,6 +169,7 @@ impl<I: Inspector> CellFilter<I> {
         let (start, end) = (cmin[idim], cmax[idim]);
         let mut i = start;
         while i <= end {
+            occt_parallel::tick();
             idx[idim] = i;
             if idim > 0 {
                 self.iterate(idim - 1, idx, cmin, cmax, f);

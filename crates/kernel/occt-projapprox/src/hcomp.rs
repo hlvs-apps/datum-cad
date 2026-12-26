@@ -182,6 +182,7 @@ fn exact_bound(
     let t2 = cmax(sol.x(), not_sol);
     let mut list = seq.to_vec();
     while let Some((val, _, fix)) = list.pop() {
+        occt_parallel::tick();
         let mut prj = PrjResolve::new(curve, surface, fix)?;
         if fix == 2 {
             prj.perform(t, val, v0, Pnt2d::new(tol, tol_v), Pnt2d::new(t1, first_v), Pnt2d::new(t2, last_v), FUNC_TOL, false)?;
@@ -223,6 +224,7 @@ fn dich_exact_bound(
     let mut a_not_sol = not_sol;
     let mut way = (sol.x() - a_not_sol).abs();
     while way > tol {
+        occt_parallel::tick();
         let t = (sol.x() + a_not_sol) / 2.0;
         prj.perform(t, u0, v0, tol2d, inf, sup, FUNC_TOL, true)?;
         if prj.is_done() {
@@ -772,6 +774,7 @@ impl CompProjectedCurve {
         let low = along(surface.first_u_parameter(), surface.first_v_parameter());
         let upp = along(surface.last_u_parameter(), surface.last_v_parameter());
         while step > 0. && t + step <= last {
+            occt_parallel::tick();
             let p = self.curve.value(t + step)?;
             if let Some((u, v)) = initial_point(&p, t + step, &self.curve, surface, self.tol_u, self.tol_v, self.reach)? {
                 let x = along(u, v);
@@ -850,11 +853,13 @@ impl CompProjectedCurve {
         let (mut furthest_start, mut repeats) = (f64::NEG_INFINITY, 0);
 
         while t <= last_u {
+            occt_parallel::tick();
             let mut new_part = false;
             if t > first_u && (t - prev_deb).abs() <= precision::p_confusion() {
                 same_deb = true;
             }
             while t <= last_u && !new_part && !from_last_u && !same_deb {
+                occt_parallel::tick();
                 prev_deb = t;
                 if t == last_u {
                     from_last_u = true;
@@ -986,6 +991,7 @@ impl CompProjectedCurve {
             let mut prev_step = step;
 
             while t <= last_u && new_part {
+                occt_parallel::tick();
                 let mut u0 = triple.y() + (step / prev_step) * (triple.y() - prev_triple.y());
                 let mut v0 = triple.z() + (step / prev_step) * (triple.z() - prev_triple.z());
                 u0 = cmin(cmax(u0, low.x()), upp.x());

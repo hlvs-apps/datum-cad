@@ -45,6 +45,7 @@ use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{self, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::{precision, Ax2, Ax22d, Ax3, Dir, Dir2d, Pnt, Pnt2d, XY, XYZ};
+use occt_parallel::work;
 use occt_shapefix::ShapeFixEdge;
 use occt_topo::brep::tool;
 use occt_topo::topods::Iterator as Children;
@@ -411,6 +412,7 @@ fn edges_along(wire: &Wire, face: &Face) -> Answer<Vec<Edge>> {
     let mut walked = Vec::new();
     let mut walk = WireExplorer::with_face(wire, face)?;
     while walk.more() {
+        work::tick();
         walked.push(walk.current().clone());
         walk.next()?;
     }
@@ -470,6 +472,7 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
     let mut uses = Uses::default();
     let mut solids: Vec<Vec<usize>> = Vec::new();
     for solid in Explorer::find(s, ShapeEnum::Solid) {
+        work::tick();
         let shells: Vec<Shape> = (Children::of(&solid))
             .filter(|p| p.shape_type() == ShapeEnum::Shell)
             .collect();
@@ -479,6 +482,7 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
         solids.push(shells.collect::<Answer<_>>()?);
     }
     for shell in Explorer::new(s, ShapeEnum::Shell, ShapeEnum::Solid) {
+        work::tick();
         uses.shell(&shell)?;
     }
     let loose = Explorer::new(s, ShapeEnum::Face, ShapeEnum::Shell).map(|f| uses.face(f));
@@ -488,12 +492,14 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
     out.number(VERSION);
     out.count(vertices.extent());
     for v in vertices.iter() {
+        work::tick();
         let v = Vertex::try_from(v.clone())?;
         out.point(&tool::pnt(&v));
         out.number(tool::tolerance_vertex(&v));
     }
     out.count(edges.extent());
     for e in edges.iter() {
+        work::tick();
         let e = Edge::try_from(e.oriented(Orientation::Forward))?;
         let (first, last) = top_exp::vertices(&e, false);
         if first.is_null() || last.is_null() {
@@ -516,6 +522,7 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
     }
     out.count(uses.faces.len());
     for f in &uses.faces {
+        work::tick();
         if !bounds(f) {
             fail!(whole "E0511: an internal / external face (it bounds no material)");
         }
@@ -532,9 +539,11 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
         );
         out.count(wires.len());
         for wire in &wires {
+            work::tick();
             let along = edges_along(wire, f)?;
             out.count(along.len());
             for e in &along {
+                work::tick();
                 if !bounds(e) {
                     fail!(whole "E0511: a face has an internal / external edge");
                 }
@@ -553,12 +562,14 @@ pub(crate) fn describe(s: &Shape) -> Answer<Vec<f64>> {
     }
     out.count(uses.shells.len());
     for (closed, faces) in &uses.shells {
+        work::tick();
         out.flag(*closed);
         out.count(faces.len());
         faces.iter().for_each(|&f| out.count(f));
     }
     out.count(solids.len());
     for shells in &solids {
+        work::tick();
         out.count(shells.len());
         shells.iter().for_each(|&s| out.count(s));
     }
@@ -777,8 +788,10 @@ impl Reader<'_> {
         }
         let mut uses: BTreeMap<usize, Use> = BTreeMap::new();
         for _ in 0..self.count()? {
+            work::tick();
             let wire: Shape = Builder.make_wire().into();
             for _ in 0..self.count()? {
+                work::tick();
                 let e = self.index(edges.len())?;
                 let turned = self.flag()? != reversed;
                 let side = if turned {
@@ -798,6 +811,7 @@ impl Reader<'_> {
             Builder.add(&face, &wire)?;
         }
         for (&e, used) in &uses {
+            work::tick();
             let (edge, tol) = &edges[e];
             let [forward, back] = &used.curves;
             let Some((_, first, last)) = forward.as_ref().or(back.as_ref()) else {
@@ -855,6 +869,7 @@ pub(crate) fn rebuild(data: &[f64]) -> Answer<Shape> {
         let closed = r.flag()?;
         let shell: Shape = Builder.make_shell().into();
         for face in r.some_of(&faces)? {
+            work::tick();
             Builder.add(&shell, &face)?;
         }
         shell.set_closed(closed);
@@ -865,6 +880,7 @@ pub(crate) fn rebuild(data: &[f64]) -> Answer<Shape> {
     let solids = r.many(n, |r| {
         let solid: Shape = Builder.make_solid().into();
         for _ in 0..r.count()? {
+            work::tick();
             let k = r.index(shells.len())?;
             free[k] = false;
             Builder.add(&solid, &shells[k])?;
@@ -886,6 +902,7 @@ pub(crate) fn rebuild(data: &[f64]) -> Answer<Shape> {
     }
     let all: Shape = Builder.make_compound().into();
     for part in &parts {
+        work::tick();
         Builder.add(&all, part)?;
     }
     Ok(all)

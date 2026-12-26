@@ -20,6 +20,7 @@ impl StepReaderTool<'_> {
         self.data.set_entity_numbers()?;
         let mut num = 0;
         loop {
+            occt_parallel::tick();
             num = self.data.find_next_record(num);
             if num == 0 {
                 break;
@@ -41,6 +42,7 @@ impl StepReaderTool<'_> {
     fn prepare_header(&mut self) {
         let mut num = 0;
         loop {
+            occt_parallel::tick();
             num = self.data.find_next_header_record(num);
             if num == 0 {
                 break;
@@ -67,6 +69,7 @@ impl StepReaderTool<'_> {
         self.model.global_check = std::mem::take(&mut self.data.check);
         let mut num = 0;
         loop {
+            occt_parallel::tick();
             num = self.data.find_next_header_record(num);
             let Some(r) = self.data.bound_entity(num) else { break };
             let mut check = Check::new(Some(r));
@@ -84,6 +87,7 @@ impl StepReaderTool<'_> {
         let mut reports: Vec<ReportEntity> = Vec::new();
         let mut num = 0;
         loop {
+            occt_parallel::tick();
             num = self.data.find_next_record(num);
             let Some(r) = self.data.bound_entity(num) else { break };
             let mut check = Check::new(Some(r));
@@ -109,6 +113,7 @@ impl StepReaderTool<'_> {
     fn end_read(&mut self) {
         let mut num = 0;
         loop {
+            occt_parallel::tick();
             num = self.data.find_next_record(num);
             let Some(r) = self.data.bound_entity(num) else { break };
             self.model.set_ident_label(r, self.data.record_ident(num));

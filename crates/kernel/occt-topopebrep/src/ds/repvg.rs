@@ -33,6 +33,7 @@ pub fn fds_repvg2(
 
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let mut d1 = idata(&i1);
         if d1.sb != ShapeEnum::Face || d1.sa != ShapeEnum::Face || d1.gt != gt {
             it1 += 1;
@@ -71,6 +72,7 @@ pub fn fds_repvg2(
 
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2).cloned() {
+            occt_parallel::tick();
             let d2 = idata(&i2);
             if d2.sb != ShapeEnum::Face || d2.sa != ShapeEnum::Face || d1.g != d2.g {
                 it2 += 1;

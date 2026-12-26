@@ -81,6 +81,7 @@ pub(crate) fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
     let mut it = TIterator::of(s);
     while it.more() {
+        occt_parallel::tick();
         v.push(it.value().clone());
         it.next();
     }
@@ -371,6 +372,7 @@ fn make_new_shape_no_loc(
         a_new_shape = a_new_shape.oriented(Orientation::Forward);
         let mut it = TIterator::new(&a_shape, false, is_remove_loc);
         while it.more() {
+            occt_parallel::tick();
             let sub = it.value();
             let (sub_done, new_sub) = make_new_shape_no_loc(sub, anc_for_children, is_remove_loc, map)?;
             is_done = is_done || sub_done;
@@ -525,6 +527,7 @@ pub(crate) fn wire_edges(w: &Wire) -> Result<Vec<Edge>> {
     let mut exp = occt_brepadaptor::wire_explorer::WireExplorer::new(w)?;
     let mut res = Vec::new();
     while exp.more() {
+        occt_parallel::tick();
         res.push(exp.current().clone());
         exp.next()?;
     }
@@ -535,6 +538,7 @@ pub(crate) fn wire_edges_and_vertices(w: &Wire) -> Result<Vec<(Edge, Vertex)>> {
     let mut exp = occt_brepadaptor::wire_explorer::WireExplorer::new(w)?;
     let mut res = Vec::new();
     while exp.more() {
+        occt_parallel::tick();
         res.push((exp.current().clone(), exp.current_vertex().clone()));
         exp.next()?;
     }

@@ -433,6 +433,7 @@ impl Revol {
             return Err(Error::Construction("BRepSweep_Revol::Constructor: too many turns"));
         }
         while d > 2. * PI + precision::angular() {
+            occt_parallel::tick();
             d -= 2. * PI;
         }
         if d <= precision::angular() {
@@ -552,6 +553,7 @@ impl MakeRevol {
                     copy.set_orientation(Orientation::Forward);
                     let mut it = TIterator::new(&e.oriented(Orientation::Forward), false, true);
                     while it.more() {
+                        occt_parallel::tick();
                         Builder.add(&copy, it.value())?;
                         it.next();
                     }

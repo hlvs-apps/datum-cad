@@ -103,6 +103,7 @@ pub fn fun_unk_fstasta(
         let mut cee_ffx = None;
         let mut an_exp = Explorer::find(ff, ShapeEnum::Edge);
         while an_exp.more() {
+            occt_parallel::tick();
             if ee.is_same(an_exp.current()) {
                 (cee_ffx, f_e, l_e, _) = brep_tool::curve_on_surface(ee, ff);
             }

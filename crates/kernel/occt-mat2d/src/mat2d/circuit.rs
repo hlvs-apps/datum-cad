@@ -270,6 +270,7 @@ impl Circuit {
         let nb_connexions = after;
         let mut i = 1;
         while i <= after {
+            occt_parallel::tick();
             let id = connexions[i - 1];
             let ind = pool[id].item_on_first;
             let mut moved = false;
@@ -317,6 +318,7 @@ impl Circuit {
         let mut ind_line = 1;
         let mut corres: Vec<i32> = Vec::with_capacity(line.len());
         while ind_line != line.len() as i32 {
+            occt_parallel::tick();
             corres.push(ind_line);
             let i_corres = corres.len() as i32;
             if at(line, ind_line)?.is_point()
@@ -352,6 +354,7 @@ impl Circuit {
     fn insert_corner(&self, line: &mut Vec<Geometry>) -> Result<()> {
         let mut i = 1;
         while i <= line.len() as i32 {
+            occt_parallel::tick();
             let next = if i == line.len() as i32 { 1 } else { i + 1 };
             if self.is_sharp_corner(at(line, i)?, at(line, next)?, self.direction)? {
                 let p = at(line, next)?.trimmed()?.start_point()?;
@@ -425,6 +428,7 @@ fn init_open(line: &mut Vec<Geometry>) -> Result<()> {
     line.push(Geometry::Point(end));
     let mut i = 2;
     while i <= line.len() as i32 - 2 {
+        occt_parallel::tick();
         let (cross, dot) = cross_prod(at(line, i)?, at(line, i + 1)?)?;
         if cross.abs() > 1.0e-8 || dot < 0. {
             let p = at(line, i)?.trimmed()?.end_point()?;

@@ -234,6 +234,7 @@ macro_rules! locate_ext_pc {
                     let mut found = false;
                     let mut it = 1;
                     while !found && it <= n {
+                        occt_parallel::tick();
                         uinf = super::cmax(ti(it), self.umin);
                         usup = super::cmin(ti(it + 1), self.usup);
                         if local_u0 >= uinf && local_u0 < usup {
@@ -258,6 +259,7 @@ macro_rules! locate_ext_pc {
                     let (p1, v1) = c.d1(usup)?;
                     let mut s1sup = dot(&p1, &v1);
                     while !self.done && i2 > 0 && i1 <= n {
+                        occt_parallel::tick();
                         i1 = it + k;
                         i2 = it - k;
                         if i1 <= n {

@@ -438,6 +438,7 @@ pub fn adjust_point_and_vertex(ref_point: &PntOn2S, periods: &[f64; 4], new_poin
         let mut delta = rp - par[i];
         let incr = period.copysign(delta);
         while delta > half || delta < -half {
+            occt_parallel::tick();
             par[i] += incr;
             delta = rp - par[i];
         }

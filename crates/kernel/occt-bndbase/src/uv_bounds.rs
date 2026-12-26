@@ -39,6 +39,7 @@ pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
                 let step = vmax - vmin;
                 let mut v = vmin;
                 while v <= vmax {
+                    occt_parallel::tick();
                     if val(umin, v)?.square_distance(&val(umax, v)?) > tol2 {
                         is_up = false;
                         break;
@@ -82,6 +83,7 @@ pub fn add_uv_bounds_edge(f: &Face, e: &Edge, b: &mut BndBox2d) -> Result<()> {
                 let step = umax - umin;
                 let mut u = umin;
                 while u <= umax {
+                    occt_parallel::tick();
                     if val(u, vmin)?.square_distance(&val(u, vmax)?) > tol2 {
                         is_vp = false;
                         break;
@@ -130,6 +132,7 @@ pub fn add_uv_bounds(face: &Face, b: &mut BndBox2d) -> Result<()> {
     let mut bx = BndBox2d::new();
     let mut ex = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         add_uv_bounds_edge(&f, &Edge::from_shape_unchecked(ex.current().clone()), &mut bx)?;
         ex.next();
     }

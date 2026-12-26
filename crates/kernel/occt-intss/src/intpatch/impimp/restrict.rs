@@ -102,6 +102,7 @@ fn intersection_with_an_arc(
     let mut theparameteronarc = *theparameteronarc_io;
     let mut theta_ = u0alin + dtheta;
     while theta_ <= u1alin - dtheta {
+        occt_parallel::tick();
         let p = alin.value(theta_)?;
         let d = p.distance(psurf);
         if d < distmin {
@@ -127,6 +128,7 @@ fn intersection_with_an_arc(
     let mut bestdist = REAL_LAST;
 
     loop {
+        occt_parallel::tick();
         let pp0 = alin.value(theta)?;
         let pp1 = alin.value(theta + du)?;
         let (ua0, va0) = quad_surf.parameters(&pp0);
@@ -234,9 +236,11 @@ fn recadre_one(x: &mut f64, f: f64, l: f64) {
     let lmf = PI + PI;
     let fpls2 = 0.5 * (f + l);
     while (*x < f) && ((fpls2 - *x) > (*x + lmf - fpls2)) {
+        occt_parallel::tick();
         *x += lmf;
     }
     while (*x > l) && ((*x - fpls2) > (fpls2 - (*x - lmf))) {
+        occt_parallel::tick();
         *x -= lmf;
     }
 }
@@ -500,6 +504,7 @@ fn multiple_point(
         let nbvtx = slin[ii - 1].nb_vertex();
         let mut jj = 1;
         while jj <= nbvtx {
+            occt_parallel::tick();
             let mut intpt = slin[ii - 1].vertex(jj).clone();
             if intpt.is_multiple() && ((on_first && !intpt.is_on_dom_s1()) || (!on_first && !intpt.is_on_dom_s2())) {
                 if point.distance(intpt.value()) <= intpt.tolerance() {
@@ -588,6 +593,7 @@ fn point_on_second_dom(
     let mut nbvtx = lin.nb_vertex();
     let mut jj = 1;
     while jj <= nbvtx {
+        occt_parallel::tick();
         let mut intpt = lin.vertex(jj).clone();
         if !intpt.is_on_dom_s2() {
             if currentpointonrst.value().distance(intpt.value()) <= intpt.tolerance() {
@@ -675,6 +681,7 @@ fn find_line(
     let mut nblin = slin.len();
     let mut i = 1;
     while i <= nblin {
+        occt_parallel::tick();
         if only_this_line != 0 {
             i = only_this_line;
             nblin = 0;
@@ -738,6 +745,7 @@ fn find_line(
                 if para <= upper && para >= lower {
                     let mut amelioration = 0;
                     loop {
+                        occt_parallel::tick();
                         let parabis = para + 0.0000001;
                         pt = elclib::value_parab(para, &parab);
                         a_sq_dist = psurf.square_distance(&pt);
@@ -1218,6 +1226,7 @@ pub(super) fn process_rline(
     let mut nblin = slin.len();
     let mut i = 1usize;
     while i <= nblin {
+        occt_parallel::tick();
         let typ1 = slin[i - 1].arc_type();
         let mut has_to_delete_rline = false;
         if typ1 == IType::Restriction {
@@ -1249,6 +1258,7 @@ pub(super) fn process_rline(
                 let mut edge_degenere = true;
                 let mut edg = 0;
                 while edge_degenere && edg <= 10 {
+                    occt_parallel::tick();
                     let (p2d, _d2d) = arc_d1(&arc, paramf + (paraml - paramf) * edg as f64 * 0.1)?;
                     let (_v, d1u, _d1v) = if on_first { quad1.d1(p2d.x(), p2d.y()) } else { quad2.d1(p2d.x(), p2d.y()) };
                     if d1u.magnitude() > 1e-7 {
@@ -1259,6 +1269,7 @@ pub(super) fn process_rline(
 
                 let mut k = 1;
                 while !edge_degenere && k <= nbvtx {
+                    occt_parallel::tick();
                     let mut ptvtx = slin[j - 1].vertex(k).clone();
                     if (on_first && !ptvtx.is_on_dom_s1()) || (!on_first && !ptvtx.is_on_dom_s2()) {
                         // OnFirst && OnDomS1 is an end point, handled by ProcessSegments
@@ -1269,6 +1280,7 @@ pub(super) fn process_rline(
 
                         let mut jj = 1;
                         while jj <= nbpt {
+                            occt_parallel::tick();
                             if toproj.distance(&seq_pnt3d[jj - 1]) < tol_arc_in {
                                 project = false;
                                 break;

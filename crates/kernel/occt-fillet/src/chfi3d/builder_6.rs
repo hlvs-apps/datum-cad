@@ -54,6 +54,7 @@ fn guide_parameter(lin: &Line, index: usize) -> Result<f64> {
 pub(super) fn search_index(value: f64, lin: &Line) -> Result<usize> {
     let mut ind = 1;
     while ind < lin.nb_points() && guide_parameter(lin, ind)? < value {
+        occt_parallel::tick();
         ind += 1;
     }
     Ok(ind)
@@ -515,6 +516,7 @@ impl Builder {
         let delta = v_last - v_first;
         let mut denom = 2_i64;
         loop {
+            occt_parallel::tick();
             let deltav = delta / denom as f64;
             let param = v_first + deltav;
             let puv = p_curve_on_face.value(param)?;
@@ -760,6 +762,7 @@ impl Builder {
         let mut ms = max_step;
         let mut again = 0;
         loop {
+            occt_parallel::tick();
             the_walk.perform(
                 func,
                 f_inv,
@@ -865,6 +868,7 @@ impl Builder {
         let mut ms = max_step;
         let mut again = 0;
         loop {
+            occt_parallel::tick();
             the_walk.perform(
                 func,
                 f_inv1,
@@ -1027,6 +1031,7 @@ impl Builder {
             ms = (*last - *first).abs() * 0.2;
         }
         while again < 3 {
+            occt_parallel::tick();
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;
             if !the_walk.is_done() {
@@ -1353,6 +1358,7 @@ impl Builder {
         let nb_min = nb_sec_min.max(0) as usize;
         let mut again = 0;
         while again < 3 {
+            occt_parallel::tick();
             // When the start point is inside, the path goes first to the left, to find the end of a closed one.
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;

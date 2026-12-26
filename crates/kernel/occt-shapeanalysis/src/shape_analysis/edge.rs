@@ -441,6 +441,7 @@ impl ShapeAnalysisEdge {
         let mut is_pcurve_found = false;
         let mut i = 1;
         while let Some((Some(pc), Some(s), loc, f, l)) = bt::curve_on_surface_index(edge, i) {
+            occt_parallel::tick();
             i += 1;
             if face_surf.as_ref().is_some_and(|fs| !Arc::ptr_eq(fs, &s) || face_loc != loc) {
                 continue;
@@ -497,6 +498,7 @@ impl ShapeAnalysisEdge {
             let nb_sol = min_dist.nb_solution();
             let mut i = 1;
             while i <= nb_sol && !is_overlap {
+                occt_parallel::tick();
                 let length_p = match min_dist.support_type_shape1(i)? {
                     occt_brepextrema::SupportType::IsVertex => {
                         let (v1, _) = top_exp::vertices(first_edge, true);
@@ -569,6 +571,7 @@ fn is_overlap_part_edges(first_edge: &Edge, sec_edge: &Edge, tolerance: f64, ste
 
     let mut a_s = start_length;
     while a_s <= end_length {
+        occt_parallel::tick();
         let point = if a_s <= precision::confusion() {
             Some(point_of(&top_exp::first_vertex(first_edge, true))?)
         } else {

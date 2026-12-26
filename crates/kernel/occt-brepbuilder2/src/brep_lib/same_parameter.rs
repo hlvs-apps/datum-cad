@@ -612,6 +612,7 @@ fn copy_with_children(s: &Shape) -> Result<Shape> {
     let copy = s.empty_copied();
     let mut it = TIter::of(s);
     while it.more() {
+        occt_parallel::tick();
         Builder.add(&copy, it.value())?;
         it.next();
     }
@@ -636,6 +637,7 @@ fn internal_same_parameter(s: &Shape, mut reshaper: Option<&mut ReShape>, tolera
     let mut done = MapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let ce = Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         if !done.add(ce.as_shape()) {
@@ -672,6 +674,7 @@ fn internal_same_parameter(s: &Shape, mut reshaper: Option<&mut ReShape>, tolera
     done.clear();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let curface = Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         if !done.add(curface.as_shape()) {
@@ -683,6 +686,7 @@ fn internal_same_parameter(s: &Shape, mut reshaper: Option<&mut ReShape>, tolera
         }
         let mut ex2 = Explorer::find(curface.as_shape(), ShapeEnum::Edge);
         while ex2.more() {
+            occt_parallel::tick();
             let e = Edge::from_shape_unchecked(ex2.current().clone());
             ex2.next();
             if bt::degenerated(&e) {

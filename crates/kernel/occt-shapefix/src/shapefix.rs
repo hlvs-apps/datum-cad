@@ -190,6 +190,7 @@ fn nearest_edges(ledges: &mut Vec<Shape>, vert: &Vertex, out: &mut NearestEdges,
     let mut num_loop = 0;
     let at = 1;
     while at < list.len() {
+        occt_parallel::tick();
         let edge = as_e(&list[at]);
         if map_edges.contains(&edge) {
             list.remove(at);

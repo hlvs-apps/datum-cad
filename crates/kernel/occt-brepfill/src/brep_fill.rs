@@ -292,6 +292,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
     let dy = Dir2d::new(0.0, 1.0)?;
 
     while ex1.more() && ex2.more() {
+        occt_parallel::tick();
         let edge1 = occt_topo::topods::edge(ex1.current())?;
         let edge2 = occt_topo::topods::edge(ex2.current())?;
         let periodic = tool::is_closed(edge1.as_shape()) && tool::is_closed(edge2.as_shape());
@@ -499,10 +500,12 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
     let mut is_on_vertex = false;
     let mut matched_v = Vertex::default();
     while se.more() {
+        occt_parallel::tick();
         let v1 = occt_topo::topods::vertex(se.current())?;
         let p1 = point(&v1)?;
         let mut pe = Explorer::new(profile.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
         while pe.more() {
+            occt_parallel::tick();
             let v2 = occt_topo::topods::vertex(pe.current())?;
             let p2 = point(&v2)?;
             if p1.square_distance(&p2) <= tol2 {
@@ -570,6 +573,7 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
         let mut sca2 = 0.0_f64;
         let mut pe = Explorer::new(profile.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
         while pe.more() {
+            occt_parallel::tick();
             let e = occt_topo::topods::edge(pe.current())?;
             let (v1, v2) = top_exp::vertices(&e, false);
             let vec = Vec3::from_points(&point(&v1)?, &point(&v2)?);
@@ -588,9 +592,11 @@ pub fn axe(spine: &Shape, profile: &Wire, tol: f64) -> Result<(Ax3, bool)> {
     } else {
         let mut se_e = Explorer::new(fwd_face.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
         while se_e.more() {
+            occt_parallel::tick();
             let e = occt_topo::topods::edge(se_e.current())?;
             let mut pe = Explorer::new(profile.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
             while pe.more() {
+                occt_parallel::tick();
                 let mut dist = infinite();
                 let mut par = 0.0;
                 let v = occt_topo::topods::vertex(pe.current())?;

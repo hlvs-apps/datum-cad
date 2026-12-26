@@ -248,6 +248,7 @@ impl BSplComputeLine {
         } else {
             let mut begin = true;
             loop {
+                occt_parallel::tick();
                 self.current_tol3d = REAL_LAST;
                 self.current_tol2d = REAL_LAST;
                 if self.knots.is_some() && begin {
