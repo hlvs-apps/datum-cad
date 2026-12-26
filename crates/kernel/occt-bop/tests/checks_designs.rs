@@ -513,7 +513,7 @@ fn again_broken() {
 
 /// The self check leaves a body as it was: here a vertex of 0.00002 gets a tolerance of 0.89.
 #[test]
-#[ignore = "fault: BOPAlgo_CheckerSI raises tolerances of its argument though it is told not to, as OCCT does"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn the_self_check_leaves_the_body_as_it_was() {
     let cases = golden("checks_again_broken");
     let at = cases.iter().position(|c| c["name"] == "cells 113, as it is: whole").expect("cells 113");

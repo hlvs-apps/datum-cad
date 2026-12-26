@@ -11,7 +11,8 @@ use occt_geom::{GeomCurve, GeomSurface, Shape as Continuity};
 use occt_gp::precision;
 use occt_inttools::EdgeEdge;
 use occt_topo::brep::tool as brep_tool;
-use occt_topo::{Explorer, Face, Orientation, Shape, ShapeEnum};
+use occt_topo::top_exp::map_shapes_all;
+use occt_topo::{Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::bopalgo::builder_face::BuilderFace;
 use crate::bopalgo::checker_si::CheckerSI;
@@ -102,6 +103,34 @@ pub struct ArgumentAnalyzer {
     fuzzy_value: f64,
     result: Vec<CheckResult>,
     failure: Option<String>,
+}
+
+/// The vertices, edges and faces of a shape with their tolerances. The self check raises some of them, also where it is
+/// told to leave its argument alone, and OCCT keeps them so: a check would change the body.
+fn tolerances_of(s: &Shape) -> Vec<(Shape, f64)> {
+    let mut parts = IndexedMapOfShape::new();
+    map_shapes_all(s, &mut parts, true, true);
+    (1..=parts.extent()).map(|i| parts.find_key(i)).filter_map(|x| Some((x.clone(), tolerance_of(x)?))).collect()
+}
+
+fn tolerance_of(part: &Shape) -> Option<f64> {
+    let t = part.tshape()?;
+    let of_vertex = t.vertex_data().map(|v| v.tolerance);
+    of_vertex.or_else(|| t.edge_data().map(|e| e.tolerance)).or_else(|| t.face_data().map(|f| f.tolerance))
+}
+
+fn put_back(tolerances: &[(Shape, f64)]) {
+    for (part, tolerance) in tolerances {
+        // What has not changed is not written to.
+        let Some(t) = part.tshape().filter(|_| tolerance_of(part) != Some(*tolerance)) else { continue };
+        if let Some(mut v) = t.vertex_data_mut() {
+            v.tolerance = *tolerance;
+        } else if let Some(mut e) = t.edge_data_mut() {
+            e.tolerance = *tolerance;
+        } else if let Some(mut f) = t.face_data_mut() {
+            f.tolerance = *tolerance;
+        }
+    }
 }
 
 impl Default for ArgumentAnalyzer {
@@ -262,7 +291,9 @@ impl ArgumentAnalyzer {
             checker.set_arguments(vec![s.clone()]);
             checker.set_run_parallel(self.run_parallel);
             checker.set_fuzzy_value(self.fuzzy_value);
+            let tolerances = tolerances_of(&s);
             checker.perform();
+            put_back(&tolerances);
             if let Some(ds) = checker.ds() {
                 for (n1, n2) in checker.interferences() {
                     if ds.is_new_shape(n1) || ds.is_new_shape(n2) {
