@@ -616,33 +616,22 @@ impl CurveOnSurface {
                 return Ok(v.len() as i32 - 1);
             }
         }
+        let (curve, surf) = (self.c()?, self.s()?);
+        let params = self.pieces(curve.intervals(s)?, &surf.u_intervals(s)?, &surf.v_intervals(s)?)?;
+        let n = params.len() as i32 - 1;
+        *self.intervals.borrow_mut() = Some((s, params));
+        Ok(n)
+    }
+
+    /// The bounds of the pieces of the pcurve and the parameters where it crosses one of those of the surface.
+    fn pieces(&self, mut params: Vec<f64>, of_u: &[f64], of_v: &[f64]) -> Result<Vec<f64>> {
         let curve = self.c()?;
-        let surf = self.s()?;
-        let nu = surf.nb_u_intervals(s)?;
-        let nv = surf.nb_v_intervals(s)?;
-        let _nc = curve.nb_intervals(s)?;
         let nb_sample = 20;
         let tdeb = curve.first_parameter();
         let tfin = curve.last_parameter();
-        let tab_c = curve.intervals(s)?;
-        let mut params: Vec<f64> = tab_c;
-        if nu > 1 {
-            let tab_u = surf.u_intervals(s)?;
-            for iu in 2..=nu as usize {
-                let u = tab_u[iu - 1];
-                let mut func = InterFunc { curve, fix_val: u, fix: 1, err: None };
-                let resol = FunctionRoots::new(&mut func, tdeb, tfin, nb_sample, TOL, TOL, TOL, 0.);
-                if let Some(e) = func.err {
-                    return Err(e);
-                }
-                add_intervals(&mut params, &resol, TOL)?;
-            }
-        }
-        if nv > 1 {
-            let tab_v = surf.v_intervals(s)?;
-            for iv in 2..=nv as usize {
-                let v = tab_v[iv - 1];
-                let mut func = InterFunc { curve, fix_val: v, fix: 2, err: None };
+        for (fix, bounds) in [(1, of_u), (2, of_v)] {
+            for &fix_val in bounds.iter().take(bounds.len().saturating_sub(1)).skip(1) {
+                let mut func = InterFunc { curve, fix_val, fix, err: None };
                 let resol = FunctionRoots::new(&mut func, tdeb, tfin, nb_sample, TOL, TOL, TOL, 0.);
                 if let Some(e) = func.err {
                     return Err(e);
@@ -654,9 +643,13 @@ impl CurveOnSurface {
             let x = params[0];
             params.push(x);
         }
-        let n = params.len() as i32 - 1;
-        *self.intervals.borrow_mut() = Some((s, params));
-        Ok(n)
+        Ok(params)
+    }
+
+    /// The bounds of the pieces for whoever measures: as [`GeomAdaptorCurve::spans`](occt_geom::GeomAdaptorCurve::spans).
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        let (curve, surf) = (self.c()?, self.s()?);
+        self.pieces(curve.spans(s)?, &surf.u_spans(s)?, &surf.v_spans(s)?)
     }
 
     /// Intervals(T, S).
