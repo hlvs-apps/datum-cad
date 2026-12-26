@@ -4,7 +4,8 @@
 //! Every side is looked for on its own. No piece of an edge or a face goes farther than its poles do (of a turned surface:
 //! the poles of the line, turned as far). The piece that may go farthest is cut in two until a point of the shape is known
 //! that is nearly as far; what lies outside the outline of its face is left out. A surface of straight lines goes no
-//! farther than its edges. What has no poles keeps its plain box.
+//! farther than its edges. What lies beside a line or a surface goes farther by as much as the normals of the piece lean that
+//! way. What has no poles keeps its plain box.
 //!
 //! Where a surface rises all the way along a parameter, its piece goes farthest at that end, or on an edge of the face:
 //! only that end is looked at further. (An edge that lies level would need thousands of pieces else.)
@@ -132,7 +133,7 @@ struct Part {
 struct Form {
     kind: Kind,
     tolerance: f64,
-    /// How far a face lies from the surface that `kind` describes.
+    /// How far a face lies from the surface that `kind` describes, along its normal.
     offset: f64,
     range: [Range; 2],
     trim: Option<Trim>,
@@ -155,6 +156,8 @@ enum Line {
     Straight { from: V, way: V },
     Arc { centre: V, x: V, y: V },
     Spline { poles: Vec<Heavy>, knots: Knots },
+    /// Beside another line by `by`, along the way of that line x `about`.
+    Beside { line: Box<Line>, by: f64, about: V },
 }
 
 /// The knots of a spline, each as often as it counts.
@@ -418,7 +421,8 @@ impl Form {
             }
         };
         if self.offset != 0.0 {
-            reach.bound += self.offset.abs();
+            let (least, most) = self.kind.lean(range, way).unwrap_or((-1.0, 1.0));
+            reach.bound += (self.offset * least).max(self.offset * most);
             let at = [0.5 * (u0 + u1), 0.5 * (v0 + v1)];
             let p = self.surface.as_ref()?.value(at[0], at[1]).ok()?;
             reach.points = vec![(at, dot([p.x(), p.y(), p.z()], way))];
@@ -437,8 +441,10 @@ impl Kind {
         let kind = match s {
             Surface::RectangularTrimmed(t) => return Kind::of_surface(t.basis_surface()),
             Surface::Offset(o) => {
-                let (kind, offset) = Kind::of_surface(o.basis_surface());
-                return (kind, offset.abs() + o.offset().abs());
+                return match Kind::of_surface(o.basis_surface()) {
+                    (kind, 0.0) => (kind, o.offset()),
+                    _ => (Kind::Unknown, 0.0),
+                };
             }
             Surface::Sphere(ball) => {
                 let at = ball.position();
@@ -475,6 +481,44 @@ impl Kind {
             _ => Kind::Unknown,
         };
         (kind, 0.0)
+    }
+
+    /// How much the normal (the way of the first parameter x that of the second) of a piece goes along `way`, at least and at
+    /// most: 1 where it is all along it. None where the piece is bent too much to say.
+    fn lean(&self, range: [Range; 2], way: V) -> Option<(f64, f64)> {
+        match self {
+            Kind::Net { poles, u, v } => {
+                let net = net_of(poles, u, v, range)?;
+                if !is_product(&net) {
+                    return None;
+                }
+                let along_u = net.windows(2).flat_map(|r| r[1].iter().zip(&r[0]).map(|(b, a)| sub(b.0, a.0))).collect::<Vec<_>>();
+                let along_v: Vec<V> = net.iter().flat_map(|row| row.windows(2).map(|p| sub(p[1].0, p[0].0))).collect();
+                let (middle, about) = Kind::normals(&along_u, &along_v)?;
+                let lean = dot(middle, way).clamp(-1.0, 1.0).acos();
+                Some(((lean + about).min(PI).cos(), (lean - about).max(0.0).cos()))
+            }
+            Kind::Turned { line, origin, axis } => {
+                let poles = line.poles(range[1])?;
+                let round: Vec<V> = poles.iter().map(|p| cross(*axis, sub(*p, *origin))).collect();
+                let (middle, about) = Kind::normals(&round, &line.ways(range[1], &poles))?;
+                // The same all the way round, but turned.
+                let far = |way: V| (turned(middle, *axis, range[0], way)[1].clamp(-1.0, 1.0).acos() - about).max(0.0).cos();
+                Some((-far(times(way, -1.0)), far(way)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The middle of all sums of products of the one way and the other, none of them backwards, and the angle that all of them
+    /// keep to it. None for more than a right angle.
+    fn normals(one: &[V], other: &[V]) -> Option<(V, f64)> {
+        let all = one.iter().flat_map(|a| other.iter().map(|b| cross(*a, *b)));
+        let all: Vec<V> = all.filter_map(|n| (length(n) > 0.0).then(|| times(n, 1.0 / length(n)))).collect();
+        let sum = all.iter().fold([0.0; 3], |sum, n| add(sum, *n));
+        let middle = (length(sum) > 0.0).then(|| times(sum, 1.0 / length(sum)))?;
+        let least = all.iter().map(|n| dot(*n, middle)).fold(1.0, f64::min);
+        (least > 0.0).then(|| (middle, least.acos()))
     }
 }
 
@@ -650,6 +694,7 @@ impl Line {
                 }
                 Line::Spline { poles, knots }
             }
+            Curve::Offset(o) => Line::Beside { line: Box::new(Line::new(o.basis_curve())?), by: o.offset(), about: xyz(o.direction()) },
             _ => return None,
         })
     }
@@ -657,6 +702,7 @@ impl Line {
     fn within(&self, range: Range) -> Range {
         match self {
             Line::Spline { knots, .. } => knots.within(range),
+            Line::Beside { line, .. } => line.within(range),
             _ => range,
         }
     }
@@ -669,6 +715,7 @@ impl Line {
                 (0..=nb as usize).map(|i| if i as f64 == nb { b } else { a + (b - a) * i as f64 / nb }).collect()
             }
             Line::Spline { knots, .. } => knots.cuts([a, b]),
+            Line::Beside { line, .. } => line.cuts([a, b]),
         }
     }
 
@@ -679,6 +726,11 @@ impl Line {
             Line::Arc { x, y, .. } => [a, b].map(|t| sub(times(*y, t.cos()), times(*x, t.sin()))).to_vec(),
             // (From each pole to the next: of a curve with weights the ways between any two are sums of these.)
             Line::Spline { .. } => poles.windows(2).map(|p| sub(p[1], p[0])).collect(),
+            // (On the inner side of a sharp bend it goes the other way: both count.)
+            Line::Beside { line, .. } => {
+                let ways = line.poles([a, b]).map_or_else(Vec::new, |poles| line.ways([a, b], &poles));
+                ways.iter().flat_map(|w| [*w, times(*w, -1.0)]).collect()
+            }
         }
     }
 
@@ -692,8 +744,34 @@ impl Line {
                 Some(vec![at(a, 1.0), at(0.5 * (a + b), 1.0 / (0.5 * (b - a)).cos()), at(b, 1.0)])
             }
             Line::Spline { poles, knots } => knots.poles_of_part(poles, [a, b])?.into_iter().map(light).collect(),
+            Line::Beside { line, by, about } => {
+                let near = line.poles([a, b])?;
+                let [first, others @ .., last] = &corners_of_ways(&line.ways([a, b], &near), *about)?[..] else { return None };
+                let beside = |p: &V, side: &V| add(*p, times(*side, *by));
+                let between = near.iter().flat_map(|p| others.iter().map(|side| beside(p, side)));
+                Some(std::iter::once(beside(near.first()?, first)).chain(between).chain([beside(near.last()?, last)]).collect())
+            }
         }
     }
+}
+
+/// The ways to the side, each `way` x `about` and of length 1, of a line that goes along sums of `ways`: that at its start,
+/// points that hold all of them between them, that at its end.
+fn corners_of_ways(ways: &[V], about: V) -> Option<Vec<V>> {
+    let sides: Vec<V> = ways.iter().map(|w| cross(*w, about)).filter(|n| length(*n) > 0.0).collect();
+    let [first, last] = [sides.first()?, sides.last()?].map(|n| times(*n, 1.0 / length(*n)));
+    let across = times(cross(about, first), 1.0 / length(about));
+    let angles = sides.iter().map(|n| dot(*n, across).atan2(dot(*n, first)));
+    let (least, most) = angles.fold((0.0, 0.0), |(a, b): (f64, f64), x| (a.min(x), b.max(x)));
+    let at = |angle: f64, far: f64| add(times(first, far * angle.cos()), times(across, far * angle.sin()));
+    let half = 0.5 * (most - least);
+    let between = if half < 1.0 {
+        // The tangents at both ends of the arc meet above its middle.
+        vec![at(least, 1.0), at(least + half, 1.0 / half.cos()), at(most, 1.0)]
+    } else {
+        (0..4).map(|i| at(FRAC_PI_2 * f64::from(i), 2f64.sqrt())).collect()
+    };
+    Some([vec![first], between, vec![last]].concat())
 }
 
 /// Where a point turned about an axis through the origin by angles of a range goes farthest along `way`, and how far.
