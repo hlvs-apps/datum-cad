@@ -6,7 +6,7 @@
 use occt_gprop::{brep_gprop, GProps};
 use occt_topo::{brep::tool, top_exp, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
-/// No error of volume above this, in mm3, and none of 1e-8 of the body.
+/// No volume may be off by more, in mm3, nor by more than 1e-7 of itself, as in `occt_shapediff`.
 pub const VOLUME: f64 = 1e-3;
 
 pub fn is_valid(s: &Shape) -> bool {
@@ -40,7 +40,7 @@ pub fn other_volume(theirs: f64, ours: &Shape) -> Option<String> {
     if !is_valid(ours) {
         return Some(format!("no valid body, volume {v}, right {theirs}"));
     }
-    ((v - theirs).abs() > VOLUME.min(1e-8 * theirs.abs().max(1.0))).then(|| format!("volume {v}, right {theirs}"))
+    ((v - theirs).abs() > VOLUME.min(1e-7 * theirs.abs().max(1.0))).then(|| format!("volume {v}, right {theirs}"))
 }
 
 /// Do the two hold the same, each piece of the one a piece of the other? None if so.
