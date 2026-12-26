@@ -186,3 +186,22 @@ fn bodies_that_touch_everywhere() {
     }).collect();
     assert!(bad.is_empty(), "of {many} places:\n{}", bad.join("\n"));
 }
+
+/// A circle made of splines has lines where two of its parts meet. A ray through one was taken for a ray that touches the
+/// face; where the body has no other face there was no second ray, and a point inside was outside.
+#[test]
+fn a_ray_through_a_line_where_two_parts_of_a_spline_meet_is_no_touch() {
+    use occt_topo::top_abs::State;
+    for (name, body, middle) in [("ball", ball([0., 0., 0.], 5.), 0.), ("ring", ring([0., 0., 0.], Z, 7., 1.), 7.)] {
+        let body = occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&body.0).unwrap().shape().clone();
+        let mut inside = occt_classify::brep_class3d::SolidClassifier::new(&body).unwrap();
+        for i in 0..48 {
+            let (turn, far) = (f64::from(i / 4) * PI / 6., f64::from(i % 4) * 0.4);
+            let (sin, cos) = turn.sin_cos();
+            for (out, state) in [(middle + 0.7 * far, State::In), (middle + 5.5, State::Out)] {
+                inside.perform(&Pnt::new(out * cos, out * sin, 0.3), 1e-7).unwrap();
+                assert_eq!(inside.state(), state, "{name}, {i}: {out} from the axis");
+            }
+        }
+    }
+}
