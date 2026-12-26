@@ -953,7 +953,7 @@ impl Builder {
         let long = to_check.iter().any(|(f1, f2)| !is_simple_face(f1) || !is_simple_face(f2));
         let own = &mut self.context;
         let same = occt_parallel::map_mut(self.run_parallel, long, &mut to_check, own, Context::new, |ctx, _, (f1, f2)| {
-            tools::are_faces_same_domain(f1, f2, ctx, fuzzy)
+            Ok::<_, crate::error::Error>(tools::are_faces_same_domain(f1, f2, ctx, fuzzy)? && tools::are_faces_in_one_place(f1, f2, ctx, fuzzy)?)
         });
         for ((f1, f2), same) in to_check.iter().zip(same) {
             let Ok(same) = same else {
