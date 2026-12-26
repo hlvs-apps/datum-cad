@@ -503,7 +503,6 @@ fn no_shape_is_no_crash() {
 /// A rod with a rim that has no curve in space, only those on its faces, as a damaged file gives it: not valid, no
 /// argument, and no crash. OCCT reads a null handle there (IntTools_EdgeEdge.cxx, ResolutionCoeff).
 #[test]
-#[ignore = "fault: the self check and the booleans panic on an edge without a 3D curve (occt-inttools edge_edge.rs, resolution_coeff)"]
 fn an_edge_without_a_curve_in_space_is_no_crash() {
     let rod = || MakeOneAxis::cylinder(3., 5.).solid().unwrap().as_shape().clone();
     let broken = rod();

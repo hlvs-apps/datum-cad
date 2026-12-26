@@ -220,6 +220,8 @@ BY_HAND = {
        for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
     "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
     "check_sweeps_closed_guide": "two cases of check_sweeps",
+    "heal_check2_many": "bodies of heal_check2 and what heal_ops makes of them",
+    **{f"hlr_check_{k}": "drawings of many seeds, OCCT crashes on some: see the head of hlr_check.cpp" for k in ("designs", "parallels")},
     **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
        for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
     "offset3d_parts": "parts from STEP files",
