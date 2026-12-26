@@ -75,34 +75,19 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
         }
         "crossing" => {
-            // Where a common of the two says that they share nothing, as datum asks: what that took for one is left out.
-            let (a, b) = (shape(1)?, shape(2)?);
-            let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);
-            let mut made = occt_bop::BooleanOperation::with_shapes(a, b, Operation::Common);
-            made.build();
-            let number = |body: &nearest::Body, s: &Shape| (0..).map_while(|k| body.part(k)).position(|part| part.is_same(s));
-            let known: Vec<_> = made.in_one_place().iter().flat_map(|(p, q)| [(number(&x, p), number(&y, q)), (number(&x, q), number(&y, p))]).collect();
-            say!("as_one {}", known.iter().filter(|(p, q)| p.is_some() && q.is_some()).count());
+            // A place where the two cross, as datum asks where a boolean says that they share nothing.
+            let (x, y) = (nearest::Body::new(&shape(1)?)?, nearest::Body::new(&shape(2)?)?);
             let start = Instant::now();
-            match nearest::crossing(&x, &y, &Trsf::default(), &|p, q| known.contains(&(Some(p), Some(q))))? {
-                nearest::Crossing::At(place) => say!("crossing {:.6} {:.6} {:.6}", place.points[0].x(), place.points[0].y(), place.points[0].z()),
-                nearest::Crossing::Nowhere => say!("crossing nowhere"),
-                nearest::Crossing::Unknown => say!("crossing unknown"),
-            }
-            say!("crossing_ms {:.2}", start.elapsed().as_secs_f64() * 1e3);
+            let found = nearest::crossing(&x, &y, &Trsf::default())?;
+            say!("crossing {:?} {:.2} ms", found.map(|place| place.points[0]), start.elapsed().as_secs_f64() * 1e3);
         }
         "itself" => {
-            // Whether a face goes through itself.
-            let s = shape(1)?;
-            for (k, face) in occt_topo::Explorer::find(&s, ShapeEnum::Face).enumerate() {
+            // A place where a face goes through itself.
+            for (k, face) in occt_topo::Explorer::find(&shape(1)?, ShapeEnum::Face).enumerate() {
                 let start = Instant::now();
                 let found = nearest::crossing_itself(&[occt_topo::Face::from_shape_unchecked(face)])?;
                 let ms = start.elapsed().as_secs_f64() * 1e3;
-                match found {
-                    nearest::Crossing::At(p) => say!("itself {k} at {:.4} {:.4} {:.4} {:?} {ms:.2}", p.points[0].x(), p.points[0].y(), p.points[0].z(), p.parameters),
-                    nearest::Crossing::Nowhere => say!("itself {k} nowhere {ms:.2}"),
-                    nearest::Crossing::Unknown => say!("itself {k} unknown {ms:.2}"),
-                }
+                say!("itself {k} {:?} {ms:.2} ms", found.map(|place| (place.points[0], place.parameters)));
             }
         }
         "gap" => {

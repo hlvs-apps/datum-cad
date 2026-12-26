@@ -9,7 +9,7 @@ use occt_gp::{Ax3, Vec3};
 use occt_topo::Location;
 
 use super::body::{Node, Piece, Sheet};
-use super::geometry::{At, Jet, UNSEEN};
+use super::geometry::{At, UNSEEN};
 use crate::Result;
 use super::vec3::{add, along, cross, dot, length, sub, times, Move, V};
 
@@ -56,54 +56,6 @@ impl Side<'_> {
             Side::There(m) => m.turned(v),
             Side::Back(m) => m.turned_back(v),
         }
-    }
-}
-
-/// The corners of a piece, or the ends of one of a curve.
-fn ends(piece: &Piece) -> &'static [At] {
-    if piece.half[1] > 0.0 { &[[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] } else { &[[-1.0, 0.0], [1.0, 0.0]] }
-}
-
-/// How a piece leans against something.
-#[derive(Clone, Copy, Debug)]
-pub struct Lean {
-    /// The sines of the least and of the largest angle between the two within the piece.
-    pub least: f64,
-    pub most: f64,
-    /// Across which parameter to cut the piece to bring them together.
-    pub across: usize,
-}
-
-impl Lean {
-    fn unknown(across: usize) -> Lean {
-        Lean { least: 0.0, most: f64::INFINITY, across }
-    }
-
-    /// From how much the piece moves away from the other over half of its parameter `k`: in its middle, and what is to add to
-    /// that or to take away from it elsewhere, first by that parameter itself and then by the other one.
-    fn new(node: &Node, piece: &Piece, slope: impl Fn(usize) -> [f64; 3]) -> Lean {
-        let (mut level, mut room) = ([0.0; 2], 1.0);
-        let (mut change, mut cut) = ([0.0; 2], [0.0; 2]);
-        for k in 0..node.count.min(2) {
-            let (size, own) = (length(node.axes[k]), piece.bend.turn(k));
-            if own >= size {
-                return Lean::unknown(piece.across_the_turn(node));
-            }
-            let [middle, own_rest, other_rest] = slope(k).map(|x| x / (size - own));
-            (level[k], change[k]) = (middle, own_rest + other_rest);
-            cut[k] += own_rest;
-            cut[1 - k] += other_rest;
-            room -= own / size;
-        }
-        // (The two ways along the parameters need not be square to each other.)
-        if node.count == 2 {
-            room += length(cross(node.axes[0], node.axes[1])) / (length(node.axes[0]) * length(node.axes[1])) - 1.0;
-        }
-        if room <= 0.0 {
-            return Lean::unknown(piece.across_the_turn(node));
-        }
-        let least = f64::max(level[0] - 2.0 * change[0], level[1] - 2.0 * change[1]).max(0.0) * room;
-        Lean { least, most: (level[0] + level[1] + change[0] + change[1]) / room, across: usize::from(node.count == 2 && cut[1] > cut[0]) }
     }
 }
 
@@ -170,14 +122,6 @@ impl Seen {
         [bent(0, 0, 0), bent(1, 0, 1), bent(2, 1, 1)]
     }
 
-    /// The same at a place of `piece`, from another frame.
-    fn bends_at(&self, jet: &Jet, piece: &Piece, place: &Side) -> [f64; 3] {
-        let [a, b] = piece.half;
-        let d = [times(place.turned(jet.d[0]), a), times(place.turned(jet.d[1]), b)];
-        let dd = [a * a, a * b, b * b];
-        self.bends(d, [0, 1, 2].map(|k| times(place.turned(jet.dd[k]), dd[k])))
-    }
-
     /// Whether no point of the `piece` of the sheet `on` is nearer than `limit` to the piece `other` of the sheet `to`. How the
     /// distance is bent is taken from the middle and the ends, with room for what lies between them, like the bends of the
     /// pieces. `place`: from the frame of the one into that of the other.
@@ -198,38 +142,23 @@ impl Seen {
         if least([0.0; 3]) < limit {
             return Ok(false);
         }
+        let ends: &[At] = if piece.half[1] > 0.0 { &[[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] } else { &[[-1.0, 0.0], [1.0, 0.0]] };
         let mut change = [0.0f64; 3];
-        for end in ends(piece) {
+        for end in ends {
             let jet = on.geometry.jet([0, 1].map(|k| piece.middle[k] + end[k] * piece.half[k]))?;
             let Some(there) = Seen::around(to, other.1, wide, place.point(jet.p))? else { return Ok(false) };
             if side * there.distance < limit {
                 return Ok(false);
             }
-            let now = there.bends_at(&jet, piece, place);
+            let [a, b] = piece.half;
+            let d = [times(place.turned(jet.d[0]), a), times(place.turned(jet.d[1]), b)];
+            let dd = [a * a, a * b, b * b];
+            let now = there.bends(d, [0, 1, 2].map(|k| times(place.turned(jet.dd[k]), dd[k])));
             for k in 0..3 {
                 change[k] = change[k].max(UNSEEN * (side * now[k] - bent[k]).abs());
             }
         }
         Ok(least(change) >= limit)
-    }
-
-    /// How the piece leans against the surface. `turned`: from the frame of the piece into that of the surface.
-    fn lean(&self, node: &Node, piece: &Piece, turned: impl Fn(V) -> V) -> Lean {
-        let reach = node.reach;
-        if reach > 0.25 * self.scale {
-            return Lean::unknown(piece.across(node, false));
-        }
-        // How the distance changes along each parameter: in the middle, by the bends, and by what those leave out.
-        let axes = [0, 1].map(|k| if k < node.count { turned(node.axes[k]) } else { [0.0; 3] });
-        let bent = self.bends(axes, piece.second.map(turned));
-        let turn = self.turns.iter().map(|t| t.1.abs()).fold(0.0, f64::max);
-        let part = reach / (self.scale - reach);
-        Lean::new(node, piece, |k| {
-            let (size, own) = (length(axes[k]), piece.bend.turn(k));
-            let change = piece.bend.change;
-            let rest = turn * (reach * own + node.off * size) + 1.5 * part * part * (size + own);
-            [dot(self.way, axes[k]).abs(), bent[2 * k].abs() + change[2 * k] + rest, bent[1].abs() + change[1]]
-        })
     }
 
     /// No point of the piece is nearer to the surface than what comes back. `turned`: from the frame of the piece into that of
@@ -296,11 +225,6 @@ impl Carrier {
             Carrier::Cone(a, d, r, slope) => Carrier::Cone(p(a), z(d), r, slope),
             Carrier::Ring(a, d, r, tube) => Carrier::Ring(p(a), z(d), r, tube),
         }
-    }
-
-    /// How far `q` is from it.
-    pub fn distance(&self, q: V) -> f64 {
-        self.seen(q).map_or(f64::INFINITY, |seen| seen.distance.abs())
     }
 
     fn seen(&self, q: V) -> Option<Seen> {
@@ -409,57 +333,6 @@ impl Carrier {
             }
             _ => 0.0,
         }
-    }
-
-    /// Where a face on this surface, with all of it in `node`, meets the surface `other` of the same kind, the sine of the angle
-    /// between the two is no more than this: little for a pin in its hole, even if it leans or is a little too thick. `point`,
-    /// `turned`: from the frame of `other` into this one.
-    pub fn steepest(&self, node: &Node, other: &Carrier, point: impl Fn(V) -> V, turned: impl Fn(V) -> V) -> f64 {
-        // (At a place in both the ways to the two middles differ by the angle at which these are seen from there.)
-        match (self, other) {
-            (Carrier::Ball(p, r), Carrier::Ball(q, w)) => length(sub(*p, point(*q))) / r.max(*w),
-            (Carrier::Cylinder(p, z, r), Carrier::Cylinder(q, y, w)) => {
-                let (q, y) = (point(*q), turned(*y));
-                let tilt = length(cross(*z, y));
-                let from = sub(node.centre, q);
-                let aside = length(sub(cross(sub(node.centre, *p), *z), cross(from, *z)));
-                let far = length(from) + node.reach;
-                (aside + 2.0 * tilt * far) / r.max(*w) + tilt
-            }
-            (Carrier::Ring(p, z, r, tube), Carrier::Ring(q, y, w, other)) => {
-                let (q, y) = (point(*q), turned(*y));
-                let lean = (2.0 - 2.0 * dot(*z, y).abs()).max(0.0).sqrt();
-                (length(sub(*p, q)) + (r - w).abs() + r * lean) / tube.max(*other)
-            }
-            (Carrier::Cone(p, z, r, [sin, cos]), Carrier::Cone(q, y, _, [sinus, cosine])) => {
-                let (q, y) = (point(*q), turned(*y));
-                let tilt = length(cross(*z, y));
-                let middle = dot(sub(node.centre, *p), *z);
-                let half = node.axes[..node.count].iter().map(|a| dot(*a, *z).abs()).sum::<f64>() + node.off;
-                let round = (r + middle * sin / cos).abs() - half * (sin / cos).abs();
-                if round <= 0.0 {
-                    return f64::INFINITY;
-                }
-                let from = sub(node.centre, q);
-                let aside = length(sub(cross(sub(node.centre, *p), *z), cross(from, *z)));
-                let open = (sin * cosine - cos * sinus * dot(*z, y).signum()).abs();
-                (aside + 2.0 * tilt * (length(from) + node.reach)) / round + tilt + open
-            }
-            _ => f64::INFINITY,
-        }
-    }
-
-    /// The sine of the angle between this surface and `other` is no more than this at a place in both that is no farther than
-    /// `reach` from `middle`. `back`: from this frame into that of `other`; `turned`: from there into this one.
-    pub fn steepest_around(&self, other: &Carrier, middle: V, reach: f64, back: impl Fn(V) -> V, turned: impl Fn(V) -> V) -> f64 {
-        let (Some(one), Some(two)) = (self.seen(middle), other.seen(back(middle))) else { return f64::INFINITY };
-        let turn = |seen: &Seen| if reach < 0.5 * seen.scale { reach / (seen.scale - reach) } else { f64::INFINITY };
-        length(cross(one.way, turned(two.way))) + turn(&one) + turn(&two)
-    }
-
-    /// How the piece leans against this surface. `point`, `turned`: from the frame of the piece into that of this one.
-    pub fn lean(&self, node: &Node, piece: &Piece, point: impl Fn(V) -> V, turned: impl Fn(V) -> V) -> Lean {
-        self.seen(point(node.centre)).map_or_else(|| Lean::unknown(piece.across(node, false)), |seen| seen.lean(node, piece, turned))
     }
 
     /// No point of the piece is nearer to this surface than what comes back. `point`, `turned`: from the frame of the piece

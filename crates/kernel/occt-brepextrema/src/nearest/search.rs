@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 
 use occt_gp::{Pnt, Trsf};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
-use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Lean, Node, Part, Piece, Range, Seen, Sheet, Side, What};
+use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Seen, Sheet, Side, What};
 
 use crate::{Error, Result};
 
@@ -54,34 +54,13 @@ pub fn within_counted(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<(O
     Ok((found, search.count))
 }
 
-/// Where a face of the one goes through a face or an edge of the other, well within both.
-#[derive(Clone, Copy, Debug)]
-pub enum Crossing {
-    /// There the insides of two solids overlap for certain.
-    At(Place),
-    /// There is no such place. One may still be in the other, or they overlap by less than about 0.00005 of their size.
-    Nowhere,
-    /// The search ended before all of the two was looked at: they run side by side so long.
-    Unknown,
-}
-
-impl Crossing {
-    /// The place, if one is known.
-    pub fn place(self) -> Option<Place> {
-        match self {
-            Crossing::At(place) => Some(place),
-            _ => None,
-        }
-    }
-}
-
-/// Whether `a` and `b` cross, and where. Two parts by whose numbers `as_one` says so lie in one place, where they do not cross.
-pub fn crossing(a: &Body, b: &Body, place: &Trsf, as_one: &dyn Fn(usize, usize) -> bool) -> Result<Crossing> {
+/// A place where a face of the one goes through a face or an edge of the other, well within both: there the insides of two
+/// solids overlap for certain. Nothing says that they do not when none is found: they may be one in the other, overlap by
+/// less than about 0.00005 of their size, or run side by side so long that the search ends.
+pub fn crossing(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
     let mut search = Search::new(a, b, place, CROSS, 0.0);
-    search.through = Some(as_one);
-    let found = search.run()?;
-    let known = if search.unsettled() { Crossing::Unknown } else { Crossing::Nowhere };
-    Ok(found.map_or(known, Crossing::At))
+    search.through = true;
+    search.run()
 }
 
 /// Two points no farther apart than this (mm) are one place where two faces cross.
@@ -92,7 +71,7 @@ const STEEP: f64 = 0.01;
 /// So far (mm) from its ends and its outline a crossing lies well within an edge or a face.
 pub(super) const WELL_WITHIN: f64 = 1e-3;
 /// So many pairs of pieces are looked at for a crossing.
-const FOR_A_CROSSING: usize = 30_000;
+const FOR_A_CROSSING: usize = 5_000;
 
 /// So many pairs of pieces are looked at with full care. Bodies that are as near all along (a pin in its hole) have no end
 /// of pairs that may be nearest; from here on ever less is taken for no difference: 0.001 mm after ten times as many.
@@ -128,8 +107,8 @@ struct Search<'a> {
     looks: usize,
     count: usize,
     as_near: usize,
-    /// Only places count where they go through one another, of parts that are not one by their numbers.
-    through: Option<&'a dyn Fn(usize, usize) -> bool>,
+    /// Only places count where they go through one another.
+    through: bool,
     pairs: BinaryHeap<Pair<'a>>,
 }
 
@@ -195,14 +174,14 @@ pub(super) type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: None, pairs: BinaryHeap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
     }
 
     fn run(&mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
-        let most = if self.through.is_some() { FOR_A_CROSSING } else { MOST };
+        let most = if self.through { FOR_A_CROSSING } else { MOST };
         self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.peek() {
             occt_parallel::tick();
@@ -216,7 +195,7 @@ impl<'a> Search<'a> {
     }
 
     fn is_enough(&self) -> bool {
-        self.found.is_some() && (self.through.is_some() || self.best <= self.enough)
+        self.found.is_some() && (self.through || self.best <= self.enough)
     }
 
     /// What cannot come nearer than this is left out.
@@ -245,17 +224,6 @@ impl<'a> Search<'a> {
     /// Two pieces, or whole parts: worth a look?
     fn consider(&mut self, a: &'a Node, b: &'a Node, wait: u8) -> Result<()> {
         if let (Some(p), Some(q)) = (self.a.part_of(a), self.b.part_of(b)) {
-            // Only an edge or a face goes through a face.
-            if let Some(as_one) = self.through {
-                if p.parameters + q.parameters < 3 || a.part().zip(b.part()).is_some_and(|(x, y)| as_one(x, y)) {
-                    return Ok(());
-                }
-                if let (Some(c), Some(d)) = (&p.carrier, &q.carrier) {
-                    if c.steepest(a, d, |v| self.place.point(v), |v| self.place.turned(v)) < STEEP {
-                        return Ok(());
-                    }
-                }
-            }
             // Of two flat faces the nearest place always lies on an edge too.
             if p.flat && q.flat && p.parameters + q.parameters == 4 {
                 return Ok(());
@@ -294,9 +262,6 @@ impl<'a> Search<'a> {
             }
         }
         let (least, flat, at) = gap.measured(limit);
-        if least < limit && self.through.is_some() && (self.meet_at_an_end(a, b, &gap, limit) || self.run_along(a, b, &gap)) {
-            return Ok(());
-        }
         if least < limit && !self.beside_a_carrier(a, b, limit) && !self.beside_a_sheet(a, b, limit)? {
             let holds = match (a.piece(), b.piece()) {
                 (Some(p), Some(q)) => gap.holds([p, q], a.count, &self.place, limit),
@@ -345,71 +310,6 @@ impl<'a> Search<'a> {
             || p.carrier.is_none() && y.half[0] > 0.0 && Seen::is_beside(to, b, y, on, (a, x), &there, limit)?)
     }
 
-    /// How each piece leans against the whole surface of the other, if that has a formula.
-    fn leans(&self, a: &'a Node, b: &'a Node) -> [Option<Lean>; 2] {
-        let place = &self.place;
-        let (Some(p), Some(q)) = (a.piece(), b.piece()) else { return [None; 2] };
-        let carrier = |body: &'a Body, node| body.part_of(node).and_then(|part| part.carrier);
-        [
-            carrier(self.b, b).map(|c| c.lean(a, p, |v| place.point_back(v), |v| place.turned_back(v))),
-            carrier(self.a, a).map(|c| c.lean(b, q, |v| place.point(v), |v| place.turned(v))),
-        ]
-    }
-
-    /// Which of two pieces that may meet to cut (whether the first), and across what, so that it is told whether they run along
-    /// each other. Nothing if that is not the question.
-    fn cut_for_the_turn(&self, a: &'a Node, b: &'a Node) -> Option<(bool, usize)> {
-        let (p, q) = (a.piece()?, b.piece()?);
-        let gap = Gap::new(a, b, &self.place, sub(a.centre, self.place.point(b.centre)));
-        let angle = gap.angle([p, q], a.count);
-        if angle.is_some_and(|(angle, [turn, other])| angle - turn - other >= STEEP || turn + other <= 0.5 * STEEP) {
-            return None;
-        }
-        let leans = self.leans(a, b);
-        if leans.iter().flatten().any(|lean| lean.least >= STEEP) {
-            return None;
-        }
-        let known = |lean: Option<Lean>| lean.filter(|lean| lean.most.is_finite());
-        match leans.map(known) {
-            [Some(one), two] if two.is_none_or(|two| one.most <= two.most) => Some((true, one.across)),
-            [_, Some(two)] => Some((false, two.across)),
-            // (At the pole of a ball the parameters tell nothing. There it is the size that counts.)
-            _ if leans.iter().all(Option::is_some) && angle.is_none() => {
-                Some(if a.reach >= b.reach { (true, p.across(a, false)) } else { (false, q.across(b, false)) })
-            }
-            _ => angle.map(|(_, [turn, other])| if turn >= other { (true, p.across_the_turn(a)) } else { (false, q.across_the_turn(b)) }),
-        }
-    }
-
-    /// Whether two pieces come together only where one of them ends, like a wall and the floor that it stands on: nowhere
-    /// where [`goes_through`] would count it.
-    fn meet_at_an_end(&self, a: &'a Node, b: &'a Node, gap: &Gap, limit: f64) -> bool {
-        let Some(sides) = self.sides(a, b) else { return false };
-        let mut ends = [[-1.0, 1.0]; 6];
-        for ((node, from), (_, sheet, piece)) in [(a, 0), (b, a.count)].into_iter().zip(sides) {
-            for k in 0..node.count {
-                let room = WELL_WITHIN / (length(node.axes[k]) + piece.bend.turn(k)).max(1e-300);
-                let [low, high] = sheet.range[k].map(|end| (end - piece.middle[k]) / piece.half[k]);
-                ends[from + k] = [f64::max(-1.0, low + room), f64::min(1.0, high - room)];
-            }
-        }
-        let ends = &ends[..gap.count];
-        ends.iter().any(|[low, high]| low >= high)
-            || ends.iter().any(|e| *e != [-1.0, 1.0]) && gap.within(ends).measured(limit).0 >= limit
-    }
-
-    /// Whether two pieces that may meet are nowhere askew by more than [`STEEP`].
-    fn run_along(&self, a: &'a Node, b: &'a Node, gap: &Gap) -> bool {
-        let (Some(p), Some(q)) = (a.piece(), b.piece()) else { return false };
-        let place = &self.place;
-        let carrier = |body: &'a Body, node| body.part_of(node).and_then(|part| part.carrier);
-        let round = carrier(self.a, a).zip(carrier(self.b, b)).is_some_and(|(c, d)| {
-            let (middle, reach) = if a.reach < b.reach { (a.centre, a.reach) } else { (place.point(b.centre), b.reach) };
-            c.steepest_around(&d, middle, reach, |v| place.point_back(v), |v| place.turned(v)) < STEEP
-        });
-        round || gap.runs_along([p, q], a.count) || self.leans(a, b).iter().flatten().any(|lean| lean.most < STEEP)
-    }
-
     fn sides(&self, a: &'a Node, b: &'a Node) -> Option<Sides<'a>> {
         let side = |body: &'a Body, node: &'a Node| {
             let (part, piece) = (body.part_of(node)?, node.piece()?);
@@ -442,7 +342,7 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        if self.through.is_some() && !goes_through(sides, &self.place, at)? {
+        if self.through && !goes_through(sides, &self.place, at)? {
             return Ok(());
         }
         self.best = distance;
@@ -486,9 +386,7 @@ impl<'a> Search<'a> {
                     return Ok(());
                 }
             }
-            // (Where two faces cross in a line that goes on for a while it is found beside this place too.)
-            let faces = self.through.is_some() && pair.a.count + pair.b.count == 4;
-            if pair.size < if faces { 0.5 * WELL_WITHIN } else { POINT } {
+            if pair.size < POINT {
                 return Ok(());
             }
         }
@@ -500,10 +398,8 @@ impl<'a> Search<'a> {
         // (Beside each other on two round walls the flat pieces lean and meet though the walls do not: then that and the size
         // take turns.)
         let lean = pair.flat < limit && off > 0.5 * limit && wait % 2 == 0;
+        let bent = lean || (pair.flat >= limit && pair.flat - off < limit);
         let (a, b) = (pair.a, pair.b);
-        // (Where two may run along each other for long that is told by how little they turn: which to cut, and across what.)
-        let turns = if self.through.is_some() { self.cut_for_the_turn(a, b) } else { None };
-        let bent = lean || turns.is_some() || (pair.flat >= limit && pair.flat - off < limit);
         let rank = |n: &Node| match n.what {
             What::Piece(_) if bent => n.off,
             _ => n.reach,
@@ -512,9 +408,9 @@ impl<'a> Search<'a> {
         let first = match (whole(a), whole(b)) {
             (true, false) if !bent || a.reach > 0.0 => true,
             (false, true) => false,
-            _ => turns.map_or_else(|| rank(a) >= rank(b), |(first, _)| first),
+            _ => rank(a) >= rank(b),
         };
-        let across = |n: &Node| turns.map_or_else(|| n.piece().map_or(0, |p| p.across(n, bent)), |(_, across)| across);
+        let across = |n: &Node| n.piece().map_or(0, |p| p.across(n, bent));
         if first {
             for a in self.a.below(a, across(a))? {
                 self.consider(a, b, wait)?;
@@ -597,20 +493,6 @@ impl Gap {
         for (to, axis) in axes[a.count..].iter_mut().zip(&b.axes[..b.count]) {
             *to = times(place.turned(*axis), -1.0);
         }
-        Gap::along(between, axes, count, a.off + b.off)
-    }
-
-    /// The same between two parts of the nodes: those where `s_i` lies between these ends.
-    fn within(&self, ends: &[[f64; 2]]) -> Gap {
-        let (mut between, mut axes) = (self.between, self.axes);
-        for (axis, [low, high]) in axes.iter_mut().zip(ends) {
-            between = along(between, 0.5 * (low + high), *axis);
-            *axis = times(*axis, 0.5 * (high - low));
-        }
-        Gap::along(between, axes, self.count, self.off)
-    }
-
-    fn along(between: V, axes: [V; 6], count: usize, off: f64) -> Gap {
         let mut products = [[0.0; 6]; 6];
         let mut towards = [0.0; 6];
         for i in 0..count {
@@ -620,7 +502,7 @@ impl Gap {
                 (products[i][j], products[j][i]) = (p, p);
             }
         }
-        Gap { between, axes, count, off, products, towards }
+        Gap { between, axes, count, off: a.off + b.off, products, towards }
     }
 
     /// Whether the distance keeps falling along a parameter of `piece`, whose axes start at `from`, over all pairs of points

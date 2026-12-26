@@ -26,7 +26,7 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
-use crate::pairs::{seen_shared, Doubt};
+use crate::pairs::seen_shared;
 use crate::primitives::{finite, valid_positive_solid};
 use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
@@ -216,7 +216,7 @@ impl OcctCtx {
             measured_volume_of(&shape).ok()
         };
         if let Some(volume) = volume {
-            self.require_volume(kind, parts, &shapes, volume, op.of_operands())?;
+            self.require_volume(kind, parts, &shapes, volume)?;
         }
         let operands: Vec<(usize, Shape)> = parts.iter().copied().zip(shapes).collect();
         let hist = FaceHist::of_builder(&shape, &operands, |face| op.modified(face));
@@ -236,7 +236,6 @@ impl OcctCtx {
         parts: &[usize],
         shapes: &[Shape],
         result: Integral,
-        made: Option<&BooleanOperation>,
     ) -> Answer<()> {
         let mut volumes = Vec::with_capacity(parts.len());
         let mut unsure = result.error;
@@ -255,21 +254,19 @@ impl OcctCtx {
         }
         let sum: f64 = volumes.iter().sum();
         let mut range = allowed(kind, &volumes);
-        if let ([a, b], Some(made)) = (shapes, made) {
+        if let [a, b] = shapes {
             // What it says that the two share, and what they do share.
             let said = match kind {
                 Operation::Cut => volumes[0] - result.value,
                 Operation::Fuse => sum - result.value,
                 _ => result.value,
             };
-            let (least, doubt) = seen_shared(&self.operands, a, b, said, made)?;
+            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
             match kind {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            // (A cut and a fuse of parts that only touch say so rightly: only a crossing that was found is against them.)
-            let found = |doubt: &Doubt| matches!(doubt, Doubt::Crossing(_));
-            if let Some(doubt) = doubt.filter(|d| matches!(kind, Operation::Common) || found(d)) {
+            if let Some([x, y, z]) = cross {
                 let what = match kind {
                     Operation::Common => "an empty one",
                     _ => "one as if the operands shared nothing",
@@ -277,7 +274,7 @@ impl OcctCtx {
                 fail!(
                     code "E0417",
                     "the geometry kernel returned a wrong solid: {what}, and the faces of the operands \
-                     {doubt}{}",
+                     cross at ({x:.4}, {y:.4}, {z:.4}){}",
                     remedy_for(&[a, b])
                 );
             }
@@ -731,10 +728,9 @@ mod tests {
             (Operation::Cut, 1000.0, 875.0),
             (Operation::Fuse, 2000.0, 1875.0),
         ] {
-            let made = boolean(kind, &shapes).unwrap();
             let held = |value| {
                 let volume = Integral { value, error: 0.0 };
-                ctx.require_volume(kind, &[a, b], &shapes, volume, made.of_operands())
+                ctx.require_volume(kind, &[a, b], &shapes, volume)
             };
             held(right).unwrap();
             let error = format!("{:?}", held(lost).expect_err("they cross"));

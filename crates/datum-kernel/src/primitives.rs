@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use occt_bop::ArgumentAnalyzer;
-use occt_brepextrema::nearest::{crossing_itself, Crossing};
+use occt_brepextrema::nearest::crossing_itself;
 use occt_gp::{gp, Pnt};
 use occt_parallel::work;
 use occt_prim::api::{MakeBox, MakeOneAxis};
@@ -79,7 +79,7 @@ pub(crate) fn require_no_crossing(solid: &Shape, what: &str) -> Answer<()> {
 pub(crate) fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
     let faces = Explorer::find(solid, ShapeEnum::Face);
     let faces: Vec<Face> = faces.map(Face::from_shape_unchecked).collect();
-    if let Crossing::At(place) = crossing_itself(&faces)? {
+    if let Some(place) = crossing_itself(&faces)? {
         let p = place.points[0];
         fail!(
             "{what} intersects itself at ({:.4}, {:.4}, {:.4})",
