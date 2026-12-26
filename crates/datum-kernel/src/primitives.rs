@@ -27,24 +27,28 @@ pub(crate) fn finite(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
 
-/// `solid`, turned right side out. An error when it is not valid or holds no volume.
-pub(crate) fn valid_positive_solid(mut solid: Shape) -> Answer<Shape> {
+/// The volume of `solid`, negative where it is inside out. An error when it is not valid or holds none.
+fn valid_volume(solid: &Shape) -> Answer<f64> {
     if solid.is_null() {
         fail!("produced a null solid");
     }
-    if !crate::brep::is_valid(&solid)? {
+    if !crate::brep::is_valid(solid)? {
         fail!("produced an invalid solid");
     }
-    let mut volume = signed_volume(&solid)?;
+    let volume = signed_volume(solid)?;
     if !volume.is_finite() {
         fail!("the result has a non-finite volume");
     }
-    if volume < 0.0 {
-        solid.reverse();
-        volume = -volume;
-    }
-    if volume <= 1e-9 {
+    if volume.abs() <= 1e-9 {
         fail!("the result encloses no volume");
+    }
+    Ok(volume)
+}
+
+/// `solid`, turned right side out. An error when it is not valid or holds no volume.
+pub(crate) fn valid_positive_solid(mut solid: Shape) -> Answer<Shape> {
+    if valid_volume(&solid)? < 0.0 {
+        solid.reverse();
     }
     if solid.shape_type() == ShapeEnum::Solid && solid.orientation() == Orientation::Reversed {
         // The shell is turned, not the solid around it: a boolean takes a solid that is marked as
@@ -56,6 +60,22 @@ pub(crate) fn valid_positive_solid(mut solid: Shape) -> Answer<Shape> {
         }
         return Ok(turned.into_shape());
     }
+    Ok(solid)
+}
+
+/// An error when the `volume` of a sweep or a loft is negative. The kernel has turned it already by what is beyond one
+/// of its walls. So another wall faces the other way, and they cross. `what` names it.
+pub(crate) fn require_right_side_out(volume: f64, what: &str) -> Answer<()> {
+    if volume < 0.0 {
+        fail!("{what} intersects itself");
+    }
+    Ok(())
+}
+
+/// `solid`, a sweep that the kernel has turned already. An error when it is not valid, holds no volume or crosses itself so
+/// that its volume is negative.
+pub(crate) fn valid_swept_solid(solid: Shape) -> Answer<Shape> {
+    require_right_side_out(valid_volume(&solid)?, "the swept solid")?;
     Ok(solid)
 }
 

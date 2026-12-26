@@ -948,6 +948,33 @@ fn smooth_profiles_feed_sweep_revolve_and_loft() {
     assert!(ring > 100.0 * reference.volume(prism).unwrap() / 8.0);
 }
 
+/// The kernel gives both as valid solids. Part of their volume counts as negative.
+#[test]
+fn an_arc_sweep_across_its_axis_and_a_loft_with_a_negative_volume_are_refused() {
+    let elbow =
+        |diameter: f64| format!("sweep(circle_profile({diameter}mm), arc_path(10mm, 80deg))");
+    // A disc that touches the axis is swept: centroid distance times area.
+    close(
+        volume_of(&format!("return {};", elbow(20.0))),
+        PI * 100.0 * 10.0 * 80f64.to_radians(),
+        1e-6,
+        "an elbow that touches its axis",
+    );
+    lower_err(&format!("return {};", elbow(20.1)), "E0443");
+    lower_err(&format!("return {};", elbow(35.0)), "E0443");
+
+    // The smooth wall swings out between the squares, and through the flat ends.
+    let square = |r: f64| {
+        format!("polygon_profile([({r}mm, 0mm), (0mm, {r}mm), (-{r}mm, 0mm), (0mm, -{r}mm)])")
+    };
+    let sections = [20.0, 8.0, 12.0, 5.0].map(square).join(", ");
+    lower_err(
+        &format!("return loft([{sections}], 6mm, datum_z());"),
+        "E0443",
+    );
+    assert!(volume_of(&format!("return loft([{sections}], 60mm, datum_z());")) > 0.0);
+}
+
 #[test]
 fn spline_that_crosses_between_simple_landmarks_is_rejected_by_the_kernel() {
     // The thin tongue between the two tall arms folds across its neighboring arm

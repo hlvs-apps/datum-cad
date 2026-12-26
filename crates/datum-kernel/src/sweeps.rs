@@ -27,12 +27,16 @@ use occt_topo::{Explorer, Shape, ShapeEnum, Wire};
 use self::around::Around;
 use self::spine::{PointPath, Profile, UpField};
 use self::stretch::{capped, pipe, wire, Kept};
+use crate::bounds::tight_box;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
-use crate::primitives::{finite, positive, require_no_crossing, require_no_fold, sound_solid};
+use crate::primitives::{
+    finite, positive, require_no_crossing, require_no_fold, require_right_side_out, sound_solid,
+};
 use crate::profiles::{drawn, flat_face, section_face};
 use crate::transforms::transformed;
+use crate::volumes::signed_volume;
 
 /// No stretch of a path turns by more than this (rad), which is less than a quarter turn.
 const TURN: f64 = 1.5;
@@ -54,6 +58,11 @@ fn outline(s: &Shape) -> Answer<Shape> {
 fn along_arc(face: &Shape, radius: f64, angle: f64) -> Answer<Shape> {
     if !positive(&[radius, angle]) {
         fail!("degenerate arc parameters");
+    }
+    // Beyond the axis the wall goes through itself, and part of the volume counts as negative. (It may touch the axis.)
+    let (_, _, _, reach, _, _) = tight_box(face)?.get()?;
+    if reach > radius + 1e-6 {
+        fail!("the sweep folds on itself: the section reaches across its rotation axis");
     }
     let on_arc = |angle: f64| Pnt::new(radius * (1.0 - angle.cos()), 0.0, radius * angle.sin());
     let ends = [on_arc(0.0), on_arc(0.5 * angle), on_arc(angle)];
@@ -138,7 +147,9 @@ impl OcctCtx {
                 let section = transformed(outline, &rise.multiplied(&turn))?;
                 loft.add_wire(&Wire::from_shape_unchecked(section));
             }
-            self.push(lofted(loft)?, FaceHist::New)
+            let solid = lofted(loft)?;
+            require_right_side_out(signed_volume(&solid)?, "the solid")?;
+            self.push(solid, FaceHist::New)
         })
     }
 
@@ -286,6 +297,7 @@ impl OcctCtx {
             if !check_intersections {
                 let solid = lofted(loft)?;
                 require_no_fold(&solid, "the solid")?;
+                require_right_side_out(signed_volume(&solid)?, "the solid")?;
                 return self.push(solid, FaceHist::New);
             }
             // Placed sections may be close together and unevenly spaced: a wall of a high degree can fold
