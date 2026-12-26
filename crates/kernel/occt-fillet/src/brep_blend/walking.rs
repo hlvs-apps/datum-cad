@@ -1228,6 +1228,7 @@ impl Walking {
                 iter.init();
                 nbarc = 1;
                 while nbarc < *indexsol {
+                    occt_parallel::tick();
                     nbarc += 1;
                     iter.next();
                 }

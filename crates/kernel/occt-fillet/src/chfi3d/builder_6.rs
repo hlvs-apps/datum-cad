@@ -1487,6 +1487,7 @@ fn dead_end(line: &Line, at_start: bool, needed: Option<f64>) -> Result<usize> {
     let nb = line.nb_points();
     let mut away = 0;
     while away + LEAST_LEFT < nb {
+        occt_parallel::tick();
         let (a, b) = if at_start { (away + 1, away + 2) } else { (nb - away - 1, nb - away) };
         let (a, b) = (line.point(a)?, line.point(b)?);
         let way = a.point_on_s1().distance(&b.point_on_s1()).max(a.point_on_s2().distance(&b.point_on_s2()));

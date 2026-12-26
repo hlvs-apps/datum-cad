@@ -2613,6 +2613,7 @@ fn split_bezier(poles: &[[f64; 4]], t: f64) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
     let mut row = poles.to_vec();
     let (mut before, mut behind) = (vec![], vec![]);
     while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
+        occt_parallel::tick();
         before.push(first);
         behind.push(last);
         row = row.windows(2).map(|q| std::array::from_fn(|x| (1.0 - t) * q[0][x] + t * q[1][x])).collect();
