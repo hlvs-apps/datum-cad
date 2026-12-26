@@ -168,6 +168,42 @@ fn a_ball_in_a_corner_and_beside_a_drum_makes_no_hole_there() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// A hollow that touches the wall of its body from within leaves a vertex inside that wall, which is also the only one of a
+/// closed edge. OCCT then takes the edge for one without length, and joins or cuts with a wall in the same plane wrongly.
+#[test]
+fn a_hollow_that_touches_a_wall_from_within_keeps_its_edges() {
+    let hollows = [
+        ("a bore from below", drum([9., 2., -1.], [0., 0., 1.], 1., 4.).0, 3. * PI),
+        ("a bore between two walls", drum([5., 4., -1.], [0., 0., 1.], 4., 4.).0, 48. * PI),
+        ("a closed drum", drum([9., 2., 1.], [0., 0., 1.], 1., 2.).0, 2. * PI),
+        ("a ball on the floor", ball([5., 4., 1.], 1.).0, 4. / 3. * PI),
+    ];
+    let mut bad = Vec::new();
+    for i in 0..3 {
+        let at = Location::new(&place(i));
+        let volume_of = |a: &Shape, b: &Shape, op: Operation| {
+            let mut x = BooleanOperation::with_shapes(a.clone(), b.clone(), op);
+            x.set_run_parallel(false);
+            x.build();
+            assert!(!x.has_errors(), "{:?}", x.report().errors().iter().map(|a| (a.kind, a.why.clone())).collect::<Vec<_>>());
+            (x.shape().clone(), occt_gprop::brep_gprop::volume_properties_eps(x.shape(), 1e-6, false, false).unwrap().0.mass())
+        };
+        for (name, hollow, lost) in &hollows {
+            let (body, _) = volume_of(&block([0.; 3], [10., 8., 6.]).0.moved(&at), &hollow.moved(&at), Operation::Cut);
+            for (height, below) in [(6., 480. - lost), (4., 320. - lost)] {
+                let other = block([0.; 3], [10., 8., height]).0.moved(&at);
+                for (op, right) in [(Operation::Common, below), (Operation::Fuse, 480.), (Operation::Cut, 480. - lost - below)] {
+                    let volume = volume_of(&body, &other, op).1;
+                    if (volume - right).abs() > 1e-4 {
+                        bad.push((*name, i, height, op, volume, right));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// A pin in a bore, a ring in its groove, a ball in its seat: two faces that touch along a line, or lie in one place all over.
 /// The bounds of their pieces do not tell them apart, their distance does. The same as splines: then OCCT finds only
 /// stretches of the line, by the last digits.
