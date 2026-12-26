@@ -60,6 +60,7 @@ mod fil_builder_c2;
 mod fil_builder_c3;
 pub mod fillet_shape;
 pub mod search_sing;
+mod touching;
 pub(crate) mod unchecked;
 
 pub use builder::{Builder, BuilderKind};

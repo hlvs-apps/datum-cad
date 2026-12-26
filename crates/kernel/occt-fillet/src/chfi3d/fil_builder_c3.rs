@@ -27,13 +27,14 @@ use occt_topopebrep::ds::DataStructure;
 
 use super::builder::{end_on_surf, surf_data_at, surface_in_ds};
 use super::builder_0::{
-    circular_spine, enlarge_box_by_surf_data, extr_spine_carac, index_of_surf_data, index_point_in_ds, mkbound_geom,
+    circular_spine, enlarge_box_by_surf_data, extr_spine_carac, index_of_surf_data, index_point_in_ds, is_in_front, mkbound_geom,
     mkbound_points_curve, mkbound_vec2d, same_parameter_geom, search_fd, search_pivot, set_point_tolerance, spine_curve,
     there,
 };
 use super::builder_c1::{curve_in_ds, remove_surf_data};
 use super::ch_fi3d::next_side;
 use super::fil_builder_c2::{end_curve_on_fillet, new_corner};
+use super::touching::lines_touch;
 use super::{unchecked, Builder};
 use crate::brep_blend::{Domain, HDomain};
 use crate::error::{Error, Result};
@@ -115,7 +116,9 @@ pub(crate) struct ThreeCorner {
 }
 
 impl ThreeCorner {
-    pub fn new(dstr: &DataStructure, vtx: &Vertex, stripes: &[HStripe]) -> Result<Self> {
+    /// `touching`: lines on a common face that come so near to each other meet, also when the intersection of curves finds
+    /// no crossing.
+    pub fn new(dstr: &DataStructure, vtx: &Vertex, stripes: &[HStripe], touching: Option<f64>) -> Result<Self> {
         let cd = stripes.get(..3).ok_or(Error::NoSuchObject("PerformThreeCorner: not three stripes"))?.to_vec();
         let (mut index, mut sens) = ([0; 3], [0; 3]);
         for ii in 0..3 {
@@ -146,6 +149,23 @@ impl ThreeCorner {
                 dstr, &c.cd[a], &c.cd[b], c.sens[a], c.sens[b], &mut i1, &mut i2, &mut p1, &mut p2, c.index[a],
                 c.index[b], &mut c.face[k], &mut c.sameside[k], &mut jf1, &mut jf2,
             )?;
+            if let Some(tol3d) = touching.filter(|_| !c.oksea[k] && i1 != 0 && i2 != 0) {
+                // The search went on after the first two surfaces with a common face: that face and the sides once more.
+                is_in_front(
+                    dstr, &c.cd[a], &c.cd[b], i1, i2, c.sens[a], c.sens[b], &mut p1, &mut p2, &mut c.face[k],
+                    &mut c.sameside[k], &mut jf1, &mut jf2, &mut false, vtx, false, false,
+                )?;
+                let line = |cd: &HStripe, i: i32, jf: i32| -> Result<_> {
+                    let sd = surf_data_at(cd.get().set_of_surf_data(), i)?.get();
+                    let fi = sd.interference(jf);
+                    Ok((fi.p_curve_on_face().cloned(), [fi.first_parameter(), fi.last_parameter()]))
+                };
+                let (l1, l2) = (line(&c.cd[a], i1, jf1)?, line(&c.cd[b], i2, jf2)?);
+                if let Some(on) = lines_touch(&c.face[k], [(l1.0.as_ref(), l1.1), (l2.0.as_ref(), l2.1)], tol3d)? {
+                    c.oksea[k] = true;
+                    [p1, p2] = on;
+                }
+            }
             (c.i[a][b], c.i[b][a]) = (i1, i2);
             (c.p[a][b], c.p[b][a]) = (p1, p2);
             (c.jf[a][b], c.jf[b][a]) = (jf1, jf2);
@@ -229,7 +249,8 @@ impl Builder {
         let hds = self.hds();
         let dstr = hds.ds();
         let vtx = self.my_v_data_map.find_key(jndex)?;
-        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?)?;
+        let touching = self.repaired.then_some(self.tolapp3d);
+        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?, touching)?;
         let (tol2d, tolapp3d) = (self.tol2d, self.tolapp3d);
 
         // Analyze concavities of 3 fillets :
