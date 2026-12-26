@@ -739,6 +739,7 @@ impl Builder {
         rec_rst: bool,
     ) -> Result<bool> {
         let mut the_walk = SurfRstLineBuilder::new(s1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };
@@ -843,6 +844,7 @@ impl Builder {
     ) -> Result<bool> {
         let mut the_walk =
             RstRstLineBuilder::new(s1.clone(), pc1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };

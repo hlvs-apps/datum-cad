@@ -22,7 +22,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
-use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, step_inside, NormalBy};
 use super::{ext, BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// `CosRef3D` of `InternalPerform`: the guide may turn by 20 degrees in a step.
@@ -1888,11 +1888,7 @@ impl Walking {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // The step that was cut at the bound can be much longer than what is left. OCCT goes beyond the bound
-                        // then, and back and forth until the step is too small.
-                        while self.repaired && self.sens * (parprec + self.sens * stepw - bound) > -self.tolgui {
-                            stepw *= 0.5;
-                        }
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                         evalpinit(
                             &mut parinit,

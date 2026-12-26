@@ -19,7 +19,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::{Orientation, State};
 
-use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, step_inside, NormalBy};
 use super::{BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// Walks along the spine and computes the sections of a blend between a surface and a restriction curve of another one.
@@ -45,6 +45,7 @@ pub struct SurfRstLineBuilder {
     sens: f64,
     decrochdeb: bool,
     decrochfin: bool,
+    repaired: bool,
 }
 
 impl SurfRstLineBuilder {
@@ -71,7 +72,13 @@ impl SurfRstLineBuilder {
             sens: 0.0,
             decrochdeb: false,
             decrochfin: false,
+            repaired: false,
         }
+    }
+
+    /// Without the faults of OCCT that DEPARTURES.md names.
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     pub fn is_done(&self) -> bool {
@@ -662,7 +669,7 @@ impl SurfRstLineBuilder {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // This cannot go beyond the bound.
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                     }
                 }
