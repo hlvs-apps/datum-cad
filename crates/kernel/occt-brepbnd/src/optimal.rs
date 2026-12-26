@@ -59,8 +59,11 @@ pub fn add_optimal(s: &Shape, b: &mut BndBox, use_triangulation: bool, use_shape
     for f in each(s, ShapeEnum::Face, ShapeEnum::Shape) {
         let f = Face::from_shape_unchecked(f);
         let mut own = BndBox::new();
-        if !(use_triangulation && add_triangulation(&f, &mut own)) {
-            if bt::surface(&f).0.is_none() {
+        // Its triangles are all that a face without a surface has. BRepBndLib::Add takes them in any case, OCCT's
+        // AddOptimal leaves the face out where it was told to use no triangles.
+        let is_free = bt::surface(&f).0.is_none();
+        if !((use_triangulation || is_free) && add_triangulation(&f, &mut own)) {
+            if is_free {
                 continue;
             }
             add_face(&f, given(bt::tolerance_face(&f)), &given, &mut own)?;

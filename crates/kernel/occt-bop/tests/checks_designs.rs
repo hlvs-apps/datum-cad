@@ -444,7 +444,7 @@ fn letters_of_bezier_curves() {
 
 /// Bodies with triangles, some with faces that have nothing else.
 #[test]
-#[ignore = "fault: AddOBB leaves faces without a surface out of the axes of inertia, BRepGProp_MeshProps is not ported"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn faces_of_triangles() {
     run("checks_again_facets").assert_all();
 }

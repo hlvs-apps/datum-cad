@@ -11,8 +11,10 @@
 //! - [`vinert_gk`]: BRepGProp_VinertGK with BRepGProp_TFunction / BRepGProp_UFunction.
 //! - [`cinert`]: BRepGProp_Cinert / BRepGProp_EdgeTool.
 //!
-//! Not ported: the triangulation paths (BRepGProp_MeshProps, BRepGProp_MeshCinert), because the shapes of this port
-//! carry no triangulation; `UseTriangulation` is no parameter here.
+//! - [`mesh`]: BRepGProp_MeshProps / BRepGProp_MeshCinert, for faces without a surface and edges without a curve.
+//!
+//! Not ported: `UseTriangulation`, which takes the triangles of a face that has a surface too, and
+//! BRep_Tool::PolygonOnSurface for an edge that has nothing but a polygon in the parameters of a surface.
 
 pub mod brep_gprop;
 pub mod cinert;
@@ -21,6 +23,7 @@ pub mod face;
 pub mod gauss;
 pub mod gprops;
 pub mod inert;
+pub mod mesh;
 pub mod p_equation;
 pub mod vinert_gk;
 
