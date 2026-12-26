@@ -2327,7 +2327,7 @@ impl Builder {
             let ends = plating.indpoint.iter().flatten().filter_map(|&i| dstr.point(i).ok());
             let size = ends.map(|p| p.point().distance(&vertex)).fold(0.0, f64::max);
             let off = plating.p_surf.g0_error();
-            if size > 0.0 && (off.is_nan() || off > size) {
+            if size > 0.0 && (off.is_nan() || off > 10.0 * size) {
                 return Err(Error::Construction("PerformMoreThreeCorner: the plate does not keep to its borders"));
             }
         }

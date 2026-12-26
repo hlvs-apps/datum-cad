@@ -431,7 +431,14 @@ fn chamfers_on_spline_edges_of_booleans() {
     all_made("fchk2_lost", &[1345, 9463]);
 }
 
-/// The same on all edges of a raised letter O on a rod of 12.5 mm, by 0.5 mm where the edges bend with 4.8 mm and more, and
+/// Chamfers of 0.2 mm on all edges of a loft whose rims go on in each other at the corners. The lines of two chamfers on the
+/// top run in one direction there, and roundings decide where the intersection sees them cross.
+#[test]
+fn chamfers_of_rims_that_go_on_in_each_other() {
+    all_made("fchk2_rims", &[20353]);
+}
+
+/// Chamfers on all edges of a raised letter O on a rod of 12.5 mm, by 0.5 mm where the edges bend with 4.8 mm and more, and
 /// on all edges of three lofts.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
