@@ -232,9 +232,13 @@ fn curve_hermite(
         }
     }
 
-    if hollow && leaves_the_faces(&out, face.len().min(nbface)) {
-        over_a_hollow(&bezier, ecom, face, &mut out, param)?;
-        return Ok(out);
+    if hollow && leaves_the_faces(&bezier, &out, nbface)? {
+        if let Some((over, at)) = over_a_hollow(&bezier, ecom, face)? {
+            for (par, at) in param.iter_mut().zip(at) {
+                *par = at;
+            }
+            return Ok(over);
+        }
     }
 
     // Where the projections on two faces meet.
@@ -275,23 +279,18 @@ fn curve_hermite(
     Ok(out)
 }
 
-/// Does a curve run beside its faces somewhere? The parameters of its projections are its own, from 0 to 1.
-fn leaves_the_faces(on_faces: &Projections, nbface: usize) -> bool {
-    const LEAST: f64 = 1.0e-3;
-    let mut ranges: Vec<(f64, f64)> =
-        (0..nbface).filter_map(|i| on_faces.at(i).1).map(|c| (c.first_parameter(), c.last_parameter())).collect();
-    if ranges.is_empty() {
-        return false;
-    }
-    ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut covered = 0.0;
-    for (from, to) in ranges {
-        if from > covered + LEAST {
-            return true;
-        }
-        covered = f64::max(covered, to);
-    }
-    covered < 1.0 - LEAST
+/// Does a curve that starts on its first face and ends on the last one run beside its faces in between?
+fn leaves_the_faces(curve: &HCurve, on_faces: &Projections, nbface: usize) -> Result<bool> {
+    const JOIN: f64 = 1.0e-3;
+    let pieces: Option<Vec<HCurve>> = (0..nbface).map(|i| on_faces.at(i).1).collect();
+    let Some(pieces) = pieces else { return Ok(false) };
+    let ends = |c: &HCurve| -> Result<[Pnt; 2]> { Ok([c.value(c.first_parameter())?, c.value(c.last_parameter())?]) };
+    let whole = ends(curve)?;
+    let pieces = pieces.iter().map(ends).collect::<Result<Vec<_>>>()?;
+    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else { return Ok(false) };
+    Ok(first[0].distance(&whole[0]) < JOIN
+        && last[1].distance(&whole[1]) < JOIN
+        && pieces.windows(2).any(|two| two[0][1].distance(&two[1][0]) > JOIN))
 }
 
 /// A curve of the parameters of a surface under a piece of a curve that lies near it, in the period where the face lies.
@@ -336,22 +335,22 @@ fn beside_on_surface(c: &HCurve, (from, to): (f64, f64), f: &Face, s: &HSurface)
 
 /// The projections of a curve that runs over a hollow between its faces: three fillets fill the corner of a hollow, and the
 /// smooth edge `ecom` between two faces that begins at that corner gets longer. The curve is cut where it goes over the
-/// line of that edge, and each piece is projected on the surface of its face, not only on the face. `param` gets the
-/// parameters on the lines of the edges.
-fn over_a_hollow(bezier: &HCurve, ecom: &[Shape], face: &[Shape], out: &mut Projections, param: &mut [f64]) -> Result<()> {
+/// line of that edge, and each piece is projected on the surface of its face, not only on the face. The second value has the
+/// parameters on the lines of the edges. `None` when the curve does not go over them, or when an edge is a curve that has no
+/// place beyond its ends.
+fn over_a_hollow(bezier: &HCurve, ecom: &[Shape], face: &[Shape]) -> Result<Option<(Projections, Vec<f64>)>> {
     const TOL: f64 = 1.0e-4;
-    let missing = Error::Construction("PerformMoreThreeCorner: the curve of a corner leaves the faces");
+    let (mut out, mut param) = (Projections::default(), vec![]);
     let mut from = 0.0;
     for (nb, f) in face.iter().enumerate() {
         let f = topods::face(f)?;
         let s = surface_of(&f)?;
         let mut to = 1.0;
-        if let Some(e) = ecom.get(nb).filter(|_| nb + 1 < face.len()) {
-            let e = topods::edge(e)?;
+        if nb + 1 < face.len() {
+            let e = topods::edge(there(ecom.get(nb), "CurveHermite: no edge between two faces")?)?;
             let line = edge_curve(&e)?.0;
-            // Other curves have no place beyond their ends.
             if !matches!(GeomAdaptorCurve::new(&line)?.get_type(), CurveType::Line | CurveType::Circle | CurveType::Ellipse) {
-                return Err(missing);
+                return Ok(None);
             }
             // On which side of the line the curve lies, and the nearest parameter there.
             let side = |t: f64| -> Result<(f64, f64)> {
@@ -362,32 +361,32 @@ fn over_a_hollow(bezier: &HCurve, ecom: &[Shape], face: &[Shape], out: &mut Proj
                 let along = line.d1(w)?;
                 Ok((Vec3::from_points(&along.p, &on.p).dot(&on.d1u.crossed(&on.d1v).crossed(&along.d1)), w))
             };
-            let before = out.at(nb).1.map_or(from, |c| f64::max(c.last_parameter(), from));
-            let behind = out.at(nb + 1).1.map_or(1.0, |c| c.first_parameter());
-            let (mut lo, mut hi) = (before, behind);
+            let (mut lo, mut hi) = (from, 1.0);
             let first = side(lo)?.0;
-            if hi <= lo || (first < 0.0) == (side(hi)?.0 < 0.0) {
-                return Err(missing);
+            if (first < 0.0) == (side(hi)?.0 < 0.0) {
+                return Ok(None);
             }
+            let mut at = 0.0;
             for _ in 0..60 {
                 to = 0.5 * (lo + hi);
-                let (off, w) = side(to)?;
-                *there(param.get_mut(nb), "CurveHermite: no parameter on an edge")? = w;
+                let off;
+                (off, at) = side(to)?;
                 if (off < 0.0) == (first < 0.0) {
                     lo = to;
                 } else {
                     hi = to;
                 }
             }
+            param.push(at);
         }
         let pc = beside_on_surface(bezier, (from, to), &f, &s)?;
         let adaptor = GeomAdaptorSurface::new(&s)?;
         let built = build_curve3d(TOL, &on_surface(&pc, &adaptor)?, from, to, GeomAbsShape::C1, 14, 30)?;
-        out.cproj[nb] = Some(trimmed(there(built.curve.as_ref(), "GeomLib::BuildCurve3d")?, from, to)?);
-        out.proj2d[nb] = Some(trimmed2d(&pc, from, to)?);
+        out.cproj.push(Some(trimmed(there(built.curve.as_ref(), "GeomLib::BuildCurve3d")?, from, to)?));
+        out.proj2d.push(Some(trimmed2d(&pc, from, to)?));
         from = to;
     }
-    Ok(())
+    Ok(Some((out, param)))
 }
 
 /// `CalculDroite`, ChFi3d_Builder_CnCrn.cxx line 534: the straight line from a point along (`xdir`, `ydir`), as long as

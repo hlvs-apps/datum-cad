@@ -3721,18 +3721,21 @@ pub fn perform_el_spine(
             _ => Err(Error::NoSuchObject("ChFi3d_PerformElSpine: the extension is no B-spline")),
         }
     };
+    let longer = if es.is_periodic() {
+        [false; 2]
+    } else {
+        [!p_deb.is_equal(&bspline.pole(1)?, tol), !p_fin.is_equal(&bspline.pole(bspline.nb_poles())?, tol)]
+    };
     // `PerformSetOfSurfOnElSpine` walks a hundredth of the range beyond both ends, where OCCT has only the polynomials of the
     // last pieces. The piece of an extension is short and the smoothing moves its poles: that far beside it, it is
-    // anything. For a chamfer the extension goes as far as the walk, unless the edges are straight.
-    let beyond = if near.is_some() && !is_straight(&bspline)? { 0.01 * (wl - wf) } else { 0.0 };
-    let mut covered = [false; 2];
-    if !es.is_periodic() && !p_deb.is_equal(&bspline.pole(1)?, tol) {
+    // anything. For a chamfer that ends at both ends the extensions go as far as the walk, unless the edges are straight.
+    let beyond = if near.is_some() && longer == [true; 2] && !is_straight(&bspline)? { 0.01 * (wl - wf) } else { 0.0 };
+    if longer[0] {
         // Prolongement C3 au debut
         // afin d'eviter des pts d'inflexions dans la partie utile de la
         // spine le prolongement se fait jusqu'a un point eloigne.
         let care = bspline.is_rational();
         let rabdist = wrefdeb - wf;
-        covered[0] = beyond > 0.0;
         let bout = p_deb.translated(&vref_deb.multiplied(-(20.0 * rabdist).max(2.0 * beyond)));
         let newc = extended(&bspline, &bout, false, -rabdist, wrefdeb, &vref_deb, &mut wf)?;
         if care {
@@ -3742,11 +3745,10 @@ pub fn perform_el_spine(
         local_wf = bspline.first_parameter();
     }
 
-    if !es.is_periodic() && !p_fin.is_equal(&bspline.pole(bspline.nb_poles())?, tol) {
+    if longer[1] {
         // Prolongement C3 en fin
         let care = bspline.is_rational();
         let rabdist = wl - wreffin;
-        covered[1] = beyond > 0.0;
         let bout = p_fin.translated(&vref_fin.multiplied((20.0 * rabdist).max(2.0 * beyond)));
         let newc = extended(&bspline, &bout, true, rabdist, wreffin, &vref_fin, &mut wl)?;
         if care {
@@ -3766,8 +3768,7 @@ pub fn perform_el_spine(
 
     if local_wf < wf || local_wl > wl {
         // pour eviter des pb avec segment!
-        let from = if covered[0] { (wf - beyond).max(local_wf) } else { wf };
-        let to = if covered[1] { (wl + beyond).min(local_wl) } else { wl };
+        let (from, to) = if beyond > 0.0 { ((wf - beyond).max(local_wf), (wl + beyond).min(local_wl)) } else { (wf, wl) };
         bspline.segment(from, to, precision::p_confusion())?;
         hes.change(|es| {
             es.set_first_parameter(wf);
@@ -3871,15 +3872,6 @@ pub fn perform_el_spine(
             adjust = true;
         }
         if adjust {
-            // An end that lies beyond that of the range stays where it is.
-            if covered[0] {
-                let d = bspline.d1(bspline.first_parameter())?;
-                (p_deb, vref_deb) = (d.p, d.d1);
-            }
-            if covered[1] {
-                let d = bspline.d1(bspline.last_parameter())?;
-                (p_fin, vref_fin) = (d.p, d.d1);
-            }
             let mut an_ext_curve: HCurve = Arc::new(bspline.into());
             geomlib::adjust_extremity(&mut an_ext_curve, &p_deb, &p_fin, &vref_deb, &vref_fin)?;
             return Ok(hes.change(|es| es.set_curve(&an_ext_curve))?);
