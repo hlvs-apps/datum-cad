@@ -345,7 +345,9 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 if touches && self.is_contact(&x) {
-                    self.lost.gone.extend(self.known.get(k).filter(|k| !self.lost.gone.contains(k)));
+                    // (Where they touch in a point alone it is a small loop, which may just not close.)
+                    let is_stretch = gap > 0.5 * self.size(at);
+                    self.lost.gone.extend(self.known.get(k).filter(|k| is_stretch && !self.lost.gone.contains(k)));
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
