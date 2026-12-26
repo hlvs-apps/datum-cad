@@ -13,7 +13,7 @@ use occt_shapefix::ShapeFixShapeTolerance;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, Shell, Vertex, Wire};
 
 use crate::error::{fail, Answer};
-use crate::primitives::valid_positive_solid;
+use crate::primitives::{valid_positive_solid, valid_swept_solid};
 use crate::profiles::flat_face;
 
 /// How a section keeps its place across the spine.
@@ -86,7 +86,7 @@ pub(super) fn capped(mut pipe: MakePipeShell) -> Answer<Shape> {
     if !pipe.make_solid()? {
         fail!("could not cap the swept shell into a solid");
     }
-    let solid = valid_positive_solid(pipe.shape().clone())?;
+    let solid = valid_swept_solid(pipe.shape().clone())?;
     declare(&solid, pipe.error_on_surface(), |wall| {
         wall != SurfaceType::Plane
     })?;
