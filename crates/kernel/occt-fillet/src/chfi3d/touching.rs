@@ -7,7 +7,7 @@
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
-use occt_gp::Pnt2d;
+use occt_gp::{Pnt, Pnt2d, Vec3};
 use occt_topo::Face;
 
 use super::builder_0::there;
@@ -30,12 +30,20 @@ struct Beside {
 
 /// Two edges that go on in each other at a vertex have lines that lie on each other, or cross at an angle that the
 /// intersection of curves does not see. This looks for a change of the side along the first line, and for places where the
-/// lines are not further apart than `tol3d`. Of several the one counts that lies nearest to the middle of the part where both
-/// lines lie beside each other, for that is at the vertex. `None` when there is no such place.
+/// lines are not further apart than `tol3d`. Of several the one counts that lies nearest to the `vertex`. `None` when there is
+/// no such place.
 ///
-/// `lines` are the lines on the face with their ranges.
-pub(crate) fn lines_touch(face: &Face, lines: [(Option<&HCurve2d>, [f64; 2]); 2], tol3d: f64) -> Result<Option<[f64; 2]>> {
+/// `lines` are the lines on the face with their ranges, and `known` is the crossing that the intersection has found. It counts
+/// when the lines cross there at an angle that can be seen. Otherwise only the roundings say where it is.
+pub(crate) fn lines_touch(
+    face: &Face,
+    vertex: &Pnt,
+    lines: [(Option<&HCurve2d>, [f64; 2]); 2],
+    known: Option<[f64; 2]>,
+    tol3d: f64,
+) -> Result<Option<[f64; 2]>> {
     const PARTS: i32 = 200;
+    const SEEN: f64 = 0.01;
     let trace = |(pc, range): (Option<&HCurve2d>, [f64; 2])| -> Result<Trace> {
         Ok(Trace { pc: there(pc, "ChFiDS_FaceInterference::PCurveOnFace")?.clone(), range })
     };
@@ -43,6 +51,17 @@ pub(crate) fn lines_touch(face: &Face, lines: [(Option<&HCurve2d>, [f64; 2]); 2]
     let (a, b) = (trace(first)?, trace(second)?);
     let surface = BRepAdaptorSurface::new(face, true)?;
     let in_space = |p: Pnt2d| surface.d0(p.x(), p.y());
+    if let Some([t, u]) = known {
+        let direction = |c: &HCurve2d, w: f64| -> Result<Vec3> {
+            let on_face = c.d1(w)?;
+            let at = surface.d1(on_face.p.x(), on_face.p.y())?;
+            Ok(at.d1u.multiplied(on_face.d1.x()).added(&at.d1v.multiplied(on_face.d1.y())))
+        };
+        let (d1, d2) = (direction(&a.pc, t)?, direction(&b.pc, u)?);
+        if d1.crossed(&d2).magnitude() >= SEEN * d1.magnitude() * d2.magnitude() {
+            return Ok(known);
+        }
+    }
 
     let beside = |t: f64| -> Result<Option<Beside>> {
         let p = a.pc.value(t)?;
@@ -65,18 +84,20 @@ pub(crate) fn lines_touch(face: &Face, lines: [(Option<&HCurve2d>, [f64; 2]); 2]
     for i in 0..=PARTS {
         places.push(beside(at(i))?);
     }
-    let known: Vec<usize> = (0..places.len()).filter(|&i| places[i].is_some()).collect();
-    let (Some(&from), Some(&to)) = (known.first(), known.last()) else { return Ok(None) };
-    let middle = 0.5 * (at(from as i32) + at(to as i32));
-
-    let mut best: Option<[f64; 2]> = None;
-    let mut offer = |on: [f64; 2]| {
-        if best.is_none_or(|b| (on[0] - middle).abs() < (b[0] - middle).abs()) {
-            best = Some(on);
+    let from_vertex = |t: f64| -> Result<f64> { Ok(in_space(a.pc.value(t)?)?.distance(vertex)) };
+    let mut best: Option<([f64; 2], f64)> = match known {
+        Some(on) => Some((on, from_vertex(on[0])?)),
+        None => None,
+    };
+    let mut offer = |on: [f64; 2]| -> Result<()> {
+        let away = from_vertex(on[0])?;
+        if best.is_none_or(|b| away < b.1) {
+            best = Some((on, away));
         }
+        Ok(())
     };
     for p in places.iter().flatten().filter(|p| p.gap <= tol3d) {
-        offer(p.on);
+        offer(p.on)?;
     }
     for two in places.windows(2) {
         let [Some(x), Some(y)] = two else { continue };
@@ -99,8 +120,8 @@ pub(crate) fn lines_touch(face: &Face, lines: [(Option<&HCurve2d>, [f64; 2]); 2]
         }
         // Where the foot jumps to another part of the second line, the side changes without a crossing.
         if on.1 <= tol3d {
-            offer(on.0);
+            offer(on.0)?;
         }
     }
-    Ok(best)
+    Ok(best.map(|b| b.0))
 }
