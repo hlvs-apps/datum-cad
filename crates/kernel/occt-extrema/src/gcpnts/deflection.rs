@@ -220,8 +220,14 @@ fn perform_circular<C: GcCurve + ?Sized>(
 ) -> Result<bool> {
     let mut angle = (1.0 - (deflection / c.circle_radius()?)).max(0.0);
     angle = 2.0e0 * angle.acos();
-    let mut nb = ((u2 - u1) / angle) as i32;
+    let count = (u2 - u1) / angle;
+    // Damaged numbers. The C++ cast wraps there and its caller asks for points that do not exist.
+    if count >= f64::from(i32::MAX - 2) {
+        return Err(Error::OutOfRange("GCPnts_UniformDeflection: the number of points of the arc"));
+    }
+    let mut nb = count as i32;
     nb += 2;
+    occt_parallel::ticks(nb.max(0) as usize);
     angle = (u2 - u1) / (nb - 1) as f64;
     let mut u = u1;
     for _ in 1..=nb {

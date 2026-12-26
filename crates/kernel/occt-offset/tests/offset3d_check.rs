@@ -62,13 +62,11 @@ fn damaged(name: &str) {
 }
 
 #[test]
-#[ignore = "fault: FClass2d asks for the second point of an arc from 0 to 1e10, and there is none; OCCT ends there"]
 fn an_edge_with_a_far_end_does_not_panic() {
     damaged("far_end");
 }
 
 #[test]
-#[ignore = "fault: Inter3D asks a pave filler that could not start for its data (a knot at 1e100); OCCT ends there"]
 fn a_curve_with_a_far_knot_does_not_panic() {
     damaged("far_knot");
 }
