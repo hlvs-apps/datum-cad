@@ -413,19 +413,17 @@ fn a_chamfer_on_a_cut_ring() {
 }
 
 /// A rod of 2.7 mm that ends beside the axis of another one of 4 mm, with fillets of 0.5 to 1.3 mm where they meet, and a
-/// smaller one with fillets of 0.04 and 0.06 mm. The surface has to be cut finer than 1e-4 mm at its end: the piece that
-/// is taken as it comes has weights near 0, and the spline surface refuses them.
+/// smaller one with fillets of 0.04 and 0.06 mm. The surface has to be cut finer than 1e-4 mm at its end: a longer piece there
+/// has weights near 0, and the spline surface refuses them.
 #[test]
-#[ignore = "fault: SweepApproximation::set_shortest_piece makes fillets fail that OCCT makes sound"]
 fn fillets_between_rods_that_end_in_each_other() {
     all_made("fchk2_lost", &[3217, 3382]);
 }
 
 /// Chamfers of 0.05 to 0.8 mm on edges that come out of a boolean as splines: a half disk with a round groove, and a loft that is
-/// cut off. The edges bend with 1.8 mm and more. The guide that follows the edge exactly finds no first section (1345), or
-/// the corner of three chamfers finds no common face (9463).
+/// cut off. The edges bend with 1.8 mm and more. One of them lies on the seam of a ring that the face uses once (1345), and
+/// at the corners of the loft edges go on in each other (9463).
 #[test]
-#[ignore = "fault: chamfers whose guide follows the edge itself are refused where OCCT makes them sound"]
 fn chamfers_on_spline_edges_of_booleans() {
     all_made("fchk2_lost", &[1345, 9463]);
 }
@@ -433,7 +431,7 @@ fn chamfers_on_spline_edges_of_booleans() {
 /// The same on all edges of a raised letter O on a rod of 12.5 mm, by 0.5 mm where the edges bend with 4.8 mm and more, and
 /// on all edges of three lofts.
 #[test]
-#[ignore = "fault: chamfers whose guide follows the edge itself are refused where OCCT makes them sound; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_on_all_edges_of_lofts_and_letters() {
     let of = |n: u64, call: u64| run("fchk2_calls", Some(&[n])).swap_remove(call as usize);
     let lost: Vec<String> = [(1163, 1), (1163, 3), (1348, 1), (1348, 3), (9088, 3), (9148, 1)]
@@ -446,10 +444,9 @@ fn chamfers_on_all_edges_of_lofts_and_letters() {
     assert!(lost.is_empty(), "{} lost:\n  {}", lost.len(), lost.join("\n  "));
 }
 
-/// Chamfers of 0.5 mm on all edges of a rod with another one across. The sections that `dead_end` takes away are missing at the
-/// corner.
+/// Chamfers of 0.5 mm on all edges of a rod with another one across. A corner needs the last sections of a walk that ends
+/// in the middle of a face.
 #[test]
-#[ignore = "fault: dead_end cuts a chamfer that OCCT makes sound, and its corner is given up"]
 fn chamfers_that_meet_at_the_end_of_a_rod() {
     all_made("fchk2_lost", &[9202]);
 }
