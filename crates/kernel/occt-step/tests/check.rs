@@ -122,9 +122,16 @@ fn a_wrong_flag_at_a_pole_gives_one_of_the_two_sides() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Whether the surface of a face is a ball.
+fn is_on_ball(all: &[String], face: &str) -> bool {
+    let surface = face.rsplit(',').nth(1).unwrap();
+    all.iter().any(|r| r.starts_with(&format!("{surface} = SPHERICAL_SURFACE(")))
+}
+
 /// A ball of radius 4 without an eighth, whose corner is in the middle of the ball and one of whose edges goes to the pole, and
 /// that eighth. In the files, which have no curves on the surface, one flag of one face or loop is wrong at a time. Four faces
-/// say what the body is, so that the wrong flag cannot mislead.
+/// say what the body is, so that the wrong flag cannot mislead. Only if the ball's face of the first body has the wrong flag, its
+/// file is to the letter that of the eighth whose faces all look inward, and the eighth is as right.
 #[test]
 fn one_wrong_flag_of_many_is_found() {
     let eighth = 4. / 3. * PI * 64. / 8.;
@@ -135,12 +142,15 @@ fn one_wrong_flag_of_many_is_found() {
     for (body, truth) in [(common.shape().clone(), eighth), (cut(ball(), boxed([9., 9., 9.], [0.; 3])), 7. * eighth)] {
         assert!((volume(&body) - truth).abs() < 1e-3, "{} {truth}", volume(&body));
         let text = without_pcurves(&text_of(&body));
-        let flags: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).collect();
+        let all = records(&text);
+        let flags: Vec<String> = all.iter().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).cloned().collect();
         assert_eq!(flags.len(), 8);
         for flag in flags {
             let turned = if flag.ends_with(".T.);") { flag.replace(".T.);", ".F.);") } else { flag.replace(".F.);", ".T.);") };
             let back = read(&text.replace(&flag, &turned)).unwrap();
-            if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+            let is_eighth_inside_out = truth > eighth && turned.contains("= ADVANCED_FACE") && is_on_ball(&all, &turned);
+            let is_right = |v: f64| (v - truth).abs() < 1e-2 || (is_eighth_inside_out && (v - eighth).abs() < 1e-2);
+            if !is_right(volume(&back)) || !is_valid(&back) {
                 wrong.push(format!("{turned}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
             }
         }
@@ -204,24 +214,50 @@ fn a_circle_round_a_pole_is_a_border() {
     let mut wrong = Vec::new();
     for (what, body, truth) in bodies {
         assert!((volume(&body) - truth).abs() < 1e-3, "{what}: {} {truth}", volume(&body));
-        let mut text = without_pcurves(&text_of(&body));
-        let all = records(&text);
-        let edge_of = |oriented: &str| {
-            let r = all.iter().find(|r| r.starts_with(&format!("{oriented} = "))).unwrap();
-            r.split(',').nth(3).unwrap().to_owned()
-        };
-        let mut nb_seams = 0;
-        for l in all.iter().filter(|r| r.contains("= EDGE_LOOP(")) {
-            let list = l.split_once(",(").unwrap().1.trim_end_matches("));");
-            let edges: Vec<&str> = list.split(',').collect();
-            let once: Vec<&str> = edges.iter().copied().filter(|e| edges.iter().filter(|f| edge_of(f) == edge_of(e)).count() == 1).collect();
-            nb_seams += usize::from(once.len() < edges.len());
-            text = text.replace(&format!(",({list}));"), &format!(",({}));", once.join(",")));
-        }
+        let (text, nb_seams) = without_seams(&without_pcurves(&text_of(&body)));
         assert_eq!(nb_seams, 1, "{what}");
         let back = read(&text).unwrap();
         if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
             wrong.push(format!("{what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The records of a file whose loops leave out the edges that they go to and back, as programs write it that know no seams.
+/// None of the loops falls into several, and as many as were changed are counted.
+fn without_seams(text: &str) -> (String, usize) {
+    let all = records(text);
+    let edge_of = |oriented: &str| {
+        let r = all.iter().find(|r| r.starts_with(&format!("{oriented} = "))).unwrap();
+        r.split(',').nth(3).unwrap().to_owned()
+    };
+    let (mut text, mut nb_seams) = (text.to_owned(), 0);
+    for l in all.iter().filter(|r| r.contains("= EDGE_LOOP(")) {
+        let list = l.split_once(",(").unwrap().1.trim_end_matches("));");
+        let edges: Vec<&str> = list.split(',').collect();
+        let once: Vec<&str> = edges.iter().copied().filter(|e| edges.iter().filter(|f| edge_of(f) == edge_of(e)).count() == 1).collect();
+        nb_seams += usize::from(once.len() < edges.len());
+        text = text.replace(&format!(",({list}));"), &format!(",({}));", once.join(",")));
+    }
+    (text, nb_seams)
+}
+
+/// An egg that is a spline, of which a plane through its pole cuts off a cap, in a file that knows no seams: the border goes once
+/// round the egg and through its pole. (It is a spline that keeps to the plane only roughly.) OCCT makes a sliver of the egg.
+#[test]
+fn an_egg_cut_at_its_pole_needs_no_seam() {
+    let mut wide = GTrsf::new();
+    wide.set_value(1, 1, 1.5).unwrap();
+    let mut wrong = Vec::new();
+    for lean in [0.2, 0.5, 0.9, 1.3] {
+        let (ball, volume_of_ball) = ball_cut_at_its_pole(lean);
+        let (body, truth) = (gtransform(&ball, &wide).unwrap(), 1.5 * volume_of_ball);
+        let (text, nb_seams) = without_seams(&without_pcurves(&text_of(&body)));
+        assert_eq!(nb_seams, 1);
+        let back = read(&text).unwrap();
+        if (volume(&back) - truth).abs() > 1e-2 * truth || !is_valid(&back) {
+            wrong.push(format!("lean {lean}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -277,7 +313,8 @@ fn a_unit_without_length_is_no_panic() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// A number that is too large for a double. OCCT reads infinity and walks along the line for ever.
+/// The length of a vector that is too large for a double, or for its square. OCCT reads infinity and walks along the line for
+/// ever. Only the direction counts, so the body is as it was.
 #[test]
 fn an_endless_number_comes_to_an_end() {
     let text = text_of(MakeOneAxis::cone(3., 0., 2.).unwrap().solid().unwrap().as_shape());
@@ -285,9 +322,14 @@ fn an_endless_number_comes_to_an_end() {
     assert!(!vectors.is_empty());
     let mut wrong = Vec::new();
     for vector in vectors {
-        let far = format!("{},1.E400);", vector.rsplit_once(',').unwrap().0);
-        if let Err(e) = ends(records(&text).join("\n").replace(&vector, &far)) {
-            wrong.push((far, e));
+        for length in ["1.E400", "1.E300"] {
+            let far = format!("{},{length});", vector.rsplit_once(',').unwrap().0);
+            let file = records(&text).join("\n").replace(&vector, &far);
+            if let Err(e) = ends(file.clone()) {
+                wrong.push((far, e));
+            } else if read(&file).is_none_or(|s| (volume(&s) - 6. * PI).abs() > 1e-6) {
+                wrong.push((far, "another body"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -391,4 +433,179 @@ fn a_corner_of_a_turned_ellipse_is_valid() {
         assert!((volume(&body) - case["volume"].as_f64().unwrap()).abs() < 1e-2, "{}", volume(&body));
         assert!(is_valid(&body), "{}", case["what"]);
     }
+}
+
+/// The numbers of the points, directions, surfaces and circles with so many decimals, as many programs write them.
+fn rounded(text: &str, decimals: usize) -> String {
+    let kinds = ["= CARTESIAN_POINT(", "= DIRECTION(", "_SURFACE(", "= CIRCLE("];
+    let round = |r: &String| {
+        let (head, list) = r.split_once("('',").filter(|_| kinds.iter().any(|k| r.contains(k)))?;
+        let number = |part: &str| {
+            let digits = part.trim_matches(|c: char| !(c.is_ascii_digit() || "+-.E".contains(c)));
+            match digits.parse::<f64>() {
+                Ok(x) if digits.contains('.') => part.replace(digits, &format!("{x:.decimals$}")),
+                _ => part.to_owned(),
+            }
+        };
+        Some(format!("{head}('',{}", list.split(',').map(number).collect::<Vec<_>>().join(",")))
+    };
+    let all: Vec<String> = records(text).iter().map(|r| round(r).unwrap_or_else(|| r.clone())).collect();
+    all.join("\n")
+}
+
+fn fuse(a: Shape, b: Shape) -> Shape {
+    let mut m = BooleanOperation::with_shapes(a, b, Operation::Fuse);
+    m.build();
+    m.shape().clone()
+}
+
+/// A shape turned about an axis through the origin and moved.
+fn placed(s: &Shape, axis: [f64; 3], angle: f64, to: [f64; 3]) -> Shape {
+    let turn = Trsf::rotation(&Ax1::new(Pnt::new(0., 0., 0.), Dir::new(axis[0], axis[1], axis[2]).unwrap()), angle);
+    let there = Location::new(&Trsf::translation(&Vec3::new(to[0], to[1], to[2]))).multiplied(&Location::new(&turn));
+    s.moved(&there)
+}
+
+/// Of so many bodies, those that come back from their file with six decimals wrong or not valid.
+fn wrong_with_six_decimals(bodies: impl Iterator<Item = (String, Shape, f64)>) -> (usize, Vec<String>) {
+    let (mut nb, mut wrong) = (0, Vec::new());
+    for (what, body, truth) in bodies {
+        if (volume(&body) - truth).abs() > 1e-4 * truth || !is_valid(&body) {
+            continue;
+        }
+        nb += 1;
+        let file = rounded(&text_of(&body), 6);
+        if let Ok(folder) = std::env::var("STEP_CHECK_OUT") {
+            std::fs::write(format!("{folder}/{}.stp", what.replace([' ', '/', ','], "_")), &file).unwrap();
+        }
+        match read(&file) {
+            Some(back) if (volume(&back) - truth).abs() < 1e-3 * truth && is_valid(&back) => {}
+            Some(back) => wrong.push(format!("{what}: {:.3} for {truth:.3}, valid {}", volume(&back), is_valid(&back))),
+            None => wrong.push(format!("{what}: nothing")),
+        }
+    }
+    (nb, wrong)
+}
+
+/// Pins with two round ends, whose balls lie with their axes in the six directions. The files have six decimals. OCCT reads all
+/// of them right.
+#[test]
+fn pins_with_round_ends_and_six_decimals() {
+    let turns = [([1., 0., 0.], 0.), ([1., 0., 0.], PI), ([1., 0., 0.], PI / 2.), ([1., 0., 0.], -PI / 2.), ([0., 1., 0.], PI / 2.), ([0., 1., 0.], -PI / 2.)];
+    let bodies = (0..72_u32).map(|i| {
+        let (r, h) = (4. + f64::from(i / 36), 6.);
+        let ball = MakeOneAxis::sphere(r).solid().unwrap().into_shape();
+        let ((a, by), (b, on)) = (turns[i as usize % 6], turns[i as usize / 6 % 6]);
+        let pin = MakeOneAxis::cylinder(r, h).solid().unwrap().into_shape();
+        let body = fuse(fuse(pin, placed(&ball, a, by, [0.; 3])), placed(&ball, b, on, [0., 0., h]));
+        (format!("pin {r}, {a:?} {by:.2}, {b:?} {on:.2}"), body, PI * r * r * h + 4. / 3. * PI * r.powi(3))
+    });
+    let (nb, wrong) = wrong_with_six_decimals(bodies);
+    assert!(nb >= 60, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
+}
+
+/// Blocks with the hole of a pointed tool, which lie any way. The files have six decimals. OCCT reads all of them right.
+#[test]
+fn pointed_holes_and_six_decimals() {
+    let bodies = (0..300_u32).map(|i| {
+        let (r, h) = (1. + f64::from(i % 7) * 0.5, 2. + f64::from(i % 5));
+        let tool = MakeOneAxis::cone(r, 0., h).unwrap().solid().unwrap().into_shape();
+        let block = cut(boxed([20., 20., 8.], [-10., -10., 0.]), tool);
+        let axis = [f64::from(i % 3) - 1., f64::from(i % 4) - 1.5, 1.];
+        let body = placed(&block, axis, f64::from(i) * 0.21, [f64::from(i % 11), f64::from(i % 13), 3.]);
+        (format!("hole {r} {h} no {i}"), body, 3200. - PI * r * r * h / 3.)
+    });
+    let (nb, wrong) = wrong_with_six_decimals(bodies);
+    assert!(nb >= 290, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
+}
+
+/// Files whose points lie a little beside the edges (`oracle/step_check2.cpp`, `oracle/step_check_mutate.py`). OCCT reads them right.
+#[test]
+fn points_a_little_beside_a_pole() {
+    let wrong = wrong_files(|case| case["is_inside_out"].is_null());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but every face of the file looks inward. OCCT turns the solids round.
+#[test]
+fn rounded_solids_that_are_inside_out() {
+    let wrong = wrong_files(|case| case["is_inside_out"] == true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Those files of `step_check2` that do not give a valid body of the right volume.
+fn wrong_files(is_asked: impl Fn(&serde_json::Value) -> bool) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for case in golden("step_check2").iter().filter(|c| is_asked(c)) {
+        let truth = case["volume"].as_f64().unwrap();
+        let back = read(case["text"].as_str().unwrap()).unwrap();
+        if (volume(&back) - truth).abs() > 1e-3 * truth || !is_valid(&back) {
+            wrong.push(format!("{}: {:.3} for {truth:.3}, valid {}", case["what"], volume(&back), is_valid(&back)));
+        }
+    }
+    wrong
+}
+
+/// A plate with a hundred pointed holes, without curves on the surfaces. That two faces, which are no cones, say the wrong side
+/// is no reason to heal all of it again for each cone.
+#[test]
+fn two_wrong_flags_do_not_make_reading_slow() {
+    let hole = |i: u32| {
+        let at = [2. + 4. * f64::from(i % 10), 2. + 4. * f64::from(i / 10), 5.];
+        placed(MakeOneAxis::cone(1., 0., 3.).unwrap().solid().unwrap().as_shape(), [1., 0., 0.], PI, at)
+    };
+    let plate = (0..100).fold(boxed([40., 40., 5.], [0.; 3]), |plate, i| cut(plate, hole(i)));
+    let text = without_pcurves(&text_of(&plate));
+    let planes: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= PLANE(")).map(|r| format!(",{},.", r.split_once(" = ").unwrap().0)).collect();
+    let turned = |r: &String| if r.ends_with(".T.);") { r.replace(".T.);", ".F.);") } else { r.replace(".F.);", ".T.);") };
+    let faces = records(&text).into_iter().filter(|r| r.contains("= ADVANCED_FACE") && planes.iter().any(|p| r.contains(p)));
+    let wrong = faces.take(2).fold(text.clone(), |t, face| t.replace(&face, &turned(&face)));
+    assert!(wrong != text);
+    let seconds = |text: &str| {
+        let times = (0..5).map(|_| {
+            let start = std::time::Instant::now();
+            let back = read(text).unwrap();
+            let time = start.elapsed().as_secs_f64();
+            assert!((volume(&back) - (8000. - 100. * PI)).abs() < 1e-1, "{}", volume(&back));
+            time
+        });
+        times.fold(f64::INFINITY, f64::min)
+    };
+    let (right, wrong) = (seconds(&text), seconds(&wrong));
+    assert!(wrong < 8. * right, "{wrong:.3} s with two wrong flags, {right:.3} s without");
+}
+
+/// Files whose faces all look inward: the solid is turned round.
+#[test]
+fn solids_that_are_inside_out() {
+    let ball = || MakeOneAxis::sphere(6.).solid().unwrap().into_shape();
+    let mut wrong = Vec::new();
+    let mut nb = 0;
+    for i in 0..60_u32 {
+        // Planes through the pole, which lean by 0 to 75 degrees to three sides.
+        let half = |k: u32| {
+            let lean = f64::from((i * 7 + k * 5) % 6) * PI / 12.;
+            let block = boxed([60., 60., 40.], [-30., -30., 0.]);
+            let leaning = placed(&block, [0., 1., 0.], lean, [0.; 3]);
+            placed(&leaning, [0., 0., 1.], f64::from(k * (1 + i % 3)) * PI / 2., [0., 0., 6.])
+        };
+        let body = (0..=i % 3).fold(ball(), |b, k| cut(b, half(k)));
+        let truth = volume(&body);
+        if truth < 1. || !is_valid(&body) {
+            continue;
+        }
+        nb += 1;
+        let text = without_pcurves(&text_of(&body));
+        let turned = |r: &String| if r.ends_with(".T.);") { r.replace(".T.);", ".F.);") } else { r.replace(".F.);", ".T.);") };
+        let all = records(&text);
+        let inside_out: Vec<String> = all.iter().map(|r| if r.contains("= ADVANCED_FACE") { turned(r) } else { r.clone() }).collect();
+        let back = read(&inside_out.join("\n")).unwrap();
+        if (volume(&back) - truth).abs() > 1e-3 * truth || !is_valid(&back) {
+            wrong.push(format!("{i}: {:.3} for {truth:.3}, valid {}", volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(nb >= 30, "{nb}");
+    assert!(wrong.is_empty(), "{} of {nb}: {wrong:#?}", wrong.len());
 }

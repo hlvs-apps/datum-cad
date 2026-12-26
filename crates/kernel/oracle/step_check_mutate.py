@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """step_check_mutate.py SEED OUT_FOLDER N FILE.stp ...: files like those, but odd or broken in what they say, not in how
-they are written: other units, edges and faces turned round, references to something else, numbers and lists changed."""
-import pathlib, random, re, sys
+they are written: other units, edges and faces turned round, references to something else, numbers and lists changed.
+With --programs the bodies stay the same, but are told as other programs do it: no seams, no curves on surfaces, other axes."""
+import math, pathlib, random, re, sys
 
 seed, out, n, files = int(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
 dice = random.Random(seed)
@@ -239,20 +240,181 @@ def far_number(rs):
     return True
 
 
-FLAG, FAR = [one_flag], [far_number]
-kinds = FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
+class Records:
+    """The records by number, to look at and to add to."""
+
+    def __init__(self, rs):
+        self.rs, self.of = rs, {r[0]: r for r in rs}
+
+    def new(self, text):
+        self.rs.append([max(self.of) + 1, text])
+        self.of[self.rs[-1][0]] = self.rs[-1]
+        return f"#{self.rs[-1][0]}"
+
+    def text(self, ref):
+        return self.of[int(ref[1:])][1]
+
+    def numbers(self, ref):
+        return [float(x) for x in NUMBER.findall(self.text(ref))]
+
+    def axes(self, ref):
+        """Origin, z and x of an AXIS2_PLACEMENT_3D."""
+        o, z, x = re.match(r"AXIS2_PLACEMENT_3D\('[^']*',(#\d+),(#\d+|\$),(#\d+|\$)\)", self.text(ref)).groups()
+        return self.numbers(o), self.numbers(z) if z != "$" else [0, 0, 1], self.numbers(x) if x != "$" else [1, 0, 0]
+
+    def new_axes(self, o, z, x):
+        say = lambda v: "(" + ",".join(f"{c:.15E}" for c in v) + ")"
+        o, z, x = self.new(f"CARTESIAN_POINT('',{say(o)})"), self.new(f"DIRECTION('',{say(z)})"), self.new(f"DIRECTION('',{say(x)})")
+        return self.new(f"AXIS2_PLACEMENT_3D('',{o},{z},{x})")
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def unit(a):
+    n = sum(x * x for x in a) ** .5
+    return [x / n for x in a]
+
+
+def plus(a, b, k):
+    return [x + k * y for x, y in zip(a, b)]
+
+
+def any_axis():
+    if dice.random() < .3:
+        return dice.choice([[0, 0, 1], [0, 0, -1], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]])
+    return unit([dice.gauss(0, 1) for _ in range(3)])
+
+
+def across(z):
+    return unit(cross(z, min(([1, 0, 0], [0, 1, 0], [0, 0, 1]), key=lambda e: abs(sum(a * b for a, b in zip(e, z))))))
+
+
+def other_axes(rs):
+    """Surfaces and curves with other axes, origins and directions, which are the same surfaces and curves. Only without
+    curves on the surfaces, whose parameters would be others."""
+    without_pcurves(rs)
+    all = Records(rs)
+    turned = {}  # Curves and planes that now look the other way.
+    for r in list(rs):
+        m = re.match(r"(PLANE|CYLINDRICAL_SURFACE|CONICAL_SURFACE|SPHERICAL_SURFACE|TOROIDAL_SURFACE|CIRCLE|LINE)\('([^']*)',(#\d+)(.*)\)$", r[1])
+        if not m or dice.random() < .2:
+            continue
+        what, name, ref, rest = m.groups()
+        if len(all.numbers(ref)) == 2 or "PLACEMENT_2D" in all.text(ref):
+            continue  # On a surface that no edge asks for any more.
+        if what == "LINE":
+            o, vector = all.numbers(ref), rest[1:]
+            d = unit(all.numbers(re.match(r"VECTOR\('[^']*',(#\d+)", all.text(vector))[1]))
+            way, o = dice.choice([1, -1]), plus(o, d, dice.uniform(-9, 9))
+            say = lambda v: "(" + ",".join(f"{c:.15E}" for c in v) + ")"
+            p, d = all.new(f"CARTESIAN_POINT('',{say(o)})"), all.new(f"DIRECTION('',{say([way * c for c in d])})")
+            r[1] = f"LINE('{name}',{p},{all.new(f'VECTOR({chr(39) * 2},{d},{dice.choice([1., 1000., .5])})')})"
+            if way < 0:
+                turned[r[0]] = True
+            continue
+        o, z, x = all.axes(ref)
+        z = unit(z)
+        x = unit(plus(x, z, -sum(a * b for a, b in zip(x, z))))
+        y, a = cross(z, x), dice.choice([1.5707963267948966, 3.141592653589793, dice.uniform(0, 6.283)])
+        x = plus([math.cos(a) * c for c in x], y, math.sin(a))
+        if what == "SPHERICAL_SURFACE":
+            z = any_axis()
+            x = across(z)
+        elif what == "PLANE":
+            o = plus(plus(o, x, dice.uniform(-9, 9)), cross(z, x), dice.uniform(-9, 9))
+        elif what == "CYLINDRICAL_SURFACE":
+            o = plus(o, z, dice.uniform(-9, 9))
+        elif what == "CONICAL_SURFACE":
+            radius, angle = (float(v) for v in rest[1:].split(","))
+            by = dice.uniform(0, 9) if dice.random() < .7 else -radius / math.tan(angle)
+            o, rest = plus(o, z, by), f",{abs(radius + by * math.tan(angle)):.15E},{angle:.15E}"
+        if what != "CONICAL_SURFACE" and dice.random() < .4:
+            z = [-c for c in z]
+            if what in ("PLANE", "CIRCLE"):
+                turned[r[0]] = True
+        r[1] = f"{what}('{name}',{all.new_axes(o, z, x)}{rest})"
+    for r in rs:
+        m = re.match(r"((?:EDGE_CURVE|ADVANCED_FACE)\(.*,#(\d+),)\.([TF])\.\)$", r[1])
+        if m and int(m[2]) in turned:
+            r[1] = f"{m[1]}.{'F' if m[3] == 'T' else 'T'}.)"
+    return True
+
+
+def without_seams(rs):
+    """No loop goes along an edge and back, as in the files of programs that need no seams."""
+    without_pcurves(rs)
+    all = Records(rs)
+    any_ = False
+    for face in list(rs):
+        m = re.match(r"ADVANCED_FACE\('([^']*)',\(([^()]*)\),(#\d+),(.*)$", face[1])
+        if not m or all.text(m[3]).startswith("PLANE"):
+            continue
+        bounds = []
+        for bound in m[2].replace(" ", "").split(","):
+            b = re.match(r"(FACE_OUTER_BOUND|FACE_BOUND)\('([^']*)',(#\d+),(.*)$", all.text(bound))
+            loop = re.match(r"EDGE_LOOP\('([^']*)',\((.*)\)\)$", all.text(b[3]))
+            if not loop:
+                bounds.append(bound)
+                continue
+            edges = []
+            for e in loop[2].replace(" ", "").split(","):
+                o = re.match(r"ORIENTED_EDGE\('[^']*',\*,\*,(#\d+),\.([TF])\.\)", all.text(e))
+                c = re.match(r"EDGE_CURVE\('[^']*',(#\d+),(#\d+)", all.text(o[1]))
+                edges.append((e, o[1], c[1], c[2]) if o[2] == "T" else (e, o[1], c[2], c[1]))
+            once = [e for e in edges if sum(f[1] == e[1] for f in edges) == 1]
+            if len(once) == len(edges) or not once:
+                bounds.append(bound)
+                continue
+            any_ = True
+            while once:
+                chain = [once.pop(0)]
+                while chain[-1][3] != chain[0][2]:
+                    follow = next((e for e in once if e[2] == chain[-1][3]), None)
+                    if not follow:
+                        return False
+                    once.remove(follow)
+                    chain.append(follow)
+                l = all.new(f"EDGE_LOOP('',({','.join(e[0] for e in chain)}))")
+                bounds.append(all.new(f"FACE_BOUND('',{l},{b[4]}"))
+        face[1] = f"ADVANCED_FACE('{m[1]}',({','.join(bounds)}),{m[3]},{m[4]}"
+    return any_
+
+
+def as_other_programs(rs):
+    if dice.random() < .7:
+        without_seams(rs)
+    if dice.random() < .7:
+        other_axes(rs)
+    for change in (turned_edges, begins_elsewhere, without_pcurves, order):
+        if dice.random() < .4:
+            change(rs)
+    return True
+
+
+def inside_out(rs):
+    """Every face looks inward: the same body, if whoever reads it turns it round."""
+    if dice.random() < .5:
+        without_pcurves(rs)
+    return flags("ADVANCED_FACE", 1.)(rs)
+
+
+FLAG, FAR, PROGRAMS = [one_flag], [far_number], [as_other_programs]
+kinds = PROGRAMS if "--programs" in files else [rounded] if "--rounded" in files else [without_pcurves] if "--bare" in files else [inside_out] if "--inside-out" in files else FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
+each = "--each" in files  # Every file once, NAME.stp becomes NAME.SEED.stp.
 files = [f for f in files if not f.startswith("--")]
-for i in range(n):
-    file = dice.choice(files)
+for i in range(len(files) if each else n):
+    file = files[i] if each else dice.choice(files)
     head, rs, tail = parse(open(file, encoding="latin-1").read())
     if not rs:
         continue
     done = []
-    for _ in range(1 if dice.random() < .6 else dice.randint(2, 3)):
+    for _ in range(1 if kinds == [inside_out] or dice.random() < .6 else dice.randint(2, 3)):
         k = dice.randrange(len(kinds))
         if kinds[k](rs):
             done.append(k)
-    name = out / f"{seed}_{i}"
+    name = out / (pathlib.Path(file).name.split(".")[0] + f".{seed}.x" if each else f"{seed}_{i}")
     text = head + "".join(f"#{i} = {t};\n" for i, t in rs) + tail
     name.with_suffix(".stp").write_text(text, encoding="latin-1")
     print(name.with_suffix(".stp"), file, done, flush=True)

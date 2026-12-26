@@ -125,10 +125,18 @@ impl<K: ProcessKey> Process<K> {
         self.find_else_bind(start).check.add_warning(text);
     }
 
-    /// Forgets the results from place `first` + 1 on.
-    pub fn forget_after(&mut self, first: usize) {
-        self.items.truncate(first);
+    /// Takes the results from place `first` + 1 on away.
+    pub fn take_after(&mut self, first: usize) -> Vec<(K, Binder)> {
         self.index.retain(|_, i| *i < first);
+        self.items.split_off(first.min(self.items.len()))
+    }
+
+    /// Puts results behind the others that were taken away.
+    pub fn put_back(&mut self, items: Vec<(K, Binder)>) {
+        for item in items {
+            self.index.insert(item.0.hashed(), self.items.len());
+            self.items.push(item);
+        }
     }
 
     /// `FindTransient`.

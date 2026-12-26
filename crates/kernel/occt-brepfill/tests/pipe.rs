@@ -3,10 +3,15 @@
 
 pub mod common;
 
+use std::sync::Arc;
+
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
+use occt_brepbuilder::make_edge::MakeEdge;
+use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepfill::api::MakePipe;
 use occt_brepfill::{Result, TrihedronKind};
-use occt_gp::Pnt;
+use occt_geom::{BSplineCurve, Curve, GeomCurve, Surface};
+use occt_gp::{Ax2, Circ, Dir, Pnt};
 use occt_testkit::f;
 use occt_topo::top_abs::ShapeEnum;
 use occt_topo::topods::{self, Shape};
@@ -119,4 +124,36 @@ fn every_profile() {
     }
     t.print();
     assert!(t.bad.is_empty());
+}
+
+/// A ring along a spline of a high degree, which is smooth at its knots: OCCT approximates the wall over all of the spline
+/// and cuts it in halves where that is not near enough. One of degree 3 it cuts at each knot. The knots are OCCT 8.0.2's.
+#[test]
+fn a_sweep_over_a_smooth_spline_has_the_pieces_of_occt() {
+    const SPANS: i32 = 7;
+    let every = [0., 1., 1.050_643_503_209_871_3, 2., 3., 4., 5., 6., 7.];
+    let halves = [0., 0.875, 1.75, 3.5, 5.25, 6.125, 7.];
+    for (degree, want) in [(3, &every[..]), (5, &halves[..])] {
+        let pole = |k: i32| {
+            let k = f64::from(k);
+            Pnt::new(30. * (0.1 * k).cos(), 30. * (0.1 * k).sin(), 0.1 * k * k)
+        };
+        let mults = (0..=SPANS).map(|k| if k % SPANS == 0 { degree + 1 } else { 1 }).collect();
+        let knots = (0..=SPANS).map(f64::from).collect();
+        let path = BSplineCurve::new((0..SPANS + degree).map(pole).collect(), knots, mults, degree, false).unwrap();
+        let path = Arc::new(Curve::from(path));
+        let start = path.d1(0.).unwrap();
+        let ring = Circ::new(Ax2::from_pnt_dir(start.p, Dir::from_vec(start.d1).unwrap()), 1.).unwrap();
+        let wire_of = |curve| {
+            let edge = MakeEdge::curve(&curve).unwrap().edge().unwrap().clone();
+            MakeWire::from_edges(&[edge]).unwrap().wire().unwrap().clone()
+        };
+        let ring = wire_of(MakeEdge::circle(&ring));
+        let pipe = MakePipe::new(&wire_of(path), ring.as_shape()).unwrap();
+        let wall = topods::Face::from_shape_unchecked(sub_shape(pipe.shape(), ShapeEnum::Face, 1));
+        let wall = occt_topo::brep::tool::surface_transformed(&wall).unwrap().unwrap();
+        let Surface::BSpline(wall) = &*wall else { panic!("no spline") };
+        let same = wall.v_knots().len() == want.len() && wall.v_knots().iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9);
+        assert!(same, "degree {degree}: {:?}", wall.v_knots());
+    }
 }

@@ -20,7 +20,7 @@ use crate::compose_shell::ShapeFixComposeShell;
 use crate::intersection_tool::ShapeFixIntersectionTool;
 use crate::root::ShapeFixRoot;
 use crate::shapefix::least_edge_size;
-use crate::wire::ShapeFixWire;
+use crate::wire::{analysis_of, is_one_of, ShapeFixWire};
 use crate::Result;
 
 /// The modes: -1 leaves the choice to the tool, 0 never, 1 always.
@@ -70,8 +70,6 @@ pub struct ShapeFixFace {
     /// The face that was given, for the messages.
     shape: Shape,
     fix_wire: ShapeFixWire,
-    /// The neighbours say that the face or its wires are the wrong way round.
-    pub(crate) doubtful: bool,
     fwd: bool,
     status: i32,
 }
@@ -250,6 +248,22 @@ fn check_wire(wire: &Shape, face: &Face, du: f64, dv: f64) -> Result<Option<(i32
     Ok((u != 0 || v != 0).then_some((u, v, is_deg)))
 }
 
+/// A wire that goes round a surface and through its pole has the place where it does not close at the pole. It is made to begin
+/// there, since it is cut from its beginning to its end.
+fn begin_beside_gap(data: &mut WireData, face: &Face, period: f64) -> Result<()> {
+    let sae = ShapeAnalysisEdge::new();
+    let mut before: Option<Pnt2d> = None;
+    for i in 1..=data.nb_edges() {
+        let (Some(c), first, last) = sae.pcurve_face(&data.edge(i), face, true) else { return Ok(()) };
+        if before.is_some_and(|p| c.value(first).is_ok_and(|q| p.distance(&q) > 0.5 * period)) {
+            data.set_last(i - 1);
+            break;
+        }
+        before = Some(c.value(last)?);
+    }
+    Ok(())
+}
+
 /// SplitWire: the closed parts of a wire.
 fn split_wire(face: &Face, wire: &Shape, res: &mut Vec<Shape>) -> Result<()> {
     let sae = ShapeAnalysisEdge::new();
@@ -367,9 +381,8 @@ impl ShapeFixFace {
 
     pub fn init(&mut self, face: &Face) -> Result<()> {
         self.status = 0;
-        self.doubtful = false;
         if let Some(s) = surface_of(face) {
-            self.surf = Some(HSurfaceAnalysis::from_surface(&s)?);
+            self.surf = Some(analysis_of(&s, is_one_of(face, &self.fix_wire.by_sectors))?);
         }
         self.fwd = face.orientation() != Orientation::Reversed;
         self.face = face.clone();
@@ -380,7 +393,6 @@ impl ShapeFixFace {
     /// Init(surface, preci, fwd): a face without wires.
     pub fn init_surface(&mut self, surf: &HSurface, preci: f64, fwd: bool) -> Result<()> {
         self.status = 0;
-        self.doubtful = false;
         self.surf = Some(HSurfaceAnalysis::from_surface(surf)?);
         self.set_precision(preci);
         self.face = Builder.make_face(Some(surf.clone()), CONFUSION);
@@ -552,7 +564,6 @@ impl ShapeFixFace {
 
     pub fn perform(&mut self) -> Result<bool> {
         self.status = enc(Status::Ok);
-        self.fix_wire.side_is_known = !self.doubtful;
         let ctx = self.context();
         self.fix_wire.set_context(ctx.clone());
         if let Some(c) = &ctx {
@@ -1103,25 +1114,6 @@ impl ShapeFixFace {
         Ok(done)
     }
 
-    /// The V of the pole that comes next above or below a wire, on a surface that is turned about an axis.
-    fn pole_beyond(&self, wire: &Shape, above: bool) -> Result<Option<f64>> {
-        let Some(surf) = &self.surf else { return Ok(None) };
-        let alone = as_f(&self.face.empty_copied());
-        Builder.add(&alone, wire)?;
-        let (_, _, lowest, highest) = sa::get_face_uv_bounds(&alone)?;
-        let mut surf = surf.borrow_mut();
-        let mut next: Option<f64> = None;
-        for i in 1..=surf.nb_singularities(self.root.precision())? {
-            let Some((_, _, first, _, _, _, false)) = surf.singularity(i)? else { continue };
-            let v = first.y();
-            let beyond = if above { v > highest + P_CONFUSION } else { v < lowest - P_CONFUSION };
-            if beyond && next.is_none_or(|n| (v < n) == above) {
-                next = Some(v);
-            }
-        }
-        Ok(next)
-    }
-
     /// FixMissingSeam: two wires that go round a closed surface get a seam between them.
     pub fn fix_missing_seam(&mut self) -> Result<bool> {
         let Some(handle) = self.surf.clone() else { return Ok(false) };
@@ -1221,14 +1213,13 @@ impl ShapeFixFace {
         }
         if w2.is_null() {
             // The other wire is the singular point of the surface.
-            let pole = if ismodeu != 0 && matches!(*gs, Surface::Cone(_) | Surface::Revolution(_)) {
-                self.pole_beyond(&w1, ismodeu > 0)?
-            } else {
-                None
+            let same = |a: (f64, f64), b: (f64, f64)| -> Result<bool> {
+                let s = handle.borrow();
+                Ok(s.value(a.0, a.1)?.distance(&s.value(b.0, b.1)?) < CONFUSION)
             };
-            let s = handle.borrow();
-            let same = |a: (f64, f64), b: (f64, f64)| -> Result<bool> { Ok(s.value(a.0, a.1)?.distance(&s.value(b.0, b.1)?) < CONFUSION) };
             let is_spline = matches!(*gs, Surface::BSpline(_));
+            // Of two poles that is meant which is on the left of the wire. OCCT takes the first one of a spline.
+            let by_sectors = self.fix_wire.goes_by_sectors();
             let (p, d, range);
             if let (true, Some((ra, ri)), true) = (ismodeu != 0, torus, is_degenerated_tor) {
                 let phi = (-ra / ri).acos();
@@ -1239,14 +1230,9 @@ impl ShapeFixFace {
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { 2. * PI }, f64::from(ismodeu) * 0.5 * PI);
                 d = (-f64::from(ismodeu), 0.);
                 range = 2. * PI;
-            } else if let Some(v) = pole {
-                p = Pnt2d::new(if ismodeu < 0 { 0. } else { 2. * PI }, v);
-                d = (-f64::from(ismodeu), 0.);
-                range = 2. * PI;
             } else if ismodev != 0 && is_spline {
                 let is_pole = |&u: &f64| same((u, svf), (u, (svf + svl) / 2.));
-                // If the surface has two poles, the wire says which of them is on its left.
-                let sides = if ismodev > 0 { [suf, sul] } else { [sul, suf] };
+                let sides = if by_sectors && ismodev < 0 { [sul, suf] } else { [suf, sul] };
                 let mut found = None;
                 for u in sides {
                     if is_pole(&u)? {
@@ -1259,8 +1245,8 @@ impl ShapeFixFace {
                 d = (0., -f64::from(ismodev));
                 range = v_range;
             } else if ismodeu != 0 && is_spline {
-                let is_pole = |&v: &f64| same((suf, v), ((suf + sul) / 2., v));
-                let sides = if ismodeu > 0 { [svl, svf] } else { [svf, svl] };
+                let is_pole = |&v: &f64| same((if v == svl { sul } else { suf }, v), ((suf + sul) / 2., v));
+                let sides = if by_sectors && ismodeu > 0 { [svl, svf] } else { [svf, svl] };
                 let mut found = None;
                 for v in sides {
                     if is_pole(&v)? {
@@ -1272,6 +1258,25 @@ impl ShapeFixFace {
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { u_range }, v);
                 d = (-f64::from(ismodeu), 0.);
                 range = u_range;
+            } else if ismodeu != 0 && torus.is_none() && by_sectors {
+                // OCCT leaves such a face as it is.
+                let mut surf = handle.borrow_mut();
+                let side = f64::from(ismodeu);
+                // A wire that ends a little before a pole has gone up to it.
+                const LITTLE: f64 = 1e-3;
+                let end_of_wire = side * (if ismodeu > 0 { fv2 } else { fv1 }) + LITTLE * (fv2 - fv1) + P_CONFUSION;
+                let mut beyond = Vec::new();
+                for i in 1..=surf.nb_singularities(self.root.precision())? {
+                    let Some((_, _, first, _, _, _, false)) = surf.singularity(i)? else { continue };
+                    let v = side * first.y();
+                    if v > end_of_wire {
+                        beyond.push(v);
+                    }
+                }
+                let Some(v) = beyond.into_iter().min_by(f64::total_cmp) else { return Ok(false) };
+                p = Pnt2d::new(if ismodeu < 0 { suf } else { sul }, side * v);
+                d = (-side, 0.);
+                range = u_range;
             } else {
                 return Ok(false);
             }
@@ -1280,7 +1285,7 @@ impl ShapeFixFace {
             b.degenerated(&edge, true)?;
             b.update_edge_pcurve_face(&edge, Some(line), &self.face, CONFUSION)?;
             b.range_face(&edge, &self.face, 0., range)?;
-            let v = b.make_vertex(&s.value(p.x(), p.y())?, CONFUSION);
+            let v = b.make_vertex(&handle.borrow().value(p.x(), p.y())?, CONFUSION);
             b.add(&edge, &v.oriented(Orientation::Forward))?;
             b.add(&edge, &v.oriented(Orientation::Reversed))?;
             let w = b.make_wire();
@@ -1314,7 +1319,11 @@ impl ShapeFixFace {
         let mut ordered = |w: &Shape| -> Result<WireData> {
             sfw.load_wire_data(WireData::from_wire(&as_w(w), true, true).0);
             sfw.fix_reorder(false)?;
-            Ok(sfw.wire_data().clone())
+            let mut data = sfw.wire_data().clone();
+            if self.fix_wire.goes_by_sectors() {
+                begin_beside_gap(&mut data, &self.face, period)?;
+            }
+            Ok(data)
         };
         let (wd1, wd2) = (ordered(&w1)?, ordered(&w2)?);
         let (w11, w21) = (wd1.wire().into_shape(), wd2.wire().into_shape());
@@ -1447,11 +1456,15 @@ impl ShapeFixFace {
         let mut comp = ShapeFixComposeShell::new();
         comp.init(grid, &Location::default(), &tmp_f, CONFUSION)?;
         comp.closed_mode = true;
-        comp.doubtful = self.doubtful;
+        comp.by_sectors = self.fix_wire.by_sectors.clone();
         comp.root.set_context(Some(ctx.clone()));
         comp.root.set_max_tolerance(self.root.max_tolerance());
         comp.perform()?;
-        self.surf = Some(HSurfaceAnalysis::from_surface(&rts)?);
+        let by_sectors = self.fix_wire.goes_by_sectors();
+        if by_sectors {
+            self.fix_wire.by_sectors.push(rts.clone());
+        }
+        self.surf = Some(analysis_of(&rts, by_sectors)?);
         self.result = comp.result().clone();
         ctx.replace(&self.face, &self.result);
 

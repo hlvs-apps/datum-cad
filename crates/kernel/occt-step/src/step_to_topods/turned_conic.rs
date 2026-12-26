@@ -18,9 +18,9 @@ use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::{caught, make_curve};
 use crate::transfer::TransientProcess;
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{Curve, GeomCurve, GeomSurface, OffsetSurface, Surface, SurfaceOfRevolution, TrimmedCurve};
-use occt_gp::{elclib, precision, Ax2, Pnt};
-use occt_shapeanalysis::shape_analysis::ShapeAnalysisCurve;
+use occt_geom::{Curve, GeomCurve, GeomSurface, HSurface, OffsetSurface, Surface, SurfaceOfRevolution, TrimmedCurve};
+use occt_gp::{elclib, precision, Ax2, Pnt, Vec3};
+use occt_shapeanalysis::shape_analysis::{ShapeAnalysisCurve, ShapeAnalysisSurface};
 
 /// The same surface as `made`, or the one below its offset, of another curve.
 fn of_curve(made: &Surface, curve: Curve) -> Result<Option<Surface>> {
@@ -56,6 +56,36 @@ fn swept_curve(model: &StepModel, surface: Ref<sg::Surface>) -> Option<Ref<sg::C
 /// Whether `StepToGeom` cut the curve of the surface `made` in halves.
 pub(super) fn is_cut_by_reader(model: &StepModel, surface: Ref<sg::Surface>, made: &Surface) -> bool {
     matches!(turned_curve(made), Some(Curve::Trimmed(_))) && swept_curve(model, surface).is_some()
+}
+
+/// The part of a turned surface that is a whole face, from pole to pole along `v`, if the curve that is turned crosses the axis: a
+/// circle turned about a chord is an apple and a lemon in it. Seen along its normal, or against it if not `is_forward`, only one
+/// of them shows its outside.
+pub(super) fn part_between_poles(surface: &HSurface, is_forward: bool, precision: f64) -> Option<(f64, f64)> {
+    let Surface::Revolution(turned) = &**surface else { return None };
+    let mut analysis = ShapeAnalysisSurface::new(surface.clone()).ok()?;
+    analysis.count_inner_poles();
+    let mut poles: Vec<f64> = (1..=analysis.nb_singularities(precision).ok()?).filter_map(|i| analysis.singularity(i).ok().flatten()).filter(|s| !s.6).map(|s| s.2.y()).collect();
+    poles.sort_by(f64::total_cmp);
+    if surface.is_v_closed() {
+        let (_, _, v1, v2) = surface.bounds();
+        poles.push(poles.first()? + v2 - v1);
+    }
+    let (origin, axis) = (*turned.location(), Vec3::from_dir(turned.direction()));
+    // The volume that lies between the axis and a part of the surface, less than nothing if the normal looks inward.
+    let volume = |part: &[f64]| -> Option<f64> {
+        const NB: usize = 64;
+        let at = |i: usize| turned.basis_curve().value(part[0] + (part[1] - part[0]) * i as f64 / NB as f64).ok().map(|p| Vec3::from_points(&origin, &p));
+        let points = (0..=NB).map(at).collect::<Option<Vec<_>>>()?;
+        Some(points.windows(2).map(|p| {
+            let middle = (p[0] + p[1]) * 0.5;
+            (middle.dot(&middle) - middle.dot(&axis).powi(2)) * (p[1] - p[0]).dot(&axis)
+        }).sum())
+    };
+    let is_right = |part: &&[f64]| volume(part).is_some_and(|v| if is_forward { v > 0. } else { v < 0. });
+    let mut parts = poles.windows(2).filter(is_right);
+    let part = parts.next().filter(|_| parts.next().is_none())?;
+    Some((part[0], part[1]))
 }
 
 /// The surface with the half that the file means. `None`: `made` is no such surface, is right, or nothing tells.

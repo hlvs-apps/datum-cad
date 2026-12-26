@@ -144,7 +144,8 @@ impl Projections {
 /// `CurveHermite`, ChFi3d_Builder_CnCrn.cxx line 283: a cubic between two curves that is tangent to both, and its
 /// projections onto the faces that lie between them. `param` gets the parameters where it goes over the edges `ecom` from
 /// one face to the next. The projections are edges in `eproj`. `error` is their smallest tolerance or 1.e-30, which it
-/// always is.
+/// always is. `repaired`: where the curve touches a face in one point only, it does not run over it. OCCT asks for a curve
+/// there and gives up.
 fn curve_hermite(
     start: &HermiteEnd,
     end: &HermiteEnd,
@@ -154,6 +155,7 @@ fn curve_hermite(
     eproj: &mut Vec<Shape>,
     param: &mut [f64],
     error: &mut f64,
+    repaired: bool,
 ) -> Result<Projections> {
     let at1 = start.curve.d1(start.par)?;
     let at2 = end.curve.d1(end.par)?;
@@ -211,8 +213,8 @@ fn curve_hermite(
                 break;
             }
         }
-        if e1.is_null() {
-            eproj.push(e1.into_shape());
+        if e1.is_null() || repaired && brep_tool::degenerated(&e1) {
+            eproj.push(Shape::default());
             out.proj2d.push(None);
             out.cproj.push(None);
             continue;
@@ -618,6 +620,22 @@ fn plate_orientation(
     Ok(if sum_scal2 * sum_scal1 > 0.0 { Orientation::Forward } else { Orientation::Reversed })
 }
 
+/// Does the border of a plate go round it against the clock in its parameters, each curve from its start to its end?
+fn turns_left(border: &[Option<HCurve2d>]) -> Result<bool> {
+    const PARTS: i32 = 8;
+    let mut points = vec![];
+    for c in border {
+        let c = there(c.as_ref(), "GeomPlate_BuildPlateSurface::Curves2d")?;
+        for i in 0..PARTS {
+            let t = f64::from(i) / f64::from(PARTS);
+            points.push(c.d0((1.0 - t) * c.first_parameter() + t * c.last_parameter())?);
+        }
+    }
+    let Some(o) = points.first() else { return Ok(true) };
+    let twice = |a: &Pnt2d, b: &Pnt2d| Vec2d::from_points(o, a).crossed(&Vec2d::from_points(o, b));
+    Ok(points.windows(2).map(|q| twice(&q[0], &q[1])).sum::<f64>() > 0.0)
+}
+
 /// A table with a value for each pair of places round the vertex.
 struct Grid<T>(Vec<Vec<T>>);
 
@@ -688,6 +706,7 @@ struct Top<'a> {
     /// `Fproj`: the faces that a curve runs over.
     fproj: Vec<Shape>,
     sum_face_normal_at_v1: Vec3,
+    repaired: bool,
 }
 
 impl<'a> Top<'a> {
@@ -724,6 +743,7 @@ impl<'a> Top<'a> {
             is_g1: no,
             fproj: Vec::new(),
             sum_face_normal_at_v1: Vec3::default(),
+            repaired: false,
         }
     }
 
@@ -1402,6 +1422,7 @@ impl<'a> Top<'a> {
                 &mut Vec::new(),
                 &mut seqpr,
                 error,
+                self.repaired,
             )?;
             let mut ii = ic;
             for (ind, &par) in seqpr.iter().enumerate() {
@@ -1474,6 +1495,7 @@ impl<'a> Top<'a> {
                 &mut over.eproj,
                 &mut over.parcom,
                 error,
+                self.repaired,
             )?;
             const ONE_FACE: &str = "PerformMoreThreeCorner: a curve over one face";
             let last = there(nbface.checked_sub(2), ONE_FACE)?;
@@ -2059,6 +2081,7 @@ impl Builder {
         let mut top = Top::new(dstr, v1.clone(), nedge, nconges);
         top.edgelibre = [edgelibre1, edgelibre2];
         top.droit = droit;
+        top.repaired = self.repaired;
 
         // it is determined if there is a sewing edge
         for fcur in self.my_vf_map.find_from_key(&v1)? {
@@ -2218,12 +2241,6 @@ impl Builder {
         let isfirst = top.isfirst(0);
         let fd = top.surf_data(0, *top.i.at(0, icmoins))?.get();
         let curves2d = plating.p_surf.curves2d()?;
-        let orplate = plate_orientation(&surf, &curves2d, &top.sum_face_normal_at_v1)?;
-
-        // creation of solidinterderence for Plate
-        let ssi =
-            SolidSurfaceInterference::new(Transition::from_orientation(orplate), Kind::Solid, sol_ind, Kind::Surface, isurf);
-        add_to_shape(dstr, sol_ind, ssi)?;
 
         // calculate orientation orien of pcurves of Plate: the curves from ic to icplus the pcurves of Plate all have the
         // same orientation
@@ -2242,7 +2259,19 @@ impl Builder {
         };
         let mut orpcurve = if isfirst { trafil1.reverse() } else { trafil1 };
         orpcurve = orpcurve.compose(cd0.orientation_curve(isfirst));
+        let orplate = if self.repaired {
+            // The border goes round the plate against the clock, seen from outside, and the other way on the fillet.
+            let round = if turns_left(&curves2d)? { Orientation::Forward } else { Orientation::Reversed };
+            if orpcurve == round { fd.orientation().reverse() } else { fd.orientation() }
+        } else {
+            plate_orientation(&surf, &curves2d, &top.sum_face_normal_at_v1)?
+        };
         let orien = if fd.orientation() == orplate { orpcurve.reverse() } else { orpcurve };
+
+        // creation of solidinterderence for Plate
+        let ssi =
+            SolidSurfaceInterference::new(Transition::from_orientation(orplate), Kind::Solid, sol_ind, Kind::Surface, isurf);
+        add_to_shape(dstr, sol_ind, ssi)?;
         Ok(Plate { surf, isurf, curves2d, orien, apperror })
     }
 

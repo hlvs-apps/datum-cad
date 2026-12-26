@@ -162,8 +162,16 @@ impl CompCurve {
         Ok(n)
     }
     pub fn intervals(&self, s: Shape) -> Result<Vec<f64>> {
+        self.pieces(|c| c.intervals(s))
+    }
+    /// As [`GeomAdaptorCurve::spans`](occt_geom::GeomAdaptorCurve::spans).
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        self.pieces(|c| c.spans(s))
+    }
+    /// The bounds of the pieces of all curves, from those that `of` finds on each.
+    fn pieces(&self, of: impl Fn(&BRepAdaptorCurve) -> Result<Vec<f64>>) -> Result<Vec<f64>> {
         let mut t = Vec::new();
-        let ti = self.c1()?.intervals(s)?;
+        let ti = of(self.c1()?)?;
         let (f, delta) = self.inv_prepare(1)?;
         let big_f = self.knots[0];
         if delta < 0. {
@@ -176,7 +184,7 @@ impl CompCurve {
             }
         }
         for ii in 2..=self.curves.len() {
-            let ti = self.curves[ii - 1].intervals(s)?;
+            let ti = of(&self.curves[ii - 1])?;
             let (f, delta) = self.inv_prepare(ii as i32)?;
             let big_f = self.knots[ii - 1];
             if delta < 0. {

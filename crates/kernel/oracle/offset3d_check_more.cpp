@@ -1,10 +1,8 @@
 // The oracles of drafts, middle paths, simple offsets, normal projections and the history of the API on the bodies of
-// offset3d_check.
+// offset3d_check, or with a fourth argument on those of offset3d_second.
 // Arguments: "draft", "middle", "simple", "api" or "normproj", the first and the last number of the bodies.
-#include "offset3d_planar.hxx"
-#define main offset3d_check_main
-#include "offset3d_check.cpp"
-#undef main
+#define BODIES_ONLY
+#include "offset3d_second.cpp"
 
 #include <BRepAlgo_NormalProjection.hxx>
 #include <BRepBndLib.hxx>
@@ -20,12 +18,15 @@
 #include <Draft_ErrorStatus.hxx>
 
 static int first = 0, last = 0;
+static bool second = false;
 static std::vector<Body> checkBodies() {
   std::vector<Body> l;
   for (int i = first; i <= last; ++i) {
     Body b;
     double size = 1;
-    if (numbered(i, b, size)) l.push_back(b);
+    Sized z;
+    Rng r(171000 + i);
+    if (second ? secondNumbered(i, b, z, r) : numbered(i, b, size)) l.push_back(b);
   }
   return l;
 }
@@ -53,6 +54,7 @@ namespace api {
 int main(int argc, char **argv) {
   first = std::atoi(argv[2]);
   last = std::atoi(argv[3]);
+  second = argc > 4;
   std::string what = argv[1];
   if (what == "draft") return draft::run();
   if (what == "middle") return middle::run();

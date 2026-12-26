@@ -95,6 +95,16 @@ impl ChFiDSChamfSpine {
         self.spine.my_mode = mode;
     }
 
+    /// About how far the chamfer goes from its edge along the faces, where these stand at a right angle.
+    pub fn reach(&self) -> f64 {
+        let throat = if self.spine.my_mode == ChamfMode::ClassicChamfer { 1.0 } else { std::f64::consts::SQRT_2 };
+        match self.m_chamf {
+            ChamfMethod::Sym => throat * self.d1,
+            ChamfMethod::TwoDist => throat * self.d1.max(self.d2),
+            ChamfMethod::DistAngle => self.d1 * self.angle.tan().clamp(1.0, 10.0),
+        }
+    }
+
     pub fn is_chamfer(&self) -> ChamfMethod {
         self.m_chamf
     }

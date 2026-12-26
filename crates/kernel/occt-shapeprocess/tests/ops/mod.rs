@@ -156,8 +156,30 @@ fn say_wire(w: &ShapeFixWire, said: &mut String) {
     }
 }
 
+thread_local! {
+    static BY_SECTORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs with every surface of the body in `ShapeFixWire::by_sectors`: the wires at the poles go where their faces are. OCCT
+/// does not do that, and the operations do it only when they are asked.
+pub fn by_sectors<T>(of_what: impl FnOnce() -> T) -> T {
+    BY_SECTORS.set(true);
+    let got = of_what();
+    BY_SECTORS.set(false);
+    got
+}
+
+/// The surfaces that the tools get.
+fn sectors(s: &Shape) -> Vec<HSurface> {
+    if !BY_SECTORS.get() {
+        return Vec::new();
+    }
+    Explorer::find(s, ShapeEnum::Face).filter_map(|f| bt::surface(&as_f(&f)).0).collect()
+}
+
 fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
     let mut f = ShapeFixShape::from_shape(s);
+    f.fix_wire_tool().by_sectors = sectors(s);
     if op == "shape_step" {
         f.set_precision(1e-5);
         f.set_max_tolerance(1.0);
@@ -197,7 +219,9 @@ fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
 fn fix_faces(s: &Shape, said: &mut String) -> R {
     let ctx = HReShape::new();
     for x in Explorer::find(s, ShapeEnum::Face) {
-        let mut f = ShapeFixFace::from_face(&as_f(&x))?;
+        let mut f = ShapeFixFace::new();
+        f.fix_wire_tool().by_sectors = sectors(s);
+        f.init(&as_f(&x))?;
         f.set_context(Some(ctx.clone()));
         write!(said, "{} ", i32::from(f.perform()?))?;
         write!(said, "face={} ", flags(|x| f.status(x)))?;
@@ -377,6 +401,7 @@ const KINDS: [ShapeEnum; 9] = [
 fn process(k: &str, s: &Shape, messages: bool, said: &mut String) -> R {
     let &(_, operators, until, parameters) = PROCESSES.iter().find(|p| p.0 == k).ok_or("unknown process")?;
     let mut c = ShapeContext::new(s);
+    c.by_sectors = sectors(s);
     c.until = KINDS[until as usize];
     c.resources.parse(&parameters.replace('|', "\n"));
     let names: Vec<_> = operators.split(' ').filter_map(Operation::from_name).collect();
@@ -856,7 +881,8 @@ pub fn replay(cases: &[serde_json::Value], wanted: impl Fn(&str, &str) -> bool) 
         nb += 1;
         let s = read_text(bodies[on]).unwrap();
         let mut said = String::new();
-        let got = run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
+        let got = if CAPS.contains(&(op, on)) { by_sectors(|| run(op, &s, &mut said)) } else { run(op, &s, &mut said) };
+        let got = got.map_err(|e| format!("threw {e}"));
         if let Some(f) = fault(op, on, &s, text("out"), text("says").trim(), said.trim(), &got) {
             wrong.push(format!("{op} {on}: {f}"));
         }

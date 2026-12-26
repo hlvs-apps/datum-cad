@@ -216,6 +216,14 @@ impl TransformedSurface {
     pub fn v_intervals(&self, s: Shape) -> Result<Vec<f64>> {
         Ok(self.surf.v_intervals(s)?)
     }
+    /// As [`GeomAdaptorSurface::u_spans`].
+    pub fn u_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        Ok(self.surf.u_spans(s)?)
+    }
+    /// As [`GeomAdaptorSurface::v_spans`].
+    pub fn v_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        Ok(self.surf.v_spans(s)?)
+    }
     /// UTrim / VTrim trim the transformed adaptor (results are plain GeomAdaptor_Surfaces).
     pub fn u_trim(&self, first: f64, last: f64, tol: f64) -> Result<GeomAdaptorSurface> {
         Ok(self.transformed_adaptor()?.u_trim(first, last, tol)?)
@@ -1001,6 +1009,24 @@ impl SurfaceAdaptor {
             SurfaceAdaptor::Transformed(s) => Ok(s.surf.v_intervals(sh)?),
             SurfaceAdaptor::Extrusion(s) => Ok(vec![s.first_v_parameter(), s.last_v_parameter()]),
             SurfaceAdaptor::Revolution(s) => s.basis.intervals(sh),
+        }
+    }
+    /// As [`GeomAdaptorSurface::u_spans`].
+    pub fn u_spans(&self, sh: Shape) -> Result<Vec<f64>> {
+        match self {
+            SurfaceAdaptor::Geom(s) => Ok(s.u_spans(sh)?),
+            SurfaceAdaptor::Transformed(s) => s.u_spans(sh),
+            SurfaceAdaptor::Extrusion(s) => s.basis.spans(sh),
+            SurfaceAdaptor::Revolution(_) => self.u_intervals(sh),
+        }
+    }
+    /// As [`GeomAdaptorSurface::v_spans`].
+    pub fn v_spans(&self, sh: Shape) -> Result<Vec<f64>> {
+        match self {
+            SurfaceAdaptor::Geom(s) => Ok(s.v_spans(sh)?),
+            SurfaceAdaptor::Transformed(s) => s.v_spans(sh),
+            SurfaceAdaptor::Extrusion(_) => self.v_intervals(sh),
+            SurfaceAdaptor::Revolution(s) => s.basis.spans(sh),
         }
     }
     /// UTrim. A transformed surface trims its transformed adaptor (the result is a plain GeomAdaptor_Surface).

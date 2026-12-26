@@ -44,7 +44,7 @@ use super::builder::{bind, degenerated_end, end_on_surf, is_degenerated, spine_o
 use super::builder_0::{
     bound_surf, compute_arete, compute_curves, compute_pcurv_geom, conexfaces, enlarge_box_by_edge,
     enlarge_box_by_surf_data, in_period, index_point_in_ds, int_traces, inter_plane_edge, kparticular, mkbound_curve,
-    mkbound_geom, mkbound_vec, mkbound_vec2d, perform_el_spine, reparam_pcurv, set_point_tolerance, solid_index,
+    mkbound_geom, mkbound_vec, mkbound_vec2d, perform_el_spine, reparam_pcurv, set_point_tolerance, solid_index, NearEdges,
 };
 use super::builder_1::surface_normal;
 use super::ch_fi3d::{concave_side, is_tangent_faces, next_side};
@@ -2156,13 +2156,16 @@ impl Builder {
         }
 
         // The distances of a chamfer are measured from the curve of the elementary spine.
-        let moves = (self.repaired && matches!(&*spine.get(), AnySpine::Chamf(_))).then_some(tolesp);
+        let near = match &*spine.get() {
+            AnySpine::Chamf(c) if self.repaired => Some(NearEdges { within: tolesp, reach: c.reach() }),
+            _ => None,
+        };
         for els in spine.get().el_spines() {
-            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false, moves)?;
+            perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, false, near)?;
         }
         if spine.get().mode() == ChamfMode::ConstThroatWithPenetrationChamfer {
             for els in spine.get().offset_el_spines() {
-                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true, moves)?;
+                perform_el_spine(&mut els.clone(), &mut spine.clone(), self.my_conti, tolesp, true, near)?;
             }
         }
         spine.change(|s| s.set_split_done(true));

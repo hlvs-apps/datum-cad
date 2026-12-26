@@ -151,6 +151,78 @@ fn call(s: &Shape, t: &Shape, sizes: &[f64], r: &mut Rng) -> String {
     }
 }
 
+/// The text of a body in which some of the numbers are others.
+fn damaged(text: &str, r: &mut Rng) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let head = lines.iter().position(|l| l.starts_with("Curve2ds")).unwrap_or(0);
+    for _ in 0..1 + r.next(3) {
+        for _ in 0..50 {
+            let k = head + 1 + r.next(lines.len() - head - 1);
+            let mut words: Vec<String> = lines[k].split(' ').map(str::to_string).collect();
+            let w = r.next(words.len());
+            // Mostly numbers with a point: whole ones are places, kinds and lengths of lists.
+            let Ok(x) = words[w].parse::<f64>() else { continue };
+            if !words[w].contains('.') && r.next(12) != 0 {
+                continue;
+            }
+            let other = [0.0, -x, 1.01 * x, x + 1e-3, x + 1.0, 1e10, 1e-8, 1e100][r.next(8)];
+            words[w] = if words[w].contains('.') { format!("{other:?}") } else { format!("{}", r.next(9)) };
+            lines[k] = words.join(" ");
+            break;
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Bodies whose curves, surfaces, ranges and points do not fit together. `OFFSET_GOLDEN`, `OFFSET_ONLY`, `OFFSET_CASES`
+/// and `OFFSET_FROM` as in `run`.
+fn run_damaged(cases: usize) {
+    let number = |v: &str| std::env::var(v).ok().and_then(|x| x.parse::<usize>().ok());
+    let bodies = golden(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_make_small".into()));
+    let first = number("OFFSET_FROM").unwrap_or(0);
+    let (from, to) = number("OFFSET_ONLY").map_or((first, first + number("OFFSET_CASES").unwrap_or(cases)), |k| (k, k + 1));
+    let (mut panics, mut unread) = (Vec::new(), 0);
+    for k in from..to {
+        let mut r = Rng(k as u64 * 104_729 + 7);
+        let text = damaged(bodies[r.next(bodies.len())]["in"].as_str().unwrap(), &mut r);
+        if number("OFFSET_ONLY").is_some() {
+            if let Some(d) = std::env::var_os("OCCT_DUMP") {
+                std::fs::write(std::path::Path::new(&d).join(format!("damaged_{k}.brep")), &text).unwrap();
+            }
+        }
+        let t = read(&bodies[r.next(bodies.len())]["in"]);
+        let start = std::time::Instant::now();
+        let of_text = catch_unwind(AssertUnwindSafe(|| occt_topo::brep_tools::read(&text).map(|x| x.shape)));
+        let s = match of_text {
+            Ok(Ok(s)) => s,
+            Ok(Err(_)) => {
+                unread += 1;
+                continue;
+            }
+            Err(_) => {
+                panics.push(format!("{k}: read"));
+                continue;
+            }
+        };
+        if std::env::var_os("OFFSET_SAY").is_some() {
+            eprintln!("case {k}");
+        }
+        // Some of them take OCCT and the port many minutes: those are left alone after a while.
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let e = catch_unwind(AssertUnwindSafe(|| call(&s, &t, &[1.0, -1.0, 0.3, -0.3, 2.0, -2.0, 0.0], &mut r)));
+            tell.send(e.is_ok())
+        });
+        match told.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok(true) => {}
+            Ok(false) => panics.push(k.to_string()),
+            Err(_) => println!("{k}: still at it after {} s", start.elapsed().as_secs()),
+        }
+    }
+    println!("{unread} of {} not read", to - from);
+    assert!(panics.is_empty(), "{} of {} panic: {panics:?}", panics.len(), to - from);
+}
+
 /// `OFFSET_ONLY` takes one case by its number; `OFFSET_CASES` how many there are, `OFFSET_FROM` the first one.
 fn run(cases: usize, sizes: &[f64]) {
     let number = |v: &str| std::env::var(v).ok().and_then(|x| x.parse::<usize>().ok());
@@ -195,6 +267,11 @@ fn some_broken_bodies() {
 #[ignore = "takes minutes"]
 fn broken_bodies() {
     run(20000, SIZES);
+}
+
+#[test]
+fn damaged_bodies() {
+    run_damaged(300);
 }
 
 /// Offsets that are no numbers, or beyond all sizes.

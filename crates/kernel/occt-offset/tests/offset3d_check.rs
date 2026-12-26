@@ -33,6 +33,44 @@ fn other_bodies_as_occt() {
     compare(&golden_name("offset3d_check"));
 }
 
+/// Enclosures, gears, letters on rods, pipes, drafted bodies, results of offsets, voids and inner parts, sheets, coils,
+/// conic borders, far away, tiny and huge, with offsets that are sizes of the body (`oracle/offset3d_second.cpp`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn second_bodies_as_occt() {
+    compare(&golden_name("offset3d_second"));
+}
+
+/// Bores beside seams, faces that are parts of spline surfaces, slanted prisms.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn bodies_beside_seams_as_occt() {
+    compare("offset3d_second_seams");
+}
+
+/// Spline faces without a tangent or a normal at a corner, along a border or in a whole part.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn folded_faces_as_occt() {
+    compare("offset3d_second_folded");
+}
+
+/// A body of `offset3d_fault_damaged`, in which one number was made another. Any result or error will do.
+fn damaged(name: &str) {
+    let c = golden("offset3d_fault_damaged").into_iter().find(|c| c["name"] == name).unwrap();
+    let _ = run(&read(&c["in"]), &c["runs"][0]);
+}
+
+#[test]
+fn an_edge_with_a_far_end_does_not_panic() {
+    damaged("far_end");
+}
+
+#[test]
+fn a_curve_with_a_far_knot_does_not_panic() {
+    damaged("far_knot");
+}
+
 /// Poles on turned, spline and Bezier surfaces, tubes, lofts that end in a point.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]

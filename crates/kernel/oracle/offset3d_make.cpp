@@ -1,6 +1,8 @@
 // BRepOffset_MakeOffset on the bodies of offset3d_common.hxx. A run: offset "o", join "j" (0 arc, 1 tangent, 2
 // intersection), "i": all faces with each other, "t": thickening, "r": edges inside faces are removed, "c": the closing
-// faces, "f": [face, offset] of a face with an offset of its own, "k": flat faces are not made plane. "e": the error,
+// faces, "f": [face, offset] of a face with an offset of its own, "k": flat faces are not made plane, "tol", "mode",
+// "self": the arguments of these names when they are not 1e-3, Skin and false, "before": the same body and object were
+// used with this offset before. "e": the error,
 // "x" for an exception. When it is done: "s": the text of the result, "m": what does not depend on the order of the
 // faces (numbers of solids, shells, faces, edges, vertices, closed shells; whether it is valid; volume, area; for each
 // face type, area, centre, sorted), "g", "h": for each subshape of the body the shapes by Generated and Modified, as
@@ -34,6 +36,9 @@ struct Run {
   std::vector<int> c;
   std::vector<std::pair<int, double>> f;
   int kept = 0;
+  double tol = 1e-3;
+  int mode = 0, self = 0;
+  double before = 0;
 };
 
 static int count(const TopoDS_Shape &s, TopAbs_ShapeEnum t) {
@@ -79,14 +84,25 @@ static std::string run(const std::string &t, const Run &r) {
   std::string o = "\"o\":" + num(r.o) + ",\"j\":" + std::to_string(r.j) + ",\"i\":" + std::to_string(r.i) + ",\"t\":" + std::to_string(r.t) + ",\"r\":" + std::to_string(r.r) + ",\"c\":" + iarr(r.c) + ",\"f\":[";
   for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
   o += r.kept ? "],\"k\":1" : "]";
+  if (r.tol != 1e-3) o += ",\"tol\":" + num(r.tol);
+  if (r.mode) o += ",\"mode\":" + std::to_string(r.mode);
+  if (r.self) o += ",\"self\":1";
+  if (r.before != 0) o += ",\"before\":" + num(r.before);
   std::string body = apart([&]() -> std::string {
-    alarm(200);
+    alarm(std::getenv("APART") ? 20 * std::atoi(std::getenv("APART")) : 200);
     TopoDS_Shape s = fromText(t);
     try {
       IMap fs;
       TopExp::MapShapes(s, TopAbs_FACE, fs);
       BRepOffset_MakeOffset m;
-      m.Initialize(s, r.o, 1e-3, BRepOffset_Skin, r.i, false, GeomAbs_JoinType(r.j), r.t, r.r);
+      if (r.before != 0) {
+        m.Initialize(s, r.before, 1e-3);
+        try {
+          m.MakeOffsetShape();
+        } catch (const Standard_Failure &) {
+        }
+      }
+      m.Initialize(s, r.o, r.tol, BRepOffset_Mode(r.mode), r.i, r.self, GeomAbs_JoinType(r.j), r.t, r.r);
       if (r.kept) m.AllowLinearization(false);
       for (int c : r.c) m.AddFace(TopoDS::Face(fs(c)));
       for (auto &f : r.f) m.SetOffsetOnFace(TopoDS::Face(fs(f.first)), f.second);

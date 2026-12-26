@@ -1146,16 +1146,15 @@ pub fn make_trimmed_curve2d(
 pub fn make_vector_with_magnitude(model: &StepModel, v: Ref<sg::Vector>, factors: &StepFactors) -> Result<Option<Vec3>> {
     let v = &model[v];
     let d = make_direction(model, v.orientation.or_null("the orientation of a vector")?)?;
-    valid(v.magnitude * factors.length_factor)?;
-    Ok(d.map(|d| Vec3::new(d.x(), d.y(), d.z()).multiplied(v.magnitude).multiplied(factors.length_factor)))
+    Ok(d.map(|d| Vec3::new(d.x(), d.y(), d.z()).multiplied(within_measure(v.magnitude)).multiplied(factors.length_factor)))
 }
 
 /// `StepToGeom::MakeVectorWithMagnitude2d`.
 pub fn make_vector_with_magnitude2d(model: &StepModel, v: Ref<sg::Vector>) -> Result<Option<Vec2d>> {
     let v = &model[v];
     let d = make_direction2d(model, v.orientation.or_null("the orientation of a vector")?)?;
-    valid(v.magnitude)?;
-    Ok(d.map(|d| Vec2d::new(d.x() * v.magnitude, d.y() * v.magnitude)))
+    let magnitude = within_measure(v.magnitude);
+    Ok(d.map(|d| Vec2d::new(d.x() * magnitude, d.y() * magnitude)))
 }
 
 /// `StepToGeom.cxx isValidReal`.
@@ -1179,6 +1178,12 @@ fn valid(value: f64) -> Result<f64> {
     } else {
         Err(StepError::raised(format!("{value} is beyond all measure")))
     }
+}
+
+/// The length of a vector. Only its direction counts, so one that is too large may be any other large one. OCCT makes a line
+/// without a direction of it.
+fn within_measure(magnitude: f64) -> f64 {
+    magnitude.clamp(-FARTHEST, FARTHEST)
 }
 
 /// `StepToGeom.cxx isValidPoint(gp_Pnt)`, for any point.
