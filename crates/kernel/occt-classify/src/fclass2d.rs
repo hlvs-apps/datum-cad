@@ -4,14 +4,14 @@
 
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, WireExplorer};
 use occt_extrema::gcpnts::QuasiUniformDeflection;
-use occt_geom::{Shape as Cont, SurfaceType};
+use occt_geom::{GeomSurface, Shape as Cont, SurfaceType};
 use occt_gp::precision::REAL_LAST;
 use occt_gp::{cmax, cmin, elclib, precision, Lin2d, Pnt2d, Vec2d};
 use occt_int2d::curve_tool::CurveTool;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
-use occt_topo::topods::{Edge, Face, Wire};
+use occt_topo::topods::{Edge, Face, Vertex, Wire};
 
 use crate::brep_class::FaceClassifier;
 use crate::util::dir2d_nc;
@@ -323,7 +323,7 @@ fn discretize_wire(
             }
             // The point it shares with the edge before is there.
             let is_there = match (seq.last(), order.first()) {
-                (Some(last), Some(&i)) if !first && corners => !leaves_gap(last, &c.value(discr.parameter(i)?)?),
+                (Some(last), Some(&i)) if !first && corners => !is_corner(f, wex.current_vertex(), last, &c.value(discr.parameter(i)?)?)?,
                 _ => !first,
             };
             for i in order.into_iter().skip(usize::from(is_there)) {
@@ -347,9 +347,18 @@ fn discretize_wire(
     Ok(sag)
 }
 
-/// Whether an edge ends in `a` and the next one begins somewhere else, in `b`.
-fn leaves_gap(a: &Pnt2d, b: &Pnt2d) -> bool {
-    a.distance(b) > precision::confusion()
+/// Whether an edge of the face ends in `a` and the next one begins somewhere else, in `b`, both at the vertex `v`. (Where
+/// the vertex does not reach them, or they are one place on two sides of a seam, the outline is broken, and OCCT's answer to
+/// that stays.)
+fn is_corner(f: &Face, v: &Vertex, a: &Pnt2d, b: &Pnt2d) -> Result<bool> {
+    if a.distance(b) <= precision::confusion() || v.is_null() {
+        return Ok(false);
+    }
+    let Some(s) = bt::surface_transformed(f)? else { return Ok(false) };
+    // (The curve in space ends within the tolerance of the vertex, and the one on the face as near to that.)
+    let (p, reach) = (bt::pnt(v), 2.0 * bt::tolerance_vertex(v));
+    let (a, b) = (s.d0(a.x(), a.y())?, s.d0(b.x(), b.y())?);
+    Ok(a.distance(&b) > precision::confusion() && a.distance(&p) <= reach && b.distance(&p) <= reach)
 }
 
 /// A coordinate moved by whole periods to the first place not below `min`.
@@ -497,9 +506,11 @@ impl FClass2d {
                     }
                     if firstpoint == 2 {
                         let start = c2.value(u)?;
-                        if corners && seq.last().is_some_and(|last| leaves_gap(last, &start)) {
-                            nbpnts += 1;
-                            seq.push(start);
+                        if let Some(last) = seq.last().filter(|_| corners) {
+                            if is_corner(&f, wex.current_vertex(), last, &start)? {
+                                nbpnts += 1;
+                                seq.push(start);
+                            }
                         }
                         u += du;
                     }

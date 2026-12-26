@@ -1101,7 +1101,8 @@ impl PaveFiller {
         let mut on_line = self.context.is_vertex_on_line_tol(&v, tol_v, ic, tol_line)?;
         if let Some((kind, all)) = extend.filter(|_| on_line.is_none() && !self.verts_to_avoid_extension.contains(&nv)) {
             let mut extra_tol = tol_v;
-            if !leads_to(all, &bt::pnt(&v), ic, 10.0 * tol_line)? && self.extended_tolerance(nv, mi, &mut extra_tol, kind)? {
+            let is_other_end = !self.is_as_occt && leads_to(all, &bt::pnt(&v), ic, 10.0 * tol_line)?;
+            if !is_other_end && self.extended_tolerance(nv, mi, &mut extra_tol, kind)? {
                 on_line = self.context.is_vertex_on_line_tol(&v, extra_tol, ic, tol_line)?;
                 if let Some(p) = on_line.map(|t| ic.d0(t)).transpose()?.flatten() {
                     tol_v = p.distance(&bt::pnt(&v));

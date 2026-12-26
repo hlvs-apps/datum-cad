@@ -353,11 +353,14 @@ impl PaveFiller {
 
         // 2. Intersection. Not in OCCT: it does not hold two vertices of one argument against each other, and where the
         // ends of an edge have grown over it, it drops the edge and leaves its ends two. So a line in several pieces that
-        // are too short came apart.
+        // are too short came apart. (A self check only asks whether there is a line: it is not to become a point.)
+        let joins = !self.is_as_occt && self.self_check.is_none();
         let mut pf;
         loop {
             occt_parallel::tick();
-            in_front(&mut ls, &one_place);
+            if joins {
+                in_front(&mut ls, &one_place);
+            }
             pf = PaveFiller::new();
             pf.is_as_occt = self.is_as_occt;
             pf.set_is_primary(false);
@@ -368,6 +371,9 @@ impl PaveFiller {
             if pf.has_errors() {
                 self.options.add_error(AlertKind::PostTreatFF);
                 return Ok(dm_ex_edges);
+            }
+            if !joins {
+                break;
             }
             let known = one_place.len();
             for (shape, _) in s.shapes.iter() {
