@@ -369,6 +369,10 @@ impl DS {
                 let Some(mut v) = v_shape.as_vertex() else {
                     continue;
                 };
+                // A vertex that was seen first inside a face says neither end of a closed edge (DEPARTURES.md).
+                if vertex_indices.len() == 1 && !matches!(v.orientation(), Orientation::Forward | Orientation::Reversed) {
+                    v.set_orientation(Orientation::Forward);
+                }
                 let v_param = if v_info.has_flag() {
                     compute_parameter(&v, &edge)?
                 } else {
