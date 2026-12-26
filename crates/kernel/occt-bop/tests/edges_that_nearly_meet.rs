@@ -44,6 +44,8 @@ fn boolean(a: &Shape, b: &Shape, op: Operation) -> Result<Shape, String> {
     if o.has_errors() { Err(format!("{:?}", o.report())) } else { Ok(o.shape().clone()) }
 }
 
+// (The angles are those with which the four refused pairs were found.)
+#[allow(clippy::approx_constant)]
 #[test]
 fn an_edge_that_dips_into_an_edge() {
     let mut rng = Rng(45);

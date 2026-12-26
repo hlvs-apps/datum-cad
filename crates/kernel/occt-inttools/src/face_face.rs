@@ -313,9 +313,12 @@ impl FaceFace {
                 Ok(known) => (known, None),
                 Err(e) => (false, Some(e)),
             };
-            // (That two quadrics lie in one place is read off their numbers.)
-            let one_place = self.my_tangent_faces && is_quadric(type1) && is_quadric(type2);
-            if !known || !is_conic(type1, type2) && !one_place {
+            // (That two surfaces lie in one place all over is read off their numbers.)
+            let quadrics = is_quadric(type1) && is_quadric(type2);
+            let one_place = if quadrics { self.my_tangent_faces } else { crossings::in_one_place(&s1, &s2, self.my_tol) };
+            if one_place && !known {
+                self.my_seq_of_curve.clear();
+            } else if !known || !is_conic(type1, type2) && !one_place {
                 self.find_lost(known, why, [hs1.clone(), hs2.clone()], ctx)?;
             }
             self.my_is_done = true;

@@ -12,6 +12,7 @@ mod edge;
 mod fit;
 mod nodes;
 mod pair;
+mod same;
 mod twins;
 
 use std::collections::VecDeque;
@@ -34,6 +35,7 @@ pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
 pub(crate) use nodes::to_nodes;
 use pair::{apart, judge, Verdict};
+pub(crate) use same::in_one_place;
 use twins::Rect;
 pub(crate) use twins::Twins;
 
