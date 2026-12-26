@@ -3,9 +3,13 @@
 //! away from solids. The faces beside a feature are extended and cut with each other and with their own borders; from
 //! these and the other faces the solids are built anew. A feature that cannot be taken away stays, with a warning.
 
+use std::sync::Arc;
+
 use occt_bnd::BndBox;
 use occt_bopds::{GlueEnum, ShapeSet};
 use occt_brepbuilder2::brep_lib::extend_face;
+use occt_brepbuilder2::modifier::Copy;
+use occt_geom::{GeomSurface, HSurface};
 use occt_shapeupgrade::UnifySameDomain;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{map_shapes, map_shapes_all, map_shapes_and_ancestors};
@@ -552,15 +556,25 @@ impl FillGap {
         adjacent
     }
 
-    /// The faces grow on each side by the diagonal of the box of the feature.
+    /// The faces grow on each side by the diagonal of the box of the feature. Not in OCCT: of the faces of one closed
+    /// surface only the first keeps the surface, each other one gets a copy. They grow round it until they lie on each
+    /// other, a period apart; an edge has one curve on a surface, so it would lie outside one of them.
     fn extend_adjacent_faces(&mut self, adjacent: &IndexedMapOfShape) -> Result<IndexedDataMapOfShape<Face>> {
         let mut feature_box = BndBox::new();
         occt_bnd::brep_bnd_lib::add(&self.feature, &mut feature_box, true)
             .map_err(|_| Error::Failed("BRepBndLib::Add"))?;
         let length = feature_box.square_extent().sqrt();
         let mut extended = IndexedDataMapOfShape::new();
+        let mut closed: Vec<HSurface> = Vec::new();
         for f in adjacent.iter() {
-            let f_ext = extend_face(&Face::try_from(f.clone())?, length, [true; 4])?;
+            let mut f_ext = extend_face(&Face::try_from(f.clone())?, length, [true; 4])?;
+            if let Some(s) = bt::surface(&f_ext).0.filter(|s| s.is_u_closed() || s.is_v_closed()) {
+                if closed.iter().any(|c| Arc::ptr_eq(c, &s)) {
+                    f_ext = Face::try_from(Copy::new(f_ext.as_shape(), true)?.shape()?.clone())?;
+                } else {
+                    closed.push(s);
+                }
+            }
             self.history.add_modified(f, &f_ext);
             extended.add(f, f_ext);
         }

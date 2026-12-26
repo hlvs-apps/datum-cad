@@ -204,6 +204,32 @@ fn a_hollow_that_touches_a_wall_from_within_keeps_its_edges() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// The window of Viviani: a drum through the middle of a ball touches it from within, and the line where they cross runs
+/// through that point to and fro. Where the pole of the ball lies there, the line has an angle of its own at its end.
+#[test]
+fn a_drum_touches_a_ball_from_within_at_its_pole() {
+    let common = 16. / 3. * (PI / 2. - 2. / 3.);
+    let (ball, drum) = (ball([0.; 3], 2.).0, drum([1., 0., 0.], [0., 0., 1.], 1., 5.).0);
+    for angle in [-PI / 2., PI / 2., 0.] {
+        let mut turn = Trsf::new();
+        turn.set_rotation(&Ax1::new(Pnt::new(0., 0., 0.), Dir::new(0., 1., 0.).unwrap()), angle);
+        for at in [Trsf::new(), place(0), place(1)] {
+            let ball = ball.moved(&Location::new(&turn)).moved(&Location::new(&at));
+            for (op, right) in [
+                (Operation::Common, common),
+                (Operation::Fuse, 5. * PI + 32. / 3. * PI - common),
+                (Operation::Cut, 32. / 3. * PI - common),
+            ] {
+                let mut x = BooleanOperation::with_shapes(ball.clone(), drum.moved(&Location::new(&at)), op);
+                x.build();
+                assert!(!x.has_errors(), "{angle} {op:?} {:?}", x.report().errors().iter().map(|a| (a.kind, a.why.clone())).collect::<Vec<_>>());
+                let volume = occt_gprop::brep_gprop::volume_properties_eps(x.shape(), 1e-9, false, false).unwrap().0.mass();
+                assert!((volume - right).abs() < 1e-6, "{angle} {op:?} {volume}, right {right}");
+            }
+        }
+    }
+}
+
 /// A pin in a bore, a ring in its groove, a ball in its seat: two faces that touch along a line, or lie in one place all over.
 /// The bounds of their pieces do not tell them apart, their distance does. The same as splines: then OCCT finds only
 /// stretches of the line, by the last digits.

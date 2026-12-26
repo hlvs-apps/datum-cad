@@ -112,6 +112,7 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     }
     let mut app = WLApprox::new();
     for _ in 0..ROUNDS {
+        angles_in_poles(two, &mut all);
         let mut line = LineOn2S::new();
         for Point { p, x, .. } in &all {
             let mut on = PntOn2S::new();
@@ -154,6 +155,26 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         }
     }
     Ok(None)
+}
+
+/// The end of a line may be the pole of a ball or the tip of a cone, and any angle is right for that point. The curve needs
+/// the one with which the line comes there: it goes on as at the three points beside it.
+fn angles_in_poles(two: &Two<'_>, all: &mut [Point]) {
+    let last = all.len() - 1;
+    if last < 3 {
+        return;
+    }
+    for at in [[0, 1, 2, 3], [last, last - 1, last - 2, last - 3]] {
+        let Some(g) = two.ders(&all[at[0]].x) else { continue };
+        let far = at.map(|i| length(sub(all[i].p, all[at[0]].p)));
+        for k in [0, 2] {
+            // (No angle moves the point by as much as the tolerance then.)
+            if length(g.d[k]) < 0.1 * occt_gp::precision::confusion() && far[0] < far[1] && far[1] < far[2] && far[2] < far[3] {
+                let share = |i: usize| [1, 2, 3].iter().filter(|&&j| j != i).map(|&j| far[j] / (far[j] - far[i])).product::<f64>();
+                all[at[0]].x[k] = (1..4).map(|i| share(i) * all[at[i]].x[k]).sum();
+            }
+        }
+    }
 }
 
 /// The points that a curve is laid along: none beside a node, where they lie to and fro, none twice, and more in a bend.
