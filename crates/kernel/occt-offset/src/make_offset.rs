@@ -2743,7 +2743,7 @@ pub fn get_enlarged_faces(
 /// `BuildShellsCompleteInter`: the shells round the volume that the faces enclose, or nothing when there is none.
 pub fn build_shells_complete_inter(the_lf: &[Shape], the_image: &mut Image) -> Result<Option<Shape>> {
     let make_volume = |lf: Vec<Shape>, intersect: bool| -> MakerVolume {
-        let mut mv = MakerVolume::new();
+        let mut mv = MakerVolume::as_occt();
         mv.builder.set_arguments(lf);
         mv.set_intersect(intersect);
         mv.set_avoid_internal_shapes(true);

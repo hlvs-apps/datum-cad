@@ -96,6 +96,8 @@ pub struct ArgumentAnalyzer {
     pub merge_edge_mode: bool,
     pub continuity_mode: bool,
     pub curve_on_surface_mode: bool,
+    /// See [`CheckerSI::as_occt`].
+    as_occt: bool,
     run_parallel: bool,
     fuzzy_value: f64,
     result: Vec<CheckResult>,
@@ -124,11 +126,17 @@ impl ArgumentAnalyzer {
             merge_edge_mode: false,
             continuity_mode: false,
             curve_on_surface_mode: false,
+            as_occt: false,
             run_parallel: occt_bopds::Options::get_parallel_mode(),
             fuzzy_value: precision::confusion(),
             result: Vec::new(),
             failure: None,
         }
+    }
+
+    /// With the self check of OCCT, which does not look for lines that its intersector loses: see [`CheckerSI::as_occt`].
+    pub fn as_occt() -> Self {
+        ArgumentAnalyzer { as_occt: true, ..Self::new() }
     }
 
     pub fn set_shape1(&mut self, s: Shape) {
@@ -250,7 +258,7 @@ impl ArgumentAnalyzer {
             if self.empty[i] {
                 continue;
             }
-            let mut checker = CheckerSI::new();
+            let mut checker = if self.as_occt { CheckerSI::as_occt() } else { CheckerSI::new() };
             checker.set_arguments(vec![s.clone()]);
             checker.set_run_parallel(self.run_parallel);
             checker.set_fuzzy_value(self.fuzzy_value);

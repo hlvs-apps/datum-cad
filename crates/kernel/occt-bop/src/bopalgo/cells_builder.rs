@@ -127,13 +127,7 @@ impl CellsBuilder {
 
     pub fn perform(&mut self) {
         self.builder.report.clear();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(self.builder.arguments.clone());
-        pf.set_run_parallel(self.builder.run_parallel);
-        pf.set_fuzzy_value(self.builder.fuzzy_value);
-        pf.set_non_destructive(self.builder.non_destructive);
-        pf.set_glue(self.builder.glue);
-        pf.set_use_obb(self.builder.use_obb);
+        let mut pf = self.builder.new_filler(self.builder.arguments.clone());
         pf.perform();
         self.perform_with_filler(pf);
     }

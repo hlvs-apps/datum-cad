@@ -31,7 +31,7 @@ const CUTS: usize = 4;
 
 impl Trim {
     pub fn new(face: &Face) -> Result<Trim> {
-        let class = FClass2d::new(face, bt::tolerance_face(face))?;
+        let class = FClass2d::with_corners(face, bt::tolerance_face(face))?;
         let mut trim = Trim { class, curves: Vec::new(), border: Vec::new() };
         for e in Explorer::find(face.as_shape(), ShapeEnum::Edge) {
             let (Some(c), from, to, _) = bt::curve_on_surface(&Edge::from_shape_unchecked(e), face) else {

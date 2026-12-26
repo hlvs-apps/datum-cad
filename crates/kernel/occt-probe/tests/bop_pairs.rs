@@ -39,7 +39,7 @@ fn is_same(port: &str, occt: &str) -> bool {
 
 /// The first line that differs, if there is one.
 fn first_difference(port: &str, occt: &str) -> Option<String> {
-    let mut mine = port.lines().filter(|l| !l.starts_with("version") && !l.starts_with("seconds") && !l.starts_with("end "));
+    let mut mine = port.lines().filter(|l| !l.starts_with("version") && !l.starts_with("seconds") && !l.starts_with("end ") && !l.starts_with("exact "));
     let mut theirs = occt.lines();
     for n in 1.. {
         match (mine.next(), theirs.next()) {

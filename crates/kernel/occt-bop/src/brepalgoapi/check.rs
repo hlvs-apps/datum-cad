@@ -51,7 +51,7 @@ impl Check {
 
     /// `Perform()`, again after an option was changed.
     pub fn perform(&mut self) {
-        let mut a = ArgumentAnalyzer::new();
+        let mut a = ArgumentAnalyzer::as_occt();
         a.set_shape1(self.shapes[0].clone());
         a.set_shape2(self.shapes[1].clone());
         a.operation = self.operation;

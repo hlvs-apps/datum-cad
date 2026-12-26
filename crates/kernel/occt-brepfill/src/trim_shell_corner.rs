@@ -169,7 +169,7 @@ impl TrimShellCorner {
             shells.push(shell.into_shape());
         }
 
-        let mut pf = PaveFiller::new();
+        let mut pf = PaveFiller::as_occt();
         pf.set_arguments(shells);
         if max_tol < 1.005 * confusion() {
             pf.set_fuzzy_value(pf.fuzzy_value().max(4.0 * confusion()));

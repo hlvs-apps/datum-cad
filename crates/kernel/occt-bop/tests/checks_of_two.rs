@@ -36,7 +36,7 @@ fn run(name: &str) {
         cases += 1;
         use Operation::*;
         for (k, op) in [Common, Fuse, Cut, Cut21, Section, Unknown].into_iter().enumerate() {
-            let mut a = ArgumentAnalyzer::new();
+            let mut a = ArgumentAnalyzer::as_occt();
             a.set_shape1(shapes[0].clone());
             a.set_shape2(shapes[1].clone());
             a.operation = op;

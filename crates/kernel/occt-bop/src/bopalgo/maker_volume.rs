@@ -48,6 +48,13 @@ impl MakerVolume {
         }
     }
 
+    /// See [`Builder::as_occt`].
+    pub fn as_occt() -> Self {
+        let mut x = Self::new();
+        x.builder = Builder::as_occt();
+        x
+    }
+
     pub fn clear(&mut self) {
         self.builder.clear();
         self.intersect = true;
@@ -89,23 +96,17 @@ impl MakerVolume {
     pub fn perform(&mut self) {
         let b = &mut self.builder;
         b.report.clear();
-        let mut pf = PaveFiller::new();
-        if self.intersect {
-            pf.set_arguments(b.arguments.clone());
-        } else {
+        let mut arguments = b.arguments.clone();
+        if !self.intersect {
             // One compound as the only argument: nothing is intersected.
             let args = BRepBuilder.make_compound().into_shape();
             if b.arguments.iter().any(|s| BRepBuilder.add(&args, s).is_err()) {
                 b.report.add_error(BopAlertKind::BuilderFailed);
                 return;
             }
-            pf.set_arguments(vec![args]);
+            arguments = vec![args];
         }
-        pf.set_run_parallel(b.run_parallel);
-        pf.set_fuzzy_value(b.fuzzy_value);
-        pf.set_non_destructive(b.non_destructive);
-        pf.set_glue(b.glue);
-        pf.set_use_obb(b.use_obb);
+        let mut pf = b.new_filler(arguments);
         pf.perform();
         // BOPAlgo_Builder::PerformInternal: an exception is the alert that the builder has failed.
         self.builder.report.clear();

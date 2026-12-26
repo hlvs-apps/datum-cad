@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 
 use occt_gp::{Pnt, Trsf};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
-use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Sheet, What};
+use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Seen, Sheet, Side, What};
 
 use crate::{Error, Result};
 
@@ -23,11 +23,17 @@ pub struct Place {
 
 /// The nearest place of `a` and `b`, which stands moved by `place` in the frame of `a`. Nothing if one has no corner, edge
 /// or face. It is the distance of two real points; nowhere are the bodies nearer by more than a ten thousandth of it, or
-/// than 0.0001 mm. (Of two that are as near all along, such as a pin in its hole, that is known to some 0.001 mm.)
+/// than 0.0001 mm. (Of two that are as near all along, such as a pin in its hole, that is known to 0.001 mm.) An error where
+/// that is not certain after [`MOST`] pairs of pieces.
 ///
 /// This is about the surfaces of the bodies: of two that lie one in the other it is the distance to the wall.
 pub fn nearest(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
-    Search::new(a, b, place, f64::INFINITY, 0.0).run()
+    let mut search = Search::new(a, b, place, f64::INFINITY, 0.0);
+    let found = search.run()?;
+    if search.unsettled() {
+        return Err(Error::NotDone("how far two shapes are apart could not be told"));
+    }
+    Ok(found)
 }
 
 /// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest. An error where
@@ -42,7 +48,7 @@ pub fn within_counted(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<(O
     // (The first number above it: two that are just as far apart as it are within it.)
     let mut search = Search::new(a, b, place, reach.next_up(), reach);
     let found = search.run()?;
-    if found.is_none() && search.looks > MOST {
+    if found.is_none() && search.unsettled() {
         return Err(Error::NotDone("whether two shapes come so near could not be told"));
     }
     Ok((found, search.count))
@@ -70,9 +76,15 @@ const FOR_A_CROSSING: usize = 5_000;
 /// So many pairs of pieces are looked at with full care. Bodies that are as near all along (a pin in its hole) have no end
 /// of pairs that may be nearest; from here on ever less is taken for no difference: 0.001 mm after ten times as many.
 const CAREFUL: usize = 5_000;
+/// From so many pairs on it is worth to ask how surfaces without a formula are bent, and the search takes for no difference
+/// what it may.
+const FOR_SHEETS: usize = 500;
 /// The same for how often Newton's method ends in a place that is just as near as the best one.
 const AS_NEAR: usize = 50;
-/// And after so many the best place found is the answer.
+/// But never more than this (mm), or this part of the distance.
+const LOOSE: f64 = 1e-3;
+const LOOSE_PART: f64 = 1e-4;
+/// After so many pairs the search ends, and nothing is known but the places it found.
 const MOST: usize = 1_000_000;
 /// For pieces of two parts that come for the first time.
 const TRY_NOW: u8 = u8::MAX;
@@ -171,11 +183,12 @@ impl<'a> Search<'a> {
         };
         let most = if self.through { FOR_A_CROSSING } else { MOST };
         self.consider(a, b, TRY_NOW)?;
-        while let Some(pair) = self.pairs.pop() {
+        while let Some(pair) = self.pairs.peek() {
             occt_parallel::tick();
             if self.is_enough() || pair.least >= self.limit() || self.looks > most {
                 break;
             }
+            let Some(pair) = self.pairs.pop() else { break };
             self.look_into(pair)?;
         }
         Ok(self.found)
@@ -230,7 +243,19 @@ impl<'a> Search<'a> {
         }
         let tired = (self.looks as f64 / CAREFUL as f64).max(self.as_near as f64 / AS_NEAR as f64);
         let same = SAME.max(1e-4 * self.best.min(1.0));
-        self.best - if tired > 1.0 { same + 1e-6 * tired * tired * tired } else { same }
+        let loose = if tired > 1.0 { 1e-6 * tired * tired * tired } else { 0.0 };
+        self.best - (same + loose).min(self.loosest().max(same))
+    }
+
+    /// The bodies may be nearer than the place that was found by no more than this.
+    fn loosest(&self) -> f64 {
+        LOOSE.max(LOOSE_PART * self.best)
+    }
+
+    /// Whether the search has ended though something that was left may be nearer than what was found.
+    fn unsettled(&self) -> bool {
+        let left = self.pairs.peek().map_or(f64::INFINITY, |pair| pair.least);
+        !self.is_enough() && left < self.limit()
     }
 
     /// Two pieces, or whole parts: worth a look?
@@ -255,6 +280,14 @@ impl<'a> Search<'a> {
         if length(between) - a.reach - b.reach >= limit {
             return Ok(());
         }
+        if let (Some(c), Some(d)) = (self.a.part_of(a).and_then(|p| p.carrier.as_ref()), self.b.part_of(b).and_then(|p| p.carrier.as_ref())) {
+            let place = &self.place;
+            if c.apart(a, d, |v| place.point(v), |v| place.turned(v)) >= limit
+                || d.apart(b, c, |v| place.point_back(v), |v| place.turned_back(v)) >= limit
+            {
+                return Ok(());
+            }
+        }
         let gap = Gap::new(a, b, &self.place, between);
         if let (Some(p), Some(q)) = (a.piece(), b.piece()) {
             if gap.off == 0.0 {
@@ -266,7 +299,7 @@ impl<'a> Search<'a> {
             }
         }
         let (least, flat, at) = gap.measured(limit);
-        if least < limit && !self.beside_a_carrier(a, b, limit) {
+        if least < limit && !self.beside_a_carrier(a, b, limit) && !self.beside_a_sheet(a, b, limit)? {
             let holds = match (a.piece(), b.piece()) {
                 (Some(p), Some(q)) => gap.holds([p, q], a.count, &self.place, limit),
                 _ => Holds::Unknown,
@@ -290,16 +323,28 @@ impl<'a> Search<'a> {
     /// Whether one of two bent pieces is as far as `limit` from all of the surface of the other.
     fn beside_a_carrier(&self, a: &'a Node, b: &'a Node, limit: f64) -> bool {
         let (Some(p), Some(q)) = (a.piece(), b.piece()) else { return false };
-        // (Where nothing is known yet every place counts.)
-        if a.off + b.off < 0.01 * limit || limit == f64::INFINITY {
+        // (Where nothing is known yet every place counts. Pieces as flat as that tell it themselves.)
+        if limit == f64::INFINITY || a.off + b.off < 0.25 * (self.best - limit) {
             return false;
         }
-        // (What is left out here is not looked into again, so hardly anything counts as no difference.)
-        let limit = self.best - 0.01 * (self.best - limit);
+        // (What is left out here is not looked into again, so hardly anything counts as no difference as long as that is cheap.)
+        let limit = if self.looks > FOR_SHEETS { limit } else { self.best - 0.01 * (self.best - limit) };
         let carrier = |body: &'a Body, node| body.part_of(node).and_then(|part| part.carrier);
         let place = &self.place;
         carrier(self.a, a).is_some_and(|c| c.least(b, q, |v| place.point(v), |v| place.turned(v), limit) >= limit)
             || carrier(self.b, b).is_some_and(|c| c.least(a, p, |v| place.point_back(v), |v| place.turned_back(v), limit) >= limit)
+    }
+
+    /// The same for surfaces without a formula, by how each is bent where the middle of the other is nearest to it. Two that
+    /// run beside each other are told apart by that long before their pieces are flat.
+    fn beside_a_sheet(&self, a: &'a Node, b: &'a Node, limit: f64) -> Result<bool> {
+        if self.looks < FOR_SHEETS || limit == f64::INFINITY || a.off + b.off < 0.25 * (self.best - limit) {
+            return Ok(false);
+        }
+        let Some([(p, on, x), (q, to, y)]) = self.sides(a, b) else { return Ok(false) };
+        let (there, back) = (Side::There(&self.place), Side::Back(&self.place));
+        Ok(q.carrier.is_none() && x.half[0] > 0.0 && Seen::is_beside(on, a, x, to, (b, y), &back, limit)?
+            || p.carrier.is_none() && y.half[0] > 0.0 && Seen::is_beside(to, b, y, on, (a, x), &there, limit)?)
     }
 
     fn sides(&self, a: &'a Node, b: &'a Node) -> Option<Sides<'a>> {

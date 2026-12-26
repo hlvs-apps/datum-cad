@@ -71,3 +71,19 @@
 {"name": "231-slant-common", "run": ["body", "(common (nurbs (sphere 8.708)) (rot 0 1 0 40 (move 0.2 0.1 8.5 (cyl 0.8 5))))"], "volume": 0.37541552, "within": 0.000107}
 {"name": "231-slant-fuse", "run": ["body", "(fuse (nurbs (sphere 8.708)) (rot 0 1 0 40 (move 0.2 0.1 8.5 (cyl 0.8 5))))"], "volume": 2775.62574, "within": 0.0339}
 {"name": "231-slant-cut", "run": ["body", "(cut (nurbs (sphere 8.708)) (rot 0 1 0 40 (move 0.2 0.1 8.5 (cyl 0.8 5))))"], "volume": 2765.5726, "within": 0.0304}
+# A face that ends at a seam and is cut again; rings joined with their mirror images (bench/random_bodies.py found them).
+{"name": "seam-half-ring", "run": ["body", "(fuse (cut (rot 0 0 1 231.0276 (ering 7.0862 2.089 3.7224 360)) (move -6.513 6.2396 2.2387 (rot 0.8552 -0.1383 1 131.9356 (ellext 5.9223 14.4172 10.0539)))) (move -3.397 -0.776 0.2657 (cyl 15.0095 18.3185)))"], "volume": 13348.0436, "within": 0.267}
+{"name": "seam-bored-drum", "run": ["body", "(fuse (cut (move 0.3707 -1.3564 -6.0392 (cyl 5.5158 13.2841)) (move -2.8779 2.211 -1.2361 (torus 9.376 2.9086))) (move 5.7126 6.5899 1.0779 (sphere 5.8629)))"], "volume": 1895.85391, "within": 0.0379}
+{"name": "seam-two-ellipses", "run": ["body", "(cut (fuse (move 1.7275 -2.8207 -0.3816 (rot -0.6041 -0.2684 1 83.7173 (ellext 4.3858 2.0687 5.5183))) (move 2.6026 -1.8357 -0.832 (rot -0.216 -0.127 1 140.6841 (ellext 3.5024 2.1783 4.7047)))) (move -37 -18.5 -18.5 (box 37 37 37)))"], "volume": 124.84819, "within": 0.0025}
+{"name": "mirrored-ering-0", "run": ["body", "(fuse (move 0.5 0 0 (rot 0 0 1 0 (ering 11 2 3.5 360))) (mirrorx (move 0.5 0 0 (rot 0 0 1 0 (ering 11 2 3.5 360)))))"], "volume": 1825.65439, "within": 0.0365}
+{"name": "mirrored-torus-0", "run": ["body", "(fuse (move 0.5 0 0 (rot 0 0 1 0 (torus 11 2))) (mirrorx (move 0.5 0 0 (rot 0 0 1 0 (torus 11 2)))))"], "volume": 1043.23232, "within": 0.0246}
+{"name": "mirrored-ering-1", "run": ["body", "(fuse (move 5 0 0 (rot 0 0 1 0 (ering 11 2 3.5 360))) (mirrorx (move 5 0 0 (rot 0 0 1 0 (ering 11 2 3.5 360)))))"], "volume": 2854.00351, "within": 0.078}
+{"name": "mirrored-torus-1", "run": ["body", "(fuse (move 5 0 0 (rot 0 0 1 0 (torus 11 2))) (mirrorx (move 5 0 0 (rot 0 0 1 0 (torus 11 2)))))"], "volume": 1630.86088, "within": 0.0438}
+{"name": "mirrored-ering-2", "run": ["body", "(fuse (move 0.5 0 0 (rot 0 0 1 30 (ering 11 2 3.5 360))) (mirrorx (move 0.5 0 0 (rot 0 0 1 30 (ering 11 2 3.5 360)))))"], "volume": 1825.65439, "within": 0.0365}
+{"name": "mirrored-torus-2", "run": ["body", "(fuse (move 0.5 0 0 (rot 0 0 1 30 (torus 11 2))) (mirrorx (move 0.5 0 0 (rot 0 0 1 30 (torus 11 2)))))"], "volume": 1043.23232, "within": 0.0246}
+{"name": "mirrored-ering-3", "run": ["body", "(fuse (move 9 0 0 (rot 0 0 1 30 (ering 11 2 3.5 360))) (mirrorx (move 9 0 0 (rot 0 0 1 30 (ering 11 2 3.5 360)))))"], "volume": 2873.64473, "within": 0.0575}
+{"name": "mirrored-torus-3", "run": ["body", "(fuse (move 9 0 0 (rot 0 0 1 30 (torus 11 2))) (mirrorx (move 9 0 0 (rot 0 0 1 30 (torus 11 2)))))"], "volume": 1642.0819, "within": 0.0516}
+{"name": "mirrored-ering-4", "run": ["body", "(fuse (move 2.5 -1 0 (rot 0 0 1 97.0707 (ering 11 2 3.5 360))) (mirrorx (move 2.5 -1 0 (rot 0 0 1 97.0707 (ering 11 2 3.5 360)))))"], "volume": 2686.46519, "within": 0.0537}
+{"name": "mirrored-torus-4", "run": ["body", "(fuse (move 2.5 -1 0 (rot 0 0 1 97.0707 (torus 11 2))) (mirrorx (move 2.5 -1 0 (rot 0 0 1 97.0707 (torus 11 2)))))"], "volume": 1535.12456, "within": 0.0307}
+{"name": "mirrored-ering-5", "run": ["body", "(fuse (move 11 3 0 (rot 0 0 1 30 (ering 11 2 3.5 360))) (mirrorx (move 11 3 0 (rot 0 0 1 30 (ering 11 2 3.5 360)))))"], "volume": 2852.23977, "within": 0.156}
+{"name": "mirrored-torus-5", "run": ["body", "(fuse (move 11 3 0 (rot 0 0 1 30 (torus 11 2))) (mirrorx (move 11 3 0 (rot 0 0 1 30 (torus 11 2)))))"], "volume": 1629.85561, "within": 0.0326}

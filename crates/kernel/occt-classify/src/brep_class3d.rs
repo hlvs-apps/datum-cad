@@ -451,7 +451,7 @@ impl SolidExplorer {
             }
             // OCCT's `while (APointExist)`: the flag never changes in the loop, every exit is a return.
             if exist {
-                let classifier = FClass2d::new(&face, precision::confusion())?;
+                let classifier = FClass2d::with_corners(&face, precision::confusion())?;
                 let s = BRepAdaptorSurface::new(&face, false)?;
                 loop {
                     occt_parallel::tick();
@@ -640,7 +640,7 @@ impl SolidExplorer {
             let faces = faces_of(&self.shape);
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
-                    let cls = FClass2d::new(face0, precision::confusion())?;
+                    let cls = FClass2d::with_corners(face0, precision::confusion())?;
                     if cls.perform_infinite_point()? == State::In {
                         restr = false;
                         let k = self.inter_index(face0);

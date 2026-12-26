@@ -13,7 +13,7 @@ use occt_topo::{Shape, ShapeEnum};
 use crate::bopalgo::algo::{Algo, PISteps};
 use crate::bopalgo::alerts::{AlertKind, Report};
 use crate::bopalgo::options::Options;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::bopds::{Iterator as BOPDSIterator, Pair, DS};
 
 /// Gluing mode (`BOPAlgo_GlueEnum`).
@@ -88,6 +88,8 @@ pub struct PaveFiller {
     pub(crate) glue: GlueEnum,
     /// The level of check of `BOPAlgo_CheckerSI`, when this is its base.
     pub(crate) self_check: Option<i32>,
+    /// See [`PaveFiller::as_occt`].
+    pub(crate) is_as_occt: bool,
     /// The step that failed and why, when `IntersectionFailed` was added.
     failure: Option<String>,
 }
@@ -116,8 +118,20 @@ impl PaveFiller {
             avoid_build_pcurve: false,
             glue: GlueEnum::Off,
             self_check: None,
+            is_as_occt: false,
             failure: None,
         }
+    }
+
+    /// Not in OCCT: for callers that are no boolean and are to have the very result of OCCT. It crosses edges and faces as
+    /// OCCT does, without the search for lost crossings (see [`occt_inttools::FaceFace::set_as_occt`]), and pairs that it cannot
+    /// cross leave a warning.
+    pub fn as_occt() -> Self {
+        Self { is_as_occt: true, ..Self::new() }
+    }
+
+    pub fn is_as_occt(&self) -> bool {
+        self.is_as_occt
     }
 
     pub fn set_arguments(&mut self, args: Vec<Shape>) {
@@ -391,6 +405,20 @@ impl PaveFiller {
     /// `AddIntersectionFailedWarning`.
     pub(crate) fn add_intersection_failed_warning(&mut self, s1: &Shape, s2: &Shape) {
         self.options.report_mut().add_warning_with_shapes(AlertKind::IntersectionOfPairOfShapesFailed, &[s1, s2]);
+    }
+
+    /// Whether two shapes of the DS cross is not known, so there is no right result. (OCCT warns and goes on, as if they did
+    /// not cross.)
+    pub(crate) fn fail_at_pair(&mut self, n1: i32, n2: i32, why: &Error) {
+        let Some(ds) = &self.ds else { return };
+        if self.is_as_occt {
+            let (s1, s2) = (ds.shape(n1).clone(), ds.shape(n2).clone());
+            self.add_intersection_failed_warning(&s1, &s2);
+        } else {
+            let kind = AlertKind::IntersectionOfPairOfShapesFailed;
+            self.options.report_mut().add_error_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)], why.to_string());
+            self.failure.get_or_insert_with(|| format!("shapes {n1} and {n2}: {why}"));
+        }
     }
 
     /// A warning about two shapes of the DS.

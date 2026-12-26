@@ -1,5 +1,7 @@
 //! The curves and surfaces of a body, and how far a piece of one is from flat.
 
+use std::f64::consts::{PI, TAU};
+
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::{Ax1, Pnt, Vec3};
@@ -55,7 +57,7 @@ impl Bend {
 }
 
 /// How much more than what was seen at a few places a second derivative may be between them.
-const UNSEEN: f64 = 1.5;
+pub(super) const UNSEEN: f64 = 1.5;
 
 fn point(p: Pnt) -> V {
     [p.x(), p.y(), p.z()]
@@ -206,7 +208,7 @@ fn curve_bend(c: &Curve) -> Option<f64> {
 /// The largest cosine and the largest sine, without their signs, within `half` of `middle`.
 fn largest_cos_sin(middle: f64, half: f64) -> (f64, f64) {
     // How near a multiple of pi comes to `x`.
-    let off = |x: f64| (x - (x / std::f64::consts::PI).round() * std::f64::consts::PI).abs();
+    let off = |x: f64| (x - (x / PI).round() * PI).abs();
     let most = |x: f64| (off(x) - half).max(0.0).cos();
     (most(middle), most(middle - std::f64::consts::FRAC_PI_2))
 }
@@ -231,8 +233,14 @@ fn surface_bend(s: &Surface, v: f64, half: At) -> Option<[[f64; 3]; 2]> {
             turned(s.radius() * cos, s.radius() * sin, s.radius())
         }
         Surface::Torus(t) => {
-            let (cos, sin) = largest_cos_sin(v, b);
-            turned(t.major_radius() + t.minor_radius() * cos, t.minor_radius() * sin, t.minor_radius())
+            let sin = largest_cos_sin(v, b).1;
+            // (On the inner side the turn is narrow, down to nothing in the middle of a ring without a hole.)
+            let radius = |v: f64| t.major_radius() + t.minor_radius() * v.cos();
+            let near = |at: f64| ((v - at) - ((v - at) / TAU).round() * TAU).abs() <= b;
+            let ends = radius(v - b).abs().max(radius(v + b).abs());
+            let outer = if near(0.0) { radius(0.0) } else { 0.0 };
+            let inner = if near(PI) { radius(PI).abs() } else { 0.0 };
+            turned(ends.max(outer).max(inner), t.minor_radius() * sin, t.minor_radius())
         }
         Surface::RectangularTrimmed(t) => return surface_bend(t.basis_surface(), v, half),
         // (Its second parameter runs along a line.)

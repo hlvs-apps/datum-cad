@@ -15,6 +15,8 @@ use occt_topo::{Builder as BRepBuilder, Explorer, Orientation, Shape, ShapeEnum}
 use crate::bopalgo::builder::Builder;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
+use crate::bopalgo::builder::explored;
+use crate::bopalgo::proof;
 use crate::bopalgo::tools_provider::ToolsProvider;
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
@@ -46,6 +48,13 @@ impl Bop {
             dims: [-1, -1],
             rc: Shape::default(),
         }
+    }
+
+    /// See [`Builder::as_occt`].
+    pub fn as_occt() -> Self {
+        let mut x = Self::new();
+        x.tp.builder = Builder::as_occt();
+        x
     }
 
     pub fn clear(&mut self) {
@@ -162,13 +171,7 @@ impl Bop {
     pub fn perform(&mut self) {
         self.tp.builder.report.clear();
         let ls = self.tp.combined_arguments();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(ls);
-        pf.set_run_parallel(self.tp.builder.run_parallel);
-        pf.set_fuzzy_value(self.tp.builder.fuzzy_value);
-        pf.set_non_destructive(self.tp.builder.non_destructive);
-        pf.set_glue(self.tp.builder.glue);
-        pf.set_use_obb(self.tp.builder.use_obb);
+        let mut pf = self.tp.builder.new_filler(ls);
         pf.perform();
         self.perform_with_filler(pf);
     }
@@ -744,7 +747,7 @@ impl Bop {
         let rc = tools::make_container(ShapeEnum::Compound);
         if !sfs.is_empty() {
             let mut bs = BuilderSolid::new();
-            bs.set_shapes(sfs);
+            bs.set_shapes(sfs.clone());
             bs.set_avoid_internal_shapes(true);
             bs.set_context(std::mem::take(&mut self.tp.builder.context));
             bs.perform();
@@ -759,6 +762,13 @@ impl Bop {
                 return;
             }
             self.tp.builder.report.merge(bs.report());
+            let over = proof::faults(&sfs, bs.areas(), ShapeEnum::Face).over;
+            let given = || self.tp.builder.arguments.iter().chain(&self.tp.tools);
+            let open = || given().flat_map(|s| explored(s, ShapeEnum::Solid)).any(|s| !proof::has_inside(&s));
+            let over = over.filter(|_| !open());
+            if self.tp.builder.is_wrong("the faces of the result are not the bounds of solids", over) {
+                return;
+            }
             for sr in bs.areas() {
                 let _ = bb.add(&rc, sr);
             }

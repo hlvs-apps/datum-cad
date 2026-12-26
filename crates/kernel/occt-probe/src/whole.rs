@@ -21,7 +21,7 @@ fn angle_of([a, b, c]: &[V3; 3], p: V3) -> f64 {
 }
 
 /// How far `p` is from a triangle, or a little less.
-fn distance(t: &[V3; 3], p: V3) -> f64 {
+pub fn distance(t: &[V3; 3], p: V3) -> f64 {
     let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
     let area = dot(normal, normal);
     let (mut inside, mut least) = (area > 0.0, f64::INFINITY);
@@ -54,9 +54,16 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
             }
             let places = corners.map(|i| [t.nodes[i].x(), t.nodes[i].y(), t.nodes[i].z()]);
             if let Some(surface) = &surface {
-                let (u, v) = corners.iter().fold((0.0, 0.0), |s, &i| (s.0 + t.uv_nodes[i].x() / 3.0, s.1 + t.uv_nodes[i].y() / 3.0));
-                let p = surface.value(u, v)?;
-                off = off.max(distance(&places, [p.x(), p.y(), p.z()]));
+                // (Not in the middle alone: four triangles around the middle of a twisted face meet it there.)
+                const AT: [[f64; 3]; 7] =
+                    [[1., 1., 1.], [2., 1., 1.], [1., 2., 1.], [1., 1., 2.], [1., 1., 0.], [0., 1., 1.], [1., 0., 1.]];
+                for parts in AT {
+                    let all: f64 = parts.iter().sum();
+                    let at = corners.iter().zip(parts);
+                    let (u, v) = at.fold((0.0, 0.0), |s, (&i, k)| (s.0 + t.uv_nodes[i].x() * k / all, s.1 + t.uv_nodes[i].y() * k / all));
+                    let p = surface.value(u, v)?;
+                    off = off.max(distance(&places, [p.x(), p.y(), p.z()]));
+                }
             }
             triangles.push(places);
         }
@@ -84,9 +91,16 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
     let size = norm(sub(most, least));
     let mut plain = occt_bnd::BndBox::new();
     let mut tight = plain;
+    let mut snug = plain;
+    let start = std::time::Instant::now();
     occt_bnd::brep_bnd_lib::add(s, &mut plain, false)?;
-    occt_brepbnd::add_optimal(s, &mut tight, false, false)?;
-    for (name, b) in [("plain", plain), ("tight", tight)] {
+    let plain_done = start.elapsed().as_secs_f64();
+    occt_brepbnd::add_tight(s, &mut tight)?;
+    let tight_done = start.elapsed().as_secs_f64();
+    occt_brepbnd::add_snug(s, &mut snug)?;
+    let snug_done = start.elapsed().as_secs_f64();
+    say!("box_ms {:.3} {:.3} {:.3}", 1e3 * plain_done, 1e3 * (tight_done - plain_done), 1e3 * (snug_done - tight_done));
+    for (name, b) in [("plain", plain), ("tight", tight), ("snug", snug)] {
         let (a, b, c, d, e, f) = b.get()?;
         let (low, high) = ([a, b, c], [d, e, f]);
         let lacks = (0..3).map(|k| (low[k] - least[k]).max(most[k] - high[k])).fold(0.0, f64::max);
@@ -127,7 +141,7 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
             wrong.push((p, turns));
         }
     }
-    say!("points_wrong {} of {asked}", wrong.len());
+    say!("points_unlike {} of {asked}", wrong.len());
     if let Some((p, turns)) = wrong.first() {
         say!("wrong_point {:?} {:?} {:?} turns {turns:.3}", p[0], p[1], p[2]);
     }

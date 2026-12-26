@@ -1,7 +1,7 @@
 //! Booleans and compounds.
 
 use occt_bndbase::uv_bounds::uv_bounds;
-use occt_bop::{BooleanOperation, Operation};
+use occt_bop::{BooleanOperation, BopAlertKind, Operation};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
@@ -53,23 +53,60 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
     }
 }
 
+/// Two faces that are nowhere farther apart than this (mm) cannot be told from one. A track and the parts that are made to fit
+/// it often are: their curves come from the same points, by other ways. Which of the two lies outside may change along them,
+/// and where it does the lines in which they cross are not certain.
+const AS_ONE: f64 = 1e-5;
+
+/// What the kernel finds wrong itself: it looks at its own pieces, and for every line in which two faces cross.
+fn what_is_wrong(op: &BooleanOperation) -> Option<String> {
+    let errors = op.report().errors();
+    errors.iter().find_map(|e| match e.kind {
+        BopAlertKind::WrongPieces => {
+            Some("the pieces of its faces do not fit together".to_string())
+        }
+        BopAlertKind::IntersectionOfPairOfShapesFailed => {
+            let why = e.why.as_deref().unwrap_or("it does not say why");
+            Some(format!("where two faces cross is not known ({why})"))
+        }
+        _ => None,
+    })
+}
+
 /// The boolean of all `objects` with all `tools`, at once.
 pub(crate) fn boolean_of_groups(
     kind: Operation,
     objects: Vec<Shape>,
     tools: Vec<Shape>,
 ) -> Answer<BooleanOperation> {
-    let mut op = BooleanOperation::with_multi(objects, tools, kind);
-    op.set_non_destructive(true);
-    op.build();
+    let build = |objects, tools, as_one: Option<f64>| {
+        let mut op = BooleanOperation::with_multi(objects, tools, kind);
+        op.set_non_destructive(true);
+        if let Some(near) = as_one {
+            op.set_fuzzy_value(near);
+        }
+        op.build();
+        op
+    };
+    let mut op = build(objects.clone(), tools.clone(), None);
+    if what_is_wrong(&op).is_some() {
+        let again = build(objects.clone(), tools.clone(), Some(AS_ONE));
+        if again.is_done() {
+            op = again;
+        }
+    }
+    if let Some(what) = what_is_wrong(&op) {
+        let operands: Vec<&Shape> = objects.iter().chain(&tools).collect();
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: {what}{}",
+            remedy_for(&operands)
+        );
+    }
     if !op.is_done() {
-        let why: Vec<&str> = op
-            .report()
-            .errors()
-            .iter()
-            .map(|e| e.kind.as_str())
-            .collect();
-        fail!("the boolean failed ({})", why.join(", "));
+        let errors = op.report().errors();
+        let kinds: Vec<&str> = errors.iter().map(|e| e.kind.as_str()).collect();
+        fail!("the boolean failed ({})", kinds.join(", "));
     }
     if op.shape().is_null() {
         fail!("produced a null shape");

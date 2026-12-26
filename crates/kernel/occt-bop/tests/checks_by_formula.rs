@@ -2,16 +2,17 @@
 //! What the checks and the boxes have to say, by formula and without a kernel: which balls, boxes and cylinders meet,
 //! which flat faces are sound, how far turned bodies reach.
 use occt_bnd::{BndBox, BndObb};
-use occt_bop::{ArgumentAnalyzer, CheckStatus};
+use occt_bop::{ArgumentAnalyzer, CheckStatus, Common};
 use occt_brepbnd::{add, add_obb, add_optimal};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_geom::{BSplineSurface, BezierCurve, HCurve, HSurface, Line, Plane};
+use occt_geom::{BSplineSurface, BezierCurve, Curve, HCurve, HSurface, Line, Plane};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3};
+use occt_gprop::volume_properties_eps;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool;
-use occt_topo::{Builder, Edge, Explorer, Location, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{topods, Builder, Edge, Explorer, Location, Orientation, Shape, ShapeEnum, Vertex};
 use std::sync::Arc;
 
 struct Rng(u64);
@@ -552,4 +553,42 @@ fn tight_boxes_hold_a_narrow_hill() {
     eprintln!("{} of 60 wrong", wrong.len());
     wrong.iter().take(20).for_each(|w| eprintln!("  {w}"));
     assert!(wrong.is_empty());
+}
+
+/// Two pipes of one size through each other cross in two ellipses, which cross each other in turn. The edges of what they
+/// share are pieces of those (and of the seams), not splines beside them.
+#[test]
+fn crossed_pipes_share_a_body_with_ellipses_for_edges() {
+    let pipe = |way: Dir| {
+        let axes = Ax2::from_pnt_dir(Pnt::new(-10.0 * way.x(), -10.0 * way.y(), -10.0 * way.z()), way);
+        MakeOneAxis::cylinder_axes(axes, 3.0, 20.0).solid().unwrap().into_shape()
+    };
+    for degrees in [90.0_f64, 70.0, 50.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let shared = Common::new(pipe(Dir::DZ), pipe(Dir::new(s, 0.0, c).unwrap())).shape().clone();
+        let volume = volume_properties_eps(&shared, 1e-9, false, false).unwrap().0.mass();
+        let right = 16.0 / 3.0 * 27.0 / s;
+        assert!((volume - right).abs() < 1e-6 * right, "{degrees}: {volume} instead of {right}");
+        for e in Explorer::new(&shared, ShapeEnum::Edge, ShapeEnum::Shape) {
+            let curve = tool::curve(&topods::edge(&e).unwrap()).0;
+            assert!(matches!(curve.as_deref(), Some(Curve::Ellipse(_) | Curve::Line(_))), "{degrees}: an edge is neither an ellipse nor a seam");
+        }
+    }
+}
+
+/// Two bodies in one, an edge of which goes to another corner. Faces 13 and 21 cross there, in a line that the grown ends
+/// of the edge cover. The self check made a point of that line, as a boolean does, and said that all is well.
+#[test]
+fn a_crossing_that_wide_corners_cover_is_told() {
+    let s = occt_topo::brep_tools::read(include_str!("../../goldens/bop_crossing_at_a_moved_corner.brep")).unwrap().shape;
+    let mut m = occt_topo::IndexedMapOfShape::new();
+    occt_topo::top_exp::map_shapes_all(&s, &mut m, true, true);
+    for mut check in [ArgumentAnalyzer::as_occt(), ArgumentAnalyzer::new()] {
+        check.set_shape1(s.clone());
+        check.self_inter_mode = true;
+        check.perform();
+        assert!(check.failure().is_none(), "{:?}", check.failure());
+        let told: Vec<Vec<usize>> = check.check_result().iter().map(|r| r.faulty[0].iter().map(|x| m.find_index(x)).collect()).collect();
+        assert!(told.iter().any(|t| t.contains(&13) && t.contains(&21)), "{told:?}");
+    }
 }
