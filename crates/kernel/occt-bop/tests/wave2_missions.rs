@@ -108,7 +108,7 @@ fn nurbs_groin_vault() {
 }
 
 #[test]
-#[ignore = "OCCT 8.0.2 runs for ever on it; the port ends with two solids instead of one"]
+#[ignore = "OCCT 8.0.2 runs for ever on it; ours refuses it, edges run too near to faces to tell whether they cross"]
 fn scale_cone_spun_1x_and_10x() {
     for &(scale, exp_vol, exp_area) in &[
         (1.0_f64, 288.495_056_967, 267.008_823_66),
@@ -230,7 +230,7 @@ fn scale_cone_spun_1x_and_10x() {
         }
 
         let fuse = Fuse::new_multi(vec![swept[0].clone()], swept[1..].to_vec());
-        assert!(fuse.is_done());
+        assert!(fuse.is_done(), "scale={scale}: {:?}", fuse.report().errors().iter().map(|e| (e.kind, e.why.clone())).collect::<Vec<_>>());
         let res = fuse.shape();
 
         let mut solids = IndexedMapOfShape::new();
