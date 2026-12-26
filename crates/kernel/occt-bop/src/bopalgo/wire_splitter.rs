@@ -135,7 +135,7 @@ impl WireSplitter {
         // The blocks do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
         let long = lcb.iter().any(|cb| cb.shapes().len() > 100);
         let own = self.context.get_or_insert_with(Context::new);
-        let split = occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+        let split = occt_inttools::context::map_mut(self.run_parallel, long, &mut lcb, own, |ctx, _, cb| {
             Self::split_block(&face, cb, ctx)
         });
         split.into_iter().collect::<Result<()>>()?;

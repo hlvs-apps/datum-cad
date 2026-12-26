@@ -90,7 +90,7 @@ impl ShellSplitter {
         // The blocks do not depend on each other. Each has its own context in OCCT too.
         let long = lcb.iter().any(|cb| cb.shapes().len() > 50);
         let own = self.context.get_or_insert_with(Context::new);
-        occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+        occt_inttools::context::map_mut(self.run_parallel, long, &mut lcb, own, |ctx, _, cb| {
             Self::split_block(cb, ctx);
         });
         for shell in lcb.iter().flat_map(ConnexityBlock::loops) {
