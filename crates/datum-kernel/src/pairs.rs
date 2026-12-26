@@ -3,11 +3,12 @@
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
 use occt_bndbase::BndBox;
-use occt_bop::Operation;
+use occt_bop::{BooleanOperation, Operation};
 use occt_brepextrema::nearest::{crossing, nearest, within, Crossing};
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
@@ -131,13 +132,14 @@ fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
 
 /// What lies in one of `xs` and in one of `ys`. All go into one boolean, which crosses those of one side with
 /// each other too, so that a place in two of `xs` counts once.
-fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
+fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<(Shared, BooleanOperation)> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
     let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
-    Ok(Shared {
+    let shared = Shared {
         volume: measured_volume_of(made.shape())?,
         body: Some(made.shape().clone()),
-    })
+    };
+    Ok((shared, made))
 }
 
 /// What two solids share.
@@ -166,7 +168,7 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
         }
     }
     require_few_faces(a, b)?;
-    let shared = in_both(from_ref(a), from_ref(b))?;
+    let (shared, made) = in_both(from_ref(a), from_ref(b))?;
     let volume = shared.volume.value;
     let remedy = || remedy_for(&[&a.shape, &b.shape]);
     let most = f64::min(a.known.volume()?.value, b.known.volume()?.value);
@@ -185,7 +187,7 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     }
     // (Else a collision would pass for none.)
     if volume <= NOTHING_SHARED {
-        if let Some(doubt) = doubt_of_nothing(a, b)? {
+        if let Some(doubt) = doubt_of_nothing(a, b, &made)? {
             fail!(
                 "the boolean says that they share nothing, but their faces {doubt}{}",
                 remedy()
@@ -233,10 +235,20 @@ impl std::fmt::Display for Doubt {
     }
 }
 
-/// Whether a face of the one goes through the other.
-fn doubt_of_nothing(a: &Placed, b: &Placed) -> Answer<Option<Doubt>> {
+/// Whether a face of the one goes through the other, by a search of its own. What the boolean of the two took for one is left
+/// out: faces that lie on each other all along have no end of places to look at.
+fn doubt_of_nothing(a: &Placed, b: &Placed, made: &BooleanOperation) -> Answer<Option<Doubt>> {
+    let (numbers, others) = (a.numbers(), b.numbers());
+    let mut as_one = BTreeSet::new();
+    for (one, two) in made.in_one_place() {
+        for (x, y) in [(&one, &two), (&two, &one)] {
+            // (An index of 0 is that of no part.)
+            as_one.insert((numbers.find_index(x), others.find_index(y)));
+        }
+    }
+    let as_one = |x: usize, y: usize| as_one.contains(&(x + 1, y + 1));
     Ok(
-        match crossing(&a.known.body, &b.known.body, &a.towards(b))? {
+        match crossing(&a.known.body, &b.known.body, &a.towards(b), &as_one)? {
             Crossing::At(place) => {
                 let p = place.points[0].transformed(a.place().transformation());
                 Some(Doubt::Crossing([p.x(), p.y(), p.z()]))
@@ -254,6 +266,7 @@ pub(crate) fn seen_shared(
     a: &Shape,
     b: &Shape,
     volume: f64,
+    made: &BooleanOperation,
 ) -> Answer<(f64, Option<Doubt>)> {
     if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
         return Ok((0.0, None));
@@ -263,7 +276,7 @@ pub(crate) fn seen_shared(
     let cross = if volume > NOTHING_SHARED {
         None
     } else {
-        doubt_of_nothing(&a, &b)?
+        doubt_of_nothing(&a, &b, made)?
     };
     Ok((least, cross))
 }
@@ -325,7 +338,10 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
                 let solid = |&k: &usize| Ok(pieces[k].solid("common_volume")?.clone());
                 group.iter().map(solid).collect()
             };
-            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?.volume.value;
+            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?
+                .0
+                .volume
+                .value;
         }
     }
     Ok(total)

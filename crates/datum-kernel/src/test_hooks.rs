@@ -114,7 +114,7 @@ impl OcctCtx {
     pub fn face_crossings(&self, a: usize, b: usize) -> Result<Vec<f64>> {
         called("face_crossings", || {
             let (a, b) = (self.operand(a)?, self.operand(b)?);
-            let place = crossing(&a.known.body, &b.known.body, &a.towards(&b))?;
+            let place = crossing(&a.known.body, &b.known.body, &a.towards(&b), &|_, _| false)?;
             let here = a.place().transformation();
             let points = place.place().map(|p| p.points[0].transformed(here));
             Ok(points.map_or(Vec::new(), |p| vec![p.x(), p.y(), p.z()]))

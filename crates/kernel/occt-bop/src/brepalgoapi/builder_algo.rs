@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use occt_bopds::{GlueEnum, PaveFiller, SectionAttribute, DS};
 use occt_gp::precision;
 use occt_shapeupgrade::UnifySameDomain;
-use occt_topo::Shape;
+use occt_topo::{Shape, ShapeEnum};
 
 use crate::bopalgo::{Builder, RemoveFeatures};
 use crate::error::{BopReport, Result};
@@ -32,6 +32,8 @@ pub struct BuilderAlgo {
     simplifier_history: Option<History>,
     /// The intersections, kept for the questions about section edges.
     filler: Option<PaveFiller>,
+    /// Faces of the arguments that have a piece in one place.
+    one_domain: Vec<(Shape, Shape)>,
 }
 
 /// The options that a result depends on.
@@ -68,6 +70,7 @@ impl BuilderAlgo {
             history: None,
             simplifier_history: None,
             filler: None,
+            one_domain: Vec::new(),
         }
     }
 
@@ -130,6 +133,7 @@ impl BuilderAlgo {
         self.history = None;
         self.simplifier_history = None;
         self.filler = None;
+        self.one_domain.clear();
     }
 
     pub(crate) fn report_mut(&mut self) -> &mut BopReport {
@@ -177,6 +181,11 @@ impl BuilderAlgo {
                 merged
             });
             self.set_result(b.shape().clone(), history);
+        }
+        for faces in b.origins.values().filter(|faces| faces.len() > 1 && faces[0].shape_type() == ShapeEnum::Face) {
+            for (k, one) in faces.iter().enumerate() {
+                self.one_domain.extend(faces[k + 1..].iter().map(|other| (one.clone(), other.clone())));
+            }
         }
         self.filler = b.pave_filler.take();
     }
@@ -293,6 +302,25 @@ impl BuilderAlgo {
             }
         }
         edges
+    }
+
+    /// What the boolean has taken for one: two faces of the arguments that have a piece in one place, and an edge with a face
+    /// that has a piece of it.
+    pub fn in_one_place(&self) -> Vec<(Shape, Shape)> {
+        let mut pairs = self.one_domain.clone();
+        let Some(ds) = self.ds() else { return pairs };
+        let is_source = |k: i32| k >= 0 && !ds.is_new_shape(k);
+        for info in ds.face_info_pool().iter().filter(|info| is_source(info.index())) {
+            let face = ds.shape(info.index());
+            for pb in info.pave_blocks_in().iter().chain(info.pave_blocks_on().iter()) {
+                let edges = match ds.common_block(pb) {
+                    Some(block) => block.borrow().pave_blocks().iter().map(|pb| pb.borrow().original_edge()).collect(),
+                    None => vec![pb.borrow().original_edge()],
+                };
+                pairs.extend(edges.into_iter().filter(|e| is_source(*e)).map(|e| (ds.shape(e).clone(), face.clone())));
+            }
+        }
+        pairs
     }
 
     /// `HasAncestorFaceOn1` and `HasAncestorFaceOn2`: the faces of the first and second argument whose section the edge is.

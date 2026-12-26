@@ -205,7 +205,7 @@ impl OcctCtx {
             measured_volume_of(&shape).ok()
         };
         if let Some(volume) = volume {
-            self.require_volume(kind, parts, &shapes, volume)?;
+            self.require_volume(kind, parts, &shapes, volume, op.of_operands())?;
         }
         let operands: Vec<(usize, Shape)> = parts.iter().copied().zip(shapes).collect();
         let hist = FaceHist::of_builder(&shape, &operands, |face| op.modified(face));
@@ -225,6 +225,7 @@ impl OcctCtx {
         parts: &[usize],
         shapes: &[Shape],
         result: Integral,
+        made: Option<&BooleanOperation>,
     ) -> Answer<()> {
         let mut volumes = Vec::with_capacity(parts.len());
         let mut unsure = result.error;
@@ -242,22 +243,26 @@ impl OcctCtx {
         }
         let sum: f64 = volumes.iter().sum();
         let mut range = allowed(kind, &volumes);
-        if let [a, b] = shapes {
+        if let ([a, b], Some(made)) = (shapes, made) {
             // What it says that the two share, and what they do share.
             let said = match kind {
                 Operation::Cut => volumes[0] - result.value,
                 Operation::Fuse => sum - result.value,
                 _ => result.value,
             };
-            let (least, doubt) = seen_shared(&self.operands, a, b, said)?;
+            let (least, doubt) = seen_shared(&self.operands, a, b, said, made)?;
             match kind {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            if let (Operation::Common, Some(doubt)) = (kind, doubt) {
+            if let Some(doubt) = doubt {
+                let what = match kind {
+                    Operation::Common => "an empty one",
+                    _ => "one as if the operands shared nothing",
+                };
                 fail!(
                     code "E0417",
-                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                    "the geometry kernel returned a wrong solid: {what}, and the faces of the operands \
                      {doubt}{}",
                     remedy_for(&[a, b])
                 );

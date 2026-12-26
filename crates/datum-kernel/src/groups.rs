@@ -33,6 +33,11 @@ impl Made {
         &self.shape
     }
 
+    /// The boolean of the operands, where they went into it as they are.
+    pub(crate) fn of_operands(&self) -> Option<&BooleanOperation> {
+        self.boolean.as_ref().filter(|_| self.welds.is_empty())
+    }
+
     /// What `part`, a face of an operand, became, when it was changed.
     pub(crate) fn modified(&self, part: &Shape) -> Vec<Shape> {
         let Some(boolean) = &self.boolean else {

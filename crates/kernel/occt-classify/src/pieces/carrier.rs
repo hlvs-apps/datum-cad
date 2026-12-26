@@ -232,34 +232,6 @@ impl Seen {
         })
     }
 
-    /// The same for the surface around the piece `other` of the sheet `to`, up to `most`: whether no angle is larger. Taken from
-    /// a few places like [`Seen::is_beside`].
-    pub fn is_along(on: &Sheet, node: &Node, piece: &Piece, to: &Sheet, other: (&Node, &Piece), place: &Side, most: f64) -> Result<bool> {
-        let wide = 3.0 * (1.0 + node.reach / other.0.reach.max(1e-300));
-        let Some(seen) = Seen::around(to, other.1, wide, place.point(node.centre))? else { return Ok(false) };
-        if node.reach.max(0.5 * other.0.reach) > 0.25 * seen.scale {
-            return Ok(false);
-        }
-        let axes = [0, 1].map(|k| if k < node.count { place.turned(node.axes[k]) } else { [0.0; 3] });
-        let bent = seen.bends(axes, piece.second.map(|v| place.turned(v)));
-        let steepest = |change: [f64; 3]| {
-            Lean::new(node, piece, |k| [dot(seen.way, axes[k]).abs(), bent[2 * k].abs() + change[2 * k], bent[1].abs() + change[1]]).most
-        };
-        if steepest([0.0; 3]) >= most {
-            return Ok(false);
-        }
-        let mut change = [0.0f64; 3];
-        for end in ends(piece) {
-            let jet = on.geometry.jet([0, 1].map(|k| piece.middle[k] + end[k] * piece.half[k]))?;
-            let Some(there) = Seen::around(to, other.1, wide, place.point(jet.p))? else { return Ok(false) };
-            let now = there.bends_at(&jet, piece, place);
-            for k in 0..3 {
-                change[k] = change[k].max(UNSEEN * (now[k] - bent[k]).abs());
-            }
-        }
-        Ok(steepest(change) < most)
-    }
-
     /// No point of the piece is nearer to the surface than what comes back. `turned`: from the frame of the piece into that of
     /// the surface.
     pub fn least(&self, node: &Node, piece: &Piece, turned: impl Fn(V) -> V, limit: f64) -> f64 {

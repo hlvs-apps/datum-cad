@@ -3,7 +3,6 @@ issues	132	refused	boolean: [WrongPieces] the faces of the result are not the bo
 issues	160	inexact	plain area 162906.8 for 162862.7	{"plain area": 44.1}
 issues	161	refused	boolean: [WrongPieces] the faces of the result are not the bounds of solids, at 7.0000 -0.5000 -4.00	{}
 issues	162	WRONG	610.46821 for 615.67773	{"area_plain": 5.21}
-issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 762.9363 for 899.5215, read back: area 662.0658	{"points": 4.0, "read back: volume": 137.0, "read back: area": 48.6, "read back: points": 4.0}
 issues	222-again	refused	boolean: [WrongPieces] the pieces of a face do not fill it, at -23.3000 -25.7500 -8.2500	{}
 issues	222-fused	refused	boolean: [WrongPieces] the pieces of a face do not fill it, at -23.3000 -25.7500 -8.2500	{}
 issues	231-pole-common	inexact	plain volume 0.3657523 for 0.3661354, plain area 4.859805 for 4.849806	{"plain volume": 0.000383, "plain area": 0.01}

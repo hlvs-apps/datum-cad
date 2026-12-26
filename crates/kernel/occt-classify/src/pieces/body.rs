@@ -23,10 +23,6 @@ pub struct Body {
     made: AtomicUsize,
 }
 
-/// An edge no farther than this (mm) from a surface lies on it, if that holds in so many places of each of its curves.
-const ON_IT: f64 = 1e-6;
-const PLACES: usize = 20;
-
 /// A corner, an edge or a face.
 pub struct Part {
     pub shape: Shape,
@@ -224,22 +220,6 @@ impl Part {
             }
         };
         Ok(Part { shape, parameters, flat, square, carrier, outlined: true, range: None, inside: OnceLock::new() })
-    }
-
-    /// Whether all of this edge lies on the surface `carrier`, which is seen from the edge by `point`. (The square of the
-    /// distance of a line, a circle or an ellipse from a surface with a formula goes up and down only so often: it is known by
-    /// a few places.)
-    pub fn lies_on(&self, number: usize, carrier: &Carrier, point: impl Fn(V) -> V) -> Result<bool> {
-        for sheet in self.sheets(number)?.iter().filter(|sheet| sheet.geometry.parameters() == 1) {
-            let [from, to] = sheet.range[0];
-            for k in 0..=PLACES {
-                let at = [from + (to - from) * k as f64 / PLACES as f64, 0.0];
-                if carrier.distance(point(sheet.geometry.jet(at)?.p)) > ON_IT {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
     }
 
     pub fn of_edge(edge: &Edge) -> Result<Part> {

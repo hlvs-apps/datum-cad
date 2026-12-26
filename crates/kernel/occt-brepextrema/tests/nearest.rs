@@ -395,7 +395,7 @@ fn a_crossing_or_none() {
     for k in 0..300 {
         let (a, b) = (r.solid(4.0), r.solid(12.0));
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
-        let found = crossing(&x, &y, &Trsf::default()).unwrap();
+        let found = crossing(&x, &y, &Trsf::default(), &|_, _| false).unwrap();
         let in_both = a.points(40).iter().filter(|p| b.from(**p).1 && b.from(**p).0 > 0.05).count() > 0;
         let out = a.points(40).iter().any(|p| !b.from(*p).1);
         if let Crossing::At(place) = found {
@@ -422,7 +422,7 @@ fn a_crossing_or_none() {
         (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(3.0, 12.0), place: place([0.0, 0.0, 1.0], 0.0, [7.0, 0.0, -1.0]) }),
     ] {
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
-        let found = crossing(&x, &y, &Trsf::default()).unwrap();
+        let found = crossing(&x, &y, &Trsf::default(), &|_, _| false).unwrap();
         assert!(matches!(found, Crossing::Nowhere), "{found:?} {a:?}\n{b:?}");
     }
 }
@@ -447,7 +447,7 @@ fn bars_of_many_faces() {
         let gap = nearest(&bar, &bar, &lying).unwrap().unwrap().distance;
         assert!((gap - near).abs() < 1e-3, "{gap}, not {near}");
         assert_eq!(within(&bar, &bar, &lying, 1e-7).unwrap().is_some(), near == 0.0, "{off}");
-        assert_eq!(crossing(&bar, &bar, &lying).unwrap().place().is_some(), near == 0.0, "{off}");
+        assert_eq!(crossing(&bar, &bar, &lying, &|_, _| false).unwrap().place().is_some(), near == 0.0, "{off}");
     }
 }
 
@@ -458,7 +458,7 @@ fn an_edge_in_a_corner_goes_through_nothing() {
     let angle = Body::new(&prism(&corners, 0.0, 3.0)).unwrap();
     for (at, crosses) in [([4.0, 4.0], false), ([3.99, 4.0], true)] {
         let post = Solid { kind: Kind::Block([3.0, 3.0, 6.0]), place: place([0.0, 0.0, 1.0], 0.0, [at[0], at[1], -1.0]) };
-        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default()).unwrap();
+        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default(), &|_, _| false).unwrap();
         assert_eq!(found.place().is_some(), crosses, "{at:?}: {found:?}");
     }
 }
