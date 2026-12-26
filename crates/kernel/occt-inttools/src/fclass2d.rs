@@ -2,6 +2,7 @@
 //! Port of `IntTools_FClass2d.{hxx,cxx}` (OCCT 8.0.2).
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use occt_brepadaptor::{
     BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor,
@@ -21,7 +22,8 @@ use occt_gp::{cmax, cmin};
 
 /// Port of `IntTools_FClass2d`: classifies 2D points against a face's wire boundaries.
 pub struct FClass2d {
-    tab_class: Vec<CSLibClass2d>,
+    /// (Shared with those that [`FClass2d::again`] gives.)
+    tab_class: Arc<Vec<CSLibClass2d>>,
     tab_orien: Vec<i32>,
     tol_uv: f64,
     face: Option<Face>,
@@ -46,7 +48,7 @@ impl Default for FClass2d {
 impl FClass2d {
     pub fn empty() -> Self {
         Self {
-            tab_class: Vec::new(),
+            tab_class: Arc::default(),
             tab_orien: Vec::new(),
             tol_uv: 0.0,
             face: None,
@@ -69,6 +71,17 @@ impl FClass2d {
         Ok(s)
     }
 
+    /// The same classifier for another thread, without what this one keeps for exact answers.
+    pub(crate) fn again(&self) -> Self {
+        Self {
+            tab_class: Arc::clone(&self.tab_class),
+            tab_orien: self.tab_orien.clone(),
+            face: self.face.clone(),
+            my_f_explorer: RefCell::new(None),
+            ..*self
+        }
+    }
+
     #[inline]
     pub fn is_hole(&self) -> bool {
         self.my_is_hole
@@ -84,7 +97,7 @@ impl FClass2d {
         let pr_cf2 = pr_cf * pr_cf;
         self.my_is_hole = true;
         self.tol_uv = tol_uv;
-        self.tab_class.clear();
+        self.tab_class = Arc::default();
         self.tab_orien.clear();
         *self.my_f_explorer.borrow_mut() = None;
 
@@ -260,7 +273,7 @@ impl FClass2d {
 
             if nb_edges != 0 {
                 let p_class = [Pnt2d::new(0.0, 0.0), Pnt2d::new(0.0, 0.0)];
-                self.tab_class.push(CSLibClass2d::new(
+                Arc::make_mut(&mut self.tab_class).push(CSLibClass2d::new(
                     &p_class, fleche_u, fleche_v, self.u_min, self.v_min, self.u_max, self.v_max,
                 ));
                 bad_wire = 1;
@@ -347,7 +360,7 @@ impl FClass2d {
                     if fleche_v < tol_uv {
                         fleche_v = tol_uv;
                     }
-                    self.tab_class.push(CSLibClass2d::new(
+                    Arc::make_mut(&mut self.tab_class).push(CSLibClass2d::new(
                         &seq_pnt2d, fleche_u, fleche_v, self.u_min, self.v_min, self.u_max, self.v_max,
                     ));
                     if area.abs() < precision::square_confusion() {
@@ -363,7 +376,7 @@ impl FClass2d {
                 } else {
                     bad_wire = 1;
                     self.tab_orien.push(-1);
-                    self.tab_class.push(CSLibClass2d::new(
+                    Arc::make_mut(&mut self.tab_class).push(CSLibClass2d::new(
                         &[], fleche_u, fleche_v, self.u_min, self.v_min, self.u_max, self.v_max,
                     ));
                 }

@@ -113,7 +113,7 @@ one of them, or the whole cut (#92). Whether two may overlap is told by their bo
 - A fuse takes every solid as an argument of its own, also where they only touch: it welds them.
 - A cut takes the solids of its tools so. The base is welded first where its solids overlap. If the tool misses, the base stays
   as it is.
-- An intersect welds both sides first where their solids overlap.
+- An intersect welds both sides first where their solids overlap. Solids whose box does not reach the other side are left out.
 
 Welded first, for in one boolean the outline of the one solid would stay as a line in a bore through the other. Solids that only
 touch stay two bodies in a cut and an intersect, and go in as one argument: else the outline of the one would be drawn into the

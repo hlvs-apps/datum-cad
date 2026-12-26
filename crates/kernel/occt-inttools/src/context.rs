@@ -3,7 +3,7 @@
 
 
 use occt_bnd::{BndBox, BndObb};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use occt_classify::pieces::Part;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
@@ -79,9 +79,45 @@ enum FaceProjCache {
 /// context of its own.)
 const MOST_OF_GRIDS: usize = 32 << 20;
 
+/// The classifiers of the faces with many edges, for all threads of a loop: to make one for a plate with a thousand holes
+/// takes as long as to look at thousands of points. A thread waits while another one makes the one it needs.
+#[derive(Clone, Default)]
+struct SharedClasses(Arc<Mutex<IndexedDataMapOfShape<SharedClass>>>);
+type SharedClass = Arc<Mutex<Option<FClass2d>>>;
+
+/// A face with so many edges has its classifier shared.
+const MANY_EDGES: usize = 100;
+
+impl SharedClasses {
+    /// The place for the classifier of `f`. None for a face of few edges.
+    fn place(&self, f: &Face) -> Option<SharedClass> {
+        Explorer::find(f.as_shape(), ShapeEnum::Edge).nth(MANY_EDGES - 1)?;
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut at = all.find_index(f.as_shape());
+        if at == 0 {
+            at = all.add(f.as_shape(), SharedClass::default());
+        }
+        Some(all.find_from_index(at).clone())
+    }
+}
+
+/// `occt_parallel::map_mut` where every thread has a context, as in `BOPTools_Parallel`. The calling thread works with `own`.
+pub fn map_mut<T: Send, R: Send>(
+    parallel: bool,
+    long: bool,
+    items: &mut [T],
+    own: &mut Context,
+    f: impl Fn(&mut Context, usize, &mut T) -> R + Sync,
+) -> Vec<R> {
+    let classes = own.shared_classes.clone();
+    let for_helper = || Context { shared_classes: classes.clone(), ..Context::new() };
+    occt_parallel::map_mut(parallel, long, items, own, for_helper, f)
+}
+
 /// Cached geometric tools and intersection helpers (`IntTools_Context`).
 pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
+    shared_classes: SharedClasses,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
     /// Which of these hold a grid of samples, the one asked last at the end, and their bytes together.
@@ -108,6 +144,7 @@ impl Context {
     pub fn new() -> Self {
         Self {
             fclass2d_map: IndexedDataMapOfShape::new(),
+            shared_classes: SharedClasses::default(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
             grids: (Vec::new(), 0),
@@ -176,7 +213,16 @@ impl Context {
             let mut ff = f.clone();
             ff.set_orientation(Orientation::Forward);
             let tol_f = bt::tolerance_face(&ff);
-            let fc = FClass2d::new(&ff, tol_f)?;
+            let fc = match self.shared_classes.place(&ff) {
+                None => FClass2d::new(&ff, tol_f)?,
+                Some(place) => {
+                    let mut made = place.lock().unwrap_or_else(PoisonError::into_inner);
+                    match &*made {
+                        Some(made) => made.again(),
+                        None => made.insert(FClass2d::new(&ff, tol_f)?).again(),
+                    }
+                }
+            };
             let idx = self.fclass2d_map.add(ff.as_shape(), fc);
             return Ok(self.fclass2d_map.find_from_index(idx));
         }
@@ -187,6 +233,9 @@ impl Context {
     pub fn renew_fclass2d(&mut self, f: &Face, tol: f64) -> Result<()> {
         if self.fclass2d_map.find_index(f.as_shape()) == 0 {
             self.fclass2d(f)?;
+        }
+        if let Some(place) = self.shared_classes.place(f) {
+            *place.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
         let idx = self.fclass2d_map.find_index(f.as_shape());
         self.fclass2d_map.change_from_index(idx).init(f, tol)
