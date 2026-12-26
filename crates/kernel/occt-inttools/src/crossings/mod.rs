@@ -196,6 +196,7 @@ impl<'a> Search<'a> {
         if let Some([a, b]) = parts.filter(|_| self.lost.left == 0) {
             self.look_at_pieces(a, b)?;
         }
+        self.drop_loose();
         self.go_on();
         self.at_touches();
         self.over_seams();
@@ -302,6 +303,54 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Whether `x` is on the border of a face in this direction, or nearer to it than `near`.
+    fn is_at_border(&self, x: &Uv, i: usize, near: f64) -> bool {
+        let room = (x[i] - self.two.lo[i]).min(self.two.hi[i] - x[i]);
+        room < 1e-6 * self.two.width(i) || self.two.ders(x).is_some_and(|g| room * length(g.d[i]) < near)
+    }
+
+    /// Of a line where the surfaces only touch OCCT finds a stretch here and there, by the last digits. One that ends within
+    /// both faces, where nothing goes on, is the border of nothing: it goes, and then what went on from it alone. So does one
+    /// that comes back to where it began, but beside its own begin: that would be two corners, with no line between them.
+    fn drop_loose(&mut self) {
+        let near = 100.0 * self.tol;
+        // The known lines along which the surfaces only touch, with their ends that lie on no border. A seam is none.
+        let mut touching: Vec<(usize, [Option<V>; 2])> = Vec::new();
+        let mut places: Vec<Option<[V; 2]>> = Vec::new();
+        for (k, t) in self.tracks.iter().enumerate() {
+            let place = |x: Option<&Uv>| x.and_then(|x| self.two.ders(x)).map(|g| g.p);
+            let ends = place(t.0.first()).zip(place(t.0.last()));
+            places.push(ends.map(|(p, q)| [p, q]));
+            let Some((p, q)) = ends.filter(|(p, q)| k < self.known.len() && length(sub(*p, *q)) > self.tol) else { continue };
+            let (at, last) = (&t.0, t.0.len() - 1);
+            // (It may be no more than that in its middle, where two lines nearly meet.)
+            if last == 0 || !(1..8).all(|i| self.is_contact(&at[(last * i).div_ceil(8)])) {
+                continue;
+            }
+            // (Where they touch in a point alone it is a small loop, which may just not close: the surfaces do not come
+            // apart within it. A long line round a drum may just not close, too.)
+            let far = at.iter().filter_map(|x| Some(length(sub(place(Some(x))?, p)))).fold(0.0, f64::max);
+            let is_open = length(sub(p, q)) > 0.5 * self.size(at);
+            let ends = [(at[0], p), (at[last], q)].map(|(x, p)| {
+                let on_border = (0..4).any(|i| !self.two.closed[i] && self.is_at_border(&x, i, near));
+                let opens = || matches!(sides_within(self.two, 10.0 * self.tol, &x, 0.5 * far), Some([Some(_), Some(_)]));
+                (!on_border && self.is_contact(&x) && (is_open || opens())).then_some(p)
+            });
+            touching.push((k, ends));
+        }
+        loop {
+            occt_parallel::tick();
+            let goes_on = |k: usize, p: V| {
+                places.iter().enumerate().any(|(n, ends)| n != k && ends.iter().flatten().any(|q| length(sub(*q, p)) < near))
+            };
+            let loose = touching.iter().position(|(k, ends)| ends.iter().flatten().any(|p| !goes_on(*k, *p)));
+            let Some(n) = loose else { return };
+            let (k, _) = touching.swap_remove(n);
+            places[k] = None;
+            self.lost.gone.push(self.known[k]);
+        }
+    }
+
     /// Known lines that end inside both faces, where no other line begins and the surfaces do not touch, are followed on.
     fn go_on(&mut self) {
         let place = |x: &Uv| self.two.ders(x).map(|g| g.p);
@@ -331,27 +380,13 @@ impl<'a> Search<'a> {
                 }
                 continue;
             }
-            // Of a line where the surfaces only touch OCCT finds a stretch here and there, by the last digits. One that ends
-            // within both faces is the border of nothing.
-            let touches = self.is_contact(&at[last / 2]);
             for (x, beside) in [(at[0], at[1]), (at[last], at[last - 1])] {
                 let Some(g) = self.two.ders(&x) else { continue };
-                let at_border = |i: usize| {
-                    let room = (x[i] - self.two.lo[i]).min(self.two.hi[i] - x[i]);
-                    room < 1e-6 * self.two.width(i) || room * length(g.d[i]) < near
-                };
                 let goes_on = |(n, _, p): &(usize, Uv, V)| *n != k && length(sub(*p, g.p)) < near;
-                if (0..4).any(at_border) || ends.iter().any(goes_on) {
+                if (0..4).any(|i| self.is_at_border(&x, i, near)) || ends.iter().any(goes_on) {
                     continue;
                 }
-                if touches && self.is_contact(&x) {
-                    // (Where they touch in a point alone it is a small loop, which may just not close: the surfaces do not come
-                    // apart within it. A long line round a drum may just not close, too.)
-                    let from = place(&at[0]);
-                    let far = at.iter().filter_map(|x| Some(length(sub(place(x)?, from?)))).fold(0.0, f64::max);
-                    let opens = || matches!(sides_within(self.two, 10.0 * self.tol, &x, 0.5 * far), Some([Some(_), Some(_)]));
-                    let is_stretch = gap > 0.5 * self.size(at) || opens();
-                    self.lost.gone.extend(self.known.get(k).filter(|k| is_stretch && !self.lost.gone.contains(k)));
+                if self.is_contact(&at[last / 2]) && self.is_contact(&x) {
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
