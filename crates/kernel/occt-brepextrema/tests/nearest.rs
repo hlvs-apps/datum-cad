@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 
-use occt_brepextrema::nearest::{crossing, nearest, within, Body, Crossing, Place};
+use occt_brepextrema::nearest::{crossing, nearest, within, within_counted, Body, Crossing, Place};
 use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_topo::{Location, Shape};
@@ -376,12 +376,14 @@ fn a_thousandth_apart() {
             continue;
         }
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&near.shape()).unwrap());
-        let start = Instant::now();
+        let mut pairs = 0;
         for (part, want) in [(0.5, false), (0.95, false), (1.05, true)] {
-            let said = within(&x, &y, &Trsf::default(), part * d).unwrap();
+            let (said, count) = within_counted(&x, &y, &Trsf::default(), part * d).unwrap();
+            pairs += count;
             assert_eq!(said.is_some(), want, "{k}: {d} apart, asked for {part} of it\n{a:?}\n{near:?}");
         }
-        assert!(start.elapsed().as_secs_f64() < 2.0, "{k}: {:?}\n{a:?}\n{near:?}", start.elapsed());
+        // (The most any of these takes is 0.8 million.)
+        assert!(pairs < 2_000_000, "{k}: {pairs} pairs of pieces\n{a:?}\n{near:?}");
         told += 1;
     }
     assert!(told > 200, "{told}");

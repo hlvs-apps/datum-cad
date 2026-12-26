@@ -16,4 +16,4 @@ mod search;
 
 pub use occt_classify::pieces::Body;
 pub use itself::crossing_itself;
-pub use search::{crossing, Crossing, nearest, within, Place};
+pub use search::{crossing, nearest, within, within_counted, Crossing, Place};

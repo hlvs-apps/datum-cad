@@ -59,7 +59,7 @@ Still there, for another reason than in C++:
 
 Kind: **call** a plain call of the kernel, with the checks of its input. **own** datum's own logic, to be translated.
 **bound** something the kernel does not prove, to be translated. **hook** for tests of the C++ side; goes away.
-State: **done**, or **-** only declared: it returns the error "not yet written for the Rust kernel".
+State: **done**. Three hooks for tests are only declared, see below.
 
 ### Context, history, batches: `context.rs`, `history.rs`, `batch.rs`, `error.rs`
 
@@ -246,43 +246,31 @@ splines there are; none has anything left to write) is only declared.
 
 ## What the tests show of the kernel
 
-The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here nothing does: **a wrong
-boolean is a wrong part without a word.** So each of these has to be repaired in the kernel before anybody uses the feature for a
-part.
+The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here the check is weaker:
+it sees only a result that its operands cannot allow. **So a wrong boolean can be a wrong part without a word.** Each of
+these has to be repaired in the kernel before anybody uses the feature for a part. 19 tests of `datum-occt` and one of
+`datum-cli` fail with the Rust kernel.
 
-| test (`lost_overlaps.rs`) | what comes out |
+A wrong number, and no error:
+
+| file | test |
 |---|---|
-| `a_hollow_ball_and_a_post_are_one_solid` | The fuse is the post alone, 785.398 mm3 for 1061.7. The kernel's own `occt-probe body "(fuse (cut (sphere 5) (sphere 2.5)) (move 5 0.2 0 (move 0 0 -5 (cyl 5 10))))"` says the same; with `cut` in the place of `fuse` it leaves 0.00008 mm3. |
-| `a_line_beside_an_edge_is_told_by_the_volume` | Two half rings nearly in one place: a boolean holds 194.56 mm3, where 299.58 is right. |
-| `a_result_whose_faces_do_not_meet_their_edges_is_wrong` | A ball on a ring, 0.023 mm deep: 6339.0849 mm3 for 6339.0805. |
+| `boolean_operands` | `a_fuse_of_a_bar_and_a_twisted_loft_keeps_both_over_every_overlap`, `a_fuse_of_three_operands_keeps_every_one`, `cut_and_intersect_of_the_same_pair_are_right_too` |
+| `lost_overlaps` | `a_hollow_ball_and_a_post_are_one_solid`, `a_line_beside_an_edge_is_told_by_the_volume`, `a_result_whose_faces_do_not_meet_their_edges_is_wrong`, `two_bodies_in_one_place_share_their_volume`, `what_the_kernel_cannot_do_is_an_error` |
+| `common_volume_overlap` | `a_common_with_a_part_wrong_is_not_believed` |
+| `boolean_consistency` | `a_post_beside_a_swept_track_overlaps_only_by_its_pegs`: the whole post is taken for inside the track. |
+| `discharge` | `what_the_kernel_loses_decides_no_volume_wrongly`: **a volume obligation passes that should not.** |
+| `lost_overlaps` | `the_box_of_a_turned_body_is_no_larger_than_it_is`: 12.28 for 10.15. |
+| `datum-cli`, `cli_collision_curved` | `two_equal_parts_in_one_place_collide`: no collision is told. |
 
-One question is open, for it is no fault of the kernel:
+An error where there is an answer:
 
-- **Tests that watch the C++ side** (counters, `overlap`, `check_boolean_volume`) cannot pass. They go with the hooks, or keep to the
-  other build.
+| file | test |
+|---|---|
+| `boolean_operands` | `a_common_volume_the_kernel_loses_is_never_measured_as_clear`, `a_wrong_solid_of_a_banked_rail_is_still_an_error`, `two_pieces_of_a_lane_that_overlap_end_to_end_weld_into_one` |
+| `lost_overlaps` | `a_plate_with_spline_walls_shares_what_it_shares`, `round_solids_that_overlap_share_what_they_share` |
+| `common_volume_overlap` | `triangles_bound_what_curved_solids_share` |
+| `section` | `a_ball_is_cut_a_hair_beside_its_middle` |
 
 A panic of the kernel is an error, and Rust's own message about it does not reach stderr: a hook in `error.rs` keeps quiet while
 the thread is in a call of the bridge or runs items of a loop of the kernel. Every other panic goes to the hook that was there before.
-
-## Parts for several people at once
-
-Each part has files of its own in `crates/datum-kernel/src`. The lines are those of `shim.cpp` unless a file is named. The tests are
-files of `crates/datum-occt/tests`; those of a part need few functions of the others.
-
-| part | files | functions | C++ to read | tests |
-|---|---|---|---|---|
-| 1 Profiles and surfaces | `profiles.rs`, `surfaces.rs`, the rest of `booleans.rs` | `profile_ellipse`, `profile_spline`, `offset_profile`, `fillet_profile`, `surface_patch`, `trim_surface`, `stitch`, `thicken`, `prism_solid`, `connected_pieces`, `valid_single_solid` | 3347-3366, 3804-4142, 4178-4283, 8285-8386, 11042-11058, 12527-12601 | `profiles_booleans`, `modeling_vocabulary`, `text`, `text_centres`, `surface_patch`, `surface_trim`, `surface_finishing`, `param_lower` |
-| 2 Fillets, shells, regions | `blends.rs`, `regions.rs` | all of both | 3526-3622, 4805-6330 | `region_round`, `region_overlap`, `face_origins`, `joints_locked`, `structural*`, half of `export` |
-| 3 Sweeps, lofts, threads, gears | `sweeps.rs` | all | 1770-1860, 6710-8280, 8387-8446 | `path_frame`, `segment_path`, `path_rail_*`, `route_spine`, `fuse_many`, `spring_*`, `printed_thread`, `w3a_language`, `retention_split`, `dovetail` |
-| 4 Volumes and proven bounds | `volumes.rs`, `bounds.rs`, a new `integral.rs`, a new `nested.rs` | `volume_error`, `volume_adds_up`, `centroid`, `survey`, `measure_mate`, `loose_geometry`, and the hooks `spline_outside`, `beside_chord` | `measure.cpp`, `bounds.cpp`, `chords.cpp`, `nested.cpp`, `doubts.cpp`, 12838-13290, 14658-14935, 18113-18195 | `survey_volume`, `volume_bounds`, `shared_volume`, `chords`, `discharge`, `optimize`, `motion_infer`, `moved_triangles` |
-| 5 Pairs, bearings, rays | `pairs.rs`, `contacts.rs` | `distance`, `separation*`, `common_volume`, `interference_within`, `volume_overlaps`, `least_shared`, bearings, spans, `ray_hits` | 8473-8615, 9439-9478, 9937-10003, 10405-11560, 11936-12125, 14148-14196; `overlap.cpp` for `shared_bounds` | `common_volume_overlap`, `lost_overlaps`, `separation_local`, `near_pairs`, `pair_batch`, `measure_batch`, `common_facts`, `triangle_bodies`, `collision_prefilter`, `ray_hits`, `conical_spans`, `joint_bearing`, `assembly_located`, `motion_lanes` |
-| 6 Meshes | `meshes.rs`, `viewer/display.rs` | all of both | 16001-17890, 18197-18245, `meshed.cpp`, `mesh_part.cpp`, `viewer_faces.cpp`, `viewer_mesh.cpp` | `mesh_bounds`, `mesh_export`, half of `viewer`, the unit tests of `lib.rs` about meshes |
-| 7 Files and bytes | `step.rs`, `import.rs`, `brep.rs`, a new `facets.rs` | all of these | 947-1450, 12681-12800, 13292-14133, 14276-14650, 14954-15995, 17919-18040, `facets.cpp`, `step_solids.cpp` | `step_*`, `assembly_import`, `import_cache`, `brep_desc`, `facets*`, `bought_parts`, `geom_cache`, `boolean_batch`, `solid_boolean`, `parallel_lowering`, `write_keeps_destination`, `named_step_determinism` |
-| 8 Drawings, sections, viewer points | `drawings.rs`, `viewer/points.rs` | all of both | 4290-4800, 6332-6705, 14202-14272, `viewer_closest.cpp`, `viewer_point.cpp` | `drawing_views`, `section`, the other half of `viewer`, `retention_windows` |
-
-What others wait for comes first. By the number of tests that stop there: `common_volume`, `distance` and `separation` (5),
-`profile_spline` and `profile_ellipse` (1), `sweep_point_path` and `sweep` (3), `import_step`, `step_contents` and `describe_brep`
-(7), `write_stl` (6), `centroid` and `volume_error` (4). `brep_write` and `brep_bytes` (7) switch the caches on.
-
-`context.rs`, `history.rs`, `error.rs`, `batch.rs`, `primitives.rs` and `transforms.rs` belong to nobody. A helper that two parts need
-goes to where its subject is (`primitives::valid_positive_solid`, `profiles::flat_face`, `volumes::area_of`).

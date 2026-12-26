@@ -207,7 +207,8 @@ impl MiddlePath {
         Ok(())
     }
 
-    /// In `Build`: the sections after the start wire. The indices are those of C++.
+    /// In `Build`: the sections after the start wire. The indices are those of C++. Where the paths stand still again and
+    /// again, OCCT makes sections until the memory is full; here that is an error.
     fn build_sections(
         &mut self,
         ve_map: &IndexedDataMapOfShapeListOfShape,
@@ -219,8 +220,13 @@ impl MiddlePath {
         let nb_e = edge_seq.len();
         let nb_paths = self.paths.len();
         let nb_ver = if self.closed_section { nb_paths + 1 } else { nb_paths };
+        // In each section at least one path goes on by one step.
+        let limit = 2 * self.paths.iter().map(Vec::len).sum::<usize>() + 2;
         let mut i = 1;
         loop {
+            if i > limit {
+                return Err(Error::Construction("BRepOffsetAPI_MiddlePath::Build: the sections do not come to the end"));
+            }
             edge_seq.iter_mut().for_each(|e| *e = Edge::default());
             let mut to_insert_vertex = false;
             let mut j = 2;

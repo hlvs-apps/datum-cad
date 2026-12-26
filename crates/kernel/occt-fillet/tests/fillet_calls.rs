@@ -34,13 +34,27 @@ fn op(line: &str) -> Op<'_> {
     }
 }
 
-/// Makes the shape of a call. The history is in the order of `all`.
+/// The shape and the history, of a damaged body too.
+fn told(m: &mut impl LocalOperation, all: &IndexedMapOfShape) -> Result<(Shape, Vec<Told>)> {
+    m.build()?;
+    let r = match m.damaged_shape() {
+        Some(d) => d.clone(),
+        None => m.shape()?,
+    };
+    let keys = (1..=all.extent()).map(|i| all.find_key(i));
+    let told = keys.map(|x| Ok((m.generated(x)?, m.modified(x), m.is_deleted(x)))).collect::<Result<_>>()?;
+    Ok((r, told))
+}
+
+/// Makes the shape of a call as OCCT does. The history is in the order of `all`.
 fn made(s: &Shape, ops: &[Op], all: &IndexedMapOfShape) -> Result<(Shape, Vec<Told>)> {
     let (mut es, mut fs) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
     top_exp::map_shapes(s, ShapeEnum::Edge, &mut es);
     top_exp::map_shapes(s, ShapeEnum::Face, &mut fs);
     let mut f = MakeFillet::new(s, FilletShape::Rational);
     let mut c = MakeChamfer::new(s);
+    f.base_mut().repair(false);
+    c.base_mut().repair(false);
     let mut chamfer = false;
     for x in ops {
         let e = topods::edge(es.find_key(x.edge)).unwrap();
@@ -55,18 +69,7 @@ fn made(s: &Shape, ops: &[Op], all: &IndexedMapOfShape) -> Result<(Shape, Vec<To
             _ => c.add_da(x.a[0], x.a[1], &e, &face())?,
         }
     }
-    let keys = (1..=all.extent()).map(|i| all.find_key(i));
-    if chamfer {
-        c.build()?;
-        let r = c.shape()?;
-        let told = keys.map(|x| Ok((c.generated(x)?, c.modified(x).to_vec(), c.is_deleted(x)))).collect::<Result<_>>()?;
-        Ok((r, told))
-    } else {
-        f.build()?;
-        let r = f.shape()?;
-        let told = keys.map(|x| Ok((f.generated(x)?, f.modified(x).to_vec(), f.is_deleted(x)))).collect::<Result<_>>()?;
-        Ok((r, told))
-    }
+    if chamfer { told(&mut c, all) } else { told(&mut f, all) }
 }
 
 /// Of a text, as the oracle makes it (FNV-1a).

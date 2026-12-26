@@ -1284,7 +1284,7 @@ impl CompProjectedCurve {
             if xs.is_empty() {
                 return None;
             }
-            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            xs.sort_by(|&a, &b| occt_gp::ccmp(a, b));
             let mut out = vec![xs[0]];
             for &x in &xs[1..] {
                 if x - *out.last().unwrap() >= precision::p_confusion() {

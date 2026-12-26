@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -12,7 +13,7 @@ use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::gen_ext_cs::GenExtCS;
 use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
 use occt_extrema2::int_cs::HInter;
-use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HSurface, Surface, SurfaceType};
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, HSurface, Surface, SurfaceType};
 use occt_geomint::geom_int::adjust_periodic;
 use occt_gp::{elclib, elslib, precision, Ax1, Lin, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
@@ -448,25 +449,16 @@ impl BeanFaceIntersector {
                         && p_min.is_equal(&p_mid, self.my_criteria)
                         && p_max.is_equal(&p_mid, self.my_criteria));
                     if compute_iso {
-                        let iso_res = if i < 2 {
-                            trsf_s.u_iso(iso_par)
-                        } else {
-                            trsf_s.v_iso(iso_par)
-                        };
-                        if let Ok(iso_c) = iso_res {
-                            let iso_h: occt_geom::HCurve = std::sync::Arc::new(iso_c);
-                            let proj = ProjectPointOnCurve::with_range(
-                                &point, &iso_h, min_par, max_par,
-                            )?;
-                            if proj.nb_points() > 0 {
-                                use_minmax = false;
-                                let ld = proj.lower_distance()?;
-                                if dist > ld {
-                                    let lp = proj.lower_distance_parameter()?;
-                                    u_out = if i <= 1 { iso_par } else { lp };
-                                    v_out = if i >= 2 { iso_par } else { lp };
-                                    dist = ld;
-                                }
+                        let iso: occt_geom::HCurve = std::sync::Arc::new(iso_curve(trsf_s, i < 2, iso_par)?);
+                        let proj = ProjectPointOnCurve::with_range(&point, &iso, min_par, max_par)?;
+                        if proj.nb_points() > 0 {
+                            use_minmax = false;
+                            let ld = proj.lower_distance()?;
+                            if dist > ld {
+                                let lp = proj.lower_distance_parameter()?;
+                                u_out = if i <= 1 { iso_par } else { lp };
+                                v_out = if i >= 2 { iso_par } else { lp };
+                                dist = ld;
                             }
                         }
                     }
@@ -531,7 +523,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_u_periodic()? {
                                 let up = sa.u_period()?;
-                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, precision::p_confusion());
+                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, occt_math::epsilon(up));
                                 u = nu;
                                 sol_valid = true;
                                 u_corr = true;
@@ -541,7 +533,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_v_periodic()? {
                                 let vp = sa.v_period()?;
-                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, precision::p_confusion());
+                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, occt_math::epsilon(vp));
                                 v = nv;
                                 sol_valid = true;
                             }

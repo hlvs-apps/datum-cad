@@ -6,6 +6,8 @@
 
 //! Port of `BRepBlend_PointOnRst`, `BRepBlend_Extremity` and `BRepBlend_Line`.
 
+use std::collections::VecDeque;
+
 use occt_blend::blend::BlendPoint;
 use occt_blend::error::{Error, Result};
 use occt_gp::{Pnt, Vec3};
@@ -199,7 +201,7 @@ impl Extremity {
 /// Port of `BRepBlend_Line`: the sections found by a walker, in the order of the guide's parameter.
 #[derive(Clone, Debug)]
 pub struct Line {
-    seqpt: Vec<BlendPoint>,
+    seqpt: VecDeque<BlendPoint>,
     tras1: TypeTrans,
     tras2: TypeTrans,
     stp1: Extremity,
@@ -213,7 +215,7 @@ pub struct Line {
 impl Default for Line {
     fn default() -> Self {
         Self {
-            seqpt: Vec::new(),
+            seqpt: VecDeque::new(),
             tras1: TypeTrans::Undecided,
             tras2: TypeTrans::Undecided,
             stp1: Extremity::default(),
@@ -241,11 +243,11 @@ impl Line {
     }
 
     pub fn append(&mut self, p: BlendPoint) {
-        self.seqpt.push(p);
+        self.seqpt.push_back(p);
     }
 
     pub fn prepend(&mut self, p: BlendPoint) {
-        self.seqpt.insert(0, p);
+        self.seqpt.push_front(p);
     }
 
     /// `InsertBefore(Index, P)`, from 1.
@@ -304,8 +306,8 @@ impl Line {
     }
 
     /// All sections in order.
-    pub fn points(&self) -> &[BlendPoint] {
-        &self.seqpt
+    pub fn points(&self) -> impl ExactSizeIterator<Item = &BlendPoint> {
+        self.seqpt.iter()
     }
 
     pub fn transition_on_s1(&self) -> Result<TypeTrans> {

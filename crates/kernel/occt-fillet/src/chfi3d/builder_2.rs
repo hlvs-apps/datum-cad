@@ -15,9 +15,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use occt_blend::chfids::{
-    AnySpine,
-    ChFiDSCommonPoint, ChFiDSElSpine, ChFiDSMap, ChFiDSSurfData, ChamfMode, ErrorStatus, HElSpine, HSpine, HStripe,
-    HSurfData, State as ChFiDSState,
+    AnySpine, ChFiDSCommonPoint, ChFiDSElSpine, ChFiDSMap, ChFiDSSurfData, ChamfMode, ErrorStatus, HElSpine, HSpine,
+    HStripe, HSurfData, State as ChFiDSState,
 };
 use occt_blend::chfikpart;
 use occt_blend::linear::{std_max, std_min};

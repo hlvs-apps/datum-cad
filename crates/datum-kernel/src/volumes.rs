@@ -234,6 +234,9 @@ fn closed_parts(s: &Shape) -> Answer<(Shape, LeftOut)> {
 }
 
 fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
+    if Explorer::find(s, ShapeEnum::Vertex).count() == 0 {
+        fail!("the shape has no extent");
+    }
     let (closed, left_out) = closed_parts(s)?;
     let area = measured_area_of(s)?;
     let mut body = volume_properties(&closed)?;

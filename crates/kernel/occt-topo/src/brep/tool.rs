@@ -654,25 +654,35 @@ pub fn max_continuity(e: &Edge) -> Continuity {
 
 // ---- vertices
 
-/// BRep_Tool::Pnt: the point, transformed by the vertex's location.
-pub fn pnt(v: &Vertex) -> Pnt {
-    let p = v.tshape().expect("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt").vertex_data().expect("BRep_TVertex").pnt;
-    if v.location().is_identity() {
-        p
-    } else {
-        p.transformed(v.location().transformation())
-    }
+/// What BRep_Tool throws for a null vertex.
+const NO_VERTEX: Error = Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt");
+
+fn tvertex(v: &Vertex) -> Result<std::sync::RwLockReadGuard<'_, super::TVertex>> {
+    v.tshape().and_then(|t| t.vertex_data()).ok_or(NO_VERTEX)
 }
 
-/// BRep_Tool::Tolerance(V): at least Precision::Confusion.
-pub fn tolerance_vertex(v: &Vertex) -> f64 {
-    let p = v.tshape().expect("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt").vertex_data().expect("BRep_TVertex").tolerance;
+/// BRep_Tool::Pnt: the point, transformed by the vertex's location. An error for a null vertex.
+pub fn try_pnt(v: &Vertex) -> Result<Pnt> {
+    let p = tvertex(v)?.pnt;
+    Ok(if v.location().is_identity() { p } else { p.transformed(v.location().transformation()) })
+}
+
+/// BRep_Tool::Pnt of a vertex that is known to be one. A null vertex is a panic; for vertices of shapes that may be
+/// broken there is `try_pnt`.
+pub fn pnt(v: &Vertex) -> Pnt {
+    try_pnt(v).expect("a vertex")
+}
+
+/// BRep_Tool::Tolerance(V): at least Precision::Confusion. An error for a null vertex.
+pub fn try_tolerance_vertex(v: &Vertex) -> Result<f64> {
+    let p = tvertex(v)?.tolerance;
     let pmin = precision::confusion();
-    if p > pmin {
-        p
-    } else {
-        pmin
-    }
+    Ok(if p > pmin { p } else { pmin })
+}
+
+/// BRep_Tool::Tolerance(V) of a vertex that is known to be one, as `pnt`.
+pub fn tolerance_vertex(v: &Vertex) -> f64 {
+    try_tolerance_vertex(v).expect("a vertex")
 }
 
 /// The orientation search shared by the Parameter overloads: (VF, rev).
@@ -699,7 +709,7 @@ fn find_vertex(v: &Vertex, e: &Edge) -> (Option<Shape>, bool) {
 
 /// The INTERNAL-vertex lookup on the 3D curve shared by both Parameter overloads.
 fn parameter_on_curve3d(v: &Vertex, c: Option<&HCurve>, l: &Location, f: f64, la: f64) -> Option<f64> {
-    let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+    let tv = tvertex(v).ok()?;
     for pr in &tv.points {
         if pr.is_point_on_curve(c, l) {
             let p = pr.parameter();
@@ -755,11 +765,11 @@ pub fn parameter_opt(v: &Vertex, e: &Edge) -> Option<f64> {
             } else {
                 let (pc, s, l, _f, _la) = curve_on_surface_first(e);
                 let l = l.predivided(v.location());
-                let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+                let tv = tvertex(v).ok()?;
                 for pr in &tv.points {
                     if pr.is_point_on_curve_on_surface(pc.as_ref(), s.as_ref(), &l) {
                         let mut p = pr.parameter();
-                        let pc = pc.as_ref().expect("pcurve");
+                        let pc = pc.as_ref()?;
                         if pc.is_closed() && (p == pc.first_parameter() || p == pc.last_parameter()) {
                             p = if v.orientation() == Orientation::Forward {
                                 pc.first_parameter()
@@ -803,7 +813,7 @@ pub fn parameter_on_surface(v: &Vertex, e: &Edge, s: Option<&HSurface>, l: &Loca
         }
         _ => {
             let (pc, _, _, _) = curve_on_surface_sl(e, s, l);
-            let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+            let tv = tvertex(v)?;
             if let Some(pr) = tv.points.iter().find(|pr| pr.is_point_on_curve_on_surface(pc.as_ref(), s, l)) {
                 return Ok(pr.parameter());
             }
@@ -825,7 +835,7 @@ pub fn parameters(v: &Vertex, f: &Face) -> Result<Pnt2d> {
     let (s, l) = surface(f);
     let l = l.predivided(v.location());
     {
-        let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+        let tv = tvertex(v)?;
         if let Some(pr) = tv.points.iter().find(|pr| pr.is_point_on_surface(s.as_ref(), &l)) {
             return Ok(Pnt2d::new(pr.parameter(), pr.parameter2()));
         }

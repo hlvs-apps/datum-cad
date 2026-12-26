@@ -197,8 +197,11 @@ fn update_points_surface(lpr: &mut Vec<PointRepresentation>, p1: f64, p2: f64, s
     }
 }
 
-fn tshape(s: &Shape) -> &TShape {
-    s.tshape().expect("null shape").as_ref()
+/// What a null shape gives, which OCCT's builder follows into the end of the program.
+const NULL_SHAPE: Error = Error::NullObject("BRep_Builder: a null shape");
+
+fn tshape(s: &Shape) -> Result<&TShape> {
+    s.tshape().map(|t| t.as_ref()).ok_or(NULL_SHAPE)
 }
 
 /// The orientation of `v` in `e` as UpdateVertex finds it: INTERNAL unless a vertex of `e` (FORWARD) IsSame `v`;
@@ -239,7 +242,7 @@ impl Builder {
     /// grows.
     pub fn update_vertex(&self, v: &Vertex, p: &Pnt, tol: f64) -> Result<()> {
         locked(v, "BRep_Builder::UpdateVertex")?;
-        let ts = tshape(v);
+        let ts = tshape(v)?;
         {
             let mut tv = ts.vertex_data_mut().expect("BRep_TVertex");
             tv.pnt = p.transformed(v.location().inverted().transformation());
@@ -250,20 +253,20 @@ impl Builder {
     }
     /// BRep_TVertex::Tolerance(T): sets it, also to less than it was.
     pub fn set_vertex_tolerance(&self, v: &Vertex, tol: f64) {
-        if let Some(mut tv) = tshape(v).vertex_data_mut() {
+        if let Some(mut tv) = v.tshape().and_then(|t| t.vertex_data_mut()) {
             tv.tolerance = tol;
         }
     }
     /// BRep_TEdge::Tolerance(T): sets it, also to less than it was.
     pub fn set_edge_tolerance(&self, e: &Edge, tol: f64) {
-        if let Some(mut te) = tshape(e).edge_data_mut() {
+        if let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) {
             te.tolerance = tol;
         }
     }
     /// BRep_Builder::UpdateVertex(V, Tol)
     pub fn update_vertex_tol(&self, v: &Vertex, tol: f64) -> Result<()> {
         locked(v, "BRep_Builder::UpdateVertex")?;
-        let ts = tshape(v);
+        let ts = tshape(v)?;
         ts.vertex_data_mut().expect("BRep_TVertex").update_tolerance(tol);
         ts.set_modified(true);
         Ok(())
@@ -277,7 +280,7 @@ impl Builder {
         locked(v, "BRep_Builder::UpdateVertex")?;
         locked(e, "BRep_Builder::UpdateVertex")?;
         let l = e.location().predivided(v.location());
-        let (tv_s, te_s) = (tshape(v), tshape(e));
+        let (tv_s, te_s) = (tshape(v)?, tshape(e)?);
         let degenerated = te_s.edge_data().expect("BRep_TEdge").degenerated();
         let ori = vertex_orientation_in_edge(v, e, degenerated);
         {
@@ -322,7 +325,7 @@ impl Builder {
         let lv = l.predivided(v.location());
         locked(v, "BRep_Builder::UpdateVertex")?;
         locked(e, "BRep_Builder::UpdateVertex")?;
-        let (tv_s, te_s) = (tshape(v), tshape(e));
+        let (tv_s, te_s) = (tshape(v)?, tshape(e)?);
         let degenerated = te_s.edge_data().expect("BRep_TEdge").degenerated();
         let ori = vertex_orientation_in_edge(v, e, degenerated);
         let mut found = false;
@@ -359,7 +362,7 @@ impl Builder {
         locked(ve, "BRep_Builder::UpdateVertex")?;
         let (s, l) = super::tool::surface(f);
         let l = l.predivided(ve.location());
-        let ts = tshape(ve);
+        let ts = tshape(ve)?;
         {
             let mut tv = ts.vertex_data_mut().expect("BRep_TVertex");
             update_points_surface(&mut tv.points, u, v, s.as_ref(), &l);
@@ -387,7 +390,7 @@ impl Builder {
     }
     fn edge_op<R>(&self, e: &Edge, what: &'static str, f: impl FnOnce(&mut TEdge) -> R) -> Result<R> {
         locked(e, what)?;
-        let ts = tshape(e);
+        let ts = tshape(e)?;
         let r = f(&mut ts.edge_data_mut().expect("BRep_TEdge"));
         ts.set_modified(true);
         Ok(r)
@@ -487,7 +490,7 @@ impl Builder {
     }
     fn edge_mesh_op(&self, e: &Edge, f: impl FnOnce(&mut Vec<CurveRepresentation>) -> bool) -> Result<()> {
         locked(e, "BRep_Builder::UpdateEdge")?;
-        let ts = tshape(e);
+        let ts = tshape(e)?;
         let modified = f(&mut ts.edge_mesh_mut().ok_or(Error::TypeMismatch("BRep_TEdge"))?.curves);
         if modified {
             ts.set_modified(true);
@@ -679,7 +682,7 @@ impl Builder {
     pub fn range_on_surface(&self, e: &Edge, s: Option<&HSurface>, l: &Location, first: f64, last: f64) -> Result<()> {
         locked(e, "BRep_Builder::Range")?;
         let l = l.predivided(e.location());
-        let ts = tshape(e);
+        let ts = tshape(e)?;
         {
             let mut te = ts.edge_data_mut().expect("BRep_TEdge");
             match te.curves.iter_mut().find(|gc| gc.is_gcurve() && gc.is_curve_on_surface_sl(s, &l)) {
@@ -700,7 +703,7 @@ impl Builder {
     /// (IsCurveOnSurface is true for it), so only its first pcurve is transferred.
     pub fn transfert(&self, ein: &Edge, eout: &Edge) -> Result<()> {
         let (tol, curves) = {
-            let te = tshape(ein).edge_data().expect("BRep_TEdge");
+            let te = tshape(ein)?.edge_data().expect("BRep_TEdge");
             (te.tolerance, te.curves.clone())
         };
         for cr in &curves {
@@ -744,7 +747,7 @@ impl Builder {
     }
     fn face_op(&self, f: &Face, what: &'static str, op: impl FnOnce(&mut TFace)) -> Result<()> {
         locked(f, what)?;
-        let ts = tshape(f);
+        let ts = tshape(f)?;
         op(&mut ts.face_data_mut().expect("BRep_TFace"));
         ts.set_modified(true);
         Ok(())
@@ -778,7 +781,7 @@ impl Builder {
     /// `to_reset` is true.
     pub fn update_face_triangulation(&self, f: &Face, t: Option<HTriangulation>, to_reset: bool) -> Result<()> {
         locked(f, "BRep_Builder::UpdateFace")?;
-        let ts = tshape(f);
+        let ts = tshape(f)?;
         ts.face_mesh_mut().ok_or(Error::TypeMismatch("BRep_TFace"))?.set_triangulation(t, to_reset);
         ts.set_modified(true);
         Ok(())
