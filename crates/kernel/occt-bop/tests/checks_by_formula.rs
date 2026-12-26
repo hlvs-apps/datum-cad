@@ -575,3 +575,20 @@ fn crossed_pipes_share_a_body_with_ellipses_for_edges() {
         }
     }
 }
+
+/// Two bodies in one, an edge of which goes to another corner. Faces 13 and 21 cross there, in a line that the grown ends
+/// of the edge cover. The self check made a point of that line, as a boolean does, and said that all is well.
+#[test]
+fn a_crossing_that_wide_corners_cover_is_told() {
+    let s = occt_topo::brep_tools::read(include_str!("../../goldens/bop_crossing_at_a_moved_corner.brep")).unwrap().shape;
+    let mut m = occt_topo::IndexedMapOfShape::new();
+    occt_topo::top_exp::map_shapes_all(&s, &mut m, true, true);
+    for mut check in [ArgumentAnalyzer::as_occt(), ArgumentAnalyzer::new()] {
+        check.set_shape1(s.clone());
+        check.self_inter_mode = true;
+        check.perform();
+        assert!(check.failure().is_none(), "{:?}", check.failure());
+        let told: Vec<Vec<usize>> = check.check_result().iter().map(|r| r.faulty[0].iter().map(|x| m.find_index(x)).collect()).collect();
+        assert!(told.iter().any(|t| t.contains(&13) && t.contains(&21)), "{told:?}");
+    }
+}
