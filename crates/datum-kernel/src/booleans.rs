@@ -25,7 +25,7 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
-use crate::pairs::seen_shared;
+use crate::pairs::{seen_shared, Doubt};
 use crate::primitives::{finite, valid_positive_solid};
 use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
@@ -255,7 +255,9 @@ impl OcctCtx {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            if let Some(doubt) = doubt {
+            // (A cut and a fuse of parts that only touch say so rightly: only a crossing that was found is against them.)
+            let found = |doubt: &Doubt| matches!(doubt, Doubt::Crossing(_));
+            if let Some(doubt) = doubt.filter(|d| matches!(kind, Operation::Common) || found(d)) {
                 let what = match kind {
                     Operation::Common => "an empty one",
                     _ => "one as if the operands shared nothing",
