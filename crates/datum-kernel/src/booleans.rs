@@ -695,4 +695,31 @@ mod tests {
         assert_eq!(allowed(Operation::Fuse, &[3.0, 10.0, 2.0]), (10.0, 15.0));
         assert_eq!(allowed(Operation::Common, &[10.0, 3.0]), (0.0, 3.0));
     }
+
+    #[test]
+    fn a_cut_or_a_fuse_that_acts_as_if_nothing_were_shared_where_faces_cross_is_e0417() {
+        let mut owned = crate::context::empty_ctx();
+        let mut ctx = owned.pin_mut();
+        let a = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.translate(b, 5.0, 5.0, 5.0).unwrap();
+        let shapes = [ctx.at(a).unwrap().clone(), ctx.at(b).unwrap().clone()];
+        // (What the boolean would give had it lost all the lines, and what is right.)
+        for (kind, lost, right) in [
+            (Operation::Cut, 1000.0, 875.0),
+            (Operation::Fuse, 2000.0, 1875.0),
+        ] {
+            let made = boolean(kind, &shapes).unwrap();
+            let held = |value| {
+                let volume = Integral { value, error: 0.0 };
+                ctx.require_volume(kind, &[a, b], &shapes, volume, made.of_operands())
+            };
+            held(right).unwrap();
+            let error = format!("{:?}", held(lost).expect_err("they cross"));
+            assert!(
+                error.contains("E0417") && error.contains("as if the operands shared nothing"),
+                "{error}"
+            );
+        }
+    }
 }
