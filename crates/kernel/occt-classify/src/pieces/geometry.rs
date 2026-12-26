@@ -57,6 +57,12 @@ impl Bend {
 /// How much more than what was seen at a few places a second derivative may be between them.
 const UNSEEN: f64 = 1.5;
 
+/// Nearly `half`: on the end of a piece itself a spline is evaluated in the span that begins there, and may be bent in quite
+/// another way.
+fn within(middle: f64, half: f64) -> f64 {
+    (half * (1.0 - 1e-6)).min(half - 4.0 * f64::EPSILON * middle.abs()).max(0.0)
+}
+
 fn point(p: Pnt) -> V {
     [p.x(), p.y(), p.z()]
 }
@@ -132,7 +138,7 @@ impl Geometry {
         };
         see(jet);
         for [x, y] in corners {
-            see(&self.jet([middle[0] + x * a, middle[1] + y * b])?);
+            see(&self.jet([middle[0] + x * within(middle[0], a), middle[1] + y * within(middle[1], b)])?);
         }
         let (mut most, mut change) = (scaled(most), scaled(change));
         // The first derivatives change by no more than the second ones allow. Where they do, a bend was missed.
