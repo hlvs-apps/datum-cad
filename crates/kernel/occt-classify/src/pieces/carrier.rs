@@ -9,7 +9,7 @@ use occt_gp::{Ax3, Vec3};
 use occt_topo::Location;
 
 use super::body::{Node, Piece, Sheet};
-use super::geometry::{At, UNSEEN};
+use super::geometry::{At, Jet, UNSEEN};
 use crate::Result;
 use super::vec3::{add, along, cross, dot, length, sub, times, Move, V};
 
@@ -73,37 +73,100 @@ impl Seen {
     /// The surface around the place nearest to `p`, sought from the middle of `piece`, one of this `sheet`, up to `wide` times
     /// its size from there. (Past an end of the sheet the surface goes on: what holds for that holds for the piece.)
     pub fn around(sheet: &Sheet, piece: &Piece, wide: f64, p: V) -> Result<Option<Seen>> {
+        Seen::from(sheet, piece.middle, piece.half.map(|h| wide * h), 1.0, p)
+    }
+
+    /// The same beside a pole, the end of the `piece` where all of its parameter `round` is one point: from there on the nearest
+    /// place may lie any way.
+    pub fn around_pole(sheet: &Sheet, piece: &Piece, round: usize, wide: f64, p: V) -> Result<Option<Seen>> {
+        let [from, to] = sheet.range[round];
+        let (mut start, mut least) = (piece.middle, f64::INFINITY);
+        for k in 0..8 {
+            let mut at = piece.middle;
+            at[round] = from + (to - from) * (k as f64 + 0.5) / 8.0;
+            let far = length(sub(sheet.geometry.jet(at)?.p, p));
+            if far < least {
+                (start, least) = (at, far);
+            }
+        }
+        let mut room = piece.half.map(|h| wide * h);
+        room[round] = 0.25 * (to - from);
+        // (Above the pole every way round is as near, and the bends make the step endless.)
+        Seen::from(sheet, start, room, 0.0, p)
+    }
+
+    /// Whether a parameter goes round a pole that lies no farther than `wide` halves from the middle of the piece.
+    pub fn round_a_pole(sheet: &Sheet, piece: &Piece, wide: f64) -> Result<Option<usize>> {
+        for round in 0..2 {
+            for end in [-1.0, 1.0] {
+                let (mut at, [from, to]) = (piece.middle, sheet.range[1 - round]);
+                at[1 - round] = (at[1 - round] + end * wide * piece.half[1 - round]).clamp(from, to);
+                let d = sheet.geometry.jet(at)?.d;
+                if length(d[round]) * piece.half[round] < 1e-9 * length(d[1 - round]) * piece.half[1 - round] {
+                    return Ok(Some(round));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The surface around the place nearest to `p`, sought from the parameters `start`, as far as `room` from there. `bent`: 1
+    /// for Newton's step, 0 for one that leaves out how the surface is bent, which is as good near to it.
+    fn from(sheet: &Sheet, start: At, room: At, bent: f64, p: V) -> Result<Option<Seen>> {
         if sheet.geometry.parameters() != 2 {
             return Ok(None);
         }
-        let mut at = piece.middle;
+        let mut at = start;
         let mut foot = None;
-        for _ in 0..10 {
+        for _ in 0..12 {
             let Ok(jet) = sheet.geometry.jet(at) else { return Ok(None) };
             let from = sub(jet.p, p);
             let [u, v] = jet.d;
+            let wide = [length(u) * room[0], length(v) * room[1]];
+            if wide[0].min(wide[1]) < 1e-6 * wide[0].max(wide[1]) {
+                // At a pole one parameter says nothing. The normal is that of a place a hair beside it, and the bends, which
+                // need more digits, that of one a little farther off.
+                let along = usize::from(wide[1] > wide[0]);
+                let step = -dot(from, jet.d[along]) / dot(jet.d[along], jet.d[along]);
+                if step.abs() * length(jet.d[along]) < 1e-9 {
+                    let beside = |part: f64| {
+                        let mut beside = at;
+                        beside[along] += part * (start[along] - at[along]);
+                        sheet.geometry.jet(beside)
+                    };
+                    foot = Some((beside(1e-4)?, Jet { p: jet.p, ..beside(1e-8)? }));
+                    break;
+                }
+                at[along] += step;
+                continue;
+            }
             let (g, h) = (dot(from, u), dot(from, v));
-            let (a, b, c) = (dot(u, u) + dot(from, jet.dd[0]), dot(u, v) + dot(from, jet.dd[1]), dot(v, v) + dot(from, jet.dd[2]));
+            let bend = jet.dd.map(|dd| bent * dot(from, dd));
+            let (a, b, c) = (dot(u, u) + bend[0], dot(u, v) + bend[1], dot(v, v) + bend[2]);
             let det = a * c - b * b;
             if !(a > 0.0 && det > 1e-3 * dot(u, u) * dot(v, v)) {
                 return Ok(None);
             }
             let step = [(b * h - c * g) / det, (b * g - a * h) / det];
             at = [at[0] + step[0], at[1] + step[1]];
-            if (0..2).any(|k| (at[k] - piece.middle[k]).abs() > wide * piece.half[k]) {
+            if (0..2).any(|k| (at[k] - start[k]).abs() > room[k]) {
                 return Ok(None);
             }
             if step[0].abs() * length(u) + step[1].abs() * length(v) < 1e-9 {
-                foot = Some(jet);
+                foot = Some((jet, jet));
                 break;
             }
         }
-        let Some(jet) = foot else { return Ok(None) };
+        let Some((jet, at_foot)) = foot else { return Ok(None) };
+        let normal = |d: [V; 2]| {
+            let square = cross(d[0], d[1]);
+            let area = length(square);
+            (times(square, 1.0 / area), area)
+        };
         let [u, v] = jet.d;
-        let square = cross(u, v);
-        let (lu, area) = (length(u), length(square));
-        let way = times(square, 1.0 / area);
-        let distance = dot(sub(p, jet.p), way);
+        let ((way, area), lu) = (normal(jet.d), length(u));
+        let straight = normal(at_foot.d).0;
+        let distance = dot(sub(p, at_foot.p), straight);
         // The bends of the surface towards `way` for the directions `x` along `u` and `y` square to it.
         let (x, y) = (times(u, 1.0 / lu), cross(way, times(u, 1.0 / lu)));
         let [l, m, n] = jet.dd.map(|dd| dot(dd, way));
@@ -119,7 +182,7 @@ impl Seen {
         }
         let turns = [one, other].map(|(way, bend)| (way, -bend / (1.0 - bend * distance)));
         let steepest = turns[0].1.abs().max(turns[1].1.abs());
-        Ok(Some(Seen { distance, way, turns, scale: 1.0 / steepest.max(1e-300) }))
+        Ok(Some(Seen { distance, way: straight, turns, scale: 1.0 / steepest.max(1e-300) }))
     }
 
     /// The second derivatives of the distance along something with these derivatives (by `uu`, `uv`, `vv`): by its own bend, and
