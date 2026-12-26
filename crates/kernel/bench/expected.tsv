@@ -6,16 +6,18 @@ issues	162	WRONG	610.46821 for 615.67773	{"area_plain": 5.21}
 issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 762.9363 for 899.5215, read back: area 662.0658	{"points": 4.0, "read back: volume": 137.0, "read back: area": 48.6, "read back: points": 4.0}
 issues	222-again	refused	boolean: [WrongPieces] the pieces of a face do not fill it, at -23.3000 -25.7500 -8.2500	{}
 issues	222-fused	refused	boolean: [WrongPieces] the pieces of a face do not fill it, at -23.3000 -25.7500 -8.2500	{}
-issues	231-pole-common	inexact	plain volume 0.3657523 for 0.3661354, plain area 4.859805 for 4.849806	{"plain volume": 0.000383, "plain area": 0.01}
-issues	231-pole-cut	inexact	plain volume 2762.346 for 2765.581, plain area 956.4144 for 953.7152	{"plain volume": 3.24, "plain area": 2.7}
-issues	231-pole-fuse	inexact	plain volume 2772.541 for 2775.634, plain area 979.9021 for 977.2028	{"plain volume": 3.09, "plain area": 2.7}
+issues	231-pole-common	inexact	plain volume 0.3657487 for 0.3661354, plain area 4.859571 for 4.849806	{"plain volume": 0.000387, "plain area": 0.00977}
+issues	231-pole-cut	inexact	plain volume 2762.346 for 2765.581, plain area 956.4147 for 953.7152	{"plain volume": 3.23, "plain area": 2.7}
+issues	231-pole-fuse	inexact	plain volume 2772.541 for 2775.634, plain area 979.9023 for 977.2028	{"plain volume": 3.09, "plain area": 2.7}
 issues	231-side-cut	inexact	plain volume 2759.096 for 2765.394, plain area 956.7311 for 954.1812	{"plain volume": 6.3, "plain area": 2.55}
 issues	231-side-fuse	inexact	plain volume 2769.229 for 2775.447, plain area 979.2834 for 976.7335	{"plain volume": 6.22, "plain area": 2.55}
 issues	231-slant-cut	inexact	plain volume 2755.902 for 2765.572, plain area 956.6878 for 953.7396	{"plain volume": 9.67, "plain area": 2.95}
 issues	231-slant-fuse	inexact	plain volume 2766.007 for 2775.625, plain area 980.1288 for 977.1806	{"plain volume": 9.62, "plain area": 2.95}
+issues	66-ball-post-common	inexact	plain volume 181.7742 for 181.7619, plain area 212.0482 for 212.0528	{"plain volume": 0.0123, "plain area": 0.00463}
+issues	66-ball-post-cut	inexact	plain volume 276.3713 for 276.387	{"plain volume": 0.0156}
+issues	66-ball-post-fuse	inexact	plain area 651.9139 for 651.8852	{"plain area": 0.0288}
 issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 solids, 3 of 300 points on the wrong side	{"volume": 127.0, "solids": 1.0, "points": 3.0}
 issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{"volume": 2.0, "points": 5.0}
-issues	mirrored-torus-4	inexact	plain volume 1535.323 for 1535.122, plain area 1422.519 for 1422.493	{"plain volume": 0.201, "plain area": 0.0262}
 issues	seam-half-ring	inexact	plain area 3442.047 for 3442.28	{"plain area": 0.233}
 calls	path-in-space	refused	pipe: not done	{}
 calls	read-offset_spline_wall	inexact	plain volume -6654.217 for -6652.29, plain area 1291.919 for 1291.078	{"plain volume": 1.93, "plain area": 0.841}
@@ -37,7 +39,9 @@ pairs	ballring-023-common	inexact	plain area 4.913934 for 4.913686	{"plain area"
 pairs	ballring-028-common	inexact	plain volume 1.912686 for 2.554434, plain area 47.68285 for 55.37916	{"plain volume": 0.642, "plain area": 7.7}
 pairs	ballring-028-cut	inexact	plain volume 3108.829 for 3101.337, plain area 1032.303 for 1029.754	{"plain volume": 7.49, "plain area": 2.55}
 pairs	ballring-028-fuse	inexact	plain volume 3341.063 for 3340.407, plain area 1403.509 for 1391.044	{"plain volume": 0.656, "plain area": 12.5}
-pairs	ballring-033-common	inexact	plain area 0.6268929 for 0.6267244	{"plain area": 0.000168}
+pairs	ballring-033-common	inexact	plain area 0.6371412 for 0.6267244	{"plain area": 0.0104}
+pairs	ballring-033-cut	inexact	plain volume 2771.165 for 2771.242, plain area 954.078 for 954.1158	{"plain volume": 0.0772, "plain area": 0.0379}
+pairs	ballring-033-fuse	inexact	plain area 1492.582 for 1492.668	{"plain area": 0.0858}
 pairs	ballring-034-common	inexact	plain volume 2.402324 for 2.445027, plain area 36.74399 for 37.20606	{"plain volume": 0.0427, "plain area": 0.462}
 pairs	ballring-034-cut	inexact	plain volume 482.3955 for 482.9587, plain area 298.5827 for 299.0062	{"plain volume": 0.563, "plain area": 0.424}
 pairs	ballring-034-fuse	inexact	plain volume 620.4049 for 620.4851, plain area 489.3635 for 489.7383	{"plain volume": 0.0802, "plain area": 0.375}
@@ -50,15 +54,15 @@ pairs	ballring-042-fuse	inexact	plain volume 1132.168 for 1132.144	{"plain volum
 pairs	ballring-044-common	inexact	plain area 20.21199 for 20.03646	{"plain area": 0.176}
 pairs	ballring-044-cut	inexact	plain volume 2351.227 for 2351.012, plain area 856.0839 for 855.8479	{"plain volume": 0.214, "plain area": 0.236}
 pairs	ballring-044-fuse	inexact	plain area 925.6666 for 925.3331	{"plain area": 0.334}
-pairs	ballring-053-common	inexact	plain area 22.8225 for 23.02772	{"plain area": 0.205}
-pairs	ballring-053-cut	inexact	plain volume 854.4555 for 856.6403, plain area 435.2055 for 436.4317	{"plain volume": 2.18, "plain area": 1.23}
-pairs	ballring-053-fuse	inexact	plain volume 1097.554 for 1097.526, plain area 758.4318 for 760.7271	{"plain volume": 0.028, "plain area": 2.3}
+pairs	ballring-053-common	inexact	plain area 22.86181 for 23.02772	{"plain area": 0.166}
+pairs	ballring-053-cut	inexact	plain volume 854.3926 for 856.6403, plain area 435.1676 for 436.4317	{"plain volume": 2.25, "plain area": 1.26}
+pairs	ballring-053-fuse	inexact	plain volume 1097.554 for 1097.526, plain area 758.3287 for 760.7271	{"plain volume": 0.0276, "plain area": 2.4}
 pairs	ballring-056-common	inexact	plain volume 1.477042 for 1.443542, plain area 42.8178 for 41.77046	{"plain volume": 0.0335, "plain area": 1.05}
 pairs	ballring-056-cut	inexact	plain volume 1591.163 for 1591.902, plain area 660.0001 for 660.3339	{"plain volume": 0.739, "plain area": 0.334}
 pairs	ballring-056-fuse	inexact	plain volume 1686.001 for 1686.051, plain area 844.9284 for 846.6136	{"plain volume": 0.0505, "plain area": 1.69}
-pairs	ballring-057-common	inexact	plain area 28.33188 for 31.6295	{"plain area": 3.3}
-pairs	ballring-057-cut	inexact	plain volume 690.0204 for 690.6059, plain area 377.7449 for 378.177	{"plain volume": 0.586, "plain area": 0.432}
-pairs	ballring-057-fuse	inexact	plain volume 958.775 for 958.7937, plain area 707.1298 for 704.5325	{"plain volume": 0.0187, "plain area": 2.6}
+pairs	ballring-057-common	inexact	plain area 28.3321 for 31.6295	{"plain area": 3.3}
+pairs	ballring-057-cut	inexact	plain volume 690.5238 for 690.6059, plain area 378.0623 for 378.177	{"plain volume": 0.0821, "plain area": 0.115}
+pairs	ballring-057-fuse	inexact	plain area 707.7607 for 704.5325	{"plain area": 3.23}
 pairs	ballring-059-common	inexact	plain area 3.012707 for 3.013964	{"plain area": 0.00126}
 pairs	ballring-059-cut	inexact	plain volume 1371.944 for 1371.872, plain area 597.1303 for 597.0992	{"plain volume": 0.0718, "plain area": 0.0311}
 pairs	ballring-059-fuse	inexact	plain volume 2290.801 for 2290.738, plain area 1529.952 for 1529.913	{"plain volume": 0.0631, "plain area": 0.0385}
@@ -87,9 +91,9 @@ pairs	rings-020-fuse	inexact	plain volume 631.3584 for 632.6724, plain area 940.
 pairs	rings-051-common	inexact	plain area 81.46912 for 81.37522	{"plain area": 0.0939}
 pairs	rings-051-cut	inexact	plain volume 311.7791 for 311.637, plain area 486.9165 for 486.3769	{"plain volume": 0.142, "plain area": 0.54}
 pairs	rings-051-fuse	inexact	plain volume 627.8532 for 627.677, plain area 892.5506 for 891.4051	{"plain volume": 0.176, "plain area": 1.15}
-pairs	rings-052-common	inexact	plain volume 3.49999 for 3.643062, plain area 68.72445 for 72.758	{"plain volume": 0.143, "plain area": 4.03}
-pairs	rings-052-cut	inexact	plain volume 268.7994 for 269.2465, plain area 465.9041 for 467.4317	{"plain volume": 0.447, "plain area": 1.53}
-pairs	rings-052-fuse	inexact	plain volume 541.6588 for 542.1361, plain area 863.1143 for 862.0945	{"plain volume": 0.477, "plain area": 1.02}
+pairs	rings-052-common	inexact	plain volume 3.539636 for 3.643062, plain area 71.09076 for 72.758	{"plain volume": 0.103, "plain area": 1.67}
+pairs	rings-052-cut	inexact	plain volume 268.7557 for 269.2465, plain area 465.8849 for 467.4317	{"plain volume": 0.491, "plain area": 1.55}
+pairs	rings-052-fuse	inexact	plain volume 541.6154 for 542.1361, plain area 860.7479 for 862.0945	{"plain volume": 0.521, "plain area": 1.35}
 pairs	rings-055-common	inexact	plain volume 8.218347 for 8.306354, plain area 79.51921 for 81.16726	{"plain volume": 0.088, "plain area": 1.65}
 pairs	rings-055-cut	inexact	plain volume 373.6719 for 372.9498, plain area 448.2405 for 443.8684	{"plain volume": 0.722, "plain area": 4.37}
 pairs	rings-055-fuse	inexact	plain volume 753.7498 for 754.206, plain area 816.3646 for 806.496	{"plain volume": 0.456, "plain area": 9.87}
@@ -102,12 +106,12 @@ pairs	rings-057-fuse	inexact	plain volume 1279.113 for 1279.041, plain area 1408
 pairs	side-002-cut	inexact	plain area 851.3772 for 851.366	{"plain area": 0.0113}
 pairs	side-008-common	inexact	plain area 1.049858 for 1.049272	{"plain area": 0.000586}
 pairs	side-008-cut	inexact	plain area 631.5023 for 631.4873	{"plain area": 0.0151}
-pairs	side-009-common	inexact	plain area 2.123352 for 2.124571	{"plain area": 0.00122}
-pairs	side-009-cut	inexact	plain volume 344.8752 for 349.8305, plain area 292.4791 for 297.8601	{"plain volume": 4.96, "plain area": 5.38}
-pairs	side-009-fuse	inexact	plain volume 718.2892 for 711.6275, plain area 600.147 for 594.1264	{"plain volume": 6.66, "plain area": 6.02}
-pairs	side-022-common	inexact	plain area 2.465895 for 2.474532	{"plain area": 0.00864}
-pairs	side-022-cut	inexact	plain volume 3809.073 for 3808.708, plain area 1375.97 for 1375.81	{"plain volume": 0.365, "plain area": 0.159}
-pairs	side-022-fuse	inexact	plain volume 3905.142 for 3904.815, plain area 1521.132 for 1521.025	{"plain volume": 0.327, "plain area": 0.107}
+pairs	side-009-common	inexact	plain area 2.121506 for 2.124571	{"plain area": 0.00307}
+pairs	side-009-cut	inexact	plain volume 351.1228 for 349.8305, plain area 299.2635 for 297.8601	{"plain volume": 1.29, "plain area": 1.4}
+pairs	side-009-fuse	inexact	plain volume 709.8903 for 711.6275, plain area 592.5598 for 594.1264	{"plain volume": 1.74, "plain area": 1.57}
+pairs	side-022-common	inexact	plain area 2.472825 for 2.474532	{"plain area": 0.00171}
+pairs	side-022-cut	inexact	plain volume 3809.357 for 3808.708, plain area 1376.094 for 1375.81	{"plain volume": 0.65, "plain area": 0.284}
+pairs	side-022-fuse	inexact	plain volume 3905.394 for 3904.815, plain area 1521.196 for 1521.025	{"plain volume": 0.578, "plain area": 0.171}
 pairs	side-025-common	inexact	plain area 3.715808 for 3.717376	{"plain area": 0.00157}
 pairs	side-025-cut	inexact	plain volume 3527.185 for 3529.046, plain area 1287.168 for 1287.763	{"plain volume": 1.86, "plain area": 0.595}
 pairs	side-025-fuse	inexact	plain volume 5817.798 for 5819.895, plain area 2252.977 for 2253.404	{"plain volume": 2.1, "plain area": 0.427}
@@ -116,9 +120,9 @@ pairs	side-026-cut	inexact	plain volume 429.1993 for 430.3493, plain area 318.06
 pairs	side-026-fuse	inexact	plain volume 958.07 for 959.2962, plain area 743.2764 for 743.7678	{"plain volume": 1.23, "plain area": 0.491}
 pairs	side-029-cut	inexact	plain area 726.2148 for 726.2257	{"plain area": 0.0109}
 pairs	side-029-fuse	inexact	plain volume 3019.136 for 3019.167	{"plain volume": 0.0308}
-pairs	side-030-common	inexact	plain area 5.57966 for 5.594992	{"plain area": 0.0153}
-pairs	side-030-cut	inexact	plain volume 3250.005 for 3250.308, plain area 1219.938 for 1220.04	{"plain volume": 0.303, "plain area": 0.102}
-pairs	side-030-fuse	inexact	plain volume 4343.909 for 4344.215, plain area 1813.477 for 1813.56	{"plain volume": 0.306, "plain area": 0.0832}
+pairs	side-030-common	inexact	plain area 5.592768 for 5.594992	{"plain area": 0.00222}
+pairs	side-030-cut	inexact	plain volume 3270.037 for 3250.308, plain area 1226.702 for 1220.04	{"plain volume": 19.7, "plain area": 6.66}
+pairs	side-030-fuse	inexact	plain volume 4364.175 for 4344.215, plain area 1819.986 for 1813.56	{"plain volume": 20.0, "plain area": 6.43}
 pairs	side-033-common	inexact	plain area 10.71514 for 10.706	{"plain area": 0.00914}
 pairs	side-033-cut	inexact	plain volume 3334.175 for 3334.742, plain area 1240.926 for 1242.071	{"plain volume": 0.566, "plain area": 1.14}
 pairs	side-033-fuse	inexact	plain volume 3818.271 for 3813.022, plain area 1571.334 for 1570.056	{"plain volume": 5.25, "plain area": 1.28}
