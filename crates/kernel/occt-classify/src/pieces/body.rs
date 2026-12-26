@@ -11,7 +11,7 @@ use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 use super::carrier::Carrier;
 use super::geometry::{normal_of_plane, plane_of_curve, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
-use super::vec3::{add, dot, length, sub, times, Move, V};
+use super::vec3::{add, cross, dot, length, sub, times, Move, V};
 use crate::{Error, Result};
 
 /// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
@@ -283,6 +283,25 @@ impl Part {
     /// The sheet of `piece`, which is one of this part.
     pub fn sheet(&self, piece: &Piece) -> Option<&Sheet> {
         self.inside.get()?.sheets.get(piece.sheet)
+    }
+
+    /// Whether the normal of the face changes in this place, if the sheet is a line where two parts of its spline meet. A circle
+    /// made of splines has such lines and is round there. (Any other sheet bends.)
+    pub(super) fn bends_at(&self, sheet: &Sheet, at: At) -> Result<bool> {
+        let Some((across, _)) = sheet.fixed else { return Ok(true) };
+        let Some(face) = self.sheets(0)?.first() else { return Ok(true) };
+        let on = sheet.on_surface(at);
+        let [from, to] = face.range[across];
+        let normal = |side: f64| -> Result<V> {
+            let mut beside = on;
+            beside[across] += side * 1e-9 * (to - from);
+            let jet = face.geometry.jet(beside)?;
+            let n = cross(jet.d[0], jet.d[1]);
+            Ok(times(n, 1.0 / length(n)))
+        };
+        let turn = length(sub(normal(-1.0)?, normal(1.0)?));
+        // (No number where there is no normal.)
+        Ok(turn.is_nan() || turn > 1e-6)
     }
 
     /// All of it, as the part with this `number`.

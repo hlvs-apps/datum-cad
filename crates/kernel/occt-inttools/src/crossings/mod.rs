@@ -7,6 +7,7 @@
 //! apart, only touch, or cross in one stretch of a line at most. Each such stretch has to have a point of a line that is
 //! known. Where it has none the line is followed from there to both ends. What cannot be followed is told.
 
+mod beside;
 mod contact;
 mod edge;
 mod fit;
@@ -41,6 +42,8 @@ pub(crate) use twins::Twins;
 
 /// So many pairs of pieces are looked at. Faces that nearly touch along all of a face have no end of them.
 const MOST_PAIRS: usize = 200_000;
+/// After so many the distance of the one surface from the other is looked at itself, which takes longer for each pair.
+const FEW_PAIRS: usize = 50_000;
 /// So many points stand for a known curve, at least.
 const POINTS: usize = 40;
 
@@ -206,7 +209,19 @@ impl<'a> Search<'a> {
         Ok(self.lost)
     }
 
+    /// First with the bounds of both pieces alone. If that does not end, with the distance of the one from the other, too.
     fn look_at_pieces(&mut self, a: &Part, b: &Part) -> Result<()> {
+        if !self.look_through(a, b, false)? {
+            let before = std::mem::take(&mut self.lost.pairs);
+            self.lost.specks = 0;
+            self.look_through(a, b, true)?;
+            self.lost.pairs += before;
+        }
+        Ok(())
+    }
+
+    /// Whether it came to its end.
+    fn look_through(&mut self, a: &Part, b: &Part, beside: bool) -> Result<bool> {
         let mut queue: VecDeque<(&Node, &Node)> = VecDeque::new();
         for p in a.pieces(0)? {
             queue.extend(b.pieces(0)?.iter().map(|q| (p, q)));
@@ -214,9 +229,9 @@ impl<'a> Search<'a> {
         let least = self.least();
         while let Some((p, q)) = queue.pop_front() {
             occt_parallel::tick();
-            if self.lost.pairs >= MOST_PAIRS {
-                self.lost.left = queue.len() + 1;
-                break;
+            if self.lost.pairs >= if beside { MOST_PAIRS } else { FEW_PAIRS } {
+                self.lost.left = if beside { queue.len() + 1 } else { 0 };
+                return Ok(false);
             }
             self.lost.pairs += 1;
             let (Some(pp), Some(qq)) = (p.piece(), q.piece()) else {
@@ -235,7 +250,11 @@ impl<'a> Search<'a> {
                 continue;
             }
             let small = p.reach < least && q.reach < least;
-            match judge((p, pp), (q, qq), self.tol) {
+            let mut verdict = judge((p, pp), (q, qq), self.tol);
+            if beside && matches!(verdict, Verdict::Open(_)) {
+                verdict = beside::judge((a, p, pp), (b, q, qq), self.tol).unwrap_or(verdict);
+            }
+            match verdict {
                 Verdict::Apart | Verdict::Contact => {}
                 Verdict::Single(_) if self.look_at(pp, qq) || small => {}
                 Verdict::Open(_) if small => self.lost.specks += 1,
@@ -262,7 +281,7 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// OCCT may walk round a loop again and again, or give a part of a line a second time: such a known curve is dropped.
