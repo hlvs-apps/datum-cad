@@ -483,33 +483,6 @@ impl FaceFace {
             }
         }
         let lost = search.run(parts, twins.as_ref())?;
-        if std::env::var_os("SAY").is_some() {
-            eprintln!(
-                "{:?} {:?}: {} curves, {} astray, {} lost, {} stuck, {} pairs, {} left, {} specks",
-                hs[0].get_type(), hs[1].get_type(), self.my_seq_of_curve.len(), usize::from(!known),
-                lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left, lost.specks
-            );
-        }
-        if std::env::var_os("SAY").is_some() {
-            for c in &self.my_seq_of_curve {
-                if let Ok(Some((a, b, p, q))) = c.bounds() {
-                    let f = |p: Pnt| format!("({:.6} {:.6} {:.6})", p.x(), p.y(), p.z());
-                    if let (Some(q1), Some(q2)) = (c.first_curve2d(), c.second_curve2d()) {
-                        for w in [0.0, 0.1, 0.5, 0.9, 1.0] {
-                            let t = a + (b - a) * w;
-                            let (x, y) = (occt_geom::geom2d::GeomCurve2d::d0(&**q1, t)?, occt_geom::geom2d::GeomCurve2d::d0(&**q2, t)?);
-                            eprintln!("    at {w} {:.7} {:.7} {:.7} {:.7}", x.x(), x.y(), y.x(), y.y());
-                        }
-                    }
-                    eprintln!("  curve {a:.5} {b:.5} {} {} tol {:.2e} off {:?}", f(p), f(q), c.tolerance(), crossings::off(c, [&s1, &s2])?);
-                }
-            }
-            for (w, l) in lost.lines.iter().map(|l| ("LINE", l)).chain(lost.stuck.iter().map(|l| ("STUCK", l))) {
-                let p = |x: &[f64; 4]| s1.d0(x[0], x[1]).map(|p| format!("({:.7} {:.7} {:.7})", p.x(), p.y(), p.z())).unwrap_or_default();
-                if l.len() < 8 { for x in l { eprintln!("     . {} {:.9?}", p(x), x); } }
-                eprintln!("{w} {} points {} {:.9?} .. {} {:.9?}", l.len(), p(&l[0]), l[0], p(&l[l.len() - 1]), l[l.len() - 1]);
-            }
-        }
         if lost.left > 0 {
             return Err(Error::Undecided(format!("two faces run so near each other that {} pairs of their pieces do not tell their crossing", lost.pairs)));
         }
