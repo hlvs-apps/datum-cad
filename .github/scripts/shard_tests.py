@@ -29,6 +29,9 @@ import time
 from pathlib import Path
 
 MANIFEST = Path("target/ci-tests.json")
+# Shared libraries the programs load: CI links the kernel as one, and Rust's std then is one too.
+# A machine that runs tests has no Rust, so both go into the bundle.
+LIBRARIES = Path("target/ci-lib")
 TIMES = Path(".github/test-times.json")
 CORES = 4  # of a runner
 LONG = 2  # seconds
@@ -51,13 +54,26 @@ IGNORED = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. ignored", re.M)
 TIME = re.compile(r"^(?:.*Z )?TIME ([\d.]+) ([\d.]+) (\S+ \S+)$", re.M)
 
 
+def find_libraries(root):
+    """The programs started from here on find the libraries of the bundle."""
+    if (root / LIBRARIES).is_dir():
+        os.environ["LD_LIBRARY_PATH"] = str(root / LIBRARIES)
+
+
 def pack(messages, bundle):
     root = Path.cwd()
     tests, files = [], {str(MANIFEST)}
-    for line in Path(messages).read_text().splitlines():
-        if not line.startswith("{"):
-            continue
-        msg = json.loads(line)
+    messages = [json.loads(line) for line in Path(messages).read_text().splitlines() if line.startswith("{")]
+    libraries = {file for msg in messages if msg.get("reason") == "compiler-artifact"
+                 and "dylib" in msg["target"]["crate_types"] and not msg["profile"]["test"]
+                 for file in msg["filenames"] if file.endswith(".so")}
+    if libraries:
+        std = subprocess.run(["rustc", "--print", "target-libdir"], capture_output=True, text=True, check=True)
+        libraries |= {str(path) for path in Path(std.stdout.strip()).glob("libstd-*.so")}
+        LIBRARIES.mkdir(parents=True, exist_ok=True)
+        files |= {str(Path(shutil.copy(library, LIBRARIES)).relative_to(".")) for library in libraries}
+        find_libraries(root)
+    for msg in messages:
         if msg.get("reason") != "compiler-artifact" or not msg.get("executable"):
             continue
         exe = str(Path(msg["executable"]).relative_to(root))
@@ -212,6 +228,7 @@ def run(index, count):
     root = Path.cwd()
     Path("target/tmp").mkdir(exist_ok=True)  # CARGO_TARGET_TMPDIR, which cargo creates
     manifest = json.loads(MANIFEST.read_text())
+    find_libraries(root)
     times = json.loads(TIMES.read_text()) if TIMES.exists() else {}
     shards = assign(split(manifest, times), count)
     total = sum(len(binary["tests"]) for binary in manifest)

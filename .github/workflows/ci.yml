@@ -41,6 +41,12 @@ jobs:
       build_cache: ${{ steps.build_cache.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
+      - &which-kernel
+        name: Which kernel
+        id: kernel
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "tree=$(git rev-parse HEAD:crates/kernel)" >> "$GITHUB_OUTPUT"
       - name: Find a green run of this workflow on the same files
         id: find
         continue-on-error: true
@@ -80,7 +86,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: *cached
-          key: &build dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          # The build job's cache holds the compiled kernel, so its name says from which files.
+          key: &build dependencies-${{ steps.kernel.outputs.tree }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
           lookup-only: true
 
   lint:
@@ -154,8 +161,7 @@ jobs:
       - name: Clippy, C++ kernel
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
-      - &keep-dependencies
-        name: Keep only the dependencies
+      - name: Keep only the dependencies
         if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
         run: |
           # (cargo compiles the crates of a path again in a new checkout: those of the kernel too.)
@@ -189,13 +195,37 @@ jobs:
       - uses: actions/checkout@v7
       - *delete-unread
       - *rust
+      - *which-kernel
       - name: Compiled dependencies
         id: dependencies
         uses: actions/cache/restore@v6
         with:
           path: *cached
           key: *build
-          restore-keys: dependencies-
+          restore-keys: |
+            dependencies-${{ steps.kernel.outputs.tree }}-
+            dependencies-
+      # cargo compiles a crate of a path again when its files are newer than its build, and a checkout
+      # makes every file new. So the files of the kernel get an old time, but only when the cache says
+      # that it was compiled from exactly these files. Else what it holds of the kernel is deleted:
+      # everything a later cache holds of it is then from the files its name says.
+      - name: Keep the compiled kernel, if it is of these files
+        env:
+          KERNEL_TREE: ${{ steps.kernel.outputs.tree }}
+        run: |
+          if [ "$(cat target/kernel-tree 2> /dev/null)" = "$KERNEL_TREE" ]; then
+            echo "The cache has this kernel compiled."
+            find crates/kernel -exec touch -h -d 2000-01-01 {} +
+          else
+            echo "The kernel is compiled anew."
+            if [ -d target ]; then find target -name '*occt*' -prune -exec rm -rf {} +; fi
+          fi
+          rm -f target/kernel-tree
+      # A shared library in this job only, as OpenCASCADE was one: each of the 200 test programs would
+      # else link the whole kernel into itself (10 GB instead of 2.6, and minutes of linking).
+      # After the cache steps: their names hash the manifests of the repository.
+      - name: Link the kernel once
+        run: printf '\n[lib]\ncrate-type = ["dylib"]\n' >> crates/datum-kernel/Cargo.toml
       - name: Build all tests
         run: |
           cargo test -p datum-core --no-run --target-dir target/core --message-format=json-render-diagnostics > /tmp/core.json &
@@ -215,7 +245,15 @@ jobs:
           if-no-files-found: error
       - name: Doc tests
         run: cargo --config "$OPTIMISED_CORE" test --workspace --doc
-      - *keep-dependencies
+      - name: Keep the dependencies and the kernel
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        env:
+          KERNEL_TREE: ${{ steps.kernel.outputs.tree }}
+        run: |
+          find target \( -path '*/build/datum-*' -o -name '*datum_kernel*' -o -name 'datum-kernel-*' \) -prune -exec rm -rf {} +
+          rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
+          echo "$KERNEL_TREE" > target/kernel-tree
+          du -sh target
       - *save-dependencies
 
   test:
