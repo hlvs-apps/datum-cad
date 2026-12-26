@@ -16,7 +16,7 @@ use occt_brepadaptor::BRepAdaptorSurface;
 use occt_classify::pieces::vec3::{add, cross, dot, length, sub, times, V};
 use occt_classify::pieces::{Stretch, Trim};
 use occt_geom::{Curve, GeomCurve, GeomSurface, HSurface, Surface};
-use occt_gp::{Dir, Pnt};
+use occt_gp::{precision, Dir, Pnt};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum};
 use std::cmp::Ordering;
@@ -39,26 +39,36 @@ type Heavy = [f64; 4];
 
 /// Adds the box of `s` to `b`, with the tolerances as `BRepBndLib::Add` has them.
 pub fn add_snug(s: &Shape, b: &mut BndBox) -> Result<()> {
-    add_close_to(s, b, Close { room: 2e-4, most: 4000, tolerances: true })
+    add_close_to(s, b, Close { room: 2e-4, most: 4000, tolerances: true }).map(drop)
 }
 
 /// The same without the tolerances, and closer to the shape: by about a twenty thousandth of its size. Each side is the closer
-/// one of two boxes that hold the shape. [`add_optimal`] finds the places farthest out and may miss that they lie outside of a
-/// face; the other one shuts out all that lies farther, and ends early where a surface is level for long.
+/// one of two boxes. [`add_optimal`] finds the places farthest out and may miss that they lie outside of a face; the other one
+/// shuts out all that lies farther, and ends early where a surface is level for long. A side that `add_optimal` puts nearer
+/// than a point of the shape does not count: it looks at a grid of points and does not see a hill between them.
 pub fn add_tight(s: &Shape, b: &mut BndBox) -> Result<()> {
     let (mut found, mut shut) = (BndBox::new(), BndBox::new());
     add_optimal(s, &mut found, false, false)?;
-    add_close_to(s, &mut shut, Close { room: 5e-5, most: 40_000, tolerances: false })?;
-    if found.is_void() || shut.is_void() || found.is_open() || shut.is_open() {
+    let known = add_close_to(s, &mut shut, Close { room: 5e-5, most: 40_000, tolerances: false })?;
+    let Some(known) = known.filter(|_| !(found.is_void() || shut.is_void() || found.is_open() || shut.is_open())) else {
         b.add(&found);
         return Ok(());
-    }
+    };
     let (p, q) = (found.get()?, shut.get()?);
-    b.update(p.0.max(q.0), p.1.max(q.1), p.2.max(q.2), p.3.min(q.3), p.4.min(q.4), p.5.min(q.5));
+    let low = [(p.0, q.0), (p.1, q.1), (p.2, q.2)];
+    let high = [(p.3, q.3), (p.4, q.4), (p.5, q.5)];
+    let side = |(found, shut): (f64, f64), known: f64, out: f64| {
+        let holds = out * (known - found) <= precision::confusion();
+        if holds && out * (shut - found) > 0.0 { found } else { shut }
+    };
+    let low = [0, 1, 2].map(|i| side(low[i], known[0][i], -1.0));
+    let high = [0, 1, 2].map(|i| side(high[i], known[1][i], 1.0));
+    b.update(low[0], low[1], low[2], high[0], high[1], high[2]);
     Ok(())
 }
 
-fn add_close_to(s: &Shape, b: &mut BndBox, close: Close) -> Result<()> {
+/// Gives how far points of the shape go for certain, below and above; nothing where only the plain box is known.
+fn add_close_to(s: &Shape, b: &mut BndBox, close: Close) -> Result<Option<[V; 2]>> {
     let mut plain = BndBox::new();
     let mut parts = Parts { close, all: Vec::new(), known: IndexedMapOfShape::default(), numbers: Vec::new() };
     for (kind, within) in [(ShapeEnum::Face, None), (ShapeEnum::Edge, Some(ShapeEnum::Face)), (ShapeEnum::Vertex, Some(ShapeEnum::Edge))] {
@@ -76,22 +86,31 @@ fn add_close_to(s: &Shape, b: &mut BndBox, close: Close) -> Result<()> {
         }
     }
     if plain.is_void() {
-        return Ok(());
+        return Ok(None);
     }
     let first = parts.all.len();
     let (x0, y0, z0, x1, y1, z1) = plain.get()?;
     let room = close.room * (x1 - x0).max(y1 - y0).max(z1 - z0);
     if !room.is_finite() || plain.is_open() {
         b.add(&plain);
-        return Ok(());
+        return Ok(None);
     }
     let (mut low, mut high) = ([x0, y0, z0], [x1, y1, z1]);
+    let mut known = [[0.0; 3]; 2];
     for axis in 0..3 {
-        low[axis] = low[axis].max(-parts.farthest(axis, -1.0, room, first)?);
-        high[axis] = high[axis].min(parts.farthest(axis, 1.0, room, first)?);
+        let (below, above) = (parts.farthest(axis, -1.0, room, first)?, parts.farthest(axis, 1.0, room, first)?);
+        low[axis] = low[axis].max(-below.most);
+        high[axis] = high[axis].min(above.most);
+        (known[0][axis], known[1][axis]) = (-below.least, above.least);
     }
     b.update(low[0], low[1], low[2], high[0], high[1], high[2]);
-    Ok(())
+    Ok(Some(known))
+}
+
+/// How far a shape goes: a point of it is as far as `least`, none is farther than `most`.
+struct Far {
+    least: f64,
+    most: f64,
 }
 
 /// The faces and edges that were met.
@@ -205,7 +224,7 @@ impl Parts {
     }
 
     /// How far the shape goes along an axis or against it: at least so far, and no more than `room` farther.
-    fn farthest(&mut self, axis: usize, side: f64, room: f64, first: usize) -> Result<f64> {
+    fn farthest(&mut self, axis: usize, side: f64, room: f64, first: usize) -> Result<Far> {
         let mut way = [0.0; 3];
         way[axis] = side;
         let whole = |parts: &Parts, part: usize| {
@@ -220,7 +239,7 @@ impl Parts {
             occt_parallel::tick();
             count += 1;
             if piece.bound <= reached + room || count > self.close.most {
-                return Ok(piece.bound.max(reached));
+                return Ok(Far { least: reached, most: piece.bound.max(reached) });
             }
             if self.all[piece.part].form.is_none() {
                 let form = self.form(piece.part)?;
@@ -239,12 +258,12 @@ impl Parts {
             let below = match piece.range {
                 None => form.starts(),
                 Some(range) => {
-                    let Some(reach) = form.reach(range, way) else { return Ok(piece.bound.max(reached)) };
+                    let Some(reach) = form.reach(range, way) else { return Ok(Far { least: reached, most: piece.bound.max(reached) }) };
                     let across = if range[reach.across][0] < range[reach.across][1] { reach.across } else { 1 - reach.across };
                     let [from, to] = range[across];
                     let middle = 0.5 * (from + to);
                     if !(from < middle && middle < to) {
-                        return Ok(piece.bound.max(reached));
+                        return Ok(Far { least: reached, most: piece.bound.max(reached) });
                     }
                     let (mut one, mut other) = (range, range);
                     (one[across][1], other[across][0]) = (middle, middle);
@@ -252,11 +271,11 @@ impl Parts {
                 }
             };
             if below.is_empty() && matches!(form.kind, Kind::Unknown) {
-                return Ok(piece.bound.max(reached));
+                return Ok(Far { least: reached, most: piece.bound.max(reached) });
             }
             for mut range in below {
                 let Some(mut reach) = form.reach(range, way) else {
-                    return Ok(piece.bound.max(reached));
+                    return Ok(Far { least: reached, most: piece.bound.max(reached) });
                 };
                 if form.trim.is_some() && reach.ends.iter().any(Option::is_some) {
                     for (range, end) in range.iter_mut().zip(reach.ends) {
@@ -289,7 +308,7 @@ impl Parts {
                 pieces.push(Piece { bound: reach.bound.min(piece.bound), part: piece.part, range: Some(range), border });
             }
         }
-        Ok(reached)
+        Ok(Far { least: reached, most: reached })
     }
 
     fn form(&mut self, part: usize) -> Result<Form> {
