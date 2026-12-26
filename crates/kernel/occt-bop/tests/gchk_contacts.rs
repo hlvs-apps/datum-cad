@@ -203,6 +203,8 @@ fn bodies_that_miss_their_contact_by_a_hair_are_no_worse() {
             }
         }
     }
+    // (The angle between two faces that touch along their edge says nothing of which lies inside.)
+    bad.extend([(&"a ring on a ring", [0.; 3], [false; 2], faults("a ring on a ring", 0..4, 1.))].into_iter().filter(|x| !x.3.is_empty()));
     assert!(bad.is_empty(), "{bad:?}");
 }
 
