@@ -180,7 +180,10 @@ fn simplified(c: &Value) -> Option<String> {
     }
     let differs = difference(c, b.shape(), b.report(), &history(b.shape(), &args, |s| (b.modified(s), b.generated(s), b.is_deleted(s))));
     let Some(theirs) = c["result"].as_str().map(|t| read_text(t).unwrap()) else { return differs };
-    if b.report().has_errors() || has_a_tiny_hole(&theirs, b.shape()) {
+    if b.report().has_errors() {
+        return if is_right_apart(c, &args) { None } else { differs };
+    }
+    if has_a_tiny_hole(&theirs, b.shape()) {
         return differs;
     }
     if differs.is_some() && (is_simpler(&theirs, b.shape()) || is_thinner_than_can_be_told(&theirs, b.shape())) {
@@ -194,6 +197,39 @@ fn simplified(c: &Value) -> Option<String> {
         let is_same = ours == of_occt || same_history(&format!("m{ours}"), &format!("m{of_occt}"), &theirs, b.shape());
         (!is_same).then(|| format!("section edges {ours} for {of_occt}"))
     })
+}
+
+/// One argument holds two solids that run through each other, which is no argument for OCCT nor for us (it gives nothing, we
+/// refuse). With each solid as an argument of its own, as datum gives them, the result is a body with the volume that the
+/// solids and what they share add up to.
+fn is_right_apart(c: &Value, args: &[Shape]) -> bool {
+    let solids = |s: &Shape| {
+        let mut all = IndexedMapOfShape::new();
+        top_exp::map_shapes(s, ShapeEnum::Solid, &mut all);
+        (1..=all.extent()).map(|i| all.find_key(i).clone()).collect::<Vec<Shape>>()
+    };
+    let run = |operation: Operation, a: &[Shape], b: &[Shape]| {
+        let mut x = BooleanOperation::new();
+        x.set_arguments(a.to_vec());
+        x.set_tools(b.to_vec());
+        x.set_non_destructive(true);
+        x.set_operation(operation);
+        x.build();
+        x.shape().clone()
+    };
+    let (two, tool) = (solids(&args[0]), solids(&args[1]));
+    let ([a, b], [_]) = (&two[..], &tool[..]) else { return false };
+    let volume = same_body::volume;
+    let both = run(Operation::Common, std::slice::from_ref(a), std::slice::from_ref(b));
+    let shared = |s: &Shape| volume(&run(Operation::Common, std::slice::from_ref(s), &tool));
+    let (all, common) = (volume(a) + volume(b) - volume(&both), shared(a) + shared(b) - shared(&both));
+    let (operation, right) = match c["op"].as_u64().unwrap() {
+        0 => (Operation::Common, common),
+        1 => (Operation::Fuse, all + volume(&tool[0]) - common),
+        _ => (Operation::Cut, all - common),
+    };
+    let ours = run(operation, &two, &tool);
+    volume(&both) > same_body::VOLUME && same_body::is_valid(&ours) && same_body::other_volume(right, &ours).is_none()
 }
 
 /// The same body in fewer faces and edges: more of the pieces of one surface were joined than OCCT joins.
