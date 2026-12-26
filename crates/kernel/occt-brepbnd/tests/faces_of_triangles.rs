@@ -2,7 +2,7 @@
 //! Faces that have triangles and no surface, as OCCT makes them from an STL file: they count in the mass, in the axes of
 //! inertia and in the boxes, wherever the body stands and however it is turned.
 use occt_bnd::{BndBox, BndObb};
-use occt_brepbnd::{add_obb, add_optimal};
+use occt_brepbnd::{add, add_obb, add_optimal, add_snug, add_tight};
 use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3, XYZ};
 use occt_gprop::{surface_properties, volume_properties, GProps};
 use occt_topo::poly::{HTriangulation, Triangulation};
@@ -114,6 +114,18 @@ fn a_box_holds_faces_that_have_only_triangles() {
                 assert!(!upright.is_out_pnt(&p), "{name}, {use_triangulation}: the upright box leaves out {p:?}");
                 assert!(!turned.is_out_pnt(&p), "{name}, {use_triangulation}: the turned box leaves out {p:?}");
             }
+        }
+        // The boxes for datum come from other bounds: they hold the triangles too, and are no larger than the plain one.
+        let mut plain = BndBox::new();
+        add(&s, &mut plain, false).unwrap();
+        for (kind, add) in [("tight", add_tight as fn(_, &mut _) -> _), ("snug", add_snug)] {
+            let mut b = BndBox::new();
+            add(&s, &mut b).unwrap();
+            for p in corners.iter().map(|p| Pnt(*p).transformed(&t)) {
+                assert!(!b.is_out_pnt(&p), "{name}: the {kind} box leaves out {p:?}");
+            }
+            let size = |b: &BndBox| b.corner_max().unwrap().distance(&b.corner_min().unwrap());
+            assert!(size(&b) < size(&plain) + 1e-6, "{name}: the {kind} box is larger than the plain one");
         }
     }
 }
