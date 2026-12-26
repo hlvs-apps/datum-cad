@@ -75,16 +75,16 @@ pub(crate) fn require_no_crossing(solid: &Shape, what: &str) -> Answer<()> {
 /// An error when a face of `solid` goes through itself, as the wall of a smooth loft may between two sections, or that of a
 /// sweep around a tight bend. `what` names the solid. (A face of which that cannot be told passes.)
 pub(crate) fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
-    for face in Explorer::find(solid, ShapeEnum::Face) {
-        if let Crossing::At(place) = crossing_itself(&Face::from_shape_unchecked(face))? {
-            let p = place.points[0];
-            fail!(
-                "{what} intersects itself at ({:.4}, {:.4}, {:.4})",
-                p.x(),
-                p.y(),
-                p.z()
-            );
-        }
+    let faces = Explorer::find(solid, ShapeEnum::Face);
+    let faces: Vec<Face> = faces.map(Face::from_shape_unchecked).collect();
+    if let Crossing::At(place) = crossing_itself(&faces)? {
+        let p = place.points[0];
+        fail!(
+            "{what} intersects itself at ({:.4}, {:.4}, {:.4})",
+            p.x(),
+            p.y(),
+            p.z()
+        );
     }
     Ok(())
 }

@@ -6,46 +6,118 @@
 use std::collections::VecDeque;
 
 use occt_classify::pieces::vec3::{cross, length, sub, times, Move, V};
-use occt_classify::pieces::{Node, Part, Piece, Sheet};
+use occt_classify::pieces::{Geometry, Node, Part, Piece, Sheet};
+use occt_geom::{GeomAdaptorSurface, SurfaceType};
 use occt_gp::{Pnt, Trsf};
 use occt_topo::Face;
 
 use super::search::{at_of, descend, goes_through, Crossing, Gap, Place, Sides, CROSS, WELL_WITHIN};
 use crate::Result;
 
-/// So many pairs of pieces are looked at.
-const MOST: usize = 50_000;
+/// So many pairs of pieces are looked at, in all the faces of one call together: about 0.1 s of computing at most.
+const MOST: usize = 30_000;
 
-/// Whether `face` goes through itself, and where: at a place well within it, by more than about 0.001 mm.
-pub fn crossing_itself(face: &Face) -> Result<Crossing> {
-    let part = Part::of_face(face)?;
-    // (None with a formula does.)
-    if part.carrier.is_some() {
-        return Ok(Crossing::Nowhere);
-    }
-    let place = Move::new(&Trsf::default());
-    let sheets = part.sheets(0)?;
-    let closed = sheets.iter().map(closed).collect::<Result<Vec<_>>>()?;
-    let mut pairs: VecDeque<(&Node, &Node, u8)> = VecDeque::new();
-    let mut pieces = Vec::new();
-    let mut nodes: Vec<&Node> = part.pieces(0)?.iter().collect();
-    while let Some(node) = nodes.pop() {
-        match node.piece() {
-            Some(_) if node.count == 2 => pieces.push(node),
-            // (A kink within the face.)
-            Some(_) => {}
-            None => nodes.extend(part.below(node, 0)?),
+/// A look at a spline surface counts for so many: its points take longer to compute.
+const SPLINE: usize = 3;
+
+/// So many looks in one face before the next one has its turn.
+const TURN: usize = 500;
+
+/// Whether one of `faces` goes through itself, and where: at a place well within it, by more than about 0.001 mm. `Unknown`:
+/// none was found, and the looks did not suffice for all of them.
+pub fn crossing_itself(faces: &[Face]) -> Result<Crossing> {
+    let mut parts = Vec::new();
+    for face in faces {
+        let part = Part::of_face(face)?;
+        // (None with a formula does.)
+        if part.carrier.is_none() {
+            parts.push(part);
         }
     }
-    for (k, a) in pieces.iter().enumerate() {
-        pairs.extend(pieces[k..].iter().map(|b| (*a, *b, 0)));
-    }
+    // Turn by turn, so that a face that is hard to tell does not take the looks of the others.
+    let mut turns: VecDeque<(&Part, Option<Walk>)> = parts.iter().map(|part| (part, None)).collect();
     let mut looks = 0;
-    while let Some((a, b, wait)) = pairs.pop_front() {
-        looks += 1;
-        if looks > MOST {
-            return Ok(Crossing::Unknown);
+    while looks < MOST {
+        let Some((part, walk)) = turns.pop_front() else { return Ok(Crossing::Nowhere) };
+        let mut walk = match walk {
+            Some(walk) => walk,
+            None => Walk::new(part)?,
+        };
+        match walk.go(TURN.min(MOST - looks), &mut looks)? {
+            Some(Crossing::Nowhere) => {}
+            Some(found) => return Ok(found),
+            None => turns.push_back((part, Some(walk))),
         }
+    }
+    Ok(if turns.is_empty() { Crossing::Nowhere } else { Crossing::Unknown })
+}
+
+/// The way through one face: what is still to be looked at.
+struct Walk<'a> {
+    part: &'a Part,
+    /// What a look counts for.
+    cost: usize,
+    place: Move,
+    sheets: &'a [Sheet],
+    closed: Vec<[bool; 2]>,
+    /// From the tree of groups down to the pairs of pieces.
+    groups: VecDeque<(&'a Node, &'a Node)>,
+    pairs: VecDeque<(&'a Node, &'a Node, u8)>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(part: &'a Part) -> Result<Walk<'a>> {
+        let sheets = part.sheets(0)?;
+        let closed = sheets.iter().map(closed).collect::<Result<Vec<_>>>()?;
+        let mut cost = 1;
+        if let Some(Geometry::Surface(surface)) = sheets.first().map(|sheet| &sheet.geometry) {
+            let kind = GeomAdaptorSurface::new(surface)?.get_type();
+            if matches!(kind, SurfaceType::BSplineSurface | SurfaceType::BezierSurface | SurfaceType::OffsetSurface) {
+                cost = SPLINE;
+            }
+        }
+        let top = part.pieces(0)?;
+        let mut groups = VecDeque::new();
+        for (k, a) in top.iter().enumerate() {
+            groups.extend(top[k..].iter().map(|b| (a, b)));
+        }
+        Ok(Walk { part, cost, place: Move::new(&Trsf::default()), sheets, closed, groups, pairs: VecDeque::new() })
+    }
+
+    /// Takes looks that count for about `most` and adds that to `looks`. `None`: the face is not yet told.
+    fn go(&mut self, most: usize, looks: &mut usize) -> Result<Option<Crossing>> {
+        let Walk { part, cost, place, sheets, closed, groups, pairs } = self;
+        let (part, cost): (&'a Part, usize) = (part, *cost);
+        let end = *looks + most;
+        // (Groups that are apart are left at once.)
+        while *looks < end {
+            let Some((a, b)) = groups.pop_front() else { break };
+            let group = |node: &Node| node.piece().is_none();
+            // (A piece of less than two parameters is a kink within the face.)
+            if !group(a) && a.count != 2 || !group(b) && b.count != 2 {
+                continue;
+            }
+            if !group(a) && !group(b) {
+                pairs.push_back((a, b, 0));
+                continue;
+            }
+            *looks += cost;
+            if std::ptr::eq(a, b) {
+                let below = part.below(a, 0)?;
+                for (k, x) in below.iter().enumerate() {
+                    groups.extend(below[k..].iter().map(|y| (x, y)));
+                }
+            } else if Gap::new(a, b, place, sub(a.centre, b.centre)).measured(CROSS).0 < CROSS {
+                if group(a) && (!group(b) || a.reach >= b.reach) {
+                    groups.extend(part.below(a, 0)?.iter().map(|x| (x, b)));
+                } else {
+                    groups.extend(part.below(b, 0)?.iter().map(|y| (a, y)));
+                }
+            }
+        }
+        while *looks < end && groups.is_empty() {
+            let Some((a, b, wait)) = pairs.pop_front() else { return Ok(Some(Crossing::Nowhere)) };
+            *looks += cost;
         let (Some(p), Some(q)) = (a.piece(), b.piece()) else { continue };
         if std::ptr::eq(a, b) {
             if stays_open(a, a, p, p) {
@@ -58,7 +130,7 @@ pub fn crossing_itself(face: &Face) -> Result<Crossing> {
             }
             continue;
         }
-        let gap = Gap::new(a, b, &place, sub(a.centre, b.centre));
+        let gap = Gap::new(a, b, place, sub(a.centre, b.centre));
         let (least, _, at) = gap.measured(CROSS);
         if least >= CROSS || a.reach + b.reach < WELL_WITHIN || gap.runs_along([p, q], a.count) {
             continue;
@@ -68,17 +140,17 @@ pub fn crossing_itself(face: &Face) -> Result<Crossing> {
             continue;
         }
         if wait == 0 {
-            let sides: Sides = [(&part, &sheets[p.sheet], p), (&part, &sheets[q.sheet], q)];
+            let sides: Sides = [(part, &sheets[p.sheet], p), (part, &sheets[q.sheet], q)];
             let from = [at_of(p, &at[..a.count]), at_of(q, &at[a.count..])];
-            let (at, points) = descend(&sides, &place, from)?;
+            let (at, points) = descend(&sides, place, from)?;
             let distance = length(sub(points[0], points[1]));
-            if distance < CROSS && goes_through(&sides, &place, at)? && part.has(sides[0].1, at[0])? && part.has(sides[1].1, at[1])? {
-                return Ok(Crossing::At(Place {
+            if distance < CROSS && goes_through(&sides, place, at)? && part.has(sides[0].1, at[0])? && part.has(sides[1].1, at[1])? {
+                return Ok(Some(Crossing::At(Place {
                     distance,
                     points: points.map(|[x, y, z]| Pnt::new(x, y, z)),
                     parts: [0, 0],
                     parameters: at,
-                }));
+                })));
             }
         }
         let wait = if wait == 0 { 3 } else { wait - 1 };
@@ -90,7 +162,8 @@ pub fn crossing_itself(face: &Face) -> Result<Crossing> {
             pairs.push_back(if first { (half, b, wait) } else { (a, half, wait) });
         }
     }
-    Ok(Crossing::Nowhere)
+        Ok((groups.is_empty() && pairs.is_empty()).then_some(Crossing::Nowhere))
+    }
 }
 
 /// In which parameters the end of a sheet is its beginning.

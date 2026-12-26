@@ -95,7 +95,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let s = shape(1)?;
             for (k, face) in occt_topo::Explorer::find(&s, ShapeEnum::Face).enumerate() {
                 let start = Instant::now();
-                let found = nearest::crossing_itself(&occt_topo::Face::from_shape_unchecked(face))?;
+                let found = nearest::crossing_itself(&[occt_topo::Face::from_shape_unchecked(face)])?;
                 let ms = start.elapsed().as_secs_f64() * 1e3;
                 match found {
                     nearest::Crossing::At(p) => say!("itself {k} at {:.4} {:.4} {:.4} {:?} {ms:.2}", p.points[0].x(), p.points[0].y(), p.points[0].z(), p.parameters),
