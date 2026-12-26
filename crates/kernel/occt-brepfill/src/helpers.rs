@@ -555,8 +555,13 @@ pub(crate) fn orient_closed_solid_shell(shell: &Shape) -> Result<Shape> {
     sc.perform_infinite_point()?;
     let mut inside_out = sc.state() == occt_topo::top_abs::State::In;
     if sc.is_doubled() {
-        if let Ok(whole) = occt_gprop::volume_properties(solid.as_shape(), false, false) {
-            inside_out = whole.mass() < 0.0;
+        let volume = occt_gprop::volume_properties(solid.as_shape(), false, false).map(|g| g.mass());
+        let area = occt_gprop::surface_properties(solid.as_shape(), false).map(|g| g.mass());
+        if let (Ok(volume), Ok(area)) = (volume, area) {
+            // (A body as thin as nothing has no side to turn out.)
+            if volume.abs() > occt_gp::precision::confusion() * area {
+                inside_out = volume < 0.0;
+            }
         }
     }
     if inside_out {
