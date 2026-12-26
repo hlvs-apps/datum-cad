@@ -30,7 +30,7 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
-use contact::{branches, sides, sides_within};
+use contact::{branches, parting, sides, sides_within};
 pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
@@ -83,6 +83,8 @@ pub(crate) struct Search<'a> {
     tracks: Vec<Track>,
     /// The numbers of the known curves that the first tracks are.
     known: Vec<usize>,
+    /// Those of them that are no line or circle or the like, but laid through points.
+    laid: Vec<usize>,
     lost: Lost,
 }
 
@@ -93,7 +95,7 @@ impl<'a> Search<'a> {
             [s.is_u_periodic().then(|| s.u_period().ok()).flatten(), s.is_v_periodic().then(|| s.v_period().ok()).flatten()]
         };
         let ([a0, a1], [b0, b1]) = (of(a), of(b));
-        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), known: Vec::new(), lost: Lost::default() }
+        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), known: Vec::new(), laid: Vec::new(), lost: Lost::default() }
     }
 
     /// A curve that is known already, with its number. No if it is too short to say that the line is known where it is.
@@ -133,6 +135,9 @@ impl<'a> Search<'a> {
         }
         self.tracks.push(Track(at));
         self.known.push(number);
+        if matches!(**c3, occt_geom::Curve::BSpline(_)) {
+            self.laid.push(number);
+        }
         Ok(true)
     }
 
@@ -196,6 +201,7 @@ impl<'a> Search<'a> {
         if let Some([a, b]) = parts.filter(|_| self.lost.left == 0) {
             self.look_at_pieces(a, b)?;
         }
+        self.drop_doubles();
         self.drop_loose();
         self.go_on();
         self.at_touches();
@@ -299,6 +305,31 @@ impl<'a> Search<'a> {
             } else {
                 self.tracks.insert(k, track);
                 k += 1;
+            }
+        }
+    }
+
+    /// Where the surfaces only touch, a line may lie anywhere between the places where they come apart, and OCCT finds some
+    /// twice: once along a seam, and once by its steps. The faces between the two would be slivers. One of them goes, first
+    /// the one that was laid through points.
+    fn drop_doubles(&mut self) {
+        for laid in [true, false] {
+            for k in (0..self.known.len()).rev().filter(|&k| self.laid.contains(&self.known[k]) == laid).collect::<Vec<_>>() {
+                occt_parallel::tick();
+                let track = self.tracks.remove(k);
+                let last = track.0.len() - 1;
+                let nine: [&Uv; 9] = std::array::from_fn(|i| &track.0[last * i / 8]);
+                // (How far they are together is not seen at an end that lies on a border.)
+                let together = nine[1..8].iter().try_fold(f64::INFINITY, |least, x| match parting(self.two, self.tol, x, 1e4) {
+                    Some([Some((a, near)), Some((b, far))]) if a == b => Some(least.min(near).min(far)),
+                    _ => None,
+                });
+                let goes_by = |x: &Uv, aside: f64| self.tracks.iter().any(|t| self.runs_beside(t, x, aside).next().is_some());
+                if together.is_some_and(|aside| nine.iter().all(|x| goes_by(x, aside))) {
+                    self.lost.gone.push(self.known.remove(k));
+                } else {
+                    self.tracks.insert(k, track);
+                }
             }
         }
     }
@@ -678,6 +709,11 @@ impl<'a> Search<'a> {
 
     /// The numbers of the steps of a line that go through `x`.
     fn runs_through<'b>(&'b self, t: &'b Track, x: &'b Uv) -> impl Iterator<Item = usize> + 'b {
+        self.runs_beside(t, x, 0.0)
+    }
+
+    /// The same for those that go by it no farther than `aside`.
+    fn runs_beside<'b>(&'b self, t: &'b Track, x: &'b Uv, aside: f64) -> impl Iterator<Item = usize> + 'b {
         let at = |x: &Uv| self.two.ders(x).map(|g| g.p);
         let place = at(x);
         let goes = move |n: usize, w: &[Uv]| -> Option<bool> {
@@ -692,7 +728,8 @@ impl<'a> Search<'a> {
                 let (low, high) = (a[i].min(b[i]), a[i].max(b[i]));
                 let room = 0.5 * (high - low) + 0.02 * self.two.width(i);
                 let off = |x: f64| x >= low - room && x <= high + room;
-                off(x[i]) || self.period[i].is_some_and(|p| off(x[i] - p) || off(x[i] + p))
+                let round = self.period[i].or_else(|| self.two.closed[i].then(|| self.two.width(i)));
+                off(x[i]) || round.is_some_and(|p| off(x[i] - p) || off(x[i] + p))
             });
             if !near {
                 return None;
@@ -706,14 +743,18 @@ impl<'a> Search<'a> {
             let dir = times(chord, 1.0 / size);
             let part = dot(sub(here, p), dir) / size;
             // (Beyond its ends a line is not known.)
-            let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
+            let beyond = |is_end: bool| if is_end { ((10.0 * self.tol).max(aside) / size).min(0.05) } else { 0.05 };
             let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
-            if !ends.contains(&part) || length(along(sub(here, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
+            let off = length(along(sub(here, p), -part * size, dir));
+            if !ends.contains(&part) || off > 0.3 * size + (10.0 * self.tol).max(aside) {
                 return None;
             }
             let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
-            let y = self.two.solve(guess, &Fix::Ahead(here, dir, 0.0)).and_then(|y| at(&y))?;
-            Some(length(sub(y, here)) < 2.0 * self.tol + 1e-3 * size.min(1e-3))
+            let Some(y) = self.two.solve(guess, &Fix::Ahead(here, dir, 0.0)).and_then(|y| at(&y)) else {
+                // (There may be none beside a seam where a surface ends.)
+                return Some(off < aside);
+            };
+            Some(length(sub(y, here)) < (2.0 * self.tol + 1e-3 * size.min(1e-3)).max(aside))
         };
         t.0.windows(2).enumerate().filter(move |(n, w)| goes(*n, w) == Some(true)).map(|(n, _)| n)
     }
