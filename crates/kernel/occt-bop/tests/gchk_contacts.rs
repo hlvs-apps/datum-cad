@@ -66,6 +66,9 @@ fn contacts(r: f64) -> Vec<(&'static str, Body, Body, f64)> {
         twice("the same cone turned", cone([0., 0., 0.], Z, r, 1.5 * r, 6.)),
         twice("the same ring turned", ring([0., 0., 0.], Z, r + 2., 1.)),
         ("a ring in a ring that touch", ring([0., 0., 0.], Z, r + 2., 1.), ring([0., 0., 0.5], Z, r + 2., 0.5), PI * PI * (r + 2.) / 2.),
+        ("a ring on a ring aslant", ring([0., 0., 0.], Z, r + 2., 1.), ring([0., 0., 1.5 * 0.7f64.sin()], Z, r + 2. + 1.5 * 0.7f64.cos(), 0.5), 0.),
+        ("a cone in a cone that touch", cone([0., 0., 0.], Z, r + 3., r, 6.), cone([1., 0., 0.], Z, r + 2., r - 1., 6.), 2. * PI * ((r + 2.) * (r + 2.) + (r + 2.) * (r - 1.) + (r - 1.) * (r - 1.))),
+        ("a cone on the tip of a cone", cone([0., 0., 0.], Z, r, 0., 6.), cone([0., 0., 12.], [0., 0., -1.], r, 0., 6.), 0.),
         ("a ball on a block", plate(), ball([0., 0., r], r), 0.),
         ("a drum that lies on a block", plate(), drum([-3., 0., r], X, r, 6.), 0.),
         ("a drum that stands on a block", plate(), drum([0., 0., 0.], Z, r, 6.), 0.),
@@ -105,6 +108,11 @@ fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<Strin
 
 /// The same with the first or the second body as a copy with splines for surfaces.
 fn faults_as(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool; 2]) -> BTreeMap<String, Vec<u32>> {
+    faults_beside(name, places, size, splines, [0.; 3])
+}
+
+/// The same with the second body moved away by `aside`.
+fn faults_beside(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool; 2], aside: [f64; 3]) -> BTreeMap<String, Vec<u32>> {
     let mut bad = BTreeMap::<String, Vec<u32>>::new();
     for i in places {
         let r = [1.0, 2.0, 2.5, 5.0][(i % 4) as usize];
@@ -112,6 +120,9 @@ fn faults_as(name: &str, places: std::ops::Range<u32>, size: f64, splines: [bool
         for (body, _) in [(&mut a, splines[0]), (&mut b, splines[1])].into_iter().filter(|x| x.1) {
             body.0 = occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&body.0).unwrap().shape().clone();
         }
+        let mut hair = Trsf::default();
+        hair.set_translation(&Vec3::new(aside[0], aside[1], aside[2]));
+        b.0 = b.0.moved(&Location::new(&hair));
         let mut t = place(i);
         t.set_scale_factor(size).unwrap();
         let moved = |s: &Shape, copy: bool| match copy {
@@ -157,6 +168,68 @@ fn a_ball_in_a_corner_and_beside_a_drum_makes_no_hole_there() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// A hollow that touches the wall of its body from within leaves a vertex inside that wall, which is also the only one of a
+/// closed edge. OCCT then takes the edge for one without length, and joins or cuts with a wall in the same plane wrongly.
+#[test]
+fn a_hollow_that_touches_a_wall_from_within_keeps_its_edges() {
+    let hollows = [
+        ("a bore from below", drum([9., 2., -1.], [0., 0., 1.], 1., 4.).0, 3. * PI),
+        ("a bore between two walls", drum([5., 4., -1.], [0., 0., 1.], 4., 4.).0, 48. * PI),
+        ("a closed drum", drum([9., 2., 1.], [0., 0., 1.], 1., 2.).0, 2. * PI),
+        ("a ball on the floor", ball([5., 4., 1.], 1.).0, 4. / 3. * PI),
+    ];
+    let mut bad = Vec::new();
+    for i in 0..3 {
+        let at = Location::new(&place(i));
+        let volume_of = |a: &Shape, b: &Shape, op: Operation| {
+            let mut x = BooleanOperation::with_shapes(a.clone(), b.clone(), op);
+            x.set_run_parallel(false);
+            x.build();
+            assert!(!x.has_errors(), "{:?}", x.report().errors().iter().map(|a| (a.kind, a.why.clone())).collect::<Vec<_>>());
+            (x.shape().clone(), occt_gprop::brep_gprop::volume_properties_eps(x.shape(), 1e-6, false, false).unwrap().0.mass())
+        };
+        for (name, hollow, lost) in &hollows {
+            let (body, _) = volume_of(&block([0.; 3], [10., 8., 6.]).0.moved(&at), &hollow.moved(&at), Operation::Cut);
+            for (height, below) in [(6., 480. - lost), (4., 320. - lost)] {
+                let other = block([0.; 3], [10., 8., height]).0.moved(&at);
+                for (op, right) in [(Operation::Common, below), (Operation::Fuse, 480.), (Operation::Cut, 480. - lost - below)] {
+                    let volume = volume_of(&body, &other, op).1;
+                    if (volume - right).abs() > 1e-4 {
+                        bad.push((*name, i, height, op, volume, right));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// The window of Viviani: a drum through the middle of a ball touches it from within, and the line where they cross runs
+/// through that point to and fro. Where the pole of the ball lies there, the line has an angle of its own at its end.
+#[test]
+fn a_drum_touches_a_ball_from_within_at_its_pole() {
+    let common = 16. / 3. * (PI / 2. - 2. / 3.);
+    let (ball, drum) = (ball([0.; 3], 2.).0, drum([1., 0., 0.], [0., 0., 1.], 1., 5.).0);
+    for angle in [-PI / 2., PI / 2., 0.] {
+        let mut turn = Trsf::new();
+        turn.set_rotation(&Ax1::new(Pnt::new(0., 0., 0.), Dir::new(0., 1., 0.).unwrap()), angle);
+        for at in [Trsf::new(), place(0), place(1)] {
+            let ball = ball.moved(&Location::new(&turn)).moved(&Location::new(&at));
+            for (op, right) in [
+                (Operation::Common, common),
+                (Operation::Fuse, 5. * PI + 32. / 3. * PI - common),
+                (Operation::Cut, 32. / 3. * PI - common),
+            ] {
+                let mut x = BooleanOperation::with_shapes(ball.clone(), drum.moved(&Location::new(&at)), op);
+                x.build();
+                assert!(!x.has_errors(), "{angle} {op:?} {:?}", x.report().errors().iter().map(|a| (a.kind, a.why.clone())).collect::<Vec<_>>());
+                let volume = occt_gprop::brep_gprop::volume_properties_eps(x.shape(), 1e-9, false, false).unwrap().0.mass();
+                assert!((volume - right).abs() < 1e-6, "{angle} {op:?} {volume}, right {right}");
+            }
+        }
+    }
+}
+
 /// A pin in a bore, a ring in its groove, a ball in its seat: two faces that touch along a line, or lie in one place all over.
 /// The bounds of their pieces do not tell them apart, their distance does. The same as splines: then OCCT finds only
 /// stretches of the line, by the last digits.
@@ -171,6 +244,29 @@ fn faces_that_touch_along_a_line_are_not_refused() {
         .flat_map(|name| [[false; 2], [false, true], [true, false], [true; 2]].map(|splines| (name, splines, faults_as(name, 1..3, 1., splines))))
         .filter(|(.., f)| !f.is_empty())
         .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// Rounding moves a body by a hair, and then OCCT finds a line of contact in stretches, twice, or as a loop that does not
+/// close. The ball that just fits into a ring was their whole common then, in OCCT too.
+#[test]
+fn bodies_that_miss_their_contact_by_a_hair_are_no_worse() {
+    let names = [
+        "a ball in a ring", "a ring on a ring aslant", "a ring in a ring that touch", "a ring round a drum", "a cone in a cone that touch",
+        "a cone on the tip of a cone", "a drum in a drum that touch",
+    ];
+    let hairs = [[3e-11, 1e-11, -2e-11], [-6e-10, 5e-10, 6e-10], [7e-9, 0., -7e-9]];
+    let mut bad = Vec::new();
+    for (name, aside) in names.iter().flat_map(|name| hairs.map(|aside| (name, aside))) {
+        for splines in [[false; 2], [true, false]] {
+            let faults = faults_beside(name, 1..3, 1., splines, aside);
+            if !faults.is_empty() {
+                bad.push((name, aside, splines, faults));
+            }
+        }
+    }
+    // (The angle between two faces that touch along their edge says nothing of which lies inside.)
+    bad.extend([(&"a ring on a ring", [0.; 3], [false; 2], faults("a ring on a ring", 0..4, 1.))].into_iter().filter(|x| !x.3.is_empty()));
     assert!(bad.is_empty(), "{bad:?}");
 }
 

@@ -2,6 +2,8 @@
 //! The tools beside the booleans against OCCT (`oracle/gchk_tools.cpp`): solids from loose faces, wires and faces from
 //! loose edges, fuses with boxes that lean and what they are simplified to, faces inside of solids, rays that ask for the
 //! nearest face.
+mod same_body;
+
 use occt_bop::bopalgo::edges_to_wires::{edges_to_wires, wires_to_faces};
 use occt_bop::{BuilderAlgo, MakerVolume};
 use occt_classify::curves_face::ShapeIntersector;
@@ -104,8 +106,10 @@ fn difference(c: &Value) -> Option<String> {
         (Some(_), None) => Some("OCCT has no result".into()),
         (None, Some(_)) => Some("no result".into()),
         (Some(s), Some(t)) => {
-            let r = compare(&read_text(t).unwrap(), &read_text(&occt_topo::brep_tools::write(&s)).unwrap(), &Options::default());
-            (r.verdict == Verdict::Different).then(|| r.text().lines().take(14).collect::<Vec<_>>().join("\n    "))
+            let theirs = read_text(t).unwrap();
+            let r = compare(&theirs, &read_text(&occt_topo::brep_tools::write(&s)).unwrap(), &Options::default());
+            let other = (r.verdict == Verdict::Different).then(|| same_body::other_body(&theirs, &s)).flatten();
+            other.map(|o| format!("{o}\n    {}", r.text().lines().take(14).collect::<Vec<_>>().join("\n    ")))
         }
     }
 }

@@ -688,6 +688,12 @@ fn find_point_in_face(
 /// `BOPTools_AlgoTools::GetFaceOff`: the face of `lcs` that comes first when one turns around the edge from the inside of
 /// `f1`, and whether the answer is certain.
 pub fn get_face_off(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Context) -> Result<(bool, Option<Face>)> {
+    face_off_and_angles(e1, f1, lcs, ctx).map(|(certain, off, _)| (certain, off))
+}
+
+/// The same with the angles from the first face to each of the others, from 0 to a whole turn.
+fn face_off_and_angles(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Context) -> Result<(bool, Option<Face>, Vec<f64>)> {
+    let mut angles = Vec::with_capacity(lcs.len());
     let two_pi = std::f64::consts::PI + std::f64::consts::PI;
     let (Some(c3d), t1, t2) = brep_tool::curve_transformed(e1)? else {
         return Err(Error::InvalidInput("BOPTools_AlgoTools::GetFaceOff: edge without a curve"));
@@ -722,12 +728,13 @@ pub fn get_face_off(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Contex
         if angle < 0.0 {
             angle += two_pi;
         }
+        angles.push(angle);
         if angle < angle_min {
             angle_min = angle;
             face_off = Some(f2.clone());
         }
     }
-    Ok((certain, face_off))
+    Ok((certain, face_off, angles))
 }
 
 /// `BOPTools_AlgoTools::AreFacesSameDomain`.
@@ -859,6 +866,16 @@ pub fn is_split_to_reverse_with_warn(
 
 /// `BOPTools_AlgoTools::IsInternalFace(face, edge, f1, f2, ctx)`: whether the face lies between the two faces of a solid
 /// that meet in the edge. `None` when that can not be told.
+/// Whether the first of two angles about an edge is nearly none, or nearly the other one.
+fn touches(angles: &[f64]) -> bool {
+    let turn = 2.0 * std::f64::consts::PI;
+    let near = |a: f64| (a / turn - (a / turn).round()).abs() * turn < LEAST_ANGLE;
+    matches!(angles, [first, other] if near(*first) || near(first - other))
+}
+
+/// Below this angle between two faces at an edge a point inside the face is asked where it lies.
+const LEAST_ANGLE: f64 = 1e-3;
+
 fn is_internal_face_pair(face: &Face, edge: &Edge, f1: &Face, f2: &Face, ctx: &mut Context) -> Option<bool> {
     let mut e1 = BopdsAlgoTools::get_edge_on_face(edge, f1)?;
     let mut e2 = e1.clone();
@@ -869,8 +886,10 @@ fn is_internal_face_pair(face: &Face, edge: &Edge, f1: &Face, f2: &Face, ctx: &m
         e2 = BopdsAlgoTools::get_edge_on_face(edge, f2)?;
     }
     let lcs = [(edge.clone(), face.clone()), (e2, f2.clone())];
-    match get_face_off(&e1, f1, &lcs, ctx) {
-        Ok((true, off)) => Some(off.is_some_and(|off| face.as_shape().is_equal(off.as_shape()))),
+    match face_off_and_angles(&e1, f1, &lcs, ctx) {
+        // (Not in OCCT: where the face touches one of the two along the edge, rounding decides on which side of it it lies.)
+        Ok((_, _, angles)) if touches(&angles) => None,
+        Ok((true, off, _)) => Some(off.is_some_and(|off| face.as_shape().is_equal(off.as_shape()))),
         _ => None,
     }
 }
