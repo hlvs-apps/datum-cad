@@ -320,6 +320,10 @@ impl Builder {
         self.repaired = on;
     }
 
+    pub fn is_repaired(&self) -> bool {
+        self.repaired
+    }
+
     /// `myShape`: the body that gets the fillets.
     pub fn given_shape(&self) -> &Shape {
         &self.my_shape

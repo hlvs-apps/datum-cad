@@ -41,6 +41,7 @@
 //!
 //! `ChFi3d_Debug.cxx` and the `ChFi3d_Get..`/`ChFi3d_Set..` functions only trace and time: they have no port.
 
+mod amount;
 pub mod builder;
 pub mod builder_0;
 mod builder_1;

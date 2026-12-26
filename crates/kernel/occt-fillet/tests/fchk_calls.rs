@@ -33,7 +33,8 @@ enum Answer {
     AddThrows(usize),
     Throws(String),
     NotDone(String, Option<Shape>),
-    Done(String, Shape, String),
+    /// Also a shape that the operation refuses because it is damaged: the last one tells.
+    Done(String, Shape, String, bool),
 }
 
 fn hash(s: &Shape) -> String {
@@ -97,7 +98,7 @@ fn finish(m: &mut impl LocalOperation, s: &Shape, told: String, bad: Option<Shap
         let x = all.find_key(i);
         history += &format!("{}{}{}", list(&m.generated(x)?), list(&m.modified(x)), if m.is_deleted(x) { "x" } else { "o" });
     }
-    Ok(Answer::Done(told, made, history))
+    Ok(Answer::Done(told, made, history, !m.is_done()))
 }
 
 fn chamfer(s: &Shape, c: &Value, repaired: bool) -> Result<Answer> {
@@ -222,7 +223,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
     let ours = call(&b["brep"], c, false);
     let took = start.elapsed().as_secs_f64();
     let mut note = json!("");
-    if let (Ok(folder), Ok(Answer::Done(_, s, _))) = (std::env::var("KEEP"), &ours) {
+    if let (Ok(folder), Ok(Answer::Done(_, s, _, _))) = (std::env::var("KEEP"), &ours) {
         std::fs::write(format!("{folder}/{}.brep", b["n"]), b["brep"].as_str().unwrap()).unwrap();
         std::fs::write(format!("{folder}/{}-{i}.brep", b["n"]), brep_tools::write(s)).unwrap();
     }
@@ -245,7 +246,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
                 "other part of a result"
             }
         }
-        (Ok(Answer::Done(told, s, history)), "done") => {
+        (Ok(Answer::Done(told, s, history, _)), "done") => {
             let [v, a] = sizes(s);
             let near = |x: f64, y: &Value| y.as_f64().is_some_and(|y| (x - y).abs() <= 1.0e-9 * y.abs().max(1.0e-9));
             note = json!([told, theirs[1], v, theirs[3], a, theirs[4], is_sound(s)]);
@@ -266,7 +267,7 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
                 Answer::AddThrows(j) => format!("add throws {j}"),
                 Answer::Throws(e) => format!("throws {e}"),
                 Answer::NotDone(t, _) => format!("not done {t}"),
-                Answer::Done(t, s, _) => format!("done {t} {:?} {}", sizes(s), is_sound(s)),
+                Answer::Done(t, s, _, _) => format!("done {t} {:?} {}", sizes(s), is_sound(s)),
             };
             note = json!([what, theirs]);
             if sound { "refused, sound in OCCT" } else { "other end" }
@@ -275,14 +276,14 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
     let start = Instant::now();
     let better = call(&b["brep"], c, true);
     let took2 = start.elapsed().as_secs_f64();
-    if let (Ok(folder), Ok(Answer::Done(_, s, _))) = (std::env::var("KEEP"), &better) {
+    if let (Ok(folder), Ok(Answer::Done(_, s, _, _))) = (std::env::var("KEEP"), &better) {
         std::fs::write(format!("{folder}/{}-{i}r.brep", b["n"]), brep_tools::write(s)).unwrap();
     }
     let right = c[4][0].as_f64().filter(|r| *r > 0.0);
     let tol = c[4][1].as_f64().unwrap_or(0.0);
     let mut volume = Value::Null;
     let plain = match (&ours, right) {
-        (Ok(Answer::Done(_, s, _)), Some(_)) => json!(fine_volume(s)),
+        (Ok(Answer::Done(_, s, _, _)), Some(_)) => json!(fine_volume(s)),
         _ => Value::Null,
     };
     let repaired = match &better {
@@ -290,11 +291,11 @@ fn compare(b: &Value, i: usize, c: &Value) -> Line {
             note = json!([note, p]);
             "panic"
         }
-        // A shape that was told to be damaged comes from `finish`, too.
-        Ok(Answer::Done(_, s, _)) => {
+        Ok(Answer::Done(_, s, _, refused)) => {
             let v = if right.is_some() { fine_volume(s) } else { sizes(s)[0] };
             volume = json!(v);
             match (is_sound(s), right) {
+                (true, _) if *refused => "crossed",
                 (true, Some(r)) if (v - r).abs() > tol => "wrong",
                 (true, Some(_)) => "right",
                 (true, None) => "sound",
@@ -490,6 +491,17 @@ fn a_corner_where_a_seam_begins() {
         // bodies are 3e-4 mm3 near.
         let size = radii.iter().fold(0.0, |a: f64, r| a.max(*r)).powi(3);
         assert!((with_seam - without).abs() < 0.5 * size + 1.0e-3, "{radii:?}: {with_seam} instead of {without}");
+    }
+}
+
+/// Rounds and chamfers of one to three edges whose surfaces cross, or run into another part of the body. `BRepCheck` finds
+/// nothing wrong, but the volume changes by 3 mm3 to three quarters of the body, and each edge alone by far less.
+#[test]
+fn bodies_whose_surfaces_cross_are_refused() {
+    let made = run("fchk2_crossed", None);
+    assert!(made.len() == 5);
+    for l in made {
+        assert!(l.verdict == "same" && l.text[9] == 1 && l.repaired == "crossed", "{}", l.text);
     }
 }
 
