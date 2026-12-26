@@ -30,7 +30,7 @@ use self::stretch::{capped, pipe, wire, Kept};
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
-use crate::primitives::{finite, positive, require_no_crossing, sound_solid};
+use crate::primitives::{finite, positive, require_no_crossing, require_no_fold, sound_solid};
 use crate::profiles::{drawn, flat_face, section_face};
 use crate::transforms::transformed;
 
@@ -284,7 +284,9 @@ impl OcctCtx {
                 loft.add_wire(&Wire::from_shape_unchecked(section));
             }
             if !check_intersections {
-                return self.push(lofted(loft)?, FaceHist::New);
+                let solid = lofted(loft)?;
+                require_no_fold(&solid, "the solid")?;
+                return self.push(solid, FaceHist::New);
             }
             // Placed sections may be close together and unevenly spaced: a wall of a high degree can fold
             // between them.

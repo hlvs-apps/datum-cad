@@ -3,12 +3,13 @@
 use std::f64::consts::PI;
 
 use occt_bop::ArgumentAnalyzer;
+use occt_brepextrema::nearest::{crossing_itself, Crossing};
 use occt_gp::{gp, Pnt};
 use occt_parallel::work;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::MakeRevol;
 use occt_topo::brep::tool::is_closed;
-use occt_topo::{Explorer, Orientation, Shape, ShapeEnum};
+use occt_topo::{Explorer, Face, Orientation, Shape, ShapeEnum};
 
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
@@ -69,6 +70,23 @@ pub(crate) fn require_no_crossing(solid: &Shape, what: &str) -> Answer<()> {
     }
     if check.has_faulty() {
         fail!("{what} intersects itself");
+    }
+    require_no_fold(solid, what)
+}
+
+/// An error when a face of `solid` goes through itself, as the wall of a smooth loft may between two sections, or that of a
+/// sweep around a tight bend. `what` names the solid. (A face of which that cannot be told passes.)
+pub(crate) fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
+    let faces = Explorer::find(solid, ShapeEnum::Face);
+    let faces: Vec<Face> = faces.map(Face::from_shape_unchecked).collect();
+    if let Crossing::At(place) = crossing_itself(&faces)? {
+        let p = place.points[0];
+        fail!(
+            "{what} intersects itself at ({:.4}, {:.4}, {:.4})",
+            p.x(),
+            p.y(),
+            p.z()
+        );
     }
     Ok(())
 }

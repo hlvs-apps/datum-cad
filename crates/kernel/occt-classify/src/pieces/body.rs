@@ -225,6 +225,10 @@ impl Part {
         Ok(Part { range: Some([range, [0.0; 2]]), ..Part::of_edge(edge)? })
     }
 
+    pub fn of_face(face: &Face) -> Result<Part> {
+        Part::new(face.as_shape().clone())
+    }
+
     /// The surface of a face, as far as the box of its outline goes.
     pub fn without_outline(face: &Face) -> Result<Part> {
         Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })
@@ -533,6 +537,18 @@ impl Piece {
         let [uu, _, vv] = self.bend.most;
         let long = |k: usize| dot(node.axes[k], node.axes[k]);
         usize::from(if bent { vv > uu } else { long(1) > long(0) })
+    }
+}
+
+impl Piece {
+    /// Across which parameter to cut it so that the ways along both turn less.
+    pub fn across_the_turn(&self, node: &Node) -> usize {
+        if node.count < 2 {
+            return 0;
+        }
+        let [uu, uv, vv] = self.bend.most;
+        let [u, v] = [0, 1].map(|k| length(node.axes[k]).max(1e-300));
+        usize::from(uv / u + vv / v > uu / u + uv / v)
     }
 }
 

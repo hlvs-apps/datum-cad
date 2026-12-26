@@ -16,7 +16,7 @@ use occt_gp::{precision, Ax2, Dir, Lin, Pnt, Trsf};
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::topods::Iterator as Children;
-use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Explorer, Face, IndexedMapOfShape, Location, Shape, ShapeEnum, State, Vertex};
 
 use crate::booleans::compound_of;
 use crate::bounds::wide_box;
@@ -282,6 +282,15 @@ fn add_corners(s: &Shape, corners: &mut Vec<Pnt>) {
 impl Placed {
     pub fn place(&self) -> &Location {
         &self.place
+    }
+
+    /// Its corners, edges and faces as they stand, in the order of the numbers that its body gives them, from 1.
+    pub fn numbers(&self) -> IndexedMapOfShape {
+        let mut numbers = IndexedMapOfShape::new();
+        for part in (0..).map_while(|k| self.known.body.part(k)) {
+            numbers.add(&part.moved(&self.place));
+        }
+        numbers
     }
 
     /// Where `other` stands, seen from here.

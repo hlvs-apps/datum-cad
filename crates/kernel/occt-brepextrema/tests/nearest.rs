@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 
-use occt_brepextrema::nearest::{crossing, nearest, within, within_counted, Body, Place};
+use occt_brepextrema::nearest::{crossing, nearest, within, within_counted, Body, Crossing, Place};
 use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_topo::{Location, Shape};
@@ -397,10 +397,10 @@ fn a_crossing_or_none() {
     for k in 0..300 {
         let (a, b) = (r.solid(4.0), r.solid(12.0));
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
-        let found = crossing(&x, &y, &Trsf::default()).unwrap();
+        let found = crossing(&x, &y, &Trsf::default(), &|_, _| false).unwrap();
         let in_both = a.points(40).iter().filter(|p| b.from(**p).1 && b.from(**p).0 > 0.05).count() > 0;
         let out = a.points(40).iter().any(|p| !b.from(*p).1);
-        if let Some(place) = found {
+        if let Crossing::At(place) = found {
             let p = point(place.points[0]);
             assert!(a.from(p).0 < 1e-7 && b.from(p).0 < 1e-7, "{k}: {p:?}\n{a:?}\n{b:?}");
             // Around it some point is in both.
@@ -419,9 +419,13 @@ fn a_crossing_or_none() {
         (Solid::still(Kind::Block([9.0, 9.0, 3.0])), Solid { kind: Kind::Cylinder(2.0, 5.0), place: up(3.0 - 1e-9) }),
         (Solid::still(Kind::Block([20.0, 20.0, 3.0])), Solid { kind: Kind::Cylinder(5.0, 12.0), place: place([1.0, 0.0, 0.0], -PI / 2.0, [9.0, 2.0, 8.0 - 1e-9]) }),
         (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid::still(Kind::Cylinder(4.0, 9.0))),
+        // As near all along, or on a line or a circle: that is told, not given up.
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(4.0, 19.0), place: place([0.0, 0.0, 1.0], 1.3, [0.0, 0.0, -5.0]) }),
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid { kind: Kind::Cylinder(3.0, 12.0), place: place([0.0, 0.0, 1.0], 0.0, [7.0, 0.0, -1.0]) }),
     ] {
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
-        assert!(crossing(&x, &y, &Trsf::default()).unwrap().is_none(), "{a:?}\n{b:?}");
+        let found = crossing(&x, &y, &Trsf::default(), &|_, _| false).unwrap();
+        assert!(matches!(found, Crossing::Nowhere), "{found:?} {a:?}\n{b:?}");
     }
 }
 
@@ -445,7 +449,7 @@ fn bars_of_many_faces() {
         let gap = nearest(&bar, &bar, &lying).unwrap().unwrap().distance;
         assert!((gap - near).abs() < 1e-3, "{gap}, not {near}");
         assert_eq!(within(&bar, &bar, &lying, 1e-7).unwrap().is_some(), near == 0.0, "{off}");
-        assert_eq!(crossing(&bar, &bar, &lying).unwrap().is_some(), near == 0.0, "{off}");
+        assert_eq!(crossing(&bar, &bar, &lying, &|_, _| false).unwrap().place().is_some(), near == 0.0, "{off}");
     }
 }
 
@@ -456,8 +460,8 @@ fn an_edge_in_a_corner_goes_through_nothing() {
     let angle = Body::new(&prism(&corners, 0.0, 3.0)).unwrap();
     for (at, crosses) in [([4.0, 4.0], false), ([3.99, 4.0], true)] {
         let post = Solid { kind: Kind::Block([3.0, 3.0, 6.0]), place: place([0.0, 0.0, 1.0], 0.0, [at[0], at[1], -1.0]) };
-        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default()).unwrap();
-        assert_eq!(found.is_some(), crosses, "{at:?}: {found:?}");
+        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default(), &|_, _| false).unwrap();
+        assert_eq!(found.place().is_some(), crosses, "{at:?}: {found:?}");
     }
 }
 

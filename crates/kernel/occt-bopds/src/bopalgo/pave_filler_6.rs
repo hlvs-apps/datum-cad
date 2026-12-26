@@ -980,6 +980,13 @@ impl PaveFiller {
         let mut mv = mv_ef.clone();
         remove_used_vertices(vnc, &mut mv);
         let c3d = nc.curve().curve().ok_or(Error::NoSuchObject("IntTools_Curve::Curve"))?.clone();
+        // (Not in OCCT: a curve that goes from vertex to vertex misses none. What is left is a place beside it where an edge
+        // only touches the other face, and on the curve it would be one with a vertex of it, however far away.)
+        let near = GeomAdaptorCurve::new(&c3d)?.resolution(10.0 * precision::confusion());
+        let has_vertex = |end: f64| nc.pave_block1().borrow().ext_paves().iter().any(|pave| (pave.parameter() - end).abs() < near);
+        if has_vertex(c3d.first_parameter()) && has_vertex(c3d.last_parameter()) {
+            return Ok(());
+        }
         for &nv in &mv {
             let pv = bt::pnt(&self.vertex(nv)?);
             let proj = ProjectPointOnCurve::with_range(&pv, &c3d, c3d.first_parameter(), c3d.last_parameter())?;

@@ -3,12 +3,13 @@
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
 use occt_bndbase::BndBox;
-use occt_bop::Operation;
-use occt_brepextrema::nearest::{crossing, nearest, within};
+use occt_bop::{BooleanOperation, Operation};
+use occt_brepextrema::nearest::{crossing, nearest, within, Crossing};
 use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
@@ -133,14 +134,15 @@ fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
 
 /// What lies in one of `xs` and in one of `ys`. All go into one boolean, which crosses those of one side with
 /// each other too, so that a place in two of `xs` counts once.
-fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
+fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<(Shared, BooleanOperation)> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
     let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))
         .map_err(Failure::without_code)?;
-    Ok(Shared {
+    let shared = Shared {
         volume: measured_volume_of(made.shape())?,
         body: Some(made.shape().clone()),
-    })
+    };
+    Ok((shared, made))
 }
 
 /// What two solids share.
@@ -169,7 +171,7 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
         }
     }
     require_few_faces(a, b)?;
-    let shared = in_both(from_ref(a), from_ref(b))?;
+    let (shared, made) = in_both(from_ref(a), from_ref(b))?;
     let volume = shared.volume.value;
     let remedy = || remedy_for(&[&a.shape, &b.shape]);
     let most = f64::min(a.known.volume()?.value, b.known.volume()?.value);
@@ -188,10 +190,9 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     }
     // (Else a collision would pass for none.)
     if volume <= NOTHING_SHARED {
-        if let Some([x, y, z]) = where_they_cross(a, b)? {
+        if let Some(doubt) = doubt_of_nothing(a, b, &made)? {
             fail!(
-                "the boolean says that they share nothing, but their faces cross at \
-                 ({x:.4}, {y:.4}, {z:.4}){}",
+                "the boolean says that they share nothing, but their faces {doubt}{}",
                 remedy()
             );
         }
@@ -221,21 +222,56 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
     Ok(least)
 }
 
-/// A place where a face of the one goes through the other.
-fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
-    let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
-    let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
-    Ok(point.map(|p| [p.x(), p.y(), p.z()]))
+/// Where two solids seem to cross though a boolean says that they share nothing.
+pub(crate) enum Doubt {
+    /// There a face of the one goes through the other.
+    Crossing([f64; 3]),
+    /// Their faces lie side by side so long that nobody can tell.
+    Unknown,
 }
 
-/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and where
-/// their faces cross if it says that they share nothing. (Nothing is said of other shapes than solids.)
+impl std::fmt::Display for Doubt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Doubt::Crossing([x, y, z]) => write!(f, "cross at ({x:.4}, {y:.4}, {z:.4})"),
+            Doubt::Unknown => write!(f, "lie along each other so far that they may cross"),
+        }
+    }
+}
+
+/// Whether a face of the one goes through the other, by a search of its own. What the boolean of the two took for one is left
+/// out: faces that lie on each other all along have no end of places to look at.
+fn doubt_of_nothing(a: &Placed, b: &Placed, made: &BooleanOperation) -> Answer<Option<Doubt>> {
+    let (numbers, others) = (a.numbers(), b.numbers());
+    let mut as_one = BTreeSet::new();
+    for (one, two) in made.in_one_place() {
+        for (x, y) in [(&one, &two), (&two, &one)] {
+            // (An index of 0 is that of no part.)
+            as_one.insert((numbers.find_index(x), others.find_index(y)));
+        }
+    }
+    let as_one = |x: usize, y: usize| as_one.contains(&(x + 1, y + 1));
+    Ok(
+        match crossing(&a.known.body, &b.known.body, &a.towards(b), &as_one)? {
+            Crossing::At(place) => {
+                let p = place.points[0].transformed(a.place().transformation());
+                Some(Doubt::Crossing([p.x(), p.y(), p.z()]))
+            }
+            Crossing::Nowhere => None,
+            Crossing::Unknown => Some(Doubt::Unknown),
+        },
+    )
+}
+
+/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and what
+/// speaks against it if it says that they share nothing. (Nothing is said of other shapes than solids.)
 pub(crate) fn seen_shared(
     kept: &Operands,
     a: &Shape,
     b: &Shape,
     volume: f64,
-) -> Answer<(f64, Option<[f64; 3]>)> {
+    made: &BooleanOperation,
+) -> Answer<(f64, Option<Doubt>)> {
     if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
         return Ok((0.0, None));
     }
@@ -244,7 +280,7 @@ pub(crate) fn seen_shared(
     let cross = if volume > NOTHING_SHARED {
         None
     } else {
-        where_they_cross(&a, &b)?
+        doubt_of_nothing(&a, &b, made)?
     };
     Ok((least, cross))
 }
@@ -311,7 +347,10 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
                 let solid = |&k: &usize| Ok(pieces[k].solid("common_volume")?.clone());
                 group.iter().map(solid).collect()
             };
-            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?.volume.value;
+            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?
+                .0
+                .volume
+                .value;
         }
     }
     Ok(total)
