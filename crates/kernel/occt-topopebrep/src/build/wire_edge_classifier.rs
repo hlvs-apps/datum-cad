@@ -239,6 +239,7 @@ impl<'a> WireEdgeClassifier<'a> {
         let f = self.face.empty_copied();
         let w = Builder.make_wire();
         while bit.more() {
+            occt_parallel::tick();
             let e = topods::edge(self.block_builder.element_at(&bit)?)?;
             if !fc2d_has_curve_on_surface(&e, &f)? {
                 let (mut first, mut last, mut tolpc) = (0.0, 0.0, 0.0);

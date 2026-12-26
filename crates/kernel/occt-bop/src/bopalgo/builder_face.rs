@@ -132,6 +132,7 @@ impl BuilderFace {
         let mut mve: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
 
         loop {
+            occt_parallel::tick();
             let mut found = false;
             mve.clear();
             for e in &self.base.shapes {
@@ -241,6 +242,7 @@ impl BuilderFace {
             let mut queue = vec![ee];
             let mut qi = 0;
             while qi < queue.len() && flag {
+                occt_parallel::tick();
                 let e = queue[qi].clone();
                 qi += 1;
                 for v in e.children(true, true) {
@@ -339,6 +341,7 @@ impl BuilderFace {
             face_edges_cache.clear();
             let mut exp_fe = Explorer::find(face.as_shape(), ShapeEnum::Edge);
             while exp_fe.more() {
+                occt_parallel::tick();
                 face_edges_cache.insert(ShapeKey(exp_fe.current().clone()));
                 exp_fe.next();
             }
@@ -441,6 +444,7 @@ impl BuilderFace {
             let mut face_edges_cache: HashSet<ShapeKey> = HashSet::new();
             let mut exp_fe = Explorer::find(f.as_shape(), ShapeEnum::Edge);
             while exp_fe.more() {
+                occt_parallel::tick();
                 face_edges_cache.insert(ShapeKey(exp_fe.current().clone()));
                 exp_fe.next();
             }
@@ -513,10 +517,12 @@ fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Result<Vec<Shape>> {
         let mut queue = vec![ee];
         let mut qi = 0;
         while qi < queue.len() {
+            occt_parallel::tick();
             let e = queue[qi].clone();
             qi += 1;
             let mut exp = Explorer::find(&e, ShapeEnum::Vertex);
             while exp.more() {
+                occt_parallel::tick();
                 let v = exp.current();
                 if let Some(le) = mve.get(&ShapeKey(v.clone())) {
                     for el in le {
@@ -541,6 +547,7 @@ fn is_inside_face(wire_or_edge: &Shape, f: &Face, ctx: &mut Context) -> Result<b
     let mut face_edges: HashSet<ShapeKey> = HashSet::new();
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         face_edges.insert(ShapeKey(exp.current().clone()));
         exp.next();
     }
@@ -556,6 +563,7 @@ fn is_inside_face_with_edges(
     let fclass = ctx.fclass2d(f)?;
     let mut exp = Explorer::find(wire_or_edge, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let es = exp.current().clone();
         exp.next();
         let Some(e) = es.as_edge().filter(|e| !brep_tool::degenerated(e)) else {

@@ -87,6 +87,7 @@ impl Modifier {
             self.map.add(s, Shape::default());
             let mut it = TIter::new(s, false, true);
             while it.more() {
+                occt_parallel::tick();
                 let c = it.value().clone();
                 self.put(&c);
                 it.next();
@@ -206,6 +207,7 @@ impl Modifier {
                 let mut not_rebuilt = true;
                 let mut exe = Explorer::find(f.as_shape(), ShapeEnum::Edge);
                 'edges: while exe.more() && not_rebuilt {
+                    occt_parallel::tick();
                     let ee = exe.current().clone();
                     if self.nc_info.contains(&ee) {
                         not_rebuilt = false;
@@ -213,6 +215,7 @@ impl Modifier {
                     }
                     let mut exv = Explorer::find(&ee, ShapeEnum::Vertex);
                     while exv.more() && not_rebuilt {
+                        occt_parallel::tick();
                         if !self.image(exv.current()).is_null() {
                             not_rebuilt = false;
                             break 'edges;
@@ -346,6 +349,7 @@ impl Modifier {
             let mut v = Vec::new();
             let mut it = TIter::new(s, false, true);
             while it.more() {
+                occt_parallel::tick();
                 v.push(it.value().clone());
                 it.next();
             }
@@ -384,6 +388,7 @@ impl Modifier {
                 }
                 let mut ex = Explorer::find(e.oriented(edor).as_shape(), ShapeEnum::Vertex);
                 while ex.more() {
+                    occt_parallel::tick();
                     let v = vertex(ex.current());
                     let (param, tol) = match m.new_parameter(&v, &e)? {
                         Some(pt) => pt,
@@ -431,6 +436,7 @@ impl Modifier {
         }
         let mut ex = Explorer::find(fc.oriented(fcor).as_shape(), ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let e = edge(ex.current());
             let new_e = edge(&self.image(ex.current()));
             let nc2d = if the_new_geom { m.new_curve2d(&e, &fc, &new_e, Some(&face(result)))? } else { None };
@@ -446,6 +452,7 @@ impl Modifier {
                         let (asurf, aloc) = bt::surface(&face(&resface));
                         let mut expf = Explorer::find(&self.shape, ShapeEnum::Face);
                         while expf.more() && !is_closed {
+                            occt_parallel::tick();
                             let other = expf.current().clone();
                             expf.next();
                             if other.is_same(fc.as_shape()) {
@@ -464,6 +471,7 @@ impl Modifier {
                             if same && aloc.is_equal(&oloc) {
                                 let mut expe = Explorer::find(&other, ShapeEnum::Edge);
                                 while expe.more() && !is_closed {
+                                    occt_parallel::tick();
                                     is_closed = e.is_same(expe.current());
                                     expe.next();
                                 }
@@ -495,6 +503,7 @@ impl Modifier {
                 if c3d.is_none() {
                     let mut ex2 = Explorer::find(e.as_shape(), ShapeEnum::Vertex);
                     while ex2.more() {
+                        occt_parallel::tick();
                         let v = vertex(ex2.current());
                         let (param, tol) = match m.new_parameter(&v, &e)? {
                             Some(pt) => pt,

@@ -237,6 +237,7 @@ impl Section {
             for t in [ShapeEnum::Edge, ShapeEnum::Vertex] {
                 let mut exp = Explorer::find(sa, t);
                 while exp.more() {
+                    occt_parallel::tick();
                     let s = exp.current();
                     if fence.insert(ShapeKey(s.clone())) {
                         ls.push(s.clone());

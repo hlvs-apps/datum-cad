@@ -38,6 +38,7 @@ fn append_root<F: FunctionWithDerivative + ?Sized>(
         let mut i = 1;
         let mut pl = n + 1;
         while i <= n {
+            occt_parallel::tick();
             t = sol[i - 1];
             if t >= x {
                 pl = i;
@@ -105,6 +106,7 @@ fn solve<F: FunctionWithDerivative + ?Sized>(
             let (mut yp, mut dp) = (0.0, 0.0);
             let mut itern = 5;
             loop {
+                occt_parallel::tick();
                 let mut ok = f.values(xp, &mut yp, &mut dp);
                 if ok {
                     ok = false;
@@ -237,6 +239,7 @@ impl FunctionRoots {
         let mut all_null = true;
         let mut i = 0;
         while all_null && i <= nu {
+            occt_parallel::tick();
             if ptrval[i] > eps_null || ptrval[i] < -eps_null {
                 all_null = false;
             }
@@ -412,6 +415,7 @@ impl FunctionRoots {
                 f2 -= k;
                 let tol_x = 0.001 * neps_x;
                 while (x3 - x0r).abs() > tol_cr * (x1.abs() + x2.abs()) && (x1 - x2).abs() > tol_x {
+                    occt_parallel::tick();
                     let go_right = if recherche_minimum { f2 < f1 } else { f2 > f1 };
                     if go_right {
                         x0r = x1;

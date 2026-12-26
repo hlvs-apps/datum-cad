@@ -387,6 +387,7 @@ impl MakeFace {
         let nf = f.empty_copied();
         let mut it = TIter::of(f.as_shape());
         while it.more() {
+            occt_parallel::tick();
             Builder.add(nf.as_shape(), it.value())?;
             it.next();
         }
@@ -416,6 +417,7 @@ impl MakeFace {
             let s = self.face.empty_copied();
             let mut it = TIter::of(self.face.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 Builder.add(s.as_shape(), &it.value().reversed())?;
                 it.next();
             }

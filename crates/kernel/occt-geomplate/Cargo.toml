@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 TKGeomAlgo/{Plate, GeomPlate}: surfaces of least energy through points and curves, and their approximation by B-spline surfaces"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }

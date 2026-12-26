@@ -21,6 +21,7 @@ use crate::tool::fsc_get_psc_of;
 pub fn fun_vertexofedge(v: &Shape, e: &Shape) -> bool {
     let mut ex = Explorer::find(e, ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(v) {
             return true;
         }
@@ -60,6 +61,7 @@ pub fn fun_unkeep_e_interferences(li: &mut Vec<HInterference>, bds: &DataStructu
     if !brep_tool::degenerated(&e) {
         let mut it1 = 0;
         while let Some(i1) = li.get(it1) {
+            occt_parallel::tick();
             if fun_keep_e_interference(bds, i1, &e)? {
                 it1 += 1;
             } else {
@@ -81,12 +83,14 @@ pub fn fun_unkeep_e_symetrictransitions(li: &mut Vec<HInterference>, bds: &DataS
     let opposite = |a: State, b: State| matches!((a, b), (State::Out, State::In) | (State::In, State::Out));
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let mut it1toremove = false;
         let d1 = idata(&i1);
         let t1 = *i1.get().transition();
 
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2) {
+            occt_parallel::tick();
             let d2 = idata(i2);
             let t2 = *i2.get().transition();
             let id_gs = d2.gt == d1.gt && d2.g == d1.g && d2.st == d1.st && d2.s == d1.s;

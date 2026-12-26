@@ -31,6 +31,7 @@ impl ShapeFixShapeTolerance {
             ShapeEnum::Vertex | ShapeEnum::Edge | ShapeEnum::Face => {
                 let mut ex = Explorer::find(shape, styp);
                 while ex.more() {
+                    occt_parallel::tick();
                     let sh = ex.current();
                     let mut newtol = 0i32;
                     match styp {
@@ -90,6 +91,7 @@ impl ShapeFixShapeTolerance {
             ShapeEnum::Wire => {
                 let mut ex = Explorer::find(shape, ShapeEnum::Edge);
                 while ex.more() {
+                    occt_parallel::tick();
                     if let Ok(e) = Edge::try_from(ex.current().clone()) {
                         // Faithful to ShapeFix_ShapeTolerance.cxx:118: return value for edge is ignored.
                         let _ = self.limit_tolerance(e.as_shape(), tmin, tmax, ShapeEnum::Edge);
@@ -124,6 +126,7 @@ impl ShapeFixShapeTolerance {
             ShapeEnum::Vertex | ShapeEnum::Edge | ShapeEnum::Face => {
                 let mut ex = Explorer::find(shape, styp);
                 while ex.more() {
+                    occt_parallel::tick();
                     let sh = ex.current();
                     match styp {
                         ShapeEnum::Vertex => {
@@ -161,6 +164,7 @@ impl ShapeFixShapeTolerance {
             ShapeEnum::Wire => {
                 let mut ex = Explorer::find(shape, ShapeEnum::Edge);
                 while ex.more() {
+                    occt_parallel::tick();
                     if let Ok(e) = Edge::try_from(ex.current().clone()) {
                         if let Some(ts) = e.as_shape().tshape() {
                             if let Some(mut te) = ts.edge_data_mut() {

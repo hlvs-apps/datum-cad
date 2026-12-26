@@ -135,6 +135,7 @@ pub fn get_tolerance(
 fn poly_bh_matrix() -> &'static Matrix {
     static BH: OnceLock<Matrix> = OnceLock::new();
     BH.get_or_init(|| {
+        let _aside = occt_parallel::work::Aside::begin();
         const ORDRE: usize = 8;
         let mut coeffs = vec![0.0; ORDRE * ORDRE];
         for ii in 0..ORDRE {
@@ -178,6 +179,7 @@ fn poly_bh_matrix() -> &'static Matrix {
 fn quasi_b_matrix() -> &'static Matrix {
     static B: OnceLock<Matrix> = OnceLock::new();
     B.get_or_init(|| {
+        let _aside = occt_parallel::work::Aside::begin();
         const ORDRE: usize = 7;
         let mut coeffs = vec![0.0; ORDRE * ORDRE];
         for ii in 0..ORDRE {
@@ -1071,6 +1073,7 @@ pub fn get_circle_d1(
             let d_lambda_w = -sinas2 * d_angle / (2.0 * (nb_span as f64));
             let mut i = 0;
             while i < upp {
+                occt_parallel::tick();
                 weights[i] = 1.0;
                 weights[i + 1] = cosas2;
                 d_weights[i] = 0.0;
@@ -1266,6 +1269,7 @@ pub fn get_circle_d2(
                 - cosas2 * (d_angle / (2.0 * (nb_span as f64))).powi(2);
             let mut i = 0;
             while i < upp {
+                occt_parallel::tick();
                 weights[i] = 1.0;
                 weights[i + 1] = cosas2;
                 d_weights[i] = 0.0;

@@ -269,6 +269,7 @@ impl BezierCurve2d {
     /// Geom2d_BezierCurve::Resolution: the parametric tolerance matching `tolerance_uv`.
     pub fn resolution(&self, tolerance_uv: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             bsc::resolution_poles::<[f64; 2], 2>(&self.poles, self.weights_opt(), self.knot_sequence(), self.degree(), 1.0)
         });
         tolerance_uv * inv

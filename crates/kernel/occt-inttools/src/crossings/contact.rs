@@ -27,6 +27,7 @@ pub(super) fn sides(two: &Two, tol: f64, x: &Uv) -> Option<[Option<bool>; 2]> {
     for (above, side) in above.iter_mut().zip([-1.0, 1.0]) {
         let (mut far, mut below) = (1e-5, [x[2], x[3]]);
         while far < 1e4 {
+            occt_parallel::tick();
             let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
             let gap = gap_at(two, at, &mut below)?;
             if gap.abs() > room {
@@ -77,6 +78,7 @@ pub(super) fn branches(two: &Two, tol: f64, x: &Uv) -> Option<Vec<Uv>> {
     let clear = (30.0 * apart).max(1e-9);
     let mut far = 1e-4;
     let gaps = loop {
+        occt_parallel::tick();
         let gaps: Vec<f64> = (0..WAYS).map(|i| place(far, turn * i as f64).map(|p| p.0)).collect::<Option<_>>()?;
         if gaps.iter().any(|g| *g > clear) && gaps.iter().any(|g| *g < -clear) {
             break gaps;

@@ -28,6 +28,7 @@ fn tangente(path: &CurveAdaptor, param: f64) -> Result<(Pnt, Vec3)> {
     let mut norm = tang.magnitude();
     let mut ii = 2;
     while ii < 12 && norm < confusion() {
+        occt_parallel::tick();
         tang = path.dn(param, ii)?;
         norm = tang.magnitude();
         ii += 1;

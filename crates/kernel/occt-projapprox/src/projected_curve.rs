@@ -52,6 +52,7 @@ pub(crate) fn iso_is_deg(s: &SurfaceAdaptor, param: f64, iso_u: bool, tol_min: f
         let step = (u2 - u1) / 10.;
         let mut t = u1;
         while t <= u2 {
+            occt_parallel::tick();
             let d = s.d1(t, param)?;
             d1_norm_max = cmax(d1_norm_max, d.d1u.magnitude());
             t += step;
@@ -60,6 +61,7 @@ pub(crate) fn iso_is_deg(s: &SurfaceAdaptor, param: f64, iso_u: bool, tol_min: f
         let step = (v2 - v1) / 10.;
         let mut t = v1;
         while t <= v2 {
+            occt_parallel::tick();
             let d = s.d1(param, t)?;
             d1_norm_max = cmax(d1_norm_max, d.d1v.magnitude());
             t += step;

@@ -290,6 +290,7 @@ impl FreeBounds {
 
         let sae = ShapeAnalysisEdge::new();
         loop {
+            occt_parallel::tick();
             sel.stop = false;
             let Some(sewd) = saw.wire_data_mut() else { break };
             let vf = sae.first_vertex(&sewd.edge(1));
@@ -451,6 +452,7 @@ fn split_wire(wire: &Wire, toler: f64, shared: bool) -> Result<(Vec<Shape>, Vec<
         statuses[i as usize] = 1;
         let mut search_backward = true;
         while let Some(&end) = ces.last() {
+            occt_parallel::tick();
             if search_backward {
                 search_backward = false;
                 if let Some(j) = ces.iter().rposition(|&k| follows(end, k)) {

@@ -151,6 +151,7 @@ impl std::fmt::Display for Status {
 pub fn add(lst: &mut Vec<Status>, stat: Status) {
     let mut i = 0;
     while i < lst.len() {
+        occt_parallel::tick();
         if lst[i] == Status::NoError && stat != Status::NoError {
             lst.remove(i);
         } else {

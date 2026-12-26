@@ -650,6 +650,7 @@ fn insert_degenerated(face: &Face, edges: &mut Vec<Shape>) -> Result<()> {
         Ok(c.d0(tool::parameter(v, e)?)?)
     };
     while exp.more() {
+        occt_parallel::tick();
         let e2 = exp.current().clone();
         last = Some(e2.clone());
         let v = exp.current_vertex().clone();

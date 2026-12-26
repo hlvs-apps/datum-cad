@@ -227,6 +227,7 @@ impl RLine {
     }
     fn sort(&mut self, nbvtx: i32) {
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             for i in 2..=nbvtx {
                 if self.v(i - 1).parameter_on_line() > self.v(i).parameter_on_line() {
@@ -246,15 +247,18 @@ impl RLine {
         let mut nbvtx = self.nb_vertex();
         for on_first in [true, false] {
             loop {
+                occt_parallel::tick();
                 let mut a_point_deleted = false;
                 let mut i = 1;
                 while i <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     let vi = self.v(i);
                     let (vi_on, vi_other) =
                         if on_first { (vi.is_on_dom_s1(), vi.is_on_dom_s2()) } else { (vi.is_on_dom_s2(), vi.is_on_dom_s1()) };
                     if vi_on && !vi_other {
                         let mut j = 1;
                         while j <= nbvtx && !a_point_deleted {
+                            occt_parallel::tick();
                             if i != j {
                                 let vi = self.v(i);
                                 let vj = self.v(j);
@@ -295,11 +299,14 @@ impl RLine {
         self.sort(nbvtx);
 
         loop {
+            occt_parallel::tick();
             let mut a_point_deleted = false;
             let mut i = 1;
             while i <= nbvtx && !a_point_deleted {
+                occt_parallel::tick();
                 let mut j = 1;
                 while j <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     if i != j {
                         let vtx = self.v(i);
                         let vtxm1 = self.v(j);
@@ -365,9 +372,11 @@ impl RLine {
         }
 
         loop {
+            occt_parallel::tick();
             let mut sort_is_ok = true;
             let mut i = 2;
             while i <= nbvtx && sort_is_ok {
+                occt_parallel::tick();
                 let pim1 = self.v(i - 1);
                 let pii = self.v(i);
                 if pim1.parameter_on_line() == pii.parameter_on_line() {

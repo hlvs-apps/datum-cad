@@ -129,6 +129,7 @@ impl Loop {
         if fr.is_done() {
             let ori_f = self.face.orientation();
             while fr.more() {
+                occt_parallel::tick();
                 self.new_faces.push(fr.current()?.oriented(ori_f).into_shape());
                 fr.next();
             }
@@ -190,6 +191,7 @@ impl Loop {
         self.update_ve_map(&mut mve)?;
         let mut used_edges = MapOfShape::new();
         while mve.extent() > 0 {
+            occt_parallel::tick();
             let nw = Builder.make_wire();
             remove_pending_edges(&mut mve)?;
             if mve.extent() == 0 {
@@ -213,6 +215,7 @@ impl Loop {
             let mut end = false;
             let mut ne = Edge::default();
             while !end {
+                occt_parallel::tick();
                 let (v1, v2) = top_exp::vertices(&ce, false);
                 cv = if !cv.is_same(&v1) { v1 } else { v2 };
                 Builder.add(&nw, &ce)?;
@@ -290,7 +293,8 @@ impl Loop {
 
         let mut sv = sv.into_iter().peekable();
         loop {
-            while sv.next_if(|v| v.orientation() != Orientation::Forward).is_some() {}
+            occt_parallel::tick();
+            while sv.next_if(|v| v.orientation() != Orientation::Forward).is_some() { occt_parallel::tick(); }
             let Some(v1) = sv.next() else {
                 break;
             };
@@ -412,8 +416,10 @@ impl Loop {
 pub fn bubble(e: &Edge, seq: &mut Vec<Shape>) -> Result<()> {
     let mut i = 0;
     while i < seq.len() {
+        occt_parallel::tick();
         let mut j = i + 1;
         while j < seq.len() {
+            occt_parallel::tick();
             if seq[i].is_equal(&seq[j]) {
                 seq.remove(j);
             } else {
@@ -433,6 +439,7 @@ pub fn bubble(e: &Edge, seq: &mut Vec<Shape>) -> Result<()> {
     }
     let mut invert = true;
     while invert {
+        occt_parallel::tick();
         invert = false;
         for i in 1..seq.len() {
             if us[i] < us[i - 1] {
@@ -485,6 +492,7 @@ pub fn update_closed_edge(e: &Edge, sv: &mut Vec<Shape>) -> Result<Vertex> {
 /// `RemovePendingEdges`: removes the edges with a free end, until none is left.
 pub fn remove_pending_edges(mve: &mut IndexedDataMapOfShapeListOfShape) -> Result<()> {
     loop {
+        occt_parallel::tick();
         let mut v_to_remove = Vec::new();
         let mut e_to_remove = MapOfShape::new();
         for (a_vertex, an_edges) in mve.iter() {

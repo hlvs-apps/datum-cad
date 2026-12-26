@@ -282,6 +282,7 @@ pub fn homo_wires(w1: &Wire, w2: &Wire) -> Result<Option<(Wire, Wire)>> {
     let wanted = a.edges.len() + b.edges.len() - 1;
     let mut nb = 0;
     while nb < wanted {
+        occt_parallel::tick();
         let (d1, d2) = (a.length(), b.length());
         let (next1, next2) = if d1 * ratio - d2 > epsilon {
             a.cut(Some(d2 / ratio))?;

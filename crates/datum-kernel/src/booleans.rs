@@ -10,6 +10,7 @@ use occt_classify::fclass2d::FClass2d;
 use occt_geom::SurfaceType;
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt2d, Vec3};
+use occt_parallel::work;
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool::pnt;
 use occt_topo::top_exp::map_shapes;
@@ -151,6 +152,7 @@ pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Sh
     let mut volumes = Vec::with_capacity(operands.len());
     let mut unsure = result.error;
     for s in operands {
+        work::tick();
         if has_open_surface(s) || may_overlap_itself(s)? {
             return Ok(());
         }
@@ -229,6 +231,7 @@ impl OcctCtx {
         let mut volumes = Vec::with_capacity(parts.len());
         let mut unsure = result.error;
         for (&h, s) in parts.iter().zip(shapes) {
+            work::tick();
             if has_open_surface(s) || may_overlap_itself(s)? {
                 return Ok(());
             }
@@ -343,6 +346,7 @@ impl OcctCtx {
                 message(name, || this.boolean_of(kind, &[a[k], b[k]]))
             });
             for one in made {
+                work::tick();
                 let pushed = one.and_then(|made| message("booleans", || self.push_made(made)));
                 ok.push(u8::from(pushed.is_ok()));
                 match pushed {
@@ -383,6 +387,7 @@ impl OcctCtx {
                 Ok::<_, String>(VolumeArea::of(volume, || Ok(&rest.shape)))
             });
             for one in measured {
+                work::tick();
                 let (code, why, rest) = match one {
                     Ok(rest) => (MEASURED, String::new(), Some(rest)),
                     Err(why) => (FAILED, why, None),
@@ -411,6 +416,7 @@ impl OcctCtx {
                 VolumeArea::of(|| Ok(this.measured_volume(h[k])?.value), || this.at(h[k]))
             });
             for one in measured {
+                work::tick();
                 VolumeArea::told(Some(one), codes, errors);
             }
             Ok(())
@@ -479,6 +485,7 @@ impl OcctCtx {
             let mut parts = vec![body.clone()];
             let mut most = volume_of(&body)?;
             for face in Explorer::find(&body, ShapeEnum::Face) {
+                work::tick();
                 match looks(&Face::from_shape_unchecked(face.clone()), &along)? {
                     Looks::Ahead => {
                         let wall = MakePrism::new(&face, &along, false, true)?.shape;
@@ -583,6 +590,7 @@ fn looks(face: &Face, along: &Vec3) -> Answer<Looks> {
     let within = FClass2d::new(face, confusion())?;
     let mut looks = Looks::Aside;
     for i in 0..places * places {
+        work::tick();
         // In the middle of each cell: at its border the surface may have no normal.
         let at = |k: usize, a: f64, b: f64| a + (b - a) * (k as f64 + 0.5) / places as f64;
         let (u, v) = (at(i % places, u0, u1), at(i / places, v0, v1));
@@ -623,6 +631,7 @@ fn lumps(solid: &Shape) -> Answer<usize> {
     let mut place = SolidClassifier::new(&filled)?;
     let mut bodies = 1;
     for shell in shells.iter().filter(|s| !s.is_same(&outer)) {
+        work::tick();
         let Some(corner) = Explorer::find(shell, ShapeEnum::Vertex)
             .peekable()
             .peek()
@@ -640,6 +649,7 @@ fn lumps(solid: &Shape) -> Answer<usize> {
 pub(crate) fn compound_of(shapes: impl IntoIterator<Item = Shape>) -> Answer<Shape> {
     let whole = Builder.make_compound();
     for s in shapes {
+        work::tick();
         Builder.add(&whole, &s)?;
     }
     Ok(whole.into_shape())
@@ -668,6 +678,7 @@ impl VolumeArea {
     fn told(measured: Option<VolumeArea>, codes: &mut Vec<f64>, errors: &mut Vec<String>) {
         let two = measured.map_or([None, None], |VolumeArea(two)| two.map(Some));
         for one in two {
+            work::tick();
             let (code, value, why) = match one {
                 None => (NOT_MEASURED, 0.0, String::new()),
                 Some(Ok(value)) => (MEASURED, value, String::new()),

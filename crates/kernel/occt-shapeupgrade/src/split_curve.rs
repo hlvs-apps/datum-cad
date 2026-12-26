@@ -42,8 +42,10 @@ pub(crate) fn insert_values(into: &mut Vec<f64>, values: &[f64]) {
     let mut first = into[0];
     let (mut i, mut k) = (0, 1);
     while k < into.len() {
+        occt_parallel::tick();
         let last = into[k];
         while i < values.len() {
+            occt_parallel::tick();
             if first + P_CONFUSION >= values[i] {
                 i += 1;
                 continue;
@@ -66,6 +68,7 @@ pub(crate) fn insert_knots(values: &mut Vec<f64>, knots: impl Iterator<Item = f6
     let mut first = values[0];
     let mut j = 1;
     while j < values.len() {
+        occt_parallel::tick();
         let last = values[j];
         for knot in knots.clone() {
             if before(knot, first) {
@@ -88,6 +91,7 @@ pub(crate) fn snap_to_knots(values: &mut [f64], knots: &[f64], from: i32, to: i3
     for v in values {
         let value = *v;
         while j <= to {
+            occt_parallel::tick();
             let knot = knots[j as usize - 1];
             if value > knot + P_CONFUSION {
                 j += 1;
@@ -253,9 +257,11 @@ impl SplitCurve3d {
         let mut last_ind = b.last_u_knot_index() - 1;
         let mut j = 1;
         while j < self.values.len() {
+            occt_parallel::tick();
             let last = self.values[j];
             let mut iknot = first_ind;
             while iknot <= last_ind {
+                occt_parallel::tick();
                 // Past the last knot OCCT reads what lies behind the array.
                 let Ok(knot) = b.knot(iknot) else { break };
                 if knot <= first + P_CONFUSION {
@@ -503,8 +509,10 @@ impl SplitCurve2d {
         let last_ind = b.last_u_knot_index() - 1;
         let mut j = 1;
         while j < self.values.len() {
+            occt_parallel::tick();
             let last = self.values[j];
             while iknot <= last_ind {
+                occt_parallel::tick();
                 // Past the last knot OCCT reads what lies behind the array.
                 let Ok(knot) = b.knot(iknot) else { break };
                 if knot <= first + P_CONFUSION {

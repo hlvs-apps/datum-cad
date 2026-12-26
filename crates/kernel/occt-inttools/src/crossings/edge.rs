@@ -30,6 +30,7 @@ pub(crate) fn places(edge: &Part, face: &Part, range: [f64; 2], known: &[[f64; 2
     let mut found: Vec<Place> = Vec::new();
     let mut pairs = 0;
     while let Some((p, q)) = queue.pop_front() {
+        occt_parallel::tick();
         pairs += 1;
         if pairs > MOST_PAIRS {
             return Err(Error::Undecided("an edge runs so near a face that their pieces do not tell whether they cross".into()));

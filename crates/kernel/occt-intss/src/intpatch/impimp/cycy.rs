@@ -108,6 +108,7 @@ fn insertion_sort<T: Copy>(a: &mut [T], less: impl Fn(&T, &T) -> bool) {
         if less(&val, &a[0]) {
             let mut k = i;
             while k > 0 {
+                occt_parallel::tick();
                 a[k] = a[k - 1];
                 k -= 1;
             }
@@ -116,6 +117,7 @@ fn insertion_sort<T: Copy>(a: &mut [T], less: impl Fn(&T, &T) -> bool) {
             let mut last = i;
             let mut next = i - 1;
             while less(&val, &a[next]) {
+                occt_parallel::tick();
                 a[last] = a[next];
                 last = next;
                 next -= 1;
@@ -872,9 +874,11 @@ fn seek_additional_points(
     let mut last_point_index = end_point_on_line;
 
     loop {
+        occt_parallel::tick();
         let nb_points_prev = nb_points;
         let mut fp = start_point_on_line;
         while fp < last_point_index {
+            occt_parallel::tick();
             let lp = fp + 1;
 
             let (u1f, _) = params_on(line.value(fp), is_reverse);
@@ -1106,6 +1110,7 @@ impl WorkWithBoundaries<'_> {
 
         let mut id_surf = 0usize;
         while id_surf < 4 {
+            occt_parallel::tick();
             let vf = if id_surf == 0 { v1 } else { v2 };
             let vl = if id_surf == 0 { v1_prev } else { v2_prev };
             let search_v1 = id_surf == 0;
@@ -1377,6 +1382,7 @@ fn critical_points_computing(
     }
 
     loop {
+        occt_parallel::tick();
         insertion_sort(&mut u1crit[..*nb_crit_points_max], |a, b| a < b);
         if !exclude_near_elements(u1crit, *nb_crit_points_max, u_surf1f, u_surf1l, tol2d) {
             break;
@@ -1384,6 +1390,7 @@ fn critical_points_computing(
     }
 
     while *nb_crit_points_max > 0 {
+        occt_parallel::tick();
         let ib = *nb_crit_points_max - 1;
         if precision::is_infinite(u1crit[ib]) {
             *nb_crit_points_max -= 1;
@@ -1672,6 +1679,7 @@ fn cy_cy_no_geometric(
     let mut opt_du = 0.0;
     #[allow(clippy::never_loop)]
     loop {
+        occt_parallel::tick();
         let to_much_coeff = 3.0;
         let crit_angle = PI / 18.0; // 10 degree
         let r1 = cyl1.radius();
@@ -1768,6 +1776,7 @@ fn cy_cy_no_geometric(
         insertion_sort(&mut u1crit[..nb_crit_points], |a, b| a < b);
 
         while uf < ul {
+            occt_parallel::tick();
             let mut a_u2 = [0.0f64; NB_WLINES];
             let mut a_v1 = [0.0f64; NB_WLINES];
             let mut a_v2 = [0.0f64; NB_WLINES];
@@ -1790,6 +1799,7 @@ fn cy_cy_no_geometric(
             let mut is_first = true;
 
             while u1 <= ul {
+                occt_parallel::tick();
                 for i in 0..nb_crit_points {
                     if (u1 - u1crit[i]) * critical_delta[i] < 0.0 {
                         // WL has gone through i-th critical point
@@ -2290,6 +2300,7 @@ fn cy_cy_no_geometric(
                         let sq_tol3d = tol3d * tol3d;
                         for j in 0..2 {
                             loop {
+                                occt_parallel::tick();
                                 let np = wl.curve().nb_points();
                                 if np >= nb_max_points {
                                     break;
@@ -2383,6 +2394,7 @@ fn cy_cy_no_geometric(
     // Delete the points in theSPnt, which lie at least in one of the line in theSlin.
     let mut nb_pnt = 1usize;
     while nb_pnt <= spnt.len() {
+        occt_parallel::tick();
         for lin in slin.iter() {
             let wl1 = lin.as_wline().expect("CyCyNoGeometric: only WLines here");
 
@@ -2402,6 +2414,7 @@ fn cy_cy_no_geometric(
     // Try to add new points in the neighborhood of existing point
     let mut nb_pnt = 1usize;
     while nb_pnt <= spnt.len() {
+        occt_parallel::tick();
         let (u1, v1, u2, v2) = spnt[nb_pnt - 1].parameters();
         let _ = (v1, v2);
 
@@ -2459,6 +2472,7 @@ fn cy_cy_no_geometric(
             let (i_par1, i_par2) = if par_id == 0 { (0, 1) } else { (1, 0) };
 
             while (ends[i_par2] - ends[i_par1]).abs() > step_min {
+                occt_parallel::tick();
                 let uc = 0.5 * (ends[0] + ends[1]);
                 let (mut a_u2, mut a_v1, mut a_v2) = (0.0, 0.0, 0.0);
                 let mut is_done = cyl_cyl_compute_all(uc, index, coeffs, &mut a_u2, &mut a_v1, &mut a_v2);

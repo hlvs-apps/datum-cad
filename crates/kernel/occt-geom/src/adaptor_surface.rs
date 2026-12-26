@@ -1065,6 +1065,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalD0 (Value / D0): no snapping onto the bounds.
     #[inline]
     pub fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         match &self.data {
             SurfaceData::Plane(p) => Ok(elslib::d0_pln(u, v, p)),
             SurfaceData::Cylinder(c) => Ok(elslib::d0_cylinder(u, v, c)),
@@ -1104,6 +1105,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalD1.
     #[inline]
     pub fn d1(&self, uu: f64, vv: f64) -> Result<SurfD1> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         let (p, d1u, d1v) = match &self.data {
             SurfaceData::Plane(pl) => elslib::d1_pln(u, v, pl),
@@ -1155,6 +1157,7 @@ impl GeomAdaptorSurface {
     /// The point of [`d1`](Self::d1), to the last bit, without its tangents where they are not needed for it.
     #[inline]
     pub fn d1_point(&self, u: f64, v: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         if let SurfaceData::BSpline(cache) = &self.data {
             let (_, _, us, vs) = self.sides(u, v);
             if us == 0 && vs == 0 {
@@ -1166,6 +1169,7 @@ impl GeomAdaptorSurface {
 
     /// GeomAdaptor_Surface::EvalD2.
     pub fn d2(&self, uu: f64, vv: f64) -> Result<SurfD2> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::Plane(pl) => {
@@ -1231,6 +1235,7 @@ impl GeomAdaptorSurface {
 
     /// GeomAdaptor_Surface::EvalD3 (Bezier surfaces go to Geom, B-splines to Geom or the local evaluation).
     pub fn d3(&self, uu: f64, vv: f64) -> Result<SurfD3> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::Plane(pl) => {
@@ -1318,6 +1323,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalDN. The elementary kinds follow ElSLib::DN and the swept and offset kinds their
     /// utilities, with no check of the orders (as in OCCT); Bezier and B-spline surfaces check them like Geom.
     pub fn dn(&self, uu: f64, vv: f64, nu: i32, nv: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::BSpline(_) => {

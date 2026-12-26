@@ -136,6 +136,7 @@ impl<'a> Int2S<'a> {
         }
         let mut i = 0usize;
         while self.empty && i <= 3 {
+            occt_parallel::tick();
             let current = self.perform_iso(param, rsnld, choix_iso[i])?;
             if !self.empty {
                 best_choix = current;

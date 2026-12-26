@@ -67,6 +67,7 @@ fn update_curves_pcurve(
     let (mut f, mut la) = (-precision::infinite(), precision::infinite());
     let mut i = 0;
     while i < lcr.len() {
+        occt_parallel::tick();
         let cr = &lcr[i];
         if cr.is_gcurve() {
             if cr.is_curve3d() {
@@ -213,6 +214,7 @@ fn vertex_orientation_in_edge(v: &Vertex, e: &Edge, degenerated: bool) -> Orient
         ori = v.orientation();
     }
     while itv.more() {
+        occt_parallel::tick();
         let vcur = itv.value();
         if v.is_same(vcur) {
             ori = vcur.orientation();

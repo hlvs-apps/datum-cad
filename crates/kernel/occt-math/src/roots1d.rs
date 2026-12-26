@@ -43,6 +43,7 @@ impl BracketedRoot {
         let mut fc = err;
         let mut nb_iter = 1;
         while nb_iter <= nb_iterations {
+            occt_parallel::tick();
             if err * fc > 0. {
                 c = a;
                 fc = fa;
@@ -305,6 +306,7 @@ impl NewtonFunctionRoot {
         self.x = guess;
         self.it = 1;
         while self.it <= self.itermax && (dx.abs() > self.eps_x || self.fx.abs() > self.eps_f) {
+            occt_parallel::tick();
             let ok = f.values(self.x, &mut self.fx, &mut self.dfx);
             let mut abs_fx = self.fx;
             if abs_fx < 0.0 {

@@ -302,6 +302,7 @@ impl Part {
         if let Some(below) = below.get() {
             return Ok(below);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let mut halves = Vec::with_capacity(2);
         if let Some(sheet) = self.sheet(piece) {
             let trim = self.trim();
@@ -319,6 +320,7 @@ impl Part {
         if let Some(inside) = self.inside.get() {
             return Ok(inside);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let inside = self.make(number)?;
         Ok(self.inside.get_or_init(|| inside))
     }

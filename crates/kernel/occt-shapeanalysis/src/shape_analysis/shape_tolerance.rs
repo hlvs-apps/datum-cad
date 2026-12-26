@@ -60,6 +60,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Face || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 let s = exp.current().clone();
                 if let Ok(f) = s.clone().try_into() {
                     let tol = bt::tolerance_face(&f);
@@ -74,6 +75,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Edge || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 let s = exp.current().clone();
                 if let Ok(e) = s.clone().try_into() {
                     let tol = bt::tolerance_edge(&e);
@@ -88,6 +90,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Vertex || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Vertex);
             while exp.more() {
+                occt_parallel::tick();
                 let s = exp.current().clone();
                 if let Ok(v) = s.clone().try_into() {
                     let tol = tol_of(&v)?;
@@ -104,10 +107,12 @@ impl ShapeTolerance {
             let mut mapface = MapOfShape::new();
             let mut exp = Explorer::find(shape, ShapeEnum::Shell);
             while exp.more() {
+                occt_parallel::tick();
                 let mut is_a_shell = false;
                 let ash = exp.current().clone();
                 let mut fexp = Explorer::find(&ash, ShapeEnum::Face);
                 while fexp.more() {
+                    occt_parallel::tick();
                     let fs = fexp.current().clone();
                     mapface.add(&fs);
                     let fc = self.in_tolerance(&fs, valmin, valmax, ty)?;
@@ -125,6 +130,7 @@ impl ShapeTolerance {
 
             let mut exp = Explorer::find(shape, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 let fs = exp.current().clone();
                 if mapface.contains(&fs) {
                     exp.next();
@@ -164,6 +170,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Face || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 if let Ok(f) = exp.current().clone().try_into() {
                     add_tol(bt::tolerance_face(&f), &mut nbt, &mut cmin, &mut cmoy, &mut cmax);
                 }
@@ -174,6 +181,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Edge || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 if let Ok(e) = exp.current().clone().try_into() {
                     add_tol(bt::tolerance_edge(&e), &mut nbt, &mut cmin, &mut cmoy, &mut cmax);
                 }
@@ -184,6 +192,7 @@ impl ShapeTolerance {
         if ty == ShapeEnum::Vertex || ty == ShapeEnum::Shape {
             let mut exp = Explorer::find(shape, ShapeEnum::Vertex);
             while exp.more() {
+                occt_parallel::tick();
                 if let Ok(v) = exp.current().clone().try_into() {
                     add_tol(tol_of(&v)?, &mut nbt, &mut cmin, &mut cmoy, &mut cmax);
                 }

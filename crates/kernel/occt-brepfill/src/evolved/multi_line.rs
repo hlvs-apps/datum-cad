@@ -327,6 +327,7 @@ impl MultiLine {
         let mut at = 0;
         for i in 2..NB {
             while lengths.get(at).ok_or(Error::OutOfRange("BRepFill_ApproxSeewing::Perform"))?.0 < wanted {
+                occt_parallel::tick();
                 at += 1;
             }
             let before = at.checked_sub(1).ok_or(Error::OutOfRange("BRepFill_ApproxSeewing::Perform"))?;

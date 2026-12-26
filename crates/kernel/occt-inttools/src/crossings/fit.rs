@@ -177,6 +177,7 @@ fn points(two: &Two<'_>, at: &[Uv]) -> Option<Vec<Point>> {
     let is_bent = |a: &Point, b: &Point| dot(a.way, b.way) < BENT && length(sub(a.p, b.p)) > SHORT;
     let mut bent: BTreeSet<usize> = (1..all.len()).map(|i| i - 1).filter(|&i| is_bent(&all[i], &all[i + 1])).collect();
     while !bent.is_empty() && all.len() < MOST_POINTS {
+        occt_parallel::tick();
         let new = halve(two, &mut all, &bent);
         bent = new.into_iter().flat_map(|i| [i - 1, i]).filter(|&i| is_bent(&all[i], &all[i + 1])).collect();
     }
@@ -319,6 +320,7 @@ fn laid_on(c3: &HCurve, old: &HCurve2d, q: &Quadric, s: &HSurface) -> Result<Opt
         let mut last = (middle, start);
         half.push(last);
         while let Some(t) = open.pop() {
+            occt_parallel::tick();
             if half.len() + open.len() > MOST_POINTS {
                 return Ok(None);
             }

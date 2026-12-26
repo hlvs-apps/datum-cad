@@ -286,6 +286,7 @@ impl LocationDraft {
         let mut ii = 1usize; // 1-based like OCCT
         let max_i = 2 * self.my_nb_pts;
         while ii < max_i && self.my_poles2d[ii - 1].y() < param {
+            occt_parallel::tick();
             ii += 2;
         }
         if ii < max_i && self.my_poles2d[ii - 1].y() != param {

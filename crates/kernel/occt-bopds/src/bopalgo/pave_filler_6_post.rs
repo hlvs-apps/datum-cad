@@ -356,6 +356,7 @@ impl PaveFiller {
         // are too short came apart.
         let mut pf;
         loop {
+            occt_parallel::tick();
             in_front(&mut ls, &one_place);
             pf = PaveFiller::new();
             pf.is_as_occt = self.is_as_occt;
@@ -388,6 +389,7 @@ impl PaveFiller {
         let mut mepb: IntMap<PaveBlockHandle> = IntMap::new();
         let mut at = 0;
         while at < ls.len() {
+            occt_parallel::tick();
             let sx = ls[at].clone();
             at += 1;
             match sx.shape_type() {

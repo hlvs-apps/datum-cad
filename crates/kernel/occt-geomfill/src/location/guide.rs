@@ -343,6 +343,7 @@ impl LocationGuide {
             ideb = ifin - 1;
         }
         while ideb + 1 != ifin {
+            occt_parallel::tick();
             let idemi = (ideb + ifin) / 2;
             let valeur = p[0][idemi].x();
             if valeur < param {

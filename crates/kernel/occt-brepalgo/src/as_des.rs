@@ -29,6 +29,7 @@ fn replace_in_list(old_s: &Shape, new_s: &Shape, l: &mut Vec<Shape>) {
     let mut ms: HashSet<OrientedShapeKey> = l.iter().cloned().map(OrientedShapeKey).collect();
     let mut i = 0;
     while i < l.len() {
+        occt_parallel::tick();
         if l[i].is_same(old_s) {
             let new = new_s.oriented(l[i].orientation());
             if ms.insert(OrientedShapeKey(new.clone())) {

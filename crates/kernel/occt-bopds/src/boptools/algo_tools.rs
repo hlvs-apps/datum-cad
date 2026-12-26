@@ -523,6 +523,7 @@ impl AlgoTools {
     pub fn get_edge_on_face(e1: &Edge, f2: &Face) -> Option<Edge> {
         let mut exp = Explorer::new(f2.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(e1.as_shape()) {
                 return exp.current().as_edge();
             }

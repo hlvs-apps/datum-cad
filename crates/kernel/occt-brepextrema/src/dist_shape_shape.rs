@@ -492,6 +492,7 @@ fn min_solution(s1: &Seq, s2: &Seq, dst_ref: f64, eps: f64, o1: &mut Seq, o2: &m
 fn is_on_boundary(e: &Edge, sol: &Pnt, param: f64, ptol: f64) -> Result<bool> {
     let mut it = occt_topo::topods::Iterator::of(e.as_shape());
     while it.more() {
+        occt_parallel::tick();
         let v = Vertex::from_shape_unchecked(it.value().clone());
         let vp = bt::parameter(&v, e)?;
         if (vp - param).abs() < ptol && bt::pnt(&v).distance(sol) < bt::tolerance_vertex(&v) {
@@ -1612,6 +1613,7 @@ impl DistShapeShape {
             // Sergey KHROMOV's removal loop: `Remove(i)` then `i++` skips the element after each removed one.
             let mut i = 1usize;
             while i <= self.sol1.len() {
+                occt_parallel::tick();
                 if self.sol1[i - 1].dist > self.dist_ref + self.eps {
                     self.sol1.remove(i - 1);
                     self.sol2.remove(i - 1);

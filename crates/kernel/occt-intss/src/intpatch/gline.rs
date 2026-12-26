@@ -161,9 +161,11 @@ impl GLine {
             if self.base.typ == IType::Circle || self.base.typ == IType::Ellipse {
                 if self.fipt && self.lapt {
                     while par < pf {
+                        occt_parallel::tick();
                         par += PI + PI;
                     }
                     while par > pl {
+                        occt_parallel::tick();
                         par -= PI + PI;
                     }
                     if par < pf {
@@ -208,13 +210,16 @@ impl GLine {
 
         // Vertices off the domains with the parameter of a vertex on a domain go.
         loop {
+            occt_parallel::tick();
             a_point_deleted = false;
             let mut i = 1;
             while i <= nbvtx && !a_point_deleted {
+                occt_parallel::tick();
                 let vi_on = self.v(i).is_on_dom_s1() || self.v(i).is_on_dom_s2();
                 if vi_on {
                     let mut j = 1;
                     while j <= nbvtx && !a_point_deleted {
+                        occt_parallel::tick();
                         if i != j {
                             let vj = self.v(j);
                             if !vj.is_on_dom_s1() && !vj.is_on_dom_s2() {
@@ -244,15 +249,18 @@ impl GLine {
         // Two vertices on the same arc of one surface only, at the same arc parameter.
         for on_first in [true, false] {
             loop {
+                occt_parallel::tick();
                 a_point_deleted = false;
                 let mut i = 1;
                 while i <= nbvtx && !a_point_deleted {
+                    occt_parallel::tick();
                     let vi = self.v(i);
                     let (vi_on, vi_other) =
                         if on_first { (vi.is_on_dom_s1(), vi.is_on_dom_s2()) } else { (vi.is_on_dom_s2(), vi.is_on_dom_s1()) };
                     if vi_on && !vi_other {
                         let mut j = 1;
                         while j <= nbvtx && !a_point_deleted {
+                            occt_parallel::tick();
                             if i != j {
                                 let vi = self.v(i);
                                 let vj = self.v(j);
@@ -300,9 +308,11 @@ impl GLine {
         let mut u2max = REAL_FIRST;
         let mut to_break = false;
         loop {
+            occt_parallel::tick();
             nbvtx = self.nb_vertex();
             if sort_again {
                 loop {
+                    occt_parallel::tick();
                     sort_is_ok = true;
                     for i in 2..=nbvtx {
                         if self.v(i - 1).parameter_on_line() > self.v(i).parameter_on_line() {
@@ -336,8 +346,10 @@ impl GLine {
             sort_is_ok = true;
             let mut i = 2;
             while i <= nbvtx && sort_is_ok {
+                occt_parallel::tick();
                 let mut j = 1;
                 while j <= nbvtx && sort_is_ok {
+                    occt_parallel::tick();
                     if i != j {
                         let vtx = self.v(i);
                         let vtxm1 = self.v(j);
@@ -530,6 +542,7 @@ impl GLine {
         nbvtx = self.nb_vertex();
         if nbvtx != 0 {
             loop {
+                occt_parallel::tick();
                 sort_is_ok = true;
                 for i in 2..=nbvtx {
                     if self.v(i - 1).parameter_on_line() > self.v(i).parameter_on_line() {

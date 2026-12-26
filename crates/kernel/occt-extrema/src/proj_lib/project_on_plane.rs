@@ -242,6 +242,7 @@ impl<'a, E: From<Error>> CLProps3d<'a, E> {
         let tol_sq = self.lin_tol * self.lin_tol;
         let mut order = 0;
         while order < 4 {
+            occt_parallel::tick();
             order += 1;
             if self.cn >= order {
                 let v = match order {
@@ -655,7 +656,9 @@ impl ProjectOnPlane {
             self.first_par = geomlib_tool_parameter(&h, &pnt_first, precision::confusion())?.1;
             self.last_par = geomlib_tool_parameter(&h, &pnt_last, precision::confusion())?.1;
             let period = self.result.as_ref().expect("result").period()?;
+            self.last_par = occt_gp::few_turns(self.last_par, period);
             while self.last_par <= self.first_par {
+                occt_parallel::tick();
                 self.last_par += period;
             }
         }

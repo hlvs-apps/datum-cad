@@ -142,6 +142,7 @@ impl Location {
         let mut n = 0;
         let mut l = self;
         while let Some(node) = &l.items {
+            occt_parallel::tick();
             n += 1;
             l = &node.tail;
         }
@@ -165,6 +166,7 @@ impl Location {
         let mut result = Location::default();
         let mut l = self;
         while let Some(n) = &l.items {
+            occt_parallel::tick();
             result = Location::construct(n.datum.clone(), -n.power, result);
             l = &n.tail;
         }
@@ -238,6 +240,7 @@ impl Location {
     #[inline]
     pub fn is_equal(&self, other: &Location) -> bool {
         let (mut a, mut b) = (&self.items, &other.items);
+        // (No tick: maps ask this as often as the addresses of the shapes have it. A chain has an end.)
         loop {
             match (a, b) {
                 (None, None) => return true,

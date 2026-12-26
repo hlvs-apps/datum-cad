@@ -456,6 +456,7 @@ pub fn decomposition_of_wline(
                         if check_angle1 || check_angle2 {
                             let mut idx_other = neigh_pt_idx;
                             while idx_other <= *list_of_index.last().unwrap() && idx_other >= list_of_index[0] {
+                                occt_parallel::tick();
                                 idx_other = if j == 0 { idx_other + 1 } else { idx_other - 1 };
                                 let prev_pt = wline.point(idx_other);
                                 let (nu2, nv2) = if surfit == 0 { prev_pt.parameters_on_s1() } else { prev_pt.parameters_on_s2() };
@@ -495,6 +496,7 @@ pub fn decomposition_of_wline(
                     let mut ap2 = ap1;
                     let mut neigh_idx2 = neigh_idx1;
                     while neigh_idx2 <= *list_of_index.last().unwrap() && neigh_idx2 >= list_of_index[0] {
+                        occt_parallel::tick();
                         neigh_idx2 = if j == 0 { neigh_idx2 + 1 } else { neigh_idx2 - 1 };
                         let prev_pt = wline.point(neigh_idx2);
                         let (nu2, nv2) = if surfit == 0 { prev_pt.parameters_on_s1() } else { prev_pt.parameters_on_s2() };

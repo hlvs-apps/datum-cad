@@ -824,10 +824,13 @@ impl IntConicConic {
         if deltat >= PIPPI {
             deltat = next_after_toward_zero(PIPPI);
         }
+        c1_domain.binf = occt_gp::few_turns(c1_domain.binf, PIPPI);
         while c1_domain.binf >= PIPPI {
+            occt_parallel::tick();
             c1_domain.binf -= PIPPI;
         }
         while c1_domain.binf < 0.0 {
+            occt_parallel::tick();
             c1_domain.binf += PIPPI;
         }
         c1_domain.bsup = c1_domain.binf + deltat;
@@ -836,10 +839,13 @@ impl IntConicConic {
         if deltat >= PIPPI {
             deltat = next_after_toward_zero(PIPPI);
         }
+        c2_domain.binf = occt_gp::few_turns(c2_domain.binf, PIPPI);
         while c2_domain.binf >= PIPPI {
+            occt_parallel::tick();
             c2_domain.binf -= PIPPI;
         }
         while c2_domain.binf < 0.0 {
+            occt_parallel::tick();
             c2_domain.binf += PIPPI;
         }
         c2_domain.bsup = c2_domain.binf + deltat;
@@ -1583,10 +1589,13 @@ impl IntConicConic {
         }
         let mut cdomain = PeriodicInterval::from_domain(c_dom);
         let mut deltat = cdomain.bsup - cdomain.binf;
+        cdomain.binf = occt_gp::few_turns(cdomain.binf, PIPPI);
         while cdomain.binf >= PIPPI {
+            occt_parallel::tick();
             cdomain.binf -= PIPPI;
         }
         while cdomain.binf < 0.0 {
+            occt_parallel::tick();
             cdomain.binf += PIPPI;
         }
         cdomain.bsup = cdomain.binf + deltat;
@@ -1605,10 +1614,13 @@ impl IntConicConic {
             cdomain.bsup = bsup_modif - t;
         }
         deltat = cdomain.bsup - cdomain.binf;
+        cdomain.binf = occt_gp::few_turns(cdomain.binf, PIPPI);
         while cdomain.binf >= PIPPI {
+            occt_parallel::tick();
             cdomain.binf -= PIPPI;
         }
         while cdomain.binf < 0.0 {
+            occt_parallel::tick();
             cdomain.binf += PIPPI;
         }
         cdomain.bsup = cdomain.binf + deltat;
@@ -1666,6 +1678,7 @@ impl IntConicConic {
             let mut p2 = sol_c[i].bsup;
             if p1 > q2 {
                 loop {
+                    occt_parallel::tick();
                     p1 -= PIPPI;
                     p2 -= PIPPI;
                     if p1 <= q2 {
@@ -1674,6 +1687,7 @@ impl IntConicConic {
                 }
             } else if p2 < q1 {
                 loop {
+                    occt_parallel::tick();
                     p1 += PIPPI;
                     p2 += PIPPI;
                     if p2 >= q1 {

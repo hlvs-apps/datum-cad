@@ -161,6 +161,7 @@ impl MakeEdge2d {
     pub fn curve_vertices_params(cc: &HCurve2d, vv1: &Vertex, vv2: &Vertex, pp1: f64, pp2: f64) -> Result<MakeEdge2d> {
         let mut c = cc.clone();
         while let Curve2d::Trimmed(t) = c.as_ref() {
+            occt_parallel::tick();
             c = t.basis_curve().clone();
         }
         let (mut p1, mut p2) = (pp1, pp2);

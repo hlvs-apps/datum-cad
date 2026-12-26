@@ -105,6 +105,7 @@ impl WireExplorer {
             let gas = GeomAdaptorSurface::new(&s)?;
             let mut ex = Explorer::find(w.as_shape(), ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let v = Vertex::from_shape_unchecked(ex.current().clone());
                 df_vert_toler = bt::tolerance_vertex(&v).max(df_vert_toler);
                 ex.next();
@@ -112,6 +113,7 @@ impl WireExplorer {
             if df_vert_toler < precision::confusion() {
                 let mut it = occt_topo::topods::Iterator::of(w.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     let e = Edge::from_shape_unchecked(it.value().clone());
                     df_vert_toler = bt::tolerance_edge(&e).max(df_vert_toler);
                     it.next();
@@ -157,6 +159,7 @@ impl WireExplorer {
         let mut v1 = Vertex::default();
         let mut it = occt_topo::topods::Iterator::of(w.as_shape());
         while it.more() {
+            occt_parallel::tick();
             let e = Edge::from_shape_unchecked(it.value().clone());
             let eori = e.orientation();
             if eori == Orientation::Internal || eori == Orientation::External {
@@ -204,6 +207,7 @@ impl WireExplorer {
         let mut emap = MapOfShape::new();
         let mut it2 = occt_topo::topods::Iterator::of(w.as_shape());
         while it2.more() {
+            occt_parallel::tick();
             if !emap.add(it2.value()) {
                 self.doubles.add(it2.value());
             }
@@ -233,6 +237,7 @@ impl WireExplorer {
             }
             let mut it = occt_topo::topods::Iterator::of(w.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(it.value().clone());
                 let eori = e.orientation();
                 if eori == Orientation::Internal || eori == Orientation::External {
@@ -453,6 +458,7 @@ impl WireExplorer {
         }
         let mut it = occt_topo::topods::Iterator::new(self.edge.as_shape(), false, true);
         while it.more() {
+            occt_parallel::tick();
             if self.vertex.is_same(it.value()) {
                 return Ok(it.value().orientation());
             }
@@ -500,6 +506,7 @@ fn get_next_param_on_pc(
         let mut start = fp;
         let mut found = false;
         while !found && start < lp {
+            occt_parallel::tick();
             start += dp;
             let p = pc.value(start)?;
             if (pref.x() - p.x()).abs() < tol_u && (pref.y() - p.y()).abs() < tol_v {
@@ -518,6 +525,7 @@ fn get_next_param_on_pc(
         let mut start = lp;
         let mut found = false;
         while !found && start > fp {
+            occt_parallel::tick();
             start -= dp;
             let p = pc.value(start)?;
             if (pref.x() - p.x()).abs() < tol_u && (pref.y() - p.y()).abs() < tol_v {

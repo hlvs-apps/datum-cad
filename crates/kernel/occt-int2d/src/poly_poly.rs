@@ -81,6 +81,7 @@ impl Polygon2d {
         let du = (u1 - u) / (nb_pts - 1) as f64;
         let mut i = 1usize;
         loop {
+            occt_parallel::tick();
             let pt = c.value(u)?;
             p.bx.add_pnt(&pt);
             p.index[i] = i as i32;
@@ -97,6 +98,7 @@ impl Polygon2d {
         u = d.first_parameter()?;
         u += du * 0.5;
         loop {
+            occt_parallel::tick();
             let pm = c.value(u)?;
             let p1 = p.pnts[i];
             let p2 = p.pnts[i + 1];
@@ -176,10 +178,12 @@ impl Polygon2d {
                 }
                 let mut nbpassagedeflection = 0;
                 loop {
+                    occt_parallel::tick();
                     nbpassagedeflection += 1;
                     let new_deflection = self.deflection;
                     let mut i = 2;
                     while i <= nbp {
+                        occt_parallel::tick();
                         let ii = self.index[i as usize] as usize;
                         let iim1 = self.index[(i - 1) as usize] as usize;
                         let pi = self.pnts[ii];
@@ -204,6 +208,7 @@ impl Polygon2d {
                                     nbp += 1;
                                     let mut j = nbp;
                                     while j > i {
+                                        occt_parallel::tick();
                                         self.index[j as usize] = self.index[(j - 1) as usize];
                                         j -= 1;
                                     }
@@ -717,6 +722,7 @@ impl InterferencePolygon2d {
                     par_t[1] = par_tdeb;
                     par_t[2] = par_tfin;
                     while nbpi < 2 {
+                        occt_parallel::tick();
                         nbpi += 1;
                         the_pi.push(SectionPoint::new(
                             pnt_at(par_o[nbpi]),
@@ -843,9 +849,11 @@ impl InterferencePolygon2d {
         // Near-duplicate removal shifts the points but not parO/parT, and leaves the sequence's length (as in
         // OCCT).
         loop {
+            occt_parallel::tick();
             let mut suppr = false;
             let mut i = 2;
             while !suppr && i <= nbpi {
+                occt_parallel::tick();
                 let d = the_pi[i - 1].pnt.distance(&the_pi[i - 2].pnt) * 50.0;
                 if d < lg_t && d < lg_o {
                     for j in i..nbpi {
@@ -1088,6 +1096,7 @@ impl<'a, C: InterCurve + ?Sized> ExactIntersectionPoint<'a, C> {
         let an_binf = self.binf[k];
         let an_bsup = self.bsup[k];
         loop {
+            occt_parallel::tick();
             diff += 1;
             if (num_seg - diff) <= 1 {
                 self.binf[k] = poly.inf_parameter();
@@ -1107,6 +1116,7 @@ impl<'a, C: InterCurve + ?Sized> ExactIntersectionPoint<'a, C> {
             self.binf[k] = an_binf;
             diff = 1;
             loop {
+                occt_parallel::tick();
                 diff += 1;
                 if (num_seg + diff) >= (poly.nb_segments() - 1) {
                     self.bsup[k] = poly.sup_parameter();

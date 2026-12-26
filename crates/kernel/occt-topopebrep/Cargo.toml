@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of the part of OCCT 8.0.2 TKBool/{TopOpeBRepDS, TopOpeBRepBuild, TopOpeBRepTool} that ChFi3d puts its solids together with"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-geom = { path = "../occt-geom" }
 occt-math = { path = "../occt-math" }

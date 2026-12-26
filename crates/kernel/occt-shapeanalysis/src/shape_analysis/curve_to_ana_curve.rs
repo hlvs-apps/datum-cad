@@ -40,6 +40,7 @@ pub fn curve_to_ana_curve(c: &HCurve, tolerance: f64, c1: f64, c2: f64, goal: Go
     let mut c = c;
     let points = [c.value(c1)?, c.value(c2)?, c.value(c1 + (c2 - c1) / 2.)?];
     while let Curve::Trimmed(t) = &**c {
+        occt_parallel::tick();
         c = t.basis_curve();
     }
     let line = |tol| compute_line(c, tol, c1, c2);

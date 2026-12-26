@@ -81,6 +81,7 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
     }
     let mut seen = vec![false; model.nb_places()];
     while let Some(r) = todo.pop() {
+        occt_parallel::tick();
         if !std::mem::replace(&mut seen[r.index()], true) {
             used.push(r);
             todo.extend(graph.shareds(model, r));
@@ -139,6 +140,7 @@ fn products_above(ws: &WorkSession, r: Ref<Any>) -> BTreeSet<String> {
     let mut seen = vec![false; model.nb_places()];
     let mut todo = vec![r];
     while let Some(r) = todo.pop() {
+        occt_parallel::tick();
         if std::mem::replace(&mut seen[r.index()], true) {
             continue;
         }

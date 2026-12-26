@@ -91,6 +91,7 @@ impl FaceBuilder {
     /// `FindNextValidElement`: goes on to an element that was not taken out.
     pub fn find_next_valid_element(&mut self) {
         while self.block_iterator.more() && !self.block_builder.element_is_valid(self.block_iterator.value()) {
+            occt_parallel::tick();
             self.block_iterator.next();
         }
     }

@@ -159,6 +159,7 @@ impl CellsBuilder {
                 dims.insert(idim);
                 let mut exp = Explorer::find(ss, type_to_explore(idim));
                 while exp.more() {
+                    occt_parallel::tick();
                     let st = exp.current().clone();
                     exp.next();
                     let stk = ShapeKey(st.clone());
@@ -199,6 +200,7 @@ impl CellsBuilder {
                 }
                 let mut exp = Explorer::find(&sp, type_to_explore(k));
                 while exp.more() {
+                    occt_parallel::tick();
                     let ss = ShapeKey(exp.current().clone());
                     exp.next();
                     if !self.index.contains_key(&ss) {
@@ -583,6 +585,7 @@ impl CellsBuilder {
         let mut out = Vec::new();
         let mut exp = Explorer::find(s_min, type_to_explore(dim_min));
         while exp.more() {
+            occt_parallel::tick();
             let st = exp.current().clone();
             exp.next();
             let im = self

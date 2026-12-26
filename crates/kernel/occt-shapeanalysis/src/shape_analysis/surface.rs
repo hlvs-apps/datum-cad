@@ -557,6 +557,7 @@ impl ShapeAnalysisSurface {
         let mut pk = Pnt2d::new(0.0, 0.0);
         let mut k = j0 + step;
         while k <= nbr_pnt && k >= 1 {
+            occt_parallel::tick();
             pk = pnt2d[(k - 1) as usize];
             let p1 = points[(k - 1) as usize];
             if self.p3d[idx].square_distance(&p1) > prec2
@@ -585,6 +586,7 @@ impl ShapeAnalysisSurface {
         }
         let mut j = k - step;
         while j <= nbr_pnt && j >= 1 {
+            occt_parallel::tick();
             if !self.u_iso_deg[idx] {
                 pnt2d[(j - 1) as usize].set_x(pk.x());
             } else {
@@ -1289,6 +1291,7 @@ impl ShapeAnalysisSurface {
         let (mut prev_u, mut prev_v) = (u, v);
         let mut iters = 0;
         while (prev_u != uu || prev_v != vv) && iters < 5 && the_min > preci {
+            occt_parallel::tick();
             (prev_u, prev_v) = (uu, vv);
             if let Some(iso) = self.v_iso(vv) {
                 let (dist, other) = project(&iso)?;
@@ -1341,6 +1344,7 @@ impl ShapeAnalysisSurface {
         let (mut prev_u, mut prev_v) = (u, v);
         let mut iters = 0;
         while (prev_u != uu || prev_v != vv) && iters < 5 && the_min > preci {
+            occt_parallel::tick();
             (prev_u, prev_v) = (uu, vv);
             let (dist, other) = on_surface(false, vv)?;
             if dist < the_min {

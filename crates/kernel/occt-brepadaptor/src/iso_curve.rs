@@ -266,6 +266,7 @@ impl<'a> IsoCurve<'a> {
         if let Some(c) = self.bezier.get() {
             return Ok(c);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let c = match self.surface.eval_type() {
             SurfaceType::SurfaceOfRevolution | SurfaceType::SurfaceOfExtrusion => {
                 self.placed(Curve::Bezier(self.surface.basis_curve()?.bezier()?))?
@@ -280,6 +281,7 @@ impl<'a> IsoCurve<'a> {
         if let Some(c) = self.bspline.get() {
             return Ok(c);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let c = match self.surface.eval_type() {
             SurfaceType::SurfaceOfRevolution | SurfaceType::SurfaceOfExtrusion => {
                 self.placed(Curve::BSpline(self.surface.basis_curve()?.bspline()?))?

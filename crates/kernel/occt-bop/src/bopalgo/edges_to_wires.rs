@@ -30,6 +30,7 @@ fn children(s: &Shape) -> Vec<Shape> {
     let mut it = TIterator::of(s);
     let mut v = Vec::new();
     while it.more() {
+        occt_parallel::tick();
         v.push(it.value().clone());
         it.next();
     }
@@ -58,6 +59,7 @@ fn curve_tangent(c: &BRepAdaptorCurve) -> Result<Option<Dir>> {
     let step = (last - first) / f64::from(NB_POINTS);
     let mut t = first + step;
     while t <= last && step > 0. {
+        occt_parallel::tick();
         let d = c.d1(t)?.d1;
         if d.magnitude() > precision::confusion() {
             return Ok(Some(Dir::from_vec(d)?));
@@ -85,6 +87,7 @@ fn curve_plane(c: &BRepAdaptorCurve) -> Result<Option<Pln>> {
             let mut found = None;
             let mut t = first + step;
             while t <= last && step > 0. {
+                occt_parallel::tick();
                 let n = start.crossed(&c.d1(t)?.d1);
                 if n.magnitude() > precision::confusion() {
                     found = Some(n);

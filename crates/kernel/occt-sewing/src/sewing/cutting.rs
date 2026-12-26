@@ -326,6 +326,7 @@ impl Sewing {
                 let mut ins = false;
                 let mut j = 0;
                 while j < ordered.len() && !ins {
+                    occt_parallel::tick();
                     ins = d < ordered_dist[j];
                     if ins {
                         ordered.insert(j, i);
@@ -448,6 +449,7 @@ impl Sewing {
             b.range(&edge(&tmp), par1, par2, false)?;
             let mut k = 0;
             while k < nm_pars.len() {
+                occt_parallel::tick();
                 let apar = nm_pars[k];
                 if apar >= par1 && apar <= par2 {
                     b.add(&tmp, &nm[k])?;
@@ -540,6 +542,7 @@ pub(crate) fn replace_nm_vertices(
         let mut j = 0;
         let mut done = false;
         while j < ed_params.len() {
+            occt_parallel::tick();
             let apar2 = ed_params[j];
             if (apar - apar2).abs() <= precision::p_confusion() {
                 reshape.replace(&av, &ed_vert[j]);

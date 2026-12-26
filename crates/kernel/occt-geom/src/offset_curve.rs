@@ -40,6 +40,7 @@ impl OffsetCurve {
         let mut checking = c;
         let mut is_trimmed = false;
         loop {
+            occt_parallel::tick();
             match &*checking {
                 Curve::Trimmed(t) => {
                     checking = t.basis_curve().clone();
@@ -348,6 +349,7 @@ fn adjust_derivative(
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= TOL && index < MAX_DERIV_ORDER) {

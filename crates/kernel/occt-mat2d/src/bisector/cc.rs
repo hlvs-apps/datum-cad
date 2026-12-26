@@ -662,6 +662,7 @@ impl BisecCC {
         let (mut p_bis, mut dist2) = (v.p, v.dist);
         while (u22 - u11) > precision::p_confusion() || (dist1 < INF && dist2 < INF && !p_bis.is_equal(&p_bis_prec, CONF))
         {
+            occt_parallel::tick();
             p_bis_prec = p_bis;
             let u_mid = 0.5 * (u22 + u11);
             if u_mid <= u11 || u_mid >= u22 {

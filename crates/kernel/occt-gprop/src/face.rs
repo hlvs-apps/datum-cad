@@ -78,6 +78,7 @@ fn get_real_knots(tmin: f64, tmax: f64, knots: &[f64]) -> Vec<f64> {
     let mut i = 0;
     let (mut start, mut end) = (0, 0);
     loop {
+        occt_parallel::tick();
         i += 1;
         if i >= iu {
             break;
@@ -102,6 +103,7 @@ fn get_real_knots(tmin: f64, tmax: f64, knots: &[f64]) -> Vec<f64> {
     let mut idx = 1usize;
     let mut j = start;
     while j <= end {
+        occt_parallel::tick();
         r[idx] = k(j);
         idx += 1;
         j += 1;
@@ -112,6 +114,7 @@ fn get_real_knots(tmin: f64, tmax: f64, knots: &[f64]) -> Vec<f64> {
 /// The curve that has the spans of `c`: an offset has those of what it is the offset of.
 fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
     loop {
+        occt_parallel::tick();
         c = match c {
             Curve::Trimmed(t) => t.basis_curve(),
             Curve::Offset(o) => o.basis_curve(),
@@ -181,6 +184,7 @@ impl Along<'_> {
     fn of(s: Option<&Surface>, is_u: bool) -> Along<'_> {
         let Some(mut s) = s else { return Along::Other };
         loop {
+            occt_parallel::tick();
             return match s {
                 Surface::Offset(o) => {
                     s = o.basis_surface();

@@ -624,6 +624,7 @@ impl Circ2d2TanOn {
         // Keeps the solutions that the qualifiers allow.
         let mut i = 1;
         while i <= s.nbr_sol {
+            occt_parallel::tick();
             let pbid = *s.cirsol.at(i)?.location();
             let radius = s.cirsol.at(i)?.radius();
             let mut ok: bool;
@@ -2028,6 +2029,7 @@ impl Circ2d2TanOn {
         if s.nbr_sol > 0 {
             i = 1;
             while i <= s.nbr_sol {
+                occt_parallel::tick();
                 let pbid = *s.cirsol.at(i)?.location();
                 let radius = s.cirsol.at(i)?.radius();
                 let mut dc2 = dir2d_xy(origin_l1.xy() - pbid.xy());

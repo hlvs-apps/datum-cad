@@ -153,6 +153,7 @@ impl<'a> Search<'a> {
     fn look_at_twins(&mut self, twins: &Twins) {
         let mut queue: VecDeque<Rect> = twins.rects(self.two, self.tol).into();
         while let Some(r) = queue.pop_front() {
+            occt_parallel::tick();
             if self.lost.pairs >= MOST_PAIRS {
                 self.lost.left = queue.len() + 1;
                 return;
@@ -212,6 +213,7 @@ impl<'a> Search<'a> {
         }
         let least = self.least();
         while let Some((p, q)) = queue.pop_front() {
+            occt_parallel::tick();
             if self.lost.pairs >= MOST_PAIRS {
                 self.lost.left = queue.len() + 1;
                 break;
@@ -267,6 +269,7 @@ impl<'a> Search<'a> {
     fn once(&mut self) {
         let mut k = 0;
         while k < self.tracks.len() {
+            occt_parallel::tick();
             let track = self.tracks.remove(k);
             let (at, middle) = (&track.0, track.0.len() / 2);
             let again = self.runs_through(&track, &at[middle]).any(|n| n + 2 < middle || n > middle + 1);
@@ -321,6 +324,7 @@ impl<'a> Search<'a> {
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
                 while let Some((n, y)) = self.first_met(&on, &ends) {
+                    occt_parallel::tick();
                     let rest: Vec<Uv> = std::iter::once(y).chain(on.drain(n + 1..)).collect();
                     on.push(y);
                     more.push((std::mem::replace(&mut on, rest), true));
@@ -405,6 +409,7 @@ impl<'a> Search<'a> {
         // Where a line goes over a seam and comes back at once: no step from there stays on that side.
         let mut turns: Vec<(usize, Uv)> = Vec::new();
         while next < self.tracks.len() && next < 1000 {
+            occt_parallel::tick();
             let at = &self.tracks[next].0;
             next += 1;
             let count = at.len();

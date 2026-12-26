@@ -114,6 +114,7 @@ pub fn compute_tangence(
         *tab_iso = STATIC_CHOIX_REF;
         // OCCT's bubble sort with `>` (stable: equal values keep ChoixRef order).
         loop {
+            occt_parallel::tick();
             let mut tri_ok = true;
             for i in 1..=3 {
                 if norm_duv[i - 1] > norm_duv[i] {

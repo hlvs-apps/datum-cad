@@ -606,6 +606,7 @@ impl Intersection {
         let mut i = 1usize;
         let mut b = n + 1;
         while i <= n {
+            occt_parallel::tick();
             let pi = &self.lpnt[i - 1];
             let ui = pi.p1;
             if ui >= u {
@@ -685,6 +686,7 @@ impl Intersection {
             let an = self.lseg.len();
             let mut j = 0;
             while j < an && not_yet_modified {
+                occt_parallel::tick();
                 let an_p1 = *self.lseg[j].first_point()?;
                 let an_p2 = *self.lseg[j].last_point()?;
                 let (an1f, an1s) = (an_p1.p1, an_p1.p2);

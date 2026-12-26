@@ -5,6 +5,7 @@
 //! OCCT finds the segments whose boxes meet with a tree of boxes for each wire. Here one sweep along X does it for all
 //! wires: the edges that cross are the same.
 
+use occt_parallel::work;
 use crate::data::{
     EdgeData, FaceData, ModelData, PCurveData, Parameters, WireData, STATUS_FAILURE, STATUS_OPEN_WIRE, STATUS_OUTDATED,
     STATUS_SELF_INTERSECTING_WIRE,
@@ -83,6 +84,8 @@ pub fn intersecting_edges(face: &FaceData, face_idx: usize, edges: &[EdgeData]) 
     for (i, a) in sweep.iter().enumerate() {
         // Every later segment starts even further to the right.
         for b in sweep[i + 1..].iter().take_while(|b| b.min - a.max <= 2.0 * precision::confusion()) {
+            // Segments on top of each other are all paired, as many as their square.
+            work::tick();
             let (first, second) = if (a.wire, a.at) < (b.wire, b.at) { (a, b) } else { (b, a) };
             let (s1, s2) = (&wires[first.wire][first.at], &wires[second.wire][second.at]);
             if s1.b.is_out(&s2.b) {
@@ -135,6 +138,7 @@ fn places_on_curves(wire: &WireData, face: &FaceData, face_idx: usize, edges: &[
 fn loop_size(segments: &[Segment], at: &XY) -> f64 {
     let mut prev = XY::new(0.0, 0.0);
     let mut sum = 0.0;
+    work::ticks(segments.len());
     for s in segments {
         let cur = s.p2.xy().subtracted(*at);
         if cur.square_modulus() < gp::resolution() {

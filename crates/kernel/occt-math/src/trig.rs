@@ -244,6 +244,7 @@ impl TrigonometricFunctionRoots {
             ko[4] = 4.0 * b + 2.0 * d;
             ko[5] = a + c + e;
             loop {
+                occt_parallel::tick();
                 let mut bko = false;
                 let resol4 = DirectPolynomialRoots::quartic(ko[1], ko[2], ko[3], ko[4], ko[5]);
                 if !resol4.is_done() {

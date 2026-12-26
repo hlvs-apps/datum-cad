@@ -473,9 +473,11 @@ pub(super) fn process_bounds(
     let mut j = if *procf && *procl { nlin + 1 } else { 1 };
 
     while j <= nlin {
+        occt_parallel::tick();
         if let Line::A(aligold) = &mut slin[j - 1] {
             let mut k = 1;
             while k <= aligold.nb_vertex() {
+                occt_parallel::tick();
                 ptsol = aligold.vertex(k).clone();
                 if !*procf {
                     let d = ptf.distance(ptsol.value());
@@ -585,6 +587,7 @@ fn find_tangent(
     let mut ptvalid = Pnt::new(0.0, 0.0, 0.0);
     let mut tgvalid = Vec3::new(0.0, 0.0, 0.0);
     while !tgfound {
+        occt_parallel::tick();
         para = (1.123 * first + para) / 2.123;
         let (p, v) = curvsol.d1u(para)?;
         ptvalid = p;

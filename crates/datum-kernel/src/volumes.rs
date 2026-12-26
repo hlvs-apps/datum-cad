@@ -6,6 +6,7 @@ use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::SurfaceType;
 use occt_gp::{Ax1, XYZ};
 use occt_math::{Jacobi, Matrix};
+use occt_parallel::work;
 use occt_topo::brep::tool::degenerated;
 use occt_topo::top_exp::map_shapes;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
@@ -81,6 +82,7 @@ impl EdgeBalance {
         // By edge: how often it runs forward more than backward, and how many faces use it.
         let mut uses: Vec<(i32, u32)> = Vec::new();
         for edge in faces.flat_map(|face| Explorer::find(&face, ShapeEnum::Edge)) {
+            work::tick();
             let way = match edge.orientation() {
                 Orientation::Forward => 1,
                 Orientation::Reversed => -1,
@@ -99,6 +101,7 @@ impl EdgeBalance {
             ..EdgeBalance::default()
         };
         for &(_, faces) in uses.iter().filter(|(sum, _)| *sum != 0) {
+            work::tick();
             match faces {
                 1 => balance.free += 1,
                 _ => balance.unbalanced += 1,
@@ -133,6 +136,7 @@ impl OcctCtx {
         if let Some(volume) = known.get() {
             return Ok(*volume);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let volume = measured_volume_of(self.at(h)?)?;
         // (Another thread may have been first, with the same number.)
         Ok(*known.get_or_init(|| volume))
@@ -209,6 +213,7 @@ impl LeftOut {
 fn closed_parts(s: &Shape) -> Answer<(Shape, LeftOut)> {
     let (mut closed, mut out) = (Vec::new(), LeftOut::default());
     for shell in Explorer::find(s, ShapeEnum::Shell) {
+        work::tick();
         let edges = EdgeBalance::of(Explorer::find(&shell, ShapeEnum::Face));
         if edges.bounds_volume() {
             closed.push(shell);
@@ -255,7 +260,9 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
     let side = if body.mass.value < 0.0 { -1.0 } else { 1.0 };
     let mut inertia = Matrix::new(1, 3, 1, 3);
     for (i, row) in (1..).zip(&body.inertia) {
+        work::tick();
         for (j, entry) in (1..).zip(row) {
+            work::tick();
             inertia[(i, j)] = side * entry;
         }
     }
@@ -271,6 +278,7 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
     out.extend(body.centre.to_array());
     out.extend(order.map(|k| moments[k]));
     for k in order {
+        work::tick();
         let axis = principal.vector(k)?;
         let axis = XYZ::new(axis[1], axis[2], axis[3]).normalized()?;
         out.extend(axis.to_array());
@@ -293,6 +301,7 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
     }
     let mut kinds = [0.0; 11];
     for face in faces.iter() {
+        work::tick();
         let face = Face::from_shape_unchecked(face.clone());
         kinds[BRepAdaptorSurface::new(&face, false)?.get_type() as usize] += 1.0;
     }
@@ -369,6 +378,7 @@ pub fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<M
         let mut found: Vec<Mate> = Vec::new();
         let (mut planes, mut cylinders) = (0, 0);
         for face in Explorer::find(ctx.shape(h)?, ShapeEnum::Face) {
+            work::tick();
             let outer = face.orientation() == Orientation::Forward;
             let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), true)?;
             planes += usize::from(surface.get_type() == SurfaceType::Plane);

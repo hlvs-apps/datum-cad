@@ -356,6 +356,7 @@ impl<'a> MaillageAffinage<'a> {
         let mut pnt_init = 1;
         let mut bv = 1;
         while bv < nv - 1 {
+            occt_parallel::tick();
             fp!(pnt_init);
             sp!(pnt_init + 1);
             st!(bv * 2);
@@ -376,6 +377,7 @@ impl<'a> MaillageAffinage<'a> {
         pnt_init = nv;
         bv = 1;
         while bv < nu - 1 {
+            occt_parallel::tick();
             fp!(pnt_init);
             sp!(pnt_init + 1);
             ft!((bv - 1) * (nv - 1) * 2 + 1);
@@ -396,8 +398,10 @@ impl<'a> MaillageAffinage<'a> {
         pnt_init = nv + 1;
         let mut bu = 1;
         while bu < nu - 1 {
+            occt_parallel::tick();
             bv = 1;
             while bv < nv - 1 {
+                occt_parallel::tick();
                 fp!(pnt_init);
                 sp!(pnt_init + 1);
                 ft!((nv - 1) * 2 * (bu - 1) + bv * 2 + 1);
@@ -423,6 +427,7 @@ impl<'a> MaillageAffinage<'a> {
         pnt_init = (nu - 1) * nv;
         bv = 0;
         while bv < nv - 1 {
+            occt_parallel::tick();
             fp!(pnt_init);
             sp!(pnt_init + 1);
             ft!((nu - 2) * (nv - 1) * 2 + bv * 2 + 1);
@@ -432,6 +437,7 @@ impl<'a> MaillageAffinage<'a> {
         }
         bv = 0;
         while bv < nu - 1 {
+            occt_parallel::tick();
             fp!(nv - 1 + bv * nv);
             sp!(nv - 1 + (bv + 1) * nv);
             st!(bv * 2 * (nv - 1) + (nv - 2) * 2);
@@ -455,8 +461,10 @@ impl<'a> MaillageAffinage<'a> {
         let poc = |i: i32| pts[i].poc;
         let mut bu = 0;
         while bu < nu - 1 {
+            occt_parallel::tick();
             let mut bv = 0;
             while bv < nv - 1 {
+                occt_parallel::tick();
                 let t = &mut tris[c];
                 t.points = [pnt_init, pnt_init + 1, pnt_init + nv + 1];
                 if (poc(pnt_init) & poc(pnt_init + 1)) != 0
@@ -729,6 +737,7 @@ impl<'a> MaillageAffinage<'a> {
     pub fn start_points_chain(&mut self, lines: &mut ArrayOfSectionLines, tzones: &mut ArrayOfTangentZones) -> i32 {
         let mut k = 0;
         while k < self.couples.len() {
+            occt_parallel::tick();
             if !self.couples[k].analyzed {
                 let mut sl_index = lines.nb_items();
                 if sl_index > 0 && lines[sl_index - 1].nb_start_points() == 0 {
@@ -763,6 +772,7 @@ impl<'a> MaillageAffinage<'a> {
                                     sp11.angle = angle;
                                     if check_next_start_point(line, tzones, &mut sp11, false) != 0 {
                                         loop {
+                                            occt_parallel::tick();
                                             let t = self.get_next_chain_start_point(&sp11, &mut sp_next1, line, tzones, false);
                                             if t == 1 {
                                                 sp_next1.chain_list = sl_index;
@@ -795,6 +805,7 @@ impl<'a> MaillageAffinage<'a> {
                                     sp12.angle = angle;
                                     if check_next_start_point(line, tzones, &mut sp12, true) != 0 {
                                         loop {
+                                            occt_parallel::tick();
                                             let t = self.get_next_chain_start_point(&sp12, &mut sp_next1, line, tzones, true);
                                             if t == 1 {
                                                 sp_next1.chain_list = sl_index;
@@ -819,6 +830,7 @@ impl<'a> MaillageAffinage<'a> {
                     sp1.angle = couple_angle;
                     if check_next_start_point(line, tzones, &mut sp1, false) != 0 {
                         loop {
+                            occt_parallel::tick();
                             let t = self.get_next_chain_start_point(&sp1, &mut sp_next2, line, tzones, false);
                             if t == 1 {
                                 sp_next2.chain_list = sl_index;
@@ -836,6 +848,7 @@ impl<'a> MaillageAffinage<'a> {
                     sp2.angle = couple_angle;
                     if check_next_start_point(line, tzones, &mut sp2, true) != 0 {
                         loop {
+                            occt_parallel::tick();
                             let t = self.get_next_chain_start_point(&sp2, &mut sp_next2, line, tzones, true);
                             if t == 1 {
                                 sp_next2.chain_list = sl_index;
@@ -1134,6 +1147,7 @@ fn interfering_triangles(m1: &mut Mesh, m2: &mut Mesh) -> Vec<(i32, Vec<i32>)> {
         let mut sp = 1usize;
         stack[0] = 0;
         while sp > 0 {
+            occt_parallel::tick();
             sp -= 1;
             let ni = stack[sp];
             let node = &nodes[ni];
@@ -2014,6 +2028,7 @@ fn check_next_start_point(line: &mut SectionLine, tzones: &mut ArrayOfTangentZon
         let fin = tzones.nb_items();
         let mut k = 0;
         while k < fin {
+            occt_parallel::tick();
             let t = tzones[k];
             if ((sp.u1 - t.u1).abs() < EPS) && ((sp.v1 - t.v1).abs() < EPS) && ((sp.u2 - t.u2).abs() < EPS) && ((sp.v2 - t.v2).abs() < EPS) {
                 test = 0;

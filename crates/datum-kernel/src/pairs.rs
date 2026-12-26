@@ -9,6 +9,7 @@ use std::slice::from_ref;
 use occt_bndbase::BndBox;
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within};
+use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
 use occt_topo::{Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum};
@@ -119,6 +120,7 @@ fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
     near.sort_by(|a, b| start(a).total_cmp(&start(b)));
     let mut pairs = 0;
     for (k, one) in near.iter().enumerate() {
+        work::tick();
         let end = one.get().map_or(f64::INFINITY, |b| b.3);
         let beside = near[k + 1..].iter().take_while(|other| start(other) <= end);
         pairs += beside.filter(|other| !other.is_out(one)).count();
@@ -207,6 +209,7 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
     for (solid, other) in [(a, b), (b, a)] {
         let there = other.towards(solid);
         for p in solid.known.middles()? {
+            work::tick();
             let room = other.known.room_around(&p.transformed(&there))?;
             if room > 0.0 {
                 let room = room.min(solid.known.room_around(&p)?);
@@ -267,7 +270,9 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
     let mut total = 0.0;
     let (mut of_x, mut of_y) = (vec![Vec::new(); xs.len()], vec![Vec::new(); ys.len()]);
     for (i, x) in xs.iter().enumerate() {
+        work::tick();
         for (j, y) in ys.iter().enumerate() {
+            work::tick();
             let shared = share(x, y, "common_volume")?.volume.value;
             total += shared;
             if shared > NOTHING_SHARED {
@@ -286,10 +291,12 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
     // By piece the number of its group.
     let mut in_group = vec![0; ys.len()];
     for (g, group) in groups_y.iter().enumerate() {
+        work::tick();
         group.iter().for_each(|&j| in_group[j] = g);
     }
     total = 0.0;
     for x in &groups_x {
+        work::tick();
         let mut met: Vec<usize> = x
             .iter()
             .flat_map(|&i| &of_x[i])
@@ -298,6 +305,7 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
         met.sort_unstable();
         met.dedup();
         for y in met {
+            work::tick();
             let of = |pieces: &[Piece], group: &[usize]| -> Answer<Vec<Placed>> {
                 let solid = |&k: &usize| Ok(pieces[k].solid("common_volume")?.clone());
                 group.iter().map(solid).collect()
@@ -316,8 +324,11 @@ fn overlapping(pieces: &[Piece], partners: &[Vec<usize>]) -> Answer<(Vec<Vec<usi
     let mut first: Vec<usize> = (0..pieces.len()).collect();
     let mut some = false;
     for (n, of_one) in partners.iter().enumerate() {
+        work::tick();
         for (at, &i) in of_one.iter().enumerate() {
+            work::tick();
             for &j in &of_one[..at] {
+                work::tick();
                 let together = |of: &Vec<usize>| of.contains(&i) && of.contains(&j);
                 if first[i] == first[j]
                     || partners[..n].iter().any(together)
@@ -495,6 +506,7 @@ impl OcctCtx {
                 (apart, common)
             });
             for (apart, common) in measured {
+                work::tick();
                 let (code, why) = match apart {
                     None => (0.0, String::new()),
                     Some(Ok(apart)) => (if apart { 2.0 } else { 1.0 }, String::new()),
@@ -520,6 +532,7 @@ impl OcctCtx {
             let pieces = self.operands.pieces(&self.operand(h)?)?;
             let mut told = Vec::new();
             for (x, y) in pairs_of(&pieces).filter(|(x, y)| x.path != y.path) {
+                work::tick();
                 let shared = share(x, y, "interference")?;
                 if shared.volume.value > NOTHING_SHARED {
                     let overlap = Overlap {
@@ -545,6 +558,7 @@ impl OcctCtx {
             let pieces = self.operands.bodies_that_add_up(whole)?;
             let mut told = Vec::new();
             for (x, y) in pairs_of(&pieces) {
+                work::tick();
                 let (Ok(a), Ok(b)) = (&x.body, &y.body) else {
                     continue;
                 };
@@ -603,6 +617,7 @@ fn in_tolerances(s: &Shape) -> Answer<f64> {
     map_shapes(s, ShapeEnum::Edge, &mut edges);
     let mut hidden = 0.0;
     for k in 1..=edges.extent() {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edges.find_key(k).clone());
         if !degenerated(&edge) {
             let length = occt_gprop::linear_properties(&edge, false)?.mass();
@@ -652,6 +667,7 @@ impl Overlap {
         told.extend(self.around);
         told.extend(volumes);
         for path in paths {
+            work::tick();
             told.push(path.len() as f64);
             told.extend(path.iter().map(|&k| k as f64));
         }

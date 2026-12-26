@@ -113,6 +113,7 @@ impl PaveSet {
             rest.push((pv.clone(), vertex_and_parameter(pv)?.1));
         }
         while !rest.is_empty() {
+            occt_parallel::tick();
             let mut parmin = f64::MAX;
             let mut found = None;
             for (i, (_, par)) in rest.iter().enumerate() {

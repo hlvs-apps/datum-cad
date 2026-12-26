@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
+use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::brep_tools::clean;
 use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum, Vertex};
@@ -50,6 +51,7 @@ fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
     let mut asked = deflection;
     let mut strayed = 0.0;
     for round in 0..ROUNDS {
+        work::tick();
         if round > 0 {
             clean(&own, false)?;
         }
@@ -195,6 +197,7 @@ impl Triangles {
 fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()> {
     fn put(text: &mut String, p: [f64; 3]) {
         for x in p {
+            work::tick();
             // As C writes `% 12e`: a sign or a space, and an exponent of two digits at least.
             let number = format!("{x:.6e}");
             let (digits, power) = number.split_once('e').unwrap_or((&number, "0"));
@@ -211,6 +214,7 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
     let mut corners = String::new();
     let mut ends = vec![0];
     for p in &mesh.corners {
+        work::tick();
         put(&mut corners, [p.x(), p.y(), p.z()]);
         ends.push(corners.len());
     }
@@ -218,6 +222,7 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
     out.write_all(b"solid \n")?;
     let mut line = String::new();
     for t in &mesh.triangles {
+        work::tick();
         let [a, b, c] = t.map(|n| mesh.corners[n as usize].xyz());
         let normal = (b - a).crossed(c - b);
         let size = normal.modulus();
@@ -232,6 +237,7 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
         out.write_all(line.as_bytes())?;
         out.write_all(b"   outer loop\n")?;
         for n in t.map(|n| n as usize) {
+            work::tick();
             out.write_all(b"     vertex")?;
             out.write_all(&corners.as_bytes()[ends[n]..ends[n + 1]])?;
         }
@@ -277,6 +283,7 @@ impl CollisionMesh {
             off: 0.0,
         };
         for face in Explorer::find(s, ShapeEnum::Face) {
+            work::tick();
             let face = MeshedFace::of(&face)?.and_then(|face| known.get(&face.mesh.addr()));
             // (It would leave a hole.)
             let Some(face) = face else {
@@ -325,6 +332,7 @@ fn most(of: &[f64]) -> f64 {
 /// `None` where there is none.
 pub(crate) fn hold(face: &MeshedFace, limit: f64) -> Answer<Option<f64>> {
     for pass in 0.. {
+        work::tick();
         let Some(curved) = Curved::of(face)? else {
             return Ok(None);
         };
@@ -352,10 +360,12 @@ pub fn mesh_triangles(ctx: &OcctCtx, h: usize) -> Result<Vec<f64>> {
     called("mesh_triangles", || {
         let mut out = Vec::new();
         for face in Explorer::new(ctx.at(h)?, ShapeEnum::Face, ShapeEnum::Solid) {
+            work::tick();
             let Some(corners) = corners_of(&face)? else {
                 return Ok(Vec::new());
             };
             for corner in &corners {
+                work::tick();
                 out.extend(occt_topo::brep::tool::pnt(corner).xyz().to_array());
             }
         }
@@ -381,6 +391,7 @@ pub fn missing_without_small_faces(
         let own = private_copy(ctx.shape(h)?)?;
         mesh_coarsely(&own, deflection)?;
         for face in Explorer::find(&own, ShapeEnum::Face) {
+            work::tick();
             if area_integral(&face)?.value < area {
                 Builder.update_face_triangulation(&Face::from_shape_unchecked(face), None, true)?;
             }
@@ -452,6 +463,7 @@ mod tests {
             let mesh = CollisionMesh::of(&own, 0.005).unwrap();
             assert!(mesh.off <= COLLISION_LIMIT, "{diameter}: {}", mesh.off);
             for t in &mesh.triangles.triangles {
+                work::tick();
                 let [a, b, c] = t.map(|n| mesh.triangles.corners[n as usize].xyz());
                 for (u, v) in [(0.5, 0.5), (0.5, 0.0), (0.0, 0.5), (1.0 / 3.0, 1.0 / 3.0)] {
                     let p = a + (b - a) * u + (c - a) * v;

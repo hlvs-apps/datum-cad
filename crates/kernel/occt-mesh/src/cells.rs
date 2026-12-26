@@ -2,6 +2,7 @@
 //! NCollection_CellFilter (FoundationClasses/TKernel/NCollection/NCollection_CellFilter.hxx) for numbered objects in the
 //! plane: the only kind that BRepMesh has. The object that was put in last is the first one looked at in its cell.
 
+use occt_parallel::work;
 use occt_gp::XY;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -75,6 +76,9 @@ impl Cells {
     /// Add(Target, PntMin, PntMax): into every cell between the two points.
     pub fn add(&mut self, target: usize, min: &XY, max: &XY) {
         let (a, b) = (self.cell(min), self.cell(max));
+        // Every cell keeps an entry, and a circle that is large for the cells has very many of them.
+        let across = |i: usize| (b[i] as i64 - a[i] as i64 + 1).max(0) as usize;
+        work::ticks(across(0).saturating_mul(across(1)).saturating_mul(4));
         for y in a[1]..=b[1] {
             for x in a[0]..=b[0] {
                 let list = *self.at.entry(key(x, y)).or_insert_with(|| {

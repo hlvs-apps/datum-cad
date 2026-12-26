@@ -575,6 +575,7 @@ fn locate(angfin: f64, tpoles: &[[f64; 2]], umin_: f64, umax_: f64) -> Result<f6
     let ptol = precision::angular();
     let utol = precision::p_confusion();
     while (umax - umin).abs() >= utol {
+        occt_parallel::tick();
         let ptest = (umax + umin) / 2.;
         let valp = bsplclib::bezier_d0::<[f64; 2], 2>(ptest, tpoles, None)?;
         let mut theta = valp[1].atan2(valp[0]);
@@ -606,10 +607,13 @@ pub fn build_polynomial_cos_and_sin(
     let pi2 = 2. * PI;
     let degree = num_poles - 1;
     let mut loc_u_first = u_first;
+    loc_u_first = occt_gp::few_turns(loc_u_first, pi2);
     while loc_u_first > pi2 {
+        occt_parallel::tick();
         loc_u_first -= pi2;
     }
     while loc_u_first < -pi2 {
+        occt_parallel::tick();
         loc_u_first += pi2;
     }
     let delta = u_last - u_first;

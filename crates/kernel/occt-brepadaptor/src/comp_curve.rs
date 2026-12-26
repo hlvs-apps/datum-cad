@@ -49,6 +49,7 @@ impl CompCurve {
         let mut nb_edge = 0;
         let mut wexp = WireExplorer::new(w)?;
         while wexp.more() {
+            occt_parallel::tick();
             if !bt::degenerated(wexp.current()) {
                 nb_edge += 1;
             }
@@ -66,6 +67,7 @@ impl CompCurve {
         let mut ii = 0;
         let mut wexp = WireExplorer::new(w)?;
         while wexp.more() {
+            occt_parallel::tick();
             let e = wexp.current().clone();
             if !bt::degenerated(&e) {
                 ii += 1;
@@ -295,6 +297,7 @@ impl CompCurve {
         if knot(*cur) > wtest {
             let mut ii = *cur - 1;
             while ii > 0 && !trouve {
+                occt_parallel::tick();
                 if knot(ii) <= wtest {
                     *cur = ii;
                     trouve = true;
@@ -308,6 +311,7 @@ impl CompCurve {
             let mut ii = *cur + 1;
             let n = self.curves.len() as i32;
             while ii <= n && !trouve {
+                occt_parallel::tick();
                 if knot(ii + 1) > wtest {
                     *cur = ii;
                     trouve = true;

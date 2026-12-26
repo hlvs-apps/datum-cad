@@ -34,10 +34,12 @@ pub fn in_period(u: f64, u_first: f64, u_last: f64, eps: f64) -> Result<f64> {
     let period = u_last - u_first;
     let mut turns = 0;
     while eps < (u_first - u_val) && turns < MAX_TURNS {
+        occt_parallel::tick();
         u_val += period;
         turns += 1;
     }
     while eps > (u_last - u_val) && turns < MAX_TURNS {
+        occt_parallel::tick();
         u_val -= period;
         turns += 1;
     }

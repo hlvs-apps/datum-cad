@@ -524,6 +524,7 @@ impl Builder {
 fn is_first_vertex(vtx: &Vertex, e: &Edge) -> bool {
     let mut expl = Explorer::find(&e.oriented(Orientation::Forward), ShapeEnum::Vertex);
     while expl.more() {
+        occt_parallel::tick();
         if expl.current().is_same(vtx) {
             return expl.current().orientation() == Orientation::Forward;
         }

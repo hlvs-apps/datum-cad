@@ -182,6 +182,7 @@ impl GridPolynomialToPoles {
         let nvk = v_knots.len();
         for ii in 0..nu {
             while u_params[ii] > true_u[uindex] && uindex < nuk - 1 {
+                occt_parallel::tick();
                 uindex += 1;
             }
             let mut nvalue = (u_params[ii] - true_u[uindex - 1]) / (true_u[uindex] - true_u[uindex - 1]);
@@ -189,6 +190,7 @@ impl GridPolynomialToPoles {
             let mut vindex = 1usize;
             for jj in 0..nv {
                 while v_params[jj] > true_v[vindex] && vindex < nvk - 1 {
+                    occt_parallel::tick();
                     vindex += 1;
                 }
                 nvalue = (v_params[jj] - true_v[vindex - 1]) / (true_v[vindex] - true_v[vindex - 1]);

@@ -129,6 +129,7 @@ impl ComputeCLine {
             let mut kept_t2d = 0.0;
 
             loop {
+                occt_parallel::tick();
                 if !begin {
                     if ok {
                         myfirst_u = mylast_u;
@@ -220,6 +221,7 @@ impl ComputeCLine {
         if inv_order {
             let mut deg = self.degremax;
             while deg >= self.degremin {
+                occt_parallel::tick();
                 let nb_points = (2 * deg + 1).min(nb_points_max);
                 let mut lsq = LeastSquare::new(line, ufirst, ulast, self.first_c, self.last_c, deg, nb_points)?;
                 self.nb_lsq += 1;

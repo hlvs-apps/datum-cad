@@ -238,6 +238,7 @@ pub fn compute_knot_inds(coords: &[f64], dim: usize, pars: &Bounded) -> Vec<i32>
     let max_knots = (curv.upper() - curv.lower).max(0) as usize + 16;
     let mut steps = 0usize;
     loop {
+        occt_parallel::tick();
         steps += 1;
         if steps > max_knots * 2 {
             break;
@@ -256,6 +257,7 @@ pub fn compute_knot_inds(coords: &[f64], dim: usize, pars: &Bounded) -> Vec<i32>
     let mut j = 2;
     for &an_ind in &feature {
         while j < inds.len() as i32 {
+            occt_parallel::tick();
             if seq(&inds, j) == an_ind {
                 let prev = seq(&inds, j - 1);
                 let next = seq(&inds, j + 1);
@@ -300,6 +302,7 @@ pub fn filter_knots(inds: &mut Vec<i32>, min_nb_pnts: i32) -> Vec<i32> {
     let mut i = 1;
     let mut split_guard = 0usize;
     while i < inds.len() as i32 {
+        occt_parallel::tick();
         let nbint = seq(inds, i + 1) - seq(inds, i) + 1;
         if nbint <= max_nb_pnts || nbint <= 1 || split_guard > 100_000 {
             i += 1;
@@ -320,6 +323,7 @@ pub fn filter_knots(inds: &mut Vec<i32>, min_nb_pnts: i32) -> Vec<i32> {
     let max_filter_steps = (n.max(0) as usize).saturating_mul(4).saturating_add(64);
     let mut filter_steps = 0usize;
     while i <= n {
+        occt_parallel::tick();
         filter_steps += 1;
         if filter_steps > max_filter_steps {
             break;
@@ -328,6 +332,7 @@ pub fn filter_knots(inds: &mut Vec<i32>, min_nb_pnts: i32) -> Vec<i32> {
             if i != n {
                 let mut an_idx = i + 1;
                 while an_idx <= n {
+                    occt_parallel::tick();
                     if seq(inds, an_idx) - prev >= min_nb_pnts {
                         break;
                     }

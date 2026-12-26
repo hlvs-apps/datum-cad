@@ -42,6 +42,7 @@ pub(crate) fn bounds(shapes: &[Shape], kind: ShapeEnum) -> Bounds {
     for shape in shapes {
         let mut parts = Explorer::find(shape, kind);
         while parts.more() {
+            occt_parallel::tick();
             let uses = all.entry(ShapeKey(parts.current().clone())).or_default();
             match parts.current().orientation() {
                 Orientation::Forward => uses.forward += 1,
@@ -86,6 +87,7 @@ pub(crate) fn faults(whole: &[Shape], pieces: &[Shape], kind: ShapeEnum) -> Faul
 pub(crate) fn place(s: &Shape) -> String {
     let mut edges = Explorer::find(s, ShapeEnum::Edge);
     while edges.more() {
+        occt_parallel::tick();
         if let Some(e) = edges.current().as_edge() {
             let (from, to) = brep_tool::range(&e);
             if let Ok(p) = occt_bopds::boptools::AlgoTools::point_on_edge(&e, 0.5 * (from + to)) {
@@ -164,6 +166,7 @@ fn solids_of_faces(ds: &DS) -> HashMap<ShapeKey, Vec<Shape>> {
         if ds.shape_info(i).shape_type() == ShapeEnum::Solid && has_inside(ds.shape(i)) {
             let mut faces = Explorer::find(ds.shape(i), ShapeEnum::Face);
             while faces.more() {
+                occt_parallel::tick();
                 if matches!(faces.current().orientation(), Orientation::Forward | Orientation::Reversed) {
                     of.entry(ShapeKey(faces.current().clone())).or_default().push(ds.shape(i).clone());
                 }
@@ -237,6 +240,7 @@ pub(crate) fn wrong_side(
             for p in images.get(&ShapeKey(ds.shape(j).clone())).into_iter().flatten() {
                 let mut edges = Explorer::find(p, ShapeEnum::Edge);
                 while edges.more() {
+                    occt_parallel::tick();
                     by_edge.entry(ShapeKey(edges.current().clone())).or_default().push(p.clone());
                     edges.next();
                 }

@@ -107,6 +107,7 @@ fn number_of_poles(w: &Wire) -> Result<i32> {
     let mut nb_points = 0;
     let mut iter = TIterator::of(w.as_shape());
     while iter.more() {
+        occt_parallel::tick();
         let c = BRepAdaptorCurve::new(&topods::edge(iter.value())?)?;
         iter.next();
         if (c.first_parameter() - c.last_parameter()).abs() < f64::MIN_POSITIVE {
@@ -358,6 +359,7 @@ fn add_to_wire(b: &mut MakeWire, e: &Edge, is_plan: bool, ee_map: &mut IndexedDa
         let mut new_edge = Shape::default();
         let mut it = TIterator::of(b.wire()?.as_shape());
         while it.more() {
+            occt_parallel::tick();
             new_edge = it.value().clone();
             it.next();
         }
@@ -714,6 +716,7 @@ fn is_degen(s: &HSurface, tol: f64) -> Result<bool> {
     let dt_u = (u_max - u_min) / (nb + 1) as f64;
     let mut ii = 1;
     while b && ii <= nb {
+        occt_parallel::tick();
         let tu = u_min + ii as f64 * dt_u;
         let iso: HCurve = Arc::new(s.u_iso(tu)?);
         let ac = GeomAdaptorCurve::new(&iso)?;
@@ -734,6 +737,7 @@ fn is_degen(s: &HSurface, tol: f64) -> Result<bool> {
     let dt_v = (v_max - v_min) / (nb + 1) as f64;
     ii = 1;
     while b && ii <= nb {
+        occt_parallel::tick();
         let tv = v_min + ii as f64 * dt_v;
         let iso: HCurve = Arc::new(s.v_iso(tv)?);
         let ac = GeomAdaptorCurve::new(&iso)?;
@@ -752,6 +756,7 @@ fn reverse_edge_in_wire(wire: &mut Wire, edge: &Shape) -> Result<()> {
     let mut found = None;
     let mut it = TIterator::of(wire.as_shape());
     while it.more() {
+        occt_parallel::tick();
         if it.value().is_same(edge) {
             found = Some(it.value().clone());
             break;
@@ -776,6 +781,7 @@ fn reverse_modified_edges(wire: &mut Wire, emap: &MapOfShape) -> Result<()> {
     let mut ledges = Vec::new();
     let mut it = TIterator::of(wire.as_shape());
     while it.more() {
+        occt_parallel::tick();
         ledges.push(it.value().clone());
         it.next();
     }
@@ -898,6 +904,7 @@ impl<'a> Sweep<'a> {
             }
             let mut wexp = WireExplorer::new(w)?;
             while wexp.more() {
+                occt_parallel::tick();
                 let e = wexp.current();
                 if !check_same_range(e, p_confusion()) {
                     Builder.same_range(e, false)?;
@@ -946,6 +953,7 @@ impl<'a> Sweep<'a> {
         let mut new_segmax = self.my_segmax;
         let mut iter = TIterator::of(self.loc.wire().as_shape());
         while iter.more() {
+            occt_parallel::tick();
             let ac = BRepAdaptorCurve::new(&topods::edge(iter.value())?)?;
             let cont = ac.continuity()?;
             let nb_interv = ac.nb_intervals(GeomShape::CN)?;

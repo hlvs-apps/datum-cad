@@ -46,6 +46,7 @@ impl Tools {
     pub fn has_internal_edge(w: &Wire) -> bool {
         let mut exp = Explorer::find(w.as_shape(), ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = Edge::from_shape_unchecked(exp.current().clone());
             if e.orientation() == Orientation::Internal {
                 return true;
@@ -116,6 +117,7 @@ impl Tools {
         let pt = CurveAdaptor::BRep(Box::new(bac)).value(t)?;
         let mut exp = Explorer::find(e.as_shape(), ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = Vertex::from_shape_unchecked(exp.current().clone());
             let _tol_v = bt::tolerance_vertex(&v);
             let tol_v2 = 1.0e-12;

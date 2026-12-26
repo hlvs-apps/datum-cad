@@ -17,6 +17,7 @@ pub fn hide(ds: &mut HlrData, fi: usize, mst: &mut MapOfShapeTool, as_occt: bool
         return Ok(());
     }
     while ds.more_edge()? {
+        occt_parallel::tick();
         let e = ds.edge();
         if let Err(err) = hide_edge(ds, e, as_occt) {
             if err.is_not_implemented() {
@@ -37,6 +38,7 @@ fn hide_edge(ds: &mut HlrData, e: usize, as_occt: bool) -> Result<()> {
     let eit = EdgeInterferenceTool::new(ds);
     ds.init_interference()?;
     while ds.more_interference() {
+        occt_parallel::tick();
         if ds.rejected_interference()? {
             if ds.above_interference() && ds.simple_hiding_face() {
                 has_out = true;
@@ -51,7 +53,7 @@ fn hide_edge(ds: &mut HlrData, e: usize, as_occt: bool) -> Result<()> {
         }
         ds.next_interference()?;
     }
-    while drop_double_segment(&mut hidden) {}
+    while drop_double_segment(&mut hidden) { occt_parallel::tick(); }
 
     if !on.is_empty() {
         process_complex(&mut on, ds)?;
@@ -214,6 +216,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: &Hiding) -> 
             if let Some((mut lo, was)) = last.filter(|l| l.1 != state) {
                 let mut hi = p;
                 while hi - lo > 1e-6 * length {
+                    occt_parallel::tick();
                     let mid = 0.5 * (lo + hi);
                     if behind(mid)? == was {
                         lo = mid;
@@ -288,6 +291,7 @@ fn drop_double_segment(hidden: &mut Vec<Interference>) -> bool {
 fn resolve_on(on: &mut Vec<Interference>, hidden: &mut Vec<Interference>) {
     let mut it = 0;
     while it < on.len() {
+        occt_parallel::tick();
         let mut int = on[it];
         let (stbef, staft) = int.boundary.state_3d();
         // What takes the place in the list on the face, and what goes into the hidden one.

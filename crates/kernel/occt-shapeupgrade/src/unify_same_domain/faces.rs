@@ -200,6 +200,7 @@ impl UnifySameDomain {
         let shells = face_shells.seek(face);
         let mut i = 0;
         while i < g.edges.len() {
+            occt_parallel::tick();
             let edge = as_e(&g.edges[i]);
             i += 1;
             if bt::degenerated(&edge) {
@@ -272,6 +273,7 @@ impl UnifySameDomain {
         }
         let mut i = 0;
         while i < g.faces.len() {
+            occt_parallel::tick();
             let mut others = !avoid.contains(&g.faces[i]);
             if !others {
                 for e in Explorer::find(&g.faces[i], ShapeEnum::Edge) {
@@ -303,6 +305,7 @@ impl UnifySameDomain {
             }
             let mut i = 0;
             while i < g.faces.len() {
+                occt_parallel::tick();
                 if g.faces[i].is_equal(f1) || g.faces[i].is_equal(f2) {
                     g.drop_face(i);
                 } else {
@@ -551,8 +554,10 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
         (uperiod != 0. && (p.x() - q.x()).abs() > uperiod / 2.) || (vperiod != 0. && (p.y() - q.y()).abs() > vperiod / 2.)
     };
     while !g.edges.is_empty() {
+        occt_parallel::tick();
         let mut istart = 0;
         while bt::degenerated(&as_e(&g.edges[istart])) && istart + 1 < g.edges.len() {
+            occt_parallel::tick();
             istart += 1;
         }
         let start_edge = as_e(&g.edges[istart]);
@@ -572,6 +577,7 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
         // The edges of the wire, and where each begins.
         let mut path = vec![(start_edge.clone(), start_point)];
         loop {
+            occt_parallel::tick();
             let seam = |cur_edge: &Edge, cur_vertex: &Vertex, cur_point: &Pnt2d| {
                 reconstruct_missed_seam(&g.removed, &ref_face, cur_edge, cur_vertex, cur_point, periods)
             };
@@ -694,6 +700,7 @@ fn holes_on_the_way(path: &mut Vec<(Edge, Pnt2d)>, ref_face: &Face, tol: f64) ->
     let mut holes = Vec::new();
     let mut end = 1;
     while end < path.len() {
+        occt_parallel::tick();
         let at = path[end].1;
         let v = top_exp::first_vertex(&path[end].0, true);
         let back = (0..end).rev().take_while(|&i| !bt::is_closed_on_face(&path[i].0, ref_face)).find(|&i| {
@@ -719,6 +726,7 @@ fn internal_wires(g: &mut Group) -> Result<Vec<Shape>> {
     }
     let mut wires = Vec::new();
     while !g.internal.is_empty() {
+        occt_parallel::tick();
         let first = as_e(g.internal.find_key(1));
         g.internal.remove_from_index(1);
         remove_edge_from_map(&first, &mut ve_map);
@@ -728,6 +736,7 @@ fn internal_wires(g: &mut Group) -> Result<Vec<Shape>> {
         let (v1, v2) = top_exp::vertices(&first, false);
         let mut v = [v1, v2];
         while !v[0].is_same(&v[1]) {
+            occt_parallel::tick();
             let mut found = false;
             for i in 0..2 {
                 let next = find(&ve_map, &v[i])?.iter().find(|e| !e.is_same(&ends[i])).cloned();

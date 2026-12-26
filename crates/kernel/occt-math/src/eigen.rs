@@ -82,6 +82,7 @@ fn ql(d: &mut [f64], e: &mut [f64], z: &mut [f64], n: usize) -> bool {
     for start in 1..=n {
         let mut iter = 0;
         loop {
+            occt_parallel::tick();
             // findSubmatrixEnd
             let mut end = start;
             while end < n {

@@ -398,6 +398,7 @@ impl PaveFiller {
         let mut order: Vec<usize> = (0..nb_ff).collect();
         let mut i = 0;
         while i < order.len() {
+            occt_parallel::tick();
             let cur = order[i];
             let first_time = i < nb_ff;
             i += 1;

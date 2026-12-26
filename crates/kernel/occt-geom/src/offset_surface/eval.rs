@@ -247,6 +247,7 @@ fn replace_derivative<B: OffsetBasis + ?Sized>(
         }
         let mut sign = -1.0;
         while sign <= 1.0 && !replaced {
+            occt_parallel::tick();
             let mut au = u;
             let mut av = v;
             let mut skip = false;
@@ -347,6 +348,7 @@ pub(crate) fn evaluate_d0_with<B: OffsetBasis + ?Sized>(
     let (umin, umax, vmin, vmax) = basis.bounds();
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     loop {
+        occt_parallel::tick();
         *value = r.p;
         let (d1u, d1v) = (r.d1u, r.d1v);
         if is_infinite_coord(&d1u) || is_infinite_coord(&d1v) {
@@ -393,6 +395,7 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             let r = basis.d2(u, v)?;
             value = r.p;
@@ -523,6 +526,7 @@ pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             d3 = basis.d3(u, v)?;
         }
@@ -559,6 +563,7 @@ pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (umin, umax, vmin, vmax) = bounds;
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     loop {
+        occt_parallel::tick();
         let d3 = basis.d3(u, v)?;
         if is_infinite_coord(&d3.d1u) || is_infinite_coord(&d3.d1v) {
             return Ok(None);
@@ -603,6 +608,7 @@ pub(crate) fn evaluate_dn<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, nu: i
     let (nu, nv) = (nu as usize, nv as usize);
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             let r = basis.d1(u, v)?;
             d1u = r.d1u;

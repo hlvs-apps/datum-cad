@@ -130,3 +130,9 @@ impl OcctCtx {
         })
     }
 }
+
+/// Every operation may do `steps` of work, and `per_piece` more for each face and edge of what it takes. For the tests of
+/// what is left behind by an operation that was stopped.
+pub fn set_work_limit(steps: u64, per_piece: u64) {
+    crate::error::set_limit(steps, per_piece);
+}

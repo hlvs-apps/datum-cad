@@ -632,6 +632,7 @@ fn is_closed_on_face(e: &Edge, f: &Face) -> bool {
     let mut cnt = 0;
     let mut exp = occt_topo::Explorer::new(f.as_shape(), occt_topo::ShapeEnum::Edge, occt_topo::ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e.as_shape()) {
             cnt += 1;
         }
@@ -644,6 +645,7 @@ fn max_tolerance_edge(f: &Face) -> f64 {
     let mut tol_max = 0.0_f64;
     let mut exp = occt_topo::Explorer::new(f.as_shape(), occt_topo::ShapeEnum::Edge, occt_topo::ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             let t = bt::tolerance_edge(&e);
             if t > tol_max {

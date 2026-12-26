@@ -143,6 +143,7 @@ impl Pipe {
         check_sense(&mut curves)?;
         let mut again = true;
         while again {
+            occt_parallel::tick();
             again = false;
             for i in 0..params.len() {
                 for j in i..params.len() {

@@ -81,6 +81,7 @@ impl ShapeSet {
 
         let mut exp = Explorer::new(s, shape_type, ShapeEnum::Shape);
         while exp.more() {
+            occt_parallel::tick();
             let sx = exp.current();
             if shape_type == ShapeEnum::Edge {
                 if let Some(ex) = sx.as_edge() {

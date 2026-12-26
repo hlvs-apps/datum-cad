@@ -137,6 +137,7 @@ impl Context {
     pub fn bnd_box(&mut self, s: &Shape) -> Result<&BndBox> {
         let idx = self.bnd_box_data_map.find_index(s);
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut bx = BndBox::new();
             brep_bnd::add(s, &mut bx)?;
             let idx = self.bnd_box_data_map.add(s, bx);
@@ -149,6 +150,7 @@ impl Context {
     pub fn obb(&mut self, s: &Shape, gap: f64) -> Result<&BndObb> {
         let mut idx = self.obb_map.find_index(s);
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut b = BndObb::new();
             occt_brepbnd::add_obb(s, &mut b, true, false, true)?;
             b.enlarge(gap);
@@ -170,6 +172,7 @@ impl Context {
     pub fn fclass2d(&mut self, f: &Face) -> Result<&FClass2d> {
         let idx = self.fclass2d_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut ff = f.clone();
             ff.set_orientation(Orientation::Forward);
             let tol_f = bt::tolerance_face(&ff);
@@ -192,6 +195,7 @@ impl Context {
     pub fn surface_adaptor(&mut self, f: &Face) -> Result<&BRepAdaptorSurface> {
         let idx = self.surf_adaptor_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let bas = BRepAdaptorSurface::new(f, true)?;
             let idx = self.surf_adaptor_map.add(f.as_shape(), bas);
             return Ok(self.surf_adaptor_map.find_from_index(idx));
@@ -230,11 +234,13 @@ impl Context {
     pub fn hatcher(&mut self, f: &Face) -> Result<&mut Hatcher> {
         let mut idx = self.hatcher_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut hatcher = Hatcher::new(Intersector::new(1.0e-10, 1.0e-10), 1.0e-8, 1.0e-8, true, false);
             let mut ff = f.clone();
             ff.set_orientation(Orientation::Forward);
             let mut exp = Explorer::find(ff.as_shape(), ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(exp.current().clone());
                 exp.next();
                 let (Some(c2d), u1, u2, _) = bt::curve_on_surface(&e, &ff) else { continue };
@@ -251,6 +257,7 @@ impl Context {
     pub fn surface_data(&mut self, f: &Face) -> &mut SurfaceRangeLocalizeData {
         let idx = self.proj_s_data_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let data = SurfaceRangeLocalizeData::new(
                 3,
                 3,
@@ -266,6 +273,7 @@ impl Context {
     pub fn solid_classifier(&mut self, s: &Solid) -> Result<&mut SolidClassifier> {
         let idx = self.sclass_map.find_index(s.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let sc = SolidClassifier::new(s.as_shape())?;
             let idx = self.sclass_map.add(s.as_shape(), sc);
             return Ok(self.sclass_map.change_from_index(idx));
@@ -276,6 +284,7 @@ impl Context {
     pub fn proj_ps(&mut self, f: &Face) -> Result<&mut ProjectPointOnSurf> {
         let idx = self.proj_ps_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (umin, usup, vmin, vsup) = self.uv_bounds(f)?;
             let s = bt::surface_transformed(f)?
                 .ok_or(crate::error::Error::NoSuchObject("ProjPS: null surface"))?;
@@ -304,6 +313,7 @@ impl Context {
         }
         self.grids.0.retain(|i| *i != idx);
         while self.grids.1 > MOST_OF_GRIDS && !self.grids.0.is_empty() {
+            occt_parallel::tick();
             let oldest = self.grids.0.remove(0);
             if let FaceProjCache::General(ext) = self.face_proj_map.change_from_index(oldest) {
                 self.grids.1 -= ext.size();
@@ -329,6 +339,7 @@ impl Context {
     ) -> Result<Option<(f64, f64, f64, Pnt)>> {
         let idx = self.face_proj_map.find_index(f.as_shape());
         let idx = if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (umin, usup, vmin, vsup) = self.uv_bounds(f)?;
             let uinf = if precision::is_negative_infinite(umin) {
                 -1.0e10
@@ -524,6 +535,7 @@ impl Context {
     fn edge_curve_cached(&mut self, e: &Edge) -> Result<(HCurve, f64, f64)> {
         let mut idx = self.edge_curve_map.find_index(e.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (c, f, l) = bt::curve_transformed(e)?;
             let c = c.ok_or(crate::error::Error::NoSuchObject("IntTools_Context::ProjPC: an edge without a curve in space"))?;
             idx = self.edge_curve_map.add(e.as_shape(), (c, f, l));
@@ -562,6 +574,7 @@ impl Context {
             e_fwd.set_orientation(Orientation::Forward);
             let mut exp = Explorer::find(e_fwd.as_shape(), ShapeEnum::Vertex);
             while exp.more() {
+                occt_parallel::tick();
                 let v = Vertex::from_shape_unchecked(exp.current().clone());
                 if v.orientation() == Orientation::Forward || v.orientation() == Orientation::Reversed
                 {

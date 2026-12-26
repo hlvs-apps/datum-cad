@@ -225,6 +225,7 @@ impl BisecPC {
         let (mut u11, mut u22) = (u1, u2);
         let mut dist1 = self.distance(u11)?;
         while (u22 - u11) > precision::p_confusion() {
+            occt_parallel::tick();
             u_mid = 0.5 * (u22 + u11);
             if u_mid <= u11 || u_mid >= u22 {
                 // No number lies between the bounds any more.

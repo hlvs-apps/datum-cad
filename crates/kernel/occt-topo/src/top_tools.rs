@@ -28,6 +28,7 @@ impl Table {
             return None;
         }
         let mut i = (h as usize) & self.mask;
+        // (No tick: how many steps it takes depends on addresses. It ends at a free place, and there always is one.)
         loop {
             let s = self.slots[i];
             if s == 0 {

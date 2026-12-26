@@ -204,6 +204,7 @@ fn same_place(a: &Location, b: &Location) -> bool {
     let equal = |a: &occt_gp::Trsf, b: &occt_gp::Trsf| (1..=3).all(|i| (1..=4).all(|j| a.value(i, j) == b.value(i, j)));
     let (mut a, mut b) = (a.items(), b.items());
     loop {
+        occt_parallel::tick();
         match (a.next(), b.next()) {
             (None, None) => return true,
             (Some((a, p)), Some((b, q))) if p == q && equal(a.transformation(), b.transformation()) => {}
@@ -337,6 +338,7 @@ impl Document {
         let mut seen = BTreeSet::from([product]);
         let mut way = vec![(product, 0)];
         while let Some((p, i)) = way.last_mut() {
+            occt_parallel::tick();
             let label = Label::Component(*p, *i);
             let Some(component) = self.component(label) else {
                 way.pop();
@@ -409,6 +411,7 @@ impl Document {
         let mut parts = MapOfShape::new();
         let mut todo: Vec<Shape> = Children::of(shape).collect();
         while let Some(part) = todo.pop() {
+            occt_parallel::tick();
             // What is there already was taken apart already.
             if parts.add(&part) {
                 bind(&mut self.main_shapes, &part, place);
@@ -555,6 +558,7 @@ impl Document {
             // The components of each assembly are looked at before it.
             let mut way = vec![(root, 0)];
             while let Some((p, i)) = way.last_mut() {
+                occt_parallel::tick();
                 let p = *p;
                 if updated[p].is_none() && *i == 0 {
                     updated[p] = Some(false);

@@ -283,6 +283,7 @@ impl Builder {
         };
         let (mut n1, mut n2) = (l1.len(), l2.len());
         while n1 > 0 || n2 > 0 {
+            occt_parallel::tick();
             n2 += complete(l1.get(..n1).unwrap_or_default(), l2);
             n1 = complete(l2.get(..n2).unwrap_or_default(), l1);
             n2 = 0;
@@ -327,6 +328,7 @@ impl Builder {
     ) -> Result<()> {
         let mut f_curves = self.hds()?.face_curves_of(a_face);
         while f_curves.more() {
+            occt_parallel::tick();
             let newori = orient(f_curves.orientation(to_build1)?, rev_ori1);
             if newori != Orientation::External {
                 let pc = f_curves.pcurve()?;
@@ -456,6 +458,7 @@ impl Builder {
         if hds.nb_surfaces() > 0 {
             let mut s_surfaces = hds.solid_surfaces_of(&s1forward);
             while s_surfaces.more() {
+                occt_parallel::tick();
                 let ori = s_surfaces.orientation(to_build1)?;
                 for a_face in self.new_faces(s_surfaces.current()?)? {
                     sfs.add_element(&a_face.oriented(ori))?;
@@ -518,6 +521,7 @@ impl Builder {
         rev_ori: bool,
     ) -> Result<()> {
         while ex.more() {
+            occt_parallel::tick();
             let a_shape = ex.current().clone();
             ex.next();
             let newori = orient(a_shape.orientation(), rev_ori);
@@ -578,6 +582,7 @@ impl Builder {
 
         let mut ex1 = ShapeExplorer::new(&s1.oriented(Orientation::Forward), t1, ShapeEnum::Shape);
         while ex1.more() {
+            occt_parallel::tick();
             let a_sub_shape = ex1.current().clone();
             ex1.next();
             if hds.has_shape(&a_sub_shape, true) {
@@ -622,6 +627,7 @@ impl Builder {
     /// `FillVertexSet(IT, ToBuild, PVS)`: appends the points and vertices of the iterator.
     pub fn fill_vertex_set(&self, it: &mut PointIterator, to_build: State, pvs: &mut PaveSet) -> Result<()> {
         while it.more() {
+            occt_parallel::tick();
             self.fill_vertex_set_on_value(it, to_build, pvs)?;
             it.next();
         }

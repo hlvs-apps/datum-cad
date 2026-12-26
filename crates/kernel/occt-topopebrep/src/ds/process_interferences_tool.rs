@@ -171,8 +171,10 @@ pub fn fun_reducedoublons(li: &mut Vec<HInterference>, bds: &DataStructure, six:
     // process interferences of LI with VERTEX geometry
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).map(|i| i.get()) {
+        occt_parallel::tick();
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2).map(|i| i.get()) {
+            occt_parallel::tick();
             if i1.gkgsks() != i2.gkgsks() || !fun_transition_equal(i1.transition(), i2.transition())? {
                 it2 += 1;
                 continue;
@@ -263,6 +265,7 @@ fn fun_select3d_i(
 
     let mut it1 = 0;
     while let Some(i1) = lfe.get(it1).cloned() {
+        occt_parallel::tick();
         let mut complex3d = false;
         let mut d1 = idata(&i1);
         if d1.gt == Kind::Vertex {
@@ -271,6 +274,7 @@ fn fun_select3d_i(
 
         let mut it2 = it1 + 1;
         while let Some(i2) = lfe.get(it2).cloned() {
+            occt_parallel::tick();
             let d2 = idata(&i2);
             if d2.gt != d1.gt {
                 break;
@@ -332,6 +336,7 @@ fn fun_select3d_i(
         // The C++ removes from `lFE` with an iterator of `lFEresi`, which breaks both lists.
         let mut it = 0;
         while let Some(tra) = lferesi.get(it).map(|i| i.get().transition().index()) {
+            occt_parallel::tick();
             let mut lcopy = Vec::new();
             fds_assign(l3dfe, &mut lcopy)?;
             let mut lfound = Vec::new();
@@ -376,6 +381,7 @@ fn fun_select3d_ise_same_isf(
 ) -> i32 {
     let mut it1 = 0;
     while let Some(i1) = l3dfe.get(it1).cloned() {
+        occt_parallel::tick();
         // {IFE = (T0,G0,Sedge); IFF = (T0,G0,Sface)}
         // => l3dFE += IFE, l3dF += iFF
         if let Some(it2) = fun_find3d_ise_same_isf(&i1, lf) {
@@ -427,6 +433,7 @@ pub fn fun_select2d_i(
 
     let mut it1 = 0;
     while let Some(i1) = lii.get(it1).cloned() {
+        occt_parallel::tick();
         let d1 = idata(&i1);
         if d1.sb != trasha_k {
             it1 += 1;
@@ -436,6 +443,7 @@ pub fn fun_select2d_i(
         let mut complex2d = false;
         let mut it2 = it1 + 1;
         while let Some(i2) = lii.get(it2).cloned() {
+            occt_parallel::tick();
             let d2 = idata(&i2);
             let cond = d1.sb == d2.sb && d1.ib == d2.ib && d1.ia == d2.ia;
             let same_g = d2.gt == d1.gt && d2.g == d1.g;

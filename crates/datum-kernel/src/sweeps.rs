@@ -21,6 +21,7 @@ use occt_brepfill::api::ThruSections;
 use occt_gce::gc::MakeArcOfCircle;
 use occt_geom::{Curve, GeomCurve};
 use occt_gp::{gp, Pnt, Trsf, Vec3};
+use occt_parallel::work;
 use occt_topo::{Explorer, Shape, ShapeEnum, Wire};
 
 use self::around::Around;
@@ -80,6 +81,10 @@ fn along_helix(face: &Shape, radius: f64, pitch: f64, turns: f64) -> Answer<Shap
     if !positive(&[radius, pitch, turns]) {
         fail!("degenerate helix parameters");
     }
+    // Every half turn is a copy of the profile and two faces. (The sweep through profiles takes as many.)
+    if turns > 10000.0 {
+        fail!("a helix takes at most 10000 turns");
+    }
     let path = Around {
         radius,
         pitch: Some(pitch),
@@ -126,6 +131,7 @@ impl OcctCtx {
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);
             for k in 0..=steps {
+                work::tick();
                 let part = k as f64 / steps as f64;
                 let rise = Trsf::translation(&Vec3::new(0.0, 0.0, height * part));
                 let turn = Trsf::rotation(&gp::OZ, twist * part);
@@ -249,6 +255,7 @@ impl OcctCtx {
             }
             let mut out = Vec::with_capacity(6 * params.len());
             for &u in params {
+                work::tick();
                 if !u.is_finite() || u < from - 1e-9 || u > to + 1e-9 {
                     fail!("a parameter lies outside the spine's range");
                 }
@@ -270,6 +277,7 @@ impl OcctCtx {
             let mut loft = ThruSections::new(true, false, 1e-6);
             let mut edges = Vec::new();
             for &h in sections {
+                work::tick();
                 // (A copy: the kernel may write into the sections.)
                 let section = private_copy(&outline(self.at(h)?)?)?;
                 edges.push(Explorer::find(&section, ShapeEnum::Edge).count());

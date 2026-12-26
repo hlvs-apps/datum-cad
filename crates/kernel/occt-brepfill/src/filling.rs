@@ -96,6 +96,7 @@ fn make_fin_vec(wire: &Wire, vertex: &Vertex) -> Result<Vec3> {
     let mut origin = Vertex::default();
     let mut explo = WireExplorer::new(wire)?;
     while explo.more() {
+        occt_parallel::tick();
         let (first, last) = top_exp::vertices(explo.current(), false);
         if first.is_same(vertex) {
             origin = last;
@@ -122,6 +123,7 @@ fn wire_from_list(mut edges: Vec<Edge>) -> Result<(Wire, usize)> {
     bb.add(wire.as_shape(), edge.as_shape())?;
     let (mut v1, mut v2) = top_exp::vertices(&edge, true);
     while !edges.is_empty() {
+        occt_parallel::tick();
         let mut next = None;
         for (at, e) in edges.iter().enumerate() {
             let (v3, v4) = top_exp::vertices(e, true);
@@ -277,9 +279,11 @@ impl Filling {
     fn build_wires(&mut self, mut edges: Vec<Edge>) -> Result<Vec<Wire>> {
         let mut wires = vec![];
         while !edges.is_empty() {
+            occt_parallel::tick();
             let mut mw = MakeWire::new();
             mw.add_edge(&edges.remove(0))?;
             loop {
+                occt_parallel::tick();
                 let ends = top_exp::wire_vertices(mw.wire()?);
                 let ends = [ends.0, ends.1];
                 let shared = edges.iter().position(|e| {
@@ -517,6 +521,7 @@ fn find_extremities_of_holes(mut wires: Vec<Wire>) -> Result<Vec<Vertex>> {
     let mut vertex = last.clone();
     let mut holes = vec![last];
     while !wires.is_empty() {
+        occt_parallel::tick();
         let (mut min_vtx, mut min_ind, mut is_last, mut min_angle) = (Vertex::default(), 0, false, PI);
         for (i, wire) in wires.iter().enumerate() {
             let (first, last) = top_exp::wire_vertices(wire);

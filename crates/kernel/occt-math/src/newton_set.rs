@@ -88,6 +88,7 @@ impl NewtonFunctionSetRoot {
         }
         self.iter = 1;
         while self.iter <= self.itermax {
+            occt_parallel::tick();
             for k in 1..=self.delta_x.length() {
                 self.delta_x[k] = -self.f_values[k];
             }

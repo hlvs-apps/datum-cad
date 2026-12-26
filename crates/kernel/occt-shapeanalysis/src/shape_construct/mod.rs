@@ -282,6 +282,7 @@ fn join_pcurves_checked(edges: &[Shape], face: &Face, edge: &Edge) -> Result<boo
     let sae = ShapeAnalysisEdge::new();
     let mut surf = surface_of(face).ok_or(Error::NullObject("ShapeConstruct::JoinPCurves: a face without a surface"))?;
     while let Surface::RectangularTrimmed(t) = &*surf {
+        occt_parallel::tick();
         let basis = t.basis_surface().clone();
         surf = basis;
     }

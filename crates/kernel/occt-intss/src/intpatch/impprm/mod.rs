@@ -270,9 +270,11 @@ fn recadre(
     let (u1p, v1p, u2p, v2p) = line.value(param).parameters();
     let fix = |x: &mut f64, xp: f64| {
         while *x < xp - 1.5 * PI {
+            occt_parallel::tick();
             *x += PI + PI;
         }
         while *x > xp + 1.5 * PI {
+            occt_parallel::tick();
             *x -= PI + PI;
         }
     };
@@ -715,11 +717,13 @@ impl ImpPrmIntersection {
                         let a_two_pi = PI + PI;
                         if (u1 - an_u1) > 1.5 * PI {
                             while (u1 - an_u1) > (1.5 * PI + a_cf * a_two_pi) {
+                                occt_parallel::tick();
                                 a_cf += 1.0;
                             }
                             u1 -= a_cf * a_two_pi;
                         } else {
                             while (u1 - an_u1) < (-1.5 * PI - a_cf * a_two_pi) {
+                                occt_parallel::tick();
                                 a_cf += 1.0;
                             }
                             u1 += a_cf * a_two_pi;
@@ -738,17 +742,21 @@ impl ImpPrmIntersection {
                         SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus
                     ) {
                         while u2 < an_u2 - 1.5 * PI {
+                            occt_parallel::tick();
                             u2 += PI + PI;
                         }
                         while u2 > an_u2 + 1.5 * PI {
+                            occt_parallel::tick();
                             u2 -= PI + PI;
                         }
                     }
                     if type_s2 == SurfaceType::Torus {
                         while v2 < an_v2 - 1.5 * PI {
+                            occt_parallel::tick();
                             v2 += PI + PI;
                         }
                         while v2 > an_v2 + 1.5 * PI {
+                            occt_parallel::tick();
                             v2 -= PI + PI;
                         }
                     }
@@ -1112,6 +1120,7 @@ impl ImpPrmIntersection {
         let mut i = 1usize;
         let mut a_nb_lin = self.slin.len();
         while i <= a_nb_lin {
+            occt_parallel::tick();
             {
                 let l = &mut self.slin[i - 1];
                 if !reversed {
@@ -1147,6 +1156,7 @@ impl ImpPrmIntersection {
         let an_other_surf = if reversed { surf1 } else { surf2 };
         let mut i = 1usize;
         while i <= self.slin.len() {
+            occt_parallel::tick();
             let (an_arc, arc1_on_s1) = match self.slin[i - 1].as_rline() {
                 None => break,
                 Some(r) => (arc_of_rline(r).cloned().ok_or(Error::Failure("ImpPrm: null arc"))?, r.is_arc_on_s1()),
@@ -1157,6 +1167,7 @@ impl ImpPrmIntersection {
             let mut is_first_deleted = false;
             let mut j = i + 1;
             while j <= self.slin.len() {
+                occt_parallel::tick();
                 let al2_is_r = self.slin[j - 1].as_rline().is_some();
                 if let Some(r2) = self.slin[j - 1].as_rline() {
                     let a2 = arc_of_rline(r2).ok_or(Error::Failure("ImpPrm: null arc"))?;

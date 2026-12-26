@@ -231,6 +231,7 @@ impl Frenet {
         let mut tangent = Vec3::new(0.0, 0.0, 0.0);
         let mut found_t = false;
         while i <= max_n {
+            occt_parallel::tick();
             tangent = trimmed.dn(u, i)?;
             if tangent.magnitude() > confusion() {
                 found_t = true;
@@ -247,6 +248,7 @@ impl Frenet {
         let mut binormal = Vec3::new(0.0, 0.0, 0.0);
         let mut found_b = false;
         while i <= max_n {
+            occt_parallel::tick();
             binormal = tangent.crossed(&trimmed.dn(u, i)?);
             let magn = binormal.magnitude();
             if magn > confusion() {
@@ -342,6 +344,7 @@ impl TrihedronLaw for Frenet {
             let mut a_tn = Vec3::new(0.0, 0.0, 0.0);
             let mut found = false;
             while !found && an_index < MAX_DERIV_ORDER {
+                occt_parallel::tick();
                 an_index += 1;
                 a_tn = trimmed.dn(the_param, an_index)?;
                 ndu = a_tn.magnitude();

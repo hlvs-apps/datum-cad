@@ -609,6 +609,7 @@ impl FaceFace {
         let face2 = self.my_face2.clone().unwrap();
 
         'reapprox: loop {
+            occt_parallel::tick();
             let mut tol_pc = self.my_tol_approx;
             let mut avoid_lc = false;
             let line = input_line.clone();
@@ -753,10 +754,14 @@ impl FaceFace {
                     for i in 1..=nb_parts {
                         let (mut fprm, mut lprm) = self.my_l_construct.part(i)?;
                         if fprm < 0.0 && lprm > 0.0 {
+                            fprm = occt_gp::few_turns(fprm, period);
                             while fprm < 0.0 || fprm > period {
+                                occt_parallel::tick();
                                 fprm += period;
                             }
+                            lprm = occt_gp::few_turns(lprm, period);
                             while lprm < 0.0 || lprm > period {
+                                occt_parallel::tick();
                                 lprm += period;
                             }
                             if period - fprm > tol_pc {
@@ -1871,6 +1876,7 @@ fn correct_surface_boundaries(
         let mut bx = BndBox2d::new();
         let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let mut edge = occt_topo::Edge::from_shape_unchecked(exp.current().clone());
             if bt::is_closed_on_face(&edge, face) {
                 correct = true;
@@ -1981,6 +1987,7 @@ fn parameter_out_of_boundary(
     let mut iter = 0;
     let delta = cmax(tol * 0.1, precision::confusion());
     while state == State::On {
+        occt_parallel::tick();
         cur_par = if increase {
             cur_par + delta
         } else {
@@ -2024,6 +2031,7 @@ fn find_max_distance_face(
     let mut d_max = 0.0;
     let mut t2 = first;
     loop {
+        occt_parallel::tick();
         let t1 = t2;
         t2 += dt;
         if t2 > last {
@@ -2053,6 +2061,7 @@ fn find_max_distance_seg(
     let mut x2 = a + cf * (b - a);
     let mut f2 = max_distance_eval(c, x2, face, ctx)?;
     while (x1 - x2).abs() > eps {
+        occt_parallel::tick();
         if f1 > f2 {
             b = x2;
             x2 = x1;

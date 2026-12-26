@@ -188,6 +188,7 @@ impl ShapeFixFixSmallSolid {
         }
         // In turns: what was merged is a neighbour for the next ones.
         while !small.is_empty() {
+            occt_parallel::tick();
             let mut to_merge: IndexedDataMapOfShape<Vec<Shape>> = IndexedDataMapOfShape::new();
             let mut to_add: IndexedDataMapOfShape<Vec<Shape>> = IndexedDataMapOfShape::new();
             let mut left = Vec::new();

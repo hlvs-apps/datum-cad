@@ -287,6 +287,7 @@ impl<'a, C: InterCurve + ?Sized> FuncExtPC2d<'a, C> {
             let mut vv;
             let mut found;
             loop {
+                occt_parallel::tick();
                 n += 1;
                 vv = self.c.dn(self.u, n)?;
                 ndu = vv.magnitude();

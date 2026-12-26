@@ -43,6 +43,7 @@ fn sub_shapes(s: &Shape, kind: ShapeEnum) -> Vec<Shape> {
     let mut it = Explorer::new(s, kind, ShapeEnum::Shape);
     let mut v = Vec::new();
     while it.more() {
+        occt_parallel::tick();
         v.push(it.current().clone());
         it.next();
     }
@@ -59,6 +60,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut nb = 0;
     let mut exp = WireExplorer::new(w)?;
     while exp.more() {
+        occt_parallel::tick();
         bary += point(exp.current_vertex())?.xyz();
         nb += 1;
         exp.next()?;
@@ -69,6 +71,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut b = BndBox::new();
     let mut exp = WireExplorer::new(&w.located(Location::new(&tf)))?;
     while exp.more() {
+        occt_parallel::tick();
         add_curve(&CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(exp.current())?)), 0.1, &mut b)?;
         exp.next()?;
     }

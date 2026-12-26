@@ -3,7 +3,10 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Once, OnceLock};
+
+use occt_parallel::work;
 
 /// A failed call. [`Exception::what`] is its message, as with `cxx::Exception`.
 #[derive(Clone, Debug)]
@@ -26,8 +29,7 @@ pub(crate) type Answer<T> = std::result::Result<T, Failure>;
 pub(crate) enum Failure {
     /// In datum's words, without the name of the operation. Made by [`fail!`](crate::error::fail).
     Said(String),
-    /// The same with the code datum shows for it (`E0483`). (No function has one yet.)
-    #[allow(dead_code)]
+    /// The same with the code datum shows for it (`E0483`).
     Coded(&'static str, String),
     /// All of the message, with its code if it has one, without the operation: what a file or a shape holds is
     /// the same for whoever asks. Made by `fail!(whole ...)`.
@@ -86,9 +88,66 @@ pub(crate) fn message<T>(
     op: &str,
     work: impl FnOnce() -> Answer<T>,
 ) -> std::result::Result<T, String> {
-    quietly(|| catch_unwind(AssertUnwindSafe(work)))
-        .unwrap_or_else(|panic| Err(Failure::Kernel(said_by(panic.as_ref()))))
-        .map_err(|failure| failure.told(op))
+    let mut used = 0;
+    let limited = || {
+        work::limited(LIMIT.load(Relaxed), || {
+            let done = work();
+            used = work::used();
+            done
+        })
+    };
+    let done = quietly(|| catch_unwind(AssertUnwindSafe(limited)));
+    if is_logged() {
+        eprintln!("work {op} {used}");
+    }
+    match done {
+        Ok(Ok(done)) => done,
+        Ok(Err(stopped)) => Err(too_much(stopped)),
+        Err(panic) => Err(Failure::Kernel(said_by(panic.as_ref()))),
+    }
+    .map_err(|failure| failure.told(op))
+}
+
+/// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 90 ns, so this is about a
+/// minute. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
+const STEPS: u64 = 1_000_000_000;
+/// And what it may do more for each face and each edge of a shape it takes.
+const STEPS_PER_PIECE: u64 = 1_000_000;
+static LIMIT: AtomicU64 = AtomicU64::new(STEPS);
+static PER_PIECE: AtomicU64 = AtomicU64::new(STEPS_PER_PIECE);
+
+/// For the tests: every operation of the process may do `steps` of work, and `per_piece` more for each face and edge.
+pub(crate) fn set_limit(steps: u64, per_piece: u64) {
+    LIMIT.store(steps, Relaxed);
+    PER_PIECE.store(per_piece, Relaxed);
+}
+
+/// The operation takes a shape of so many faces and edges, so it may work longer.
+pub(crate) fn allow_for(pieces: usize) {
+    work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
+}
+
+/// The operation reads a file of so many bytes. (An edge takes some 500 bytes in a STEP file.)
+pub(crate) fn allow_for_bytes(bytes: usize) {
+    work::allow(bytes as u64 * (PER_PIECE.load(Relaxed) / 500));
+}
+
+fn too_much(stopped: work::TooMuchWork) -> Failure {
+    let steps = stopped.limit / 1_000_000;
+    Failure::Coded(
+        "E0519",
+        format!(
+            "the geometry kernel was stopped: it had not finished after {steps} million steps of work, many times what \
+             a shape of this size takes. Surfaces that nearly touch, nearly coincide or meet in a very flat angle can do \
+             this: move or turn one body a little (0.01 mm), change the radius a little, or split the shape"
+        ),
+    )
+}
+
+/// With `OCCT_WORK` in the environment every operation writes its steps of work to stderr.
+fn is_logged() -> bool {
+    static LOGGED: OnceLock<bool> = OnceLock::new();
+    *LOGGED.get_or_init(|| std::env::var_os("OCCT_WORK").is_some())
 }
 
 thread_local! {

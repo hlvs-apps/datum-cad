@@ -110,6 +110,7 @@ impl ShapeBuildReShape {
             let c = b.make_compound();
             let mut it = TIter::new(shape, true, true);
             while it.more() {
+                occt_parallel::tick();
                 let sh = it.value().clone();
                 it.next();
                 let (stat, nsh) = self.status_shape(&sh, false);
@@ -130,6 +131,7 @@ impl ShapeBuildReShape {
             let s = b.make_solid();
             let mut it = TIter::new(shape, true, true);
             while it.more() {
+                occt_parallel::tick();
                 let sh = it.value().clone();
                 it.next();
                 let nsh = self.apply_buildmode(&sh, until, buildmode);
@@ -139,6 +141,7 @@ impl ShapeBuildReShape {
                     let mut nbsub = 0;
                     let mut exh = Explorer::find(&nsh, ShapeEnum::Shell);
                     while exh.more() {
+                        occt_parallel::tick();
                         let _ = b.add(s.as_shape(), exh.current());
                         nbsub += 1;
                         exh.next();
@@ -165,6 +168,7 @@ impl ShapeBuildReShape {
             let s = b.make_shell();
             let mut it = TIter::new(shape, true, true);
             while it.more() {
+                occt_parallel::tick();
                 let sh = it.value().clone();
                 it.next();
                 let nsh = self.apply_buildmode(&sh, until, buildmode);
@@ -174,6 +178,7 @@ impl ShapeBuildReShape {
                     let mut nbsub = 0;
                     let mut exf = Explorer::find(&nsh, ShapeEnum::Face);
                     while exf.more() {
+                        occt_parallel::tick();
                         let _ = b.add(s.as_shape(), exf.current());
                         nbsub += 1;
                         exf.next();
@@ -246,6 +251,7 @@ impl ShapeBuildReShape {
         in_flight.insert(key);
         let mut it = TIter::new(shape, false, true);
         while it.more() {
+            occt_parallel::tick();
             let sh = it.value().clone();
             it.next();
             new_shape = self.apply_impl(&sh, until, in_flight);
@@ -267,6 +273,7 @@ impl ShapeBuildReShape {
             let mut nb_items = 0;
             let mut sub_it = TIter::new(&new_shape, true, true);
             while sub_it.more() {
+                occt_parallel::tick();
                 let sub_sh = sub_it.value().clone();
                 sub_it.next();
                 nb_items += 1;

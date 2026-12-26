@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use occt_bop::ArgumentAnalyzer;
 use occt_gp::{gp, Pnt};
+use occt_parallel::work;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::MakeRevol;
 use occt_topo::brep::tool::is_closed;
@@ -49,6 +50,7 @@ pub(crate) fn valid_positive_solid(mut solid: Shape) -> Answer<Shape> {
         // reversed within a compound for its complement.
         let turned = occt_topo::Builder.make_solid();
         for shell in occt_topo::topods::Iterator::of(&solid) {
+            work::tick();
             occt_topo::Builder.add(&turned, &shell)?;
         }
         return Ok(turned.into_shape());

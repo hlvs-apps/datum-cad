@@ -187,6 +187,7 @@ fn basic_curve(c: &HCurve) -> Result<(HCurve, bool)> {
     let mut trimmed = false;
     let mut offset: Option<XYZ> = None;
     loop {
+        occt_parallel::tick();
         let next = match &*c {
             Curve::Trimmed(t) => {
                 trimmed = true;
@@ -211,6 +212,7 @@ fn basic_curve_2d(c: &HCurve2d) -> Result<(HCurve2d, bool)> {
     let mut trimmed = false;
     let mut offset: Option<f64> = None;
     loop {
+        occt_parallel::tick();
         let next = match &*c {
             Curve2d::Trimmed(t) => {
                 trimmed = true;

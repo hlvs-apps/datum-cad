@@ -110,12 +110,14 @@ impl<'a> Two<'a> {
         let mut now = from;
         let mut wish = f64::INFINITY;
         while out.len() < MOST_STEPS {
+            occt_parallel::tick();
             let Some(rate) = self.ders(&now.x).and_then(|g| Self::rates(&g, now.t)) else { return (out, End::Lost) };
             let widest = (0..4).filter(|&i| rate[i].abs() > 1e-15).map(|i| self.step[i] / rate[i].abs()).fold(1e100, f64::min);
             let mut h = widest.min(wish);
             // (Beside a pole an angle turns within less than the tolerance.)
             let short = (0.5 * self.tol).min(0.1 * widest);
             let next = loop {
+                occt_parallel::tick();
                 if h < short {
                     break None;
                 }

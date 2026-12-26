@@ -138,6 +138,7 @@ impl PolyInternalData {
             if iiii != 0 {
                 let mut find = 0i32;
                 while iiii != 0 && find == 0 {
+                    occt_parallel::tick();
                     last_idx = iiii as usize;
                     let s = self.piseg[last_idx];
                     if s.lst_sg1 == n1 {
@@ -180,6 +181,7 @@ impl PolyInternalData {
                     let mut last2 = 0usize;
                     let mut icsv2 = 0i32;
                     while iiii2 != 0 {
+                        occt_parallel::tick();
                         last2 = iiii2 as usize;
                         let s = self.piseg[last2];
                         if s.lst_sg1 == n2 {
@@ -255,6 +257,7 @@ impl PolyInternalData {
         let new_seg_idx = self.nb_piseg as i32;
 
         while iiii != 0 && find == 0 {
+            occt_parallel::tick();
             let s = self.piseg[iiii as usize];
             if s.lst_sg1 == ip2 {
                 if s.lst_sg2 == ip1 {
@@ -378,6 +381,7 @@ impl PolyInternalData {
                         let mut found = false;
                         let mut seg = self.pinod[a as usize].indices.nd_sg;
                         while seg != 0 && !found {
+                            occt_parallel::tick();
                             let s = self.piseg[seg as usize];
                             if s.lst_sg1 == a {
                                 if s.lst_sg2 == b {

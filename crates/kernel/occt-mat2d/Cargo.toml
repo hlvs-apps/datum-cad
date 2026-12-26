@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 TKTopAlgo/{MAT, MAT2d, Bisector, BRepMAT2d} (the bisecting locus of planar contours)"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-geom = { path = "../occt-geom" }

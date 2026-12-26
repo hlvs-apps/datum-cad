@@ -353,6 +353,7 @@ impl HlrData {
             let mut with_out_l = false;
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
+                occt_parallel::tick();
                 if it.internal(fd) {
                     with_out_l = true;
                     cut = true;
@@ -391,6 +392,7 @@ impl HlrData {
                 let mut back = None;
                 let mut it = FaceIterator::new(fd);
                 while it.more_edge() && back.is_none() {
+                    occt_parallel::tick();
                     let ec = &self.edges[it.edge(fd)].geometry;
                     if !it.double(fd) && matches!(it.orientation(fd), Orientation::Forward | Orientation::Reversed) {
                         let p = ec.parameter_3d((ec.last_parameter_2d() + ec.first_parameter_2d()) / 2.0);
@@ -437,6 +439,7 @@ impl HlrData {
             let Some(fd) = &mut faces[face] else { continue };
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
+                occt_parallel::tick();
                 let ed = &mut edges[it.edge(fd)];
                 if !simple {
                     ed.auto_intersection_done = false;
@@ -514,6 +517,7 @@ impl HlrData {
             let fd = faces[fi].as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: a face"))?;
             let mut it = it;
             while it.more_edge() {
+                occt_parallel::tick();
                 // Edges of a simple hiding face are passed over.
                 edges[it.edge(fd)].hide_count = self.hide_count - 1;
                 it.next_edge(fd);
@@ -568,6 +572,7 @@ impl HlrData {
         // The edges of the hiding face that were passed over: OCCT marks them when the recursion returns.
         let mut own = Vec::new();
         loop {
+            occt_parallel::tick();
             if skip {
                 self.step_edge()?;
             }
@@ -647,6 +652,7 @@ impl HlrData {
     pub fn next_interference(&mut self) -> Result<()> {
         self.i_interf += 1;
         while !self.more_interference() && self.face_itr1.more_edge() {
+            occt_parallel::tick();
             let fd = self.face(self.i_face)?;
             let mut it = self.face_itr1;
             let le_box = self.edges[self.le.edge].min_max;

@@ -71,9 +71,11 @@ impl WireCheck {
         let mut nbedge = 0;
         self.map_ve.clear();
         while exp.more() {
+            occt_parallel::tick();
             nbedge += 1;
             let mut expv = Explorer::find(exp.current(), ShapeEnum::Vertex);
             while expv.more() {
+                occt_parallel::tick();
                 let vtx = expv.current();
                 let mut index = self.map_ve.find_index(vtx);
                 if index == 0 {
@@ -92,6 +94,7 @@ impl WireCheck {
             propagate(&self.map_ve, exp.current(), &mut map_e);
             exp.reinit();
             while exp.more() {
+                occt_parallel::tick();
                 if !map_e.contains(exp.current()) {
                     add(&mut lst, Status::NotConnected);
                     break;
@@ -139,6 +142,7 @@ impl WireCheck {
         let me = self.base.shape.clone();
         let mut exp = Explorer::find(s, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -197,6 +201,7 @@ impl WireCheck {
         self.map_ve.clear();
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = exp.current().clone();
             if is_oriented(&e) {
                 match cradoc.iter_mut().find(|(k, _)| k.is_same(&e)) {
@@ -206,6 +211,7 @@ impl WireCheck {
                 map_s.add(&e);
                 let mut expv = Explorer::find(&e, ShapeEnum::Vertex);
                 while expv.more() {
+                    occt_parallel::tick();
                     if is_oriented(expv.current()) {
                         let mut index = self.map_ve.find_index(expv.current());
                         if index == 0 {
@@ -223,6 +229,7 @@ impl WireCheck {
             map_s.clear();
             exp.reinit();
             while exp.more() {
+                occt_parallel::tick();
                 if is_oriented(exp.current()) {
                     break;
                 }
@@ -278,6 +285,7 @@ impl WireCheck {
         let mut nb_oriented = 0;
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             if is_oriented(exp.current()) {
                 nb_oriented += 1;
             }
@@ -295,6 +303,7 @@ impl WireCheck {
         let first_vertex = wexp.current_vertex().clone();
         let mut last_edge = Edge::default();
         while wexp.more() {
+            occt_parallel::tick();
             nb_found += 1;
             last_edge = wexp.current().clone();
             wexp.next()?;
@@ -376,6 +385,7 @@ impl WireCheck {
         let mut the_ref = Shape::default();
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let edg = exp.current().clone();
             if is_oriented(&edg) {
                 map_s.add(&edg);
@@ -383,6 +393,7 @@ impl WireCheck {
                 the_ref = edg.clone();
                 let mut vte = Explorer::find(&edg, ShapeEnum::Vertex);
                 while vte.more() {
+                    occt_parallel::tick();
                     let vto = vte.current().orientation();
                     if vto == Orientation::Forward {
                         vf = vte.current().clone();
@@ -407,6 +418,7 @@ impl WireCheck {
             let nb_ori_no_degen = self.map_ve.extent() as i32;
             let is_go_fwd = !vl.is_null();
             while index < nb_ori_no_degen {
+                occt_parallel::tick();
                 let mut ledge: Vec<Shape> = Vec::new();
                 let ind = if !vl.is_null() {
                     self.map_ve.find_index(&vl)
@@ -433,6 +445,7 @@ impl WireCheck {
                     if !contains || ortmp != orient {
                         let mut vte = Explorer::find(edg, ShapeEnum::Vertex);
                         while vte.more() {
+                            occt_parallel::tick();
                             let vto = vte.current().orientation();
                             if !vl.is_null() {
                                 if vto == Orientation::Forward && vl.is_same(vte.current()) {
@@ -484,6 +497,7 @@ impl WireCheck {
                     let mut found = false;
                     let mut vte = Explorer::find(&ledge[0], ShapeEnum::Vertex);
                     while vte.more() {
+                        occt_parallel::tick();
                         let vto = vte.current().orientation();
                         if !vl.is_null() {
                             if vto == Orientation::Reversed {
@@ -534,6 +548,7 @@ impl WireCheck {
                         if !the_ref.is_same(edg) {
                             let mut vte = Explorer::find(edg, ShapeEnum::Vertex);
                             while vte.more() {
+                                occt_parallel::tick();
                                 if vte.current().orientation() == Orientation::Reversed && v_ref.is_same(vte.current()) {
                                     ledge.push(edg.clone());
                                     break;
@@ -577,6 +592,7 @@ impl WireCheck {
         let mut emap = EqualMap::default();
         let mut it = TIterator::of(&me);
         while it.more() {
+            occt_parallel::tick();
             if it.value().shape_type() == ShapeEnum::Edge {
                 emap.add(it.value());
             }
@@ -642,6 +658,7 @@ impl WireCheck {
                     let mut localok = false;
                     let mut ev = Explorer::find(&e1, ShapeEnum::Vertex);
                     while !localok && ev.more() {
+                        occt_parallel::tick();
                         let vtt = Vertex::from_shape_unchecked(ev.current().clone());
                         let mut tolvtt = tool::tolerance_vertex(&vtt)?;
                         tolvtt *= tolvtt;
@@ -700,12 +717,14 @@ impl WireCheck {
                 let mut vmap = MapOfShape::new();
                 let mut it = TIterator::of(&e1);
                 while it.more() {
+                    occt_parallel::tick();
                     vmap.add(it.value());
                     it.next();
                 }
                 let mut common: Vec<Vertex> = Vec::new();
                 let mut it = TIterator::of(&e2);
                 while it.more() {
+                    occt_parallel::tick();
                     if vmap.contains(it.value()) {
                         common.push(Vertex::from_shape_unchecked(it.value().clone()));
                     }
@@ -777,6 +796,7 @@ impl WireCheck {
                             let tole1 = bt::tolerance_edge(&e1);
                             let mut k = 2;
                             while localok && k < 9 {
+                                occt_parallel::tick();
                                 let u = vpara1 + k as f64 * du1;
                                 let p1 = p3d_of(&c3_1, &c1, u)?;
                                 if lig.distance(&p1) > tole1 * 2.0 {
@@ -789,6 +809,7 @@ impl WireCheck {
                             let tole2 = bt::tolerance_edge(&e2);
                             let mut k = 2;
                             while localok && k < 9 {
+                                occt_parallel::tick();
                                 let u = vpara2 + k as f64 * du2;
                                 let p2 = p3d_of(&c3_2, &c2, u)?;
                                 if lig.distance(&p2) > tole2 * 2.0 {
@@ -872,6 +893,7 @@ impl WireCheck {
 fn propagate(map_ve: &MapVE, edg: &Shape, map_e: &mut MapOfShape) {
     let mut current = vec![edg.clone()];
     loop {
+        occt_parallel::tick();
         let mut next: Vec<Shape> = Vec::new();
         for edge in &current {
             if !map_e.contains(edge) {
@@ -879,6 +901,7 @@ fn propagate(map_ve: &MapVE, edg: &Shape, map_e: &mut MapOfShape) {
             }
             let mut ex = Explorer::find(edge, ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let indv = map_ve.find_index(ex.current());
                 if indv != 0 {
                     for e in map_ve.find_from_index(indv) {
@@ -1046,6 +1069,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
     let mut closed_edges = MapOfShape::new();
     let mut exp = Explorer::find(face, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(exp.current().clone());
         exp.next();
         if not_seams.contains(&e) {
@@ -1071,6 +1095,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
     for seam in &seams {
         let mut ev = Explorer::find(seam, ShapeEnum::Vertex);
         while ev.more() {
+            occt_parallel::tick();
             let vtx = ev.current().clone();
             ev.next();
             if is_oriented(&vtx) && vtx.is_same(vertex) {

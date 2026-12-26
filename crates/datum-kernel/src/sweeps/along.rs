@@ -6,6 +6,7 @@ use occt_brepbuilder::MakeEdge;
 use occt_brepfill::api::MakePipeShell;
 use occt_geom::{BSplineCurve, Curve, GeomCurve, HCurve};
 use occt_gp::{Pnt, Vec3};
+use occt_parallel::work;
 use occt_topo::top_exp::{first_vertex, last_vertex};
 use occt_topo::{Edge, Shape};
 
@@ -195,6 +196,7 @@ pub(super) fn swept(
     let stations = (0..=n_stations).map(|k| station(parameter(k)));
     let mut stations = stations.collect::<Answer<Vec<Station>>>()?;
     for s in &stations {
+        work::tick();
         if !varying {
             profile.require_no_fold(s)?;
             continue;
@@ -295,8 +297,10 @@ fn cuts(
     let mut inner = knots[1..knots.len() - 1].iter().peekable();
     let mut work = vec![0.0];
     for (k, pair) in stations.windows(2).enumerate() {
+        work::tick();
         let mut passed = 0;
         while inner.next_if(|&&knot| knot <= pair[1].u).is_some() {
+            work::tick();
             passed += 1;
         }
         let turned = pair[0].d1.angle(&pair[1].d1)?;
@@ -309,6 +313,7 @@ fn cuts(
     }
     let mut cuts = vec![0];
     for j in 1..n {
+        work::tick();
         let share = work[last] * j as f64 / n as f64;
         let k = work.partition_point(|w| *w < share);
         cuts.push(k.max(cuts[j - 1] + 1).min(last - (n - j)));

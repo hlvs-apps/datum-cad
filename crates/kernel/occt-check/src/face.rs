@@ -108,6 +108,7 @@ impl FaceCheck {
         let me = self.base.shape.clone();
         let mut exp = Explorer::find(s, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -179,6 +180,7 @@ impl FaceCheck {
         let face = Face::from_shape_unchecked(me.clone());
         let mut exp1 = Explorer::find(&me.oriented(Orientation::Forward), ShapeEnum::Wire);
         while exp1.more() {
+            occt_parallel::tick();
             if self.imb_find(exp1.current()).is_none() {
                 self.map_imb.push((exp1.current().clone(), Vec::new()));
             } else {
@@ -192,10 +194,12 @@ impl FaceCheck {
         let mut map_box: BoxMap = Vec::new();
         let mut exp1 = Explorer::find(&me, ShapeEnum::Wire);
         while exp1.more() {
+            occt_parallel::tick();
             let wire = exp1.current().clone();
             let mut box_w = BndBox2d::default();
             let mut exp2 = Explorer::find(&wire, ShapeEnum::Edge);
             while exp2.more() {
+                occt_parallel::tick();
                 let edge = Edge::from_shape_unchecked(exp2.current().clone());
                 let (pc, mut first, mut last) = curve_on_surface(&edge, &face)?;
                 load(&mut c, pc)?;
@@ -217,9 +221,11 @@ impl FaceCheck {
         let nbwire = self.map_imb.len();
         let mut index = 1;
         while index < nbwire {
+            occt_parallel::tick();
             let mut exp1 = Explorer::find(&me, ShapeEnum::Wire);
             let mut indexbis = 0;
             while exp1.more() {
+                occt_parallel::tick();
                 indexbis += 1;
                 if indexbis == index {
                     break;
@@ -234,6 +240,7 @@ impl FaceCheck {
             }
             exp1.next();
             while exp1.more() {
+                occt_parallel::tick();
                 let wir2 = exp1.current().clone();
                 exp1.next();
                 if let Some(b) = box_seek(&map_box, &wir2) {
@@ -276,6 +283,7 @@ impl FaceCheck {
         let mut wire_boxes: BoxMap = Vec::new();
         let mut exp1 = Explorer::find(&forward_face, ShapeEnum::Wire);
         while exp1.more() {
+            occt_parallel::tick();
             let w = Wire::from_shape_unchecked(exp1.current().clone());
             if let Some(b) = compute_wire_uv_bounds(&forward_face, &w)? {
                 box_bind(&mut wire_boxes, &w, b);
@@ -285,6 +293,7 @@ impl FaceCheck {
         let builder = Builder;
         let mut exp1 = Explorer::find(&forward_face, ShapeEnum::Wire);
         while exp1.more() {
+            occt_parallel::tick();
             let wir1 = exp1.current().clone();
             exp1.next();
             let mut new_face = me.empty_copied();
@@ -303,6 +312,7 @@ impl FaceCheck {
             let box1 = box_seek(&wire_boxes, &wir1).cloned();
             let mut exp2 = Explorer::find(&forward_face, ShapeEnum::Wire);
             while exp2.more() {
+                occt_parallel::tick();
                 let wir2 = exp2.current().clone();
                 exp2.next();
                 if wir2.is_same(&wir1) {
@@ -381,6 +391,7 @@ impl FaceCheck {
         let fwd = me.oriented(Orientation::Forward);
         let mut exp = Explorer::find(&fwd, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let wir = exp.current().clone();
             exp.next();
             match &wext {
@@ -418,12 +429,14 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
     let mut map_w1 = MapOfShape::new();
     let mut exp1 = Explorer::find(wir1, ShapeEnum::Vertex);
     while exp1.more() {
+        occt_parallel::tick();
         map_w1.add(exp1.current());
         exp1.next();
     }
     let mut common: Vec<Vertex> = Vec::new();
     let mut exp2 = Explorer::find(wir2, ShapeEnum::Vertex);
     while exp2.more() {
+        occt_parallel::tick();
         if map_w1.contains(exp2.current()) {
             common.push(Vertex::from_shape_unchecked(exp2.current().clone()));
         }
@@ -442,6 +455,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
     let mut d2 = Domain::default();
     let mut exp1 = Explorer::find(wir1, ShapeEnum::Edge);
     while exp1.more() {
+        occt_parallel::tick();
         let edg1 = Edge::from_shape_unchecked(exp1.current().clone());
         exp1.next();
         let (pc1, mut first1, mut last1) = curve_on_surface(&edg1, f)?;
@@ -461,6 +475,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
         }
         let mut exp2 = Explorer::find(wir2, ShapeEnum::Edge);
         while exp2.more() {
+            occt_parallel::tick();
             let edg2 = Edge::from_shape_unchecked(exp2.current().clone());
             exp2.next();
             if edg1.is_same(&edg2) {
@@ -550,6 +565,7 @@ fn compute_wire_uv_bounds(f: &Face, w: &Wire) -> Result<Option<BndBox2d>> {
     let mut bx = BndBox2d::default();
     let mut exp = Explorer::find(w, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(exp.current().clone());
         exp.next();
         let (pc, first, last) = curve_on_surface(&e, f)?;
@@ -575,6 +591,7 @@ fn compute_wire_uv_bounds(f: &Face, w: &Wire) -> Result<Option<BndBox2d>> {
 fn is_inside(w: &Shape, bien_oriente: bool, fclass: &FClass2d, f: &Face) -> Result<bool> {
     let mut exp = Explorer::find(w, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(exp.current().clone());
         exp.next();
         let (c2d, first, last) = curve_on_surface(&e, f)?;
@@ -614,6 +631,7 @@ fn check_thin(w: &Shape, f: &Shape) -> Result<bool> {
     let mut le: Vec<Edge> = Vec::new();
     let mut exp = Explorer::find(w, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         le.push(Edge::from_shape_unchecked(exp.current().clone()));
         exp.next();
     }

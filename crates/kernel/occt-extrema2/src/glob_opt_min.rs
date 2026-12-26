@@ -329,6 +329,7 @@ impl GlobOptMin {
         let mut is_reached = false;
         self.x[j] = self.a[j] + self.e1;
         while !is_reached {
+            occt_parallel::tick();
             if self.x[j] > self.b[j] {
                 self.x[j] = self.b[j];
                 is_reached = true;

@@ -390,8 +390,10 @@ impl ShapeFixIntersectionTool {
         let mut nb_replaced = 0;
         let mut num1 = 1;
         while num1 < sewd.nb_edges() && *nb_split < 30 {
+            occt_parallel::tick();
             let mut num2 = num1 + 2;
             while num2 <= sewd.nb_edges() && *nb_split < 30 {
+                occt_parallel::tick();
                 let Some(step) = self.self_pair(&ctx, sewd, face, &sas, &mut boxes, &mut num1, &mut num2, &mut max_tol_vert, nb_split, nb_cut, nb_removed, &mut nb_replaced)? else {
                     return Ok(false);
                 };
@@ -743,9 +745,11 @@ impl ShapeFixIntersectionTool {
                 let mut pair = WirePair { nb_modif: 0, nb_replaced: 0, has_modif: false, max_tol_vert };
                 let mut num1 = 1;
                 while num1 <= sewd1.nb_edges() && pair.nb_modif < 30 {
+                    occt_parallel::tick();
                     let edge1 = sewd1.edge(num1);
                     let mut num2 = 1;
                     while num2 <= sewd2.nb_edges() && pair.nb_modif < 30 {
+                        occt_parallel::tick();
                         if let Step::Break = self.wires_pair(&ctx, &mut sewd1, &mut sewd2, face, &sas, boxes1, boxes2, &edge1, &mut num1, &mut num2, &mut pair)? {
                             break;
                         }

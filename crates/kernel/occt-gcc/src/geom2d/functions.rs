@@ -101,6 +101,7 @@ impl<'a> FunctionTanCirCu<'a> {
         let mut x = first + step / 2.0;
         let mut loc = XY::new(0.0, 0.0);
         while x <= last && step > 0.0 {
+            occt_parallel::tick();
             loc += curve.value(x)?.xy();
             x += step;
         }

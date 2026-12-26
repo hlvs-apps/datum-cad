@@ -10,6 +10,7 @@ use occt_convert::ParameterisationType;
 use occt_geom::{BSplineSurface, Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_geomfill::geomlib::planar_surface;
 use occt_gp::{Pnt2d, XYZ};
+use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{PolygonOnTriangulation, Triangulation};
 use occt_topo::{Edge, Explorer, Location, ShapeEnum, Vertex};
@@ -56,6 +57,7 @@ pub(crate) fn flat(face: &MeshedFace) -> Answer<Option<Flat>> {
     let mesh = face.mesh.read();
     let mut side = 0.0;
     for t in &mesh.triangles {
+        work::tick();
         let [a, b, c] = t.map(|n| mesh.nodes[n - 1].xyz());
         let across = (b - a).crossed(c - a);
         let (size, along) = (across.modulus(), across.dot(normal));
@@ -94,6 +96,7 @@ pub(crate) fn tolerance(face: &MeshedFace) -> f64 {
 
 fn untrimmed(mut surface: &HSurface) -> &HSurface {
     while let Surface::RectangularTrimmed(t) = &**surface {
+        work::tick();
         surface = t.basis_surface();
     }
     surface
@@ -124,6 +127,7 @@ fn lines(
 fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
     let mut worst = 0.0_f64;
     for (edge, line) in lines(face) {
+        work::tick();
         let (Some(line), Some(curve)) = (line, tool::curve_transformed(&edge)?.0) else {
             return Ok(None);
         };
@@ -144,6 +148,7 @@ fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
 fn off_the_chords(curve: &HCurve, places: &[f64], corners: &[XYZ]) -> Answer<Option<f64>> {
     let mut curve = curve;
     while let Curve::Trimmed(t) = &**curve {
+        work::tick();
         curve = t.basis_curve();
     }
     let on: Vec<XYZ> = (places.iter())
@@ -218,6 +223,7 @@ fn hulls(curve: &HCurve, places: &[f64], on: &[XYZ]) -> Answer<Option<Vec<f64>>>
     }
     let mut out = Vec::with_capacity(places.len() - 1);
     for (t, ends) in places.windows(2).zip(on.windows(2)) {
+        work::tick();
         let (low, high) = (nearest(t[0].min(t[1])), nearest(t[0].max(t[1])));
         let piece = &poles[degree * low..=degree * high];
         let along = ends[1] - ends[0];
@@ -243,12 +249,14 @@ fn hulls(curve: &HCurve, places: &[f64], on: &[XYZ]) -> Answer<Option<Vec<f64>>>
 fn outline_measured(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
     let mut worst = 0.0_f64;
     for (edge, line) in lines(face) {
+        work::tick();
         let Some(line) = line else {
             return Ok(None);
         };
         let curve = BRepAdaptorCurve::new(&edge)?;
         let mut off = line.deflection;
         for (n, t) in line.nodes.windows(2).zip(line.parameters.windows(2)) {
+            work::tick();
             let (a, b) = (mesh.nodes[n[0] - 1].xyz(), mesh.nodes[n[1] - 1].xyz());
             for part in [0.25, 0.5, 0.75] {
                 let p = curve.d0(t[0] + part * (t[1] - t[0]))?.xyz();
@@ -334,7 +342,9 @@ impl Bends {
                 let vs = patches(&net.v, low.1, high.1)?;
                 let mut most = [0.0_f64; 3];
                 for i in us {
+                    work::tick();
                     for bend in &net.bends[i * (net.v.len() - 1)..][vs.clone()] {
+                        work::tick();
                         most = std::array::from_fn(|k| most[k].max(bend[k]));
                     }
                 }
@@ -387,12 +397,16 @@ impl Net {
         let pole = |i: usize, j: usize| s.poles()[i * wide + j].xyz();
         let mut bends = Vec::with_capacity((u.len() - 1) * (v.len() - 1));
         for (i, du) in u.windows(2).map(|t| t[1] - t[0]).enumerate() {
+            work::tick();
             for (j, dv) in v.windows(2).map(|t| t[1] - t[0]).enumerate() {
+                work::tick();
                 let at = |a: usize, b: usize| pole(i * p + a, j * q + b);
                 let mut most = [0.0_f64; 3];
                 let mut see = |k: usize, d: XYZ| most[k] = most[k].max(d.square_modulus());
                 for a in 0..=p {
+                    work::tick();
                     for b in 0..=q {
+                        work::tick();
                         if a + 2 <= p {
                             see(0, at(a + 2, b) - at(a + 1, b) * 2.0 + at(a, b));
                         }
@@ -420,6 +434,7 @@ impl Net {
 fn cut(knots: &[f64], size: f64, most: usize) -> Vec<f64> {
     let mut out = vec![knots[0]];
     for span in knots.windows(2) {
+        work::tick();
         let long = span[1] - span[0];
         let finest = long / (1e3 * occt_gp::precision::p_confusion());
         let pieces = (long / size).ceil().min(finest).clamp(1.0, most as f64) as usize;
@@ -500,6 +515,7 @@ impl<'a> Curved<'a> {
             .collect::<Answer<_>>()?;
         let mut out = Vec::with_capacity(mesh.triangles.len());
         for t in &mesh.triangles {
+            work::tick();
             let room = limit - self.around;
             let Some(off) = self.piece(t.map(|n| corners[n - 1]), room, DEPTH)? else {
                 return Ok(None);

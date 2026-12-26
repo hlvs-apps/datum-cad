@@ -174,6 +174,7 @@ impl Batten {
         let angle_min = 2.0 * PI / 100.0; // full passage should not cost more than 100 steps.
 
         while ok && !end {
+            occt_parallel::tick();
             let (old, new) = (self.old, self.new);
             let mut dangle1 = new.angle1 - old.angle1;
             let mut dangle2 = new.angle2 - old.angle2;
@@ -390,6 +391,7 @@ impl Batten {
         let mut nb_knots = k as i32;
         let val_angles = a1.abs() + a2.abs() + 2.0 * (a2 - a1).abs();
         while val_angles > f64::from((2 * (nb_knots - 2) + 1) * (1 + 2 * nb_knots)) {
+            occt_parallel::tick();
             nb_knots += nb_knots - 1;
         }
         if nb_knots != k as i32 {

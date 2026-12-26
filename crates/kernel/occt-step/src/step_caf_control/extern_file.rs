@@ -24,6 +24,7 @@ pub fn path_beside(main: &str, name: &str) -> String {
     let slashes = name.replace('\\', "/");
     let mut parts = slashes.split('/').filter(|p| !p.is_empty()).peekable();
     while parts.next_if_eq(&"..").is_some() {
+        occt_parallel::tick();
         folder = match folder {
             Some(f) if !f.is_empty() => Some(f.rfind('/').map_or("", |i| &f[..i])),
             // There is no folder above.

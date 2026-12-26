@@ -109,6 +109,7 @@ impl LinkTopoBilo {
         let mut exp = occt_topo::Explorer::find(s, ShapeEnum::Wire);
         let mut ind_contour = 1;
         while exp.more() {
+            occt_parallel::tick();
             l.link_to_wire(&Wire::from_shape_unchecked(exp.current().clone()), explo, ind_contour, bilo)?;
             exp.next();
             ind_contour += 1;
@@ -120,6 +121,7 @@ impl LinkTopoBilo {
         let mut topo_seq: Vec<Edge> = Vec::new();
         let mut exp = WireExplorer::new(w)?;
         while exp.more() {
+            occt_parallel::tick();
             topo_seq.push(exp.current().clone());
             exp.next()?;
         }

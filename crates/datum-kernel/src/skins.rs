@@ -9,6 +9,7 @@ use occt_brepextrema::nearest::{within, Body};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{CurveType, Surface, SurfaceType};
 use occt_gp::{Ax2, Pnt, Trsf, Vec3, XYZ};
+use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, pnt};
 use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors, vertices};
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
@@ -44,6 +45,7 @@ pub(crate) fn remedy_for(operands: &[&Shape]) -> &'static str {
     let is_of_triangles = |s: &&Shape| {
         let (mut faces, mut edges) = (0, 0);
         for face in Explorer::find(s, ShapeEnum::Face) {
+            work::tick();
             let surface =
                 occt_topo::brep::tool::surface(&Face::from_shape_unchecked(face.clone())).0;
             if !surface.is_some_and(|s| matches!(*s, Surface::Plane(_))) {
@@ -76,6 +78,7 @@ struct Skin {
 pub(crate) fn runs_through_itself(group: &Shape) -> Answer<bool> {
     let (mut places, mut triangles) = (Vec::new(), Vec::new());
     for face in Explorer::find(group, ShapeEnum::Face) {
+        work::tick();
         let Some(corners) = corners_of(&face)? else {
             return Ok(false);
         };
@@ -103,9 +106,11 @@ pub(crate) fn bodies_of(group: &Shape, overlap: bool) -> Answer<Result<Vec<Shape
     let (mut corners, mut places) = (IndexedMapOfShape::new(), Vec::new());
     let mut skins = Vec::new();
     for surface in &surfaces {
+        work::tick();
         let shell: Shape = Builder.make_shell().into();
         let mut triangles = Some(Vec::new());
         for &k in surface {
+            work::tick();
             let face = faces.find_key(k + 1);
             Builder.add(&shell, face)?;
             let corners_of = corners_of(face)?;
@@ -153,7 +158,9 @@ fn solids_of(
     let is_cavity = |k: usize| skins[k].volume < 0.0;
     let mut around: Vec<Option<usize>> = vec![None; skins.len()];
     for k in 0..skins.len() {
+        work::tick();
         for o in k + 1..skins.len() {
+            work::tick();
             let stand = match (&meshes[k], &meshes[o]) {
                 (Some(a), Some(b)) => a.to(b).0,
                 _ => stand_of(&skins[k], &skins[o])?,
@@ -180,11 +187,13 @@ fn solids_of(
     let mut solids: BTreeMap<usize, Shape> = BTreeMap::new();
     let mut turned: BTreeMap<usize, Shape> = BTreeMap::new();
     for (k, skin) in skins.iter().enumerate().filter(|(k, _)| !is_cavity(*k)) {
+        work::tick();
         let solid: Shape = Builder.make_solid().into();
         Builder.add(&solid, &skin.shell)?;
         solids.insert(k, solid);
     }
     for (k, skin) in skins.iter().enumerate().filter(|(k, _)| is_cavity(*k)) {
+        work::tick();
         let Some(solid) = around[k].and_then(|outer| solids.get(&outer)) else {
             if overlap || around[k].is_some() {
                 return Ok(Err(NO_CAVITY));
@@ -220,6 +229,7 @@ fn stand_of(a: &Skin, b: &Skin) -> Answer<Stand> {
         Builder.add(&solid, &turned)?;
         let mut side = SolidClassifier::new(&solid)?;
         for v in Explorer::find(&inner.shell, ShapeEnum::Vertex).take(1) {
+            work::tick();
             side.perform(&pnt(&Vertex::from_shape_unchecked(v)), 1e-7)?;
         }
         Ok(side.state() == State::In)
@@ -236,6 +246,7 @@ fn surfaces_of(group: &Shape, faces: &IndexedMapOfShape) -> Answer<Result<Vec<Ve
     let mut joined: Vec<usize> = (0..faces.extent()).collect();
     fn first(joined: &mut [usize], mut i: usize) -> usize {
         while joined[i] != i {
+            work::tick();
             joined[i] = joined[joined[i]];
             i = joined[i];
         }
@@ -255,6 +266,7 @@ fn surfaces_of(group: &Shape, faces: &IndexedMapOfShape) -> Answer<Result<Vec<Ve
         false,
     );
     for k in 1..=at_edges.extent() {
+        work::tick();
         let edge = Edge::from_shape_unchecked(at_edges.find_key(k).clone());
         if degenerated(&edge) {
             continue;
@@ -273,6 +285,7 @@ fn surfaces_of(group: &Shape, faces: &IndexedMapOfShape) -> Answer<Result<Vec<Ve
     }
     let mut surfaces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for k in 0..faces.extent() {
+        work::tick();
         surfaces.entry(first(&mut joined, k)).or_default().push(k);
     }
     Ok(Ok(surfaces.into_values().collect()))
@@ -291,6 +304,7 @@ fn with_material_between(edge: &Edge, faces: &[Shape]) -> Answer<Vec<(Shape, Sha
     // Where each face leaves the edge, as an angle: those with their material behind them, and before them.
     let (mut opens, mut closes) = (Vec::new(), Vec::new());
     for face in faces {
+        work::tick();
         let on = Face::from_shape_unchecked(face.clone());
         let surface = BRepAdaptorSurface::new(&on, false)?;
         if surface.get_type() != SurfaceType::Plane {
@@ -305,6 +319,7 @@ fn with_material_between(edge: &Edge, faces: &[Shape]) -> Answer<Vec<(Shape, Sha
             normal.reverse();
         }
         for side in Explorer::find(face, ShapeEnum::Edge).filter(|e| e.is_same(edge)) {
+            work::tick();
             // The face lies to the left of its boundary, seen against its normal.
             let forward = side.orientation() == Orientation::Forward;
             let into = Vec3::from_dir(&normal).crossed(&Vec3::from_dir(&axis));
@@ -317,6 +332,7 @@ fn with_material_between(edge: &Edge, faces: &[Shape]) -> Answer<Vec<(Shape, Sha
     let mut pairs = Vec::new();
     let mut taken = vec![false; closes.len()];
     for (face, from) in &opens {
+        work::tick();
         let turn = |k: &usize| {
             let turn = (closes[*k].1 - from).rem_euclid(TAU);
             // (No material between them, so all around them.)
@@ -347,6 +363,7 @@ pub(crate) fn corners_of(face: &Shape) -> Answer<Option<[Vertex; 3]>> {
     let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), false)?;
     let mut sides = Vec::new();
     for edge in Explorer::find(face, ShapeEnum::Edge) {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge);
         if sides.len() == 3 || BRepAdaptorCurve::new(&edge)?.get_type() != CurveType::Line {
             return Ok(None);

@@ -21,6 +21,7 @@ use occt_mesh::model_builder::ShapeVisitor;
 use occt_mesh::model_healer::heal_model;
 use occt_mesh::model_pre_processor::pre_process_model;
 use occt_mesh::MeshAlgo;
+use occt_parallel::work;
 use occt_topo::brep::{tool, Continuity};
 use occt_topo::top_exp::{map_shapes, map_shapes_and_ancestors};
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
@@ -153,11 +154,13 @@ impl ToLocal {
             Surface::Torus(s) => s.set_location(self.point(s.position().location())),
             Surface::BSpline(s) => {
                 for (i, j) in net(s.nb_u_poles(), s.nb_v_poles()) {
+                    work::tick();
                     s.set_pole(i, j, self.point(&s.pole(i, j)?));
                 }
             }
             Surface::Bezier(s) => {
                 for (i, j) in net(s.nb_u_poles(), s.nb_v_poles()) {
+                    work::tick();
                     s.set_pole(i, j, self.point(&s.pole(i, j)?))?;
                 }
             }
@@ -176,11 +179,13 @@ impl ToLocal {
             Curve::Parabola(c) => c.set_location(self.point(c.position().location())),
             Curve::BSpline(c) => {
                 for i in 1..=c.nb_poles() {
+                    work::tick();
                     c.set_pole(i, self.point(&c.pole(i)?))?;
                 }
             }
             Curve::Bezier(c) => {
                 for i in 1..=c.nb_poles() {
+                    work::tick();
                     c.set_pole(i, self.point(&c.pole(i)?))?;
                 }
             }
@@ -258,6 +263,7 @@ struct LocalFace {
 fn border_of(model: &ModelData, k: usize) -> Vec<usize> {
     let mut out = Vec::new();
     for &(edge, _) in model.faces[k].wires.iter().flat_map(|w| &w.edges) {
+        work::tick();
         if !out.contains(&edge) {
             out.push(edge);
         }
@@ -282,16 +288,20 @@ impl LocalFace {
         model.add_face(face.oriented(Orientation::Forward));
         let border = border_of(&m.model, k);
         for &e in &border {
+            work::tick();
             let from = &m.model.edges[e];
             // The mesher looks at the points of an edge and at its tolerance, not at the edge itself.
             let blank = Builder.make_edge(None, rounded_up(tool::tolerance_edge(&from.edge)));
             let mut edge = EdgeData::new(blank);
             for (p, t) in from.curve.points.iter().zip(numbers()) {
+                work::tick();
                 edge.curve.add_point(local.point(p), t);
             }
             for side in from.pcurves.iter().filter(|side| side.face_idx == k) {
+                work::tick();
                 let to = edge.add_pcurve(0, side.orientation);
                 for (uv, t) in side.points.iter().zip(numbers()) {
+                    work::tick();
                     edge.pcurves[to].add_point(*uv, t);
                 }
             }
@@ -299,9 +309,11 @@ impl LocalFace {
         }
         round_parameters(&mut model.edges);
         for wire in &from.wires {
+            work::tick();
             let mut to = WireData::new(Wire::default());
             to.status = wire.status;
             for &(edge, orientation) in &wire.edges {
+                work::tick();
                 let at = border.iter().position(|&e| e == edge);
                 to.add_edge(at.unwrap_or_default(), orientation);
             }
@@ -320,9 +332,11 @@ impl LocalFace {
         put(self.model.faces[0].deflection.to_bits());
         put(self.model.edges.len() as u64);
         for edge in &self.model.edges {
+            work::tick();
             put(tool::tolerance_edge(&edge.edge).to_bits());
             put(edge.curve.len() as u64);
             for p in &edge.curve.points {
+                work::tick();
                 p.xyz()
                     .to_array()
                     .into_iter()
@@ -330,18 +344,22 @@ impl LocalFace {
             }
             put(edge.pcurves.len() as u64);
             for side in &edge.pcurves {
+                work::tick();
                 put(side.orientation as u64);
                 put(side.len() as u64);
                 for uv in &side.points {
+                    work::tick();
                     put(uv.x().to_bits());
                     put(uv.y().to_bits());
                 }
             }
         }
         for wire in &self.model.faces[0].wires {
+            work::tick();
             put(u64::from(wire.status.cast_unsigned()));
             put(wire.edges.len() as u64);
             for &(edge, orientation) in &wire.edges {
+                work::tick();
                 put(edge as u64);
                 put(orientation as u64);
             }
@@ -388,12 +406,15 @@ impl LocalFace {
         let mut on_border = vec![INSIDE; mesh.nodes.len()];
         let mut first = vec![0_u32];
         for edge in &self.model.edges {
+            work::tick();
             first.push(first[first.len() - 1] + edge.curve.len() as u32);
         }
         // (A node on several edges belongs to the first one.)
         for (edge, first) in self.model.edges.iter().zip(&first) {
             for side in &edge.pcurves {
+                work::tick();
                 for (i, &node) in (0..).zip(&side.indices) {
+                    work::tick();
                     if node != 0 && on_border[node - 1] == INSIDE {
                         on_border[node - 1] = first + i;
                     }
@@ -408,6 +429,7 @@ impl LocalFace {
         };
         let mut inner = out.border;
         for ((&node, p), normal) in drawn.nodes.iter().zip(&drawn.points).zip(&drawn.normals) {
+            work::tick();
             if on_border[node - 1] == INSIDE {
                 out.nodes.push(inner);
                 inner += 1;
@@ -479,11 +501,13 @@ impl Drawing {
         let mut out = Drawing::default();
         let mut vertex = vec![None; mesh.nodes.len()];
         for (k, uv) in mesh.uv_nodes.iter().enumerate() {
+            work::tick();
             if let Some(normal) = outward_normal(&surface, *uv, reach, reversed)? {
                 vertex[k] = Some(out.add(k + 1, mesh.nodes[k].xyz(), normal));
             }
         }
         for &[a, b, c] in &mesh.triangles {
+            work::tick();
             let t = if reversed { [a, c, b] } else { [a, b, c] };
             let [p, q, r] = t.map(|n| mesh.nodes[n - 1].xyz());
             let cross = (q - p).crossed(r - p);
@@ -751,11 +775,13 @@ pub fn new_display_model(
         let mut model = ModelData::new(shape.clone());
         let mut visitor = ShapeVisitor::new(&mut model);
         for (k, face) in faces.iter().enumerate() {
+            work::tick();
             let face = Face::from_shape_unchecked(face.clone());
             if !tool::is_geometric_face(&face) {
                 fail!("face {k} could not be meshed");
             }
             for edge in Explorer::find(&face, ShapeEnum::Edge) {
+                work::tick();
                 visitor.visit_edge(&Edge::from_shape_unchecked(edge));
             }
             visitor.visit_face(&face.oriented(Orientation::Forward))?;
@@ -798,15 +824,18 @@ pub fn display_body(m: &DisplayModel) -> Result<BodyRaw> {
         let ordinal = |edge: &Edge| m.edges.find_index(edge) - 1;
         let mut lines = vec![None; m.edges.extent()];
         for edge in &m.model.edges {
+            work::tick();
             lines[ordinal(&edge.edge)] = Some(edge);
         }
         let mut seam = vec![false; m.edges.extent()];
         for k in 0..m.faces.extent() {
+            work::tick();
             let face = m.face(k as u32);
             out.anchors.extend(anchor_of(&face)?.to_array());
             let border = border_of(&m.model, k);
             out.border_counts.push(border.len() as u32);
             for edge in border.iter().map(|&e| &m.model.edges[e].edge) {
+                work::tick();
                 out.border_edges.push(ordinal(edge) as u32);
                 seam[ordinal(edge)] |= tool::is_closed_on_face(edge, &face);
             }
@@ -824,6 +853,7 @@ pub fn display_body(m: &DisplayModel) -> Result<BodyRaw> {
             .collect();
         let edges = of_each(m.edges.extent(), |k| m.edge_facts(k, &on[k]))?;
         for (k, mut edge) in edges.into_iter().enumerate() {
+            work::tick();
             let points = match lines[k] {
                 Some(line) => line.curve.points.clone(),
                 None if edge.degenerate => Vec::new(),

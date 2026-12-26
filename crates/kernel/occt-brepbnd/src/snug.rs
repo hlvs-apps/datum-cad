@@ -67,6 +67,7 @@ fn add_close_to(s: &Shape, b: &mut BndBox, close: Close) -> Result<()> {
             Some(within) => Explorer::new(s, kind, within),
         };
         while all.more() {
+            occt_parallel::tick();
             if let Some(number) = parts.number(all.current())? {
                 let [low, high] = parts.all[number].limits;
                 plain.update(low[0], low[1], low[2], high[0], high[1], high[2]);
@@ -216,6 +217,7 @@ impl Parts {
         let mut reached = f64::NEG_INFINITY;
         let mut count = 0;
         while let Some(piece) = pieces.pop() {
+            occt_parallel::tick();
             count += 1;
             if piece.bound <= reached + room || count > self.close.most {
                 return Ok(piece.bound.max(reached));
@@ -307,6 +309,7 @@ impl Parts {
                 form.tolerance = if self.close.tolerances { bt::tolerance_face(&f) } else { 0.0 };
                 let mut edges = Explorer::find(f.as_shape(), ShapeEnum::Edge);
                 while edges.more() {
+                    occt_parallel::tick();
                     form.edges.extend(self.number(edges.current())?);
                     edges.next();
                 }
@@ -573,6 +576,7 @@ impl Knots {
         let (first, last) = (self.degree, self.flat.len().checked_sub(self.degree + 2)?);
         let mut span = (self.flat.partition_point(|k| *k <= middle)).checked_sub(1)?.clamp(first, last);
         while span > first && self.flat[span + 1] <= self.flat[span] {
+            occt_parallel::tick();
             span -= 1;
         }
         Some(span)

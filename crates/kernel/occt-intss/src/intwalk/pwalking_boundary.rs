@@ -282,6 +282,7 @@ impl PWalking<'_> {
         let mut nb_iter = 20;
         let mut status;
         loop {
+            occt_parallel::tick();
             nb_iter -= 1;
             status = self.distance_minimize_by_gradient(s1, s2, &mut pnt, None)?;
             if status && !adjust_to_domain(&mut pnt[..], &low, &upp) {
@@ -331,9 +332,11 @@ impl PWalking<'_> {
         // coincident points to measure the turn and removing "middle" points in favour of the boundary point.
         if is_the_first {
             while self.line.nb_points() > 1 {
+                occt_parallel::tick();
                 let nb_pnts = self.line.nb_points();
                 let mut p_ind = 1;
                 while p_ind <= nb_pnts {
+                    occt_parallel::tick();
                     ap1 = *self.line.value(p_ind).value();
                     if ap1.square_distance(&p_int) > precision::square_confusion() {
                         break;
@@ -342,6 +345,7 @@ impl PWalking<'_> {
                 }
                 p_ind += 1;
                 while p_ind <= nb_pnts {
+                    occt_parallel::tick();
                     ap2 = *self.line.value(p_ind).value();
                     if ap1.square_distance(&ap2) > precision::square_confusion() {
                         break;
@@ -366,11 +370,13 @@ impl PWalking<'_> {
             Ok(true)
         } else {
             while self.line.nb_points() > 1 {
+                occt_parallel::tick();
                 let nb_pnts = self.line.nb_points();
                 let mut p_prev = Pnt::default();
                 let mut p_curr = Pnt::default();
                 let mut p_ind = nb_pnts;
                 while p_ind > 0 {
+                    occt_parallel::tick();
                     p_curr = *self.line.value(p_ind).value();
                     if p_curr.square_distance(&p_int) > precision::square_confusion() {
                         break;
@@ -379,6 +385,7 @@ impl PWalking<'_> {
                 }
                 p_ind -= 1;
                 while p_ind > 0 {
+                    occt_parallel::tick();
                     p_prev = *self.line.value(p_ind).value();
                     if p_curr.square_distance(&p_prev) > precision::square_confusion() {
                         break;
@@ -478,12 +485,14 @@ impl PWalking<'_> {
         let mut is_precise = false;
         let mut nb_points_prev = 0;
         while nb_points < min_nb_points && nb_points != nb_points_prev {
+            occt_parallel::tick();
             nb_points_prev = nb_points;
             // One point into every gap between neighbours.
             let ends: Vec<_> = (1..=nb_points).map(|i| self.line.value(i).parameters()).collect();
             let (mut gap, mut added) = (0, 0);
             let (mut known, mut middles) = (0, Vec::new().into_iter());
             while gap + 1 < ends.len() {
+                occt_parallel::tick();
                 // No gap depends on another one: idle cores look into the next ones, as many as points are missing.
                 if gap >= known {
                     let missing = if occt_parallel::may_split() { (min_nb_points - nb_points) as usize } else { 1 };
@@ -618,6 +627,7 @@ fn minimize_by_gradient(s1: &Surface, s2: &Surface, init: &mut [f64; 4], step0: 
     // No step was taken since the gradient was worked out.
     let mut fresh = true;
     loop {
+        occt_parallel::tick();
         let mut an_add = grad_fu * st[0];
         let par_u1 = init[0] - smax(an_add.abs(), min_add_val_u1).copysign(an_add);
         an_add = grad_fv * st[1];
@@ -677,6 +687,7 @@ fn minimize_by_extrema(s: &Surface, p0: &Pnt, u0: &mut f64, v0: &mut f64, step0:
     };
     let mut nb_iter = 10;
     loop {
+        occt_parallel::tick();
         let d = eval::d2(s, u, v)?;
         let vec = Vec3::from_points(p0, &d.p);
         let sq_dist = vec.square_magnitude();

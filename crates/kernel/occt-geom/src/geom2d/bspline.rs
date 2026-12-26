@@ -217,6 +217,7 @@ impl BSplineCurve2d {
             let period = last - first;
             // OCCT would loop forever where a step changes nothing; stop there instead.
             while p > last {
+                occt_parallel::tick();
                 let np = p - period;
                 if np == p {
                     break;
@@ -224,6 +225,7 @@ impl BSplineCurve2d {
                 p = np;
             }
             while p < first {
+                occt_parallel::tick();
                 let np = p + period;
                 if np == p {
                     break;
@@ -407,6 +409,7 @@ impl BSplineCurve2d {
             let mut i1 = bsc::hunt(ck, newu);
             i1 = i1.min(n).max(1);
             while i1 < n && (ck[i1 as usize] - newu).abs() <= ptol {
+                occt_parallel::tick();
                 i1 += 1;
             }
             if (ck[(i1 - 1) as usize] - newu).abs() <= ptol {
@@ -420,6 +423,7 @@ impl BSplineCurve2d {
     /// Geom2d_BSplineCurve::Resolution: the parametric tolerance matching `tolerance3d`.
     pub fn resolution(&self, tolerance3d: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             if self.periodic {
                 let (_nk, np) = bsc::prepare_unperiodize(self.deg, &self.mults);
                 let n = self.poles.len();

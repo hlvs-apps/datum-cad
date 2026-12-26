@@ -40,6 +40,7 @@ impl ToolSolid {
         let par_t = 0.43213918;
         let mut exp = Explorer::find(&self.solid, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = Edge::from_shape_unchecked(exp.current().clone());
             if !bt::degenerated(&e) {
                 // OCCT reads the curve of the first such edge through a null handle when it has none. The edge is
@@ -111,6 +112,7 @@ impl SolidCheck {
         let mut mss = MapOfShape::new();
         let mut exp = Explorer::find(me, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             if !mss.add(exp.current()) {
                 add(lst, Status::InvalidImbricationOfShells);
                 break;
@@ -123,6 +125,7 @@ impl SolidCheck {
         let builder = Builder;
         let mut it = TIterator::of(me);
         while it.more() {
+            occt_parallel::tick();
             let sx = it.value().clone();
             it.next();
             if sx.shape_type() != ShapeEnum::Shell {
@@ -134,6 +137,7 @@ impl SolidCheck {
             let mut found = false;
             let mut itf = TIterator::of(&sx);
             while !found && itf.more() {
+                occt_parallel::tick();
                 if itf.value().orientation() == Orientation::Internal {
                     found = true;
                 }
@@ -172,8 +176,10 @@ impl SolidCheck {
         let mut found = false;
         let mut i = 0;
         while !found && i + 1 < nb {
+            occt_parallel::tick();
             let mut j = i + 1;
             while !found && j < nb {
+                occt_parallel::tick();
                 let (pj, tj) = (vts[j].pnt, vts[j].pnt_tol);
                 if vts[i].is_out(&pj, tj)? {
                     add(lst, Status::SubshapeNotInShape);

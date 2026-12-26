@@ -49,6 +49,7 @@ fn edges_of(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
     let mut exp = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         v.push(exp.current().clone());
         exp.next();
     }
@@ -161,6 +162,7 @@ impl TrimShellCorner {
             shell.set_closed(tool::is_closed(shell.as_shape()));
             let mut exp = Explorer::new(shell.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
             while exp.more() {
+                occt_parallel::tick();
                 max_tol = max_tol.max(vertex_tolerance(&topods::vertex(exp.current())?)?);
                 exp.next();
             }
@@ -539,9 +541,11 @@ impl TrimShellCorner {
         let mut wires: Vec<Wire> = Vec::new();
         let mut an_error = false;
         while let Some(first_edge) = old.first().cloned() {
+            occt_parallel::tick();
             let mut new_wire = MakeWire::from_edges(&[topods::edge(&first_edge)?])?.wire()?.clone();
             remove(&mut old, &first_edge);
             while !new_wire.closed() {
+                occt_parallel::tick();
                 let (v1, v2) = top_exp::wire_vertices(&new_wire);
                 if v1.is_null() || v2.is_null() {
                     an_error = true;
@@ -696,6 +700,7 @@ fn find_middle_edges(v1: &Vertex, v2: &Vertex, axis: &Ax1, comp: &mut Vec<Shape>
     let mut list = Vec::new();
     let mut cur = v1.clone();
     loop {
+        occt_parallel::tick();
         let Some(e) = find_edge_close_to_bisector_plane(&cur, comp, axis)? else { return Ok(None) };
         let (a, b) = top_exp::vertices(&e, false);
         cur = if a.is_same(cur.as_shape()) { b } else { a };

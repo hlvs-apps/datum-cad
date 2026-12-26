@@ -275,11 +275,13 @@ impl MultiLineTool for MultiLine<'_> {
             .saturating_add(1024);
         let mut steps = 0usize;
         while s < smax && indice < high {
+            occt_parallel::tick();
             steps += 1;
             if steps > max_steps || !(ds > 0.0 && s.is_finite()) {
                 break;
             }
             while ac[k(indice + 1)] <= s {
+                occt_parallel::tick();
                 if !has_been_inserted {
                     result.push(*self.point(indice));
                 }
@@ -315,6 +317,7 @@ impl MultiLineTool for MultiLine<'_> {
             } else if b < 0.0 {
                 let mut brk = false;
                 while ac[k(indice + 1)] <= s {
+                    occt_parallel::tick();
                     if !has_been_inserted {
                         result.push(*self.point(indice));
                     }
@@ -358,6 +361,7 @@ impl MultiLineTool for MultiLine<'_> {
         let nb = result.len() as i32;
         let mut i = 3;
         while code == 0 && i <= nb {
+            occt_parallel::tick();
             let (u1, v1, u2, v2) = par(&result[(i - 1) as usize]);
             let p1c = Pnt2d::new(u1, v1);
             let mut du = p1b.x() - p1a.x();

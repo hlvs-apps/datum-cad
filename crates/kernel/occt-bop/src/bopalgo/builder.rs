@@ -646,6 +646,7 @@ impl Builder {
 
             let mut exp = Explorer::find(aff.as_shape(), ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 let es = exp.current().clone();
                 exp.next();
                 let Some(e) = es.as_edge() else {
@@ -683,6 +684,7 @@ impl Builder {
                     let mut others = Explorer::find(aff.as_shape(), ShapeEnum::Edge);
                     is_one_sided = true;
                     while is_one_sided && others.more() {
+                        occt_parallel::tick();
                         let other = others.current();
                         is_one_sided = other.orientation() == ori_e || !other.is_same(&es);
                         others.next();
@@ -845,6 +847,7 @@ impl Builder {
                 let sol = si.shape_unwrap().clone();
                 let mut exp = Explorer::find(&sol, ShapeEnum::Face);
                 while exp.more() {
+                    occt_parallel::tick();
                     f2p.entry(ShapeKey(exp.current().clone()))
                         .or_insert_with(|| sol.clone());
                     exp.next();
@@ -1281,6 +1284,7 @@ impl Builder {
             let mut sfs = Vec::new();
             let mut exp = Explorer::find(sd, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 sfs.push(exp.current().clone());
                 exp.next();
             }
@@ -1960,6 +1964,7 @@ pub(crate) fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
     let mut exp = Explorer::find(s, t);
     let mut out = Vec::new();
     while exp.more() {
+        occt_parallel::tick();
         out.push(exp.current().clone());
         exp.next();
     }
@@ -1983,6 +1988,7 @@ fn make_shape_blocks(dmsls: &IndexedDataMap<ShapeKey, Vec<Shape>>) -> Vec<Vec<Sh
         let mut block = vec![k.0.clone()];
         let mut qi = 0;
         while qi < block.len() {
+            occt_parallel::tick();
             let cur = ShapeKey(block[qi].clone());
             qi += 1;
             if let Some(neigh) = dmsls.get(&cur) {

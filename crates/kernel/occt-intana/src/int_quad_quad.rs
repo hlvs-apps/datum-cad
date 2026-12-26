@@ -110,6 +110,7 @@ impl TrigonometricRoots {
             }
         }
         loop {
+            occt_parallel::tick();
             let mut triee = true;
             for i in 1..sv_nb_roots {
                 let j = i - 1;
@@ -319,6 +320,7 @@ impl IntQuadQuad {
             }
             let mut i = 1;
             while !un_pt_tg && i <= nbsol_dis {
+                occt_parallel::tick();
                 let mut theta1 = pol_dis.value(i);
                 let mut theta2 = if i < nbsol_dis { pol_dis.value(i + 1) } else { pol_dis.value(1) + PI_P_PI };
                 if (theta2 - theta1).abs() > 1e-12 {
@@ -477,6 +479,7 @@ impl IntQuadQuad {
             let mut racines_z2_dans = false;
             let mut i2 = 1;
             while i2 <= nbsol_z2 && !racines_z2_dans {
+                occt_parallel::tick();
                 let mut r = pol_z2.value(i2);
                 if r > theta1 && r < theta2 {
                     racines_z2_dans = true;
@@ -571,6 +574,7 @@ impl IntQuadQuad {
             let (d_inf_c1, d_sup_c1) = self.the_curve[c1].domain()?;
             let mut c2 = 0;
             while c2 < n && c2 != c1 {
+                occt_parallel::tick();
                 let not_last_open_c2 = !self.the_curve[c2].is_last_open();
                 let not_first_open_c2 = !self.the_curve[c2].is_first_open();
                 let (d_inf_c2, d_sup_c2) = self.the_curve[c2].domain()?;

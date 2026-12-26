@@ -394,6 +394,7 @@ impl Bop {
             let t = type_to_explore(self.dims[0]);
             let mut exp = Explorer::find(&self.tp.builder.shape_state.shape, t);
             while exp.more() {
+                occt_parallel::tick();
                 let s = exp.current();
                 if fence.insert(ShapeKey(s.clone())) {
                     let _ = bb.add(&c, s);
@@ -517,6 +518,7 @@ impl Bop {
             for idim in (i_dim_min..=3).rev() {
                 let mut exp = Explorer::find(&c, type_to_explore(idim));
                 while exp.more() {
+                    occt_parallel::tick();
                     let s = exp.current();
                     if fence.insert(ShapeKey(s.clone())) {
                         let _ = bb.add(&cx, s);
@@ -677,6 +679,7 @@ impl Bop {
             for sa in lsa {
                 let mut exp = Explorer::find(sa, ShapeEnum::Solid);
                 while exp.more() {
+                    occt_parallel::tick();
                     let sol = exp.current();
                     msa.insert(ShapeKey(sol.clone()));
                     map_shapes_and_ancestors(sol, ShapeEnum::Face, ShapeEnum::Solid, &mut mfs);
@@ -714,6 +717,7 @@ impl Bop {
             let mut found = false;
             let mut exp = Explorer::find(&sk.0, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 if mfs.contains_key(&ShapeKey(exp.current().clone())) {
                     found = true;
                     break;
@@ -798,6 +802,7 @@ impl Bop {
         for cs in &l_sc {
             let mut exp = Explorer::find(cs, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 let f = exp.current();
                 if let Some(im) = self.tp.builder.images.get(&ShapeKey(f.clone())) {
                     for fim in im {
@@ -815,6 +820,7 @@ impl Bop {
             let mut has_cs_face = false;
             let mut exp = Explorer::find(&cb, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 if mf_cs.contains(&ShapeKey(exp.current().clone())) {
                     has_cs_face = true;
                     break;
@@ -843,6 +849,7 @@ impl Bop {
                 if let Some(ref ws) = alert.shape {
                     let mut exp = Explorer::find(ws, ShapeEnum::Solid);
                     while exp.more() {
+                        occt_parallel::tick();
                         failed_solids.insert(ShapeKey(exp.current().clone()));
                         exp.next();
                     }
@@ -902,6 +909,7 @@ impl Bop {
                     } else {
                         let mut exp_e = Explorer::find(&f, ShapeEnum::Edge);
                         while exp_e.more() {
+                            occt_parallel::tick();
                             mef.entry_or_default(ShapeKey(exp_e.current().clone()))
                                 .push(f.clone());
                             exp_e.next();
@@ -929,6 +937,7 @@ impl Bop {
                         if !is_closed {
                             let mut exp_e = Explorer::find(&lf[0], ShapeEnum::Edge);
                             while exp_e.more() {
+                                occt_parallel::tick();
                                 if exp_e.current().is_same(&ek.0) {
                                     is_closed = exp_e.current().orientation() == Orientation::Internal;
                                     break;
@@ -1039,6 +1048,7 @@ fn remove_duplicates_type(containers: &mut Vec<Shape>, t: ShapeEnum) {
 fn map_faces_to_build_solids(sol: &Shape, mfs: &mut IndexedDataMap<ShapeKey, Vec<Shape>>) {
     let mut exp = Explorer::find(sol, ShapeEnum::Face);
     while exp.more() {
+        occt_parallel::tick();
         let f = exp.current().clone();
         exp.next();
         if f.orientation() == Orientation::Internal {

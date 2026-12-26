@@ -681,6 +681,7 @@ impl ActorWrite {
             return assemblies.contains(shape);
         }
         loop {
+            occt_parallel::tick();
             if self.group_mode == WriteAssembly::Off || shape.shape_type() != ShapeEnum::Compound {
                 return false;
             }
@@ -733,6 +734,7 @@ fn split_non_manifold(shape: &Shape, is_manifold: bool) -> Result<Parts> {
         let mut compounds = vec![shape.clone()];
         let mut next = 0;
         while let Some(parent) = compounds.get(next).cloned() {
+            occt_parallel::tick();
             next += 1;
             for sub in Iterator::of(&parent) {
                 if sub.shape_type() != ShapeEnum::Compound {

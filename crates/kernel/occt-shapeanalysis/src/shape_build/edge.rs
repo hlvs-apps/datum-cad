@@ -41,6 +41,7 @@ fn adjust_by_period(val: f64, to_val: f64, period: f64) -> f64 {
 fn is_periodic_3d(curve: &HCurve) -> bool {
     let mut cur = curve;
     loop {
+        occt_parallel::tick();
         match cur.as_ref() {
             Curve::Offset(o) => cur = o.basis_curve(),
             Curve::Trimmed(t) => cur = t.basis_curve(),
@@ -52,6 +53,7 @@ fn is_periodic_3d(curve: &HCurve) -> bool {
 fn is_periodic_2d(curve: &HCurve2d) -> bool {
     let mut cur = curve;
     loop {
+        occt_parallel::tick();
         match cur.as_ref() {
             Curve2d::Offset(o) => cur = o.basis_curve(),
             Curve2d::Trimmed(t) => cur = t.basis_curve(),
@@ -105,6 +107,7 @@ impl ShapeBuildEdge {
             let cum_ori = matches!(edge.as_shape().orientation(), Orientation::Forward | Orientation::Reversed);
             let mut it = TIter::new(edge.as_shape(), cum_ori, true);
             while it.more() {
+                occt_parallel::tick();
                 let v = it.value().clone();
                 it.next();
                 match v.orientation() {

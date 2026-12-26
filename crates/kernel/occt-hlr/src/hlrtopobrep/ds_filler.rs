@@ -255,6 +255,7 @@ fn strays<P: Coords>(points: &[P], at: impl Fn(f64) -> Result<P>, first: f64, la
         let q = at(first + (last - first) * k as f64 / n as f64)?.coords();
         // The points come in the order of the curve.
         while !near(i, &q) {
+            occt_parallel::tick();
             i += 1;
             if i + 1 >= points.len() {
                 return Ok(true);

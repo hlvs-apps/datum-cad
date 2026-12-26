@@ -87,6 +87,7 @@ pub fn process_complex(il: &mut Vec<Interference>, ds: &mut HlrData) -> Result<(
     const TOL_ANG: f64 = 0.0001;
     let mut it1 = 0;
     while it1 < il.len() {
+        occt_parallel::tick();
         if it1 + 1 < il.len() && same_interferences(&il[it1], &il[it1 + 1]) {
             let (t, n, c) = ds.local_le_geometry_2d(il[it1].intersection.parameter)?;
             let mut trans = EdgeFaceTransition::new(flat(&t)?, flat(&n)?, c);
@@ -98,6 +99,7 @@ pub fn process_complex(il: &mut Vec<Interference>, ds: &mut HlrData) -> Result<(
             };
             add(&il[it1])?;
             while it1 + 1 < il.len() && same_interferences(&il[it1], &il[it1 + 1]) {
+                occt_parallel::tick();
                 add(&il[it1 + 1])?;
                 il.remove(it1 + 1);
             }
@@ -134,6 +136,7 @@ fn limits_of(tool: &EdgeInterferenceTool, il: &[Interference]) -> Vec<AreaLimit>
     let mut limits = Vec::new();
     let (mut i, mut cur) = (0, 0);
     loop {
+        occt_parallel::tick();
         let mut from_interf = il.get(i);
         let mut from_edge = tool.inter.get(cur);
         if let (Some(k), Some(v)) = (from_interf, from_edge) {
@@ -254,6 +257,7 @@ impl EdgeBuilder {
         self.left = None;
         self.right = (!self.limits.is_empty()).then_some(0);
         loop {
+            occt_parallel::tick();
             if self.wanted() {
                 return self.start_edge();
             }
@@ -268,9 +272,11 @@ impl EdgeBuilder {
     /// NextEdge()
     fn next_edge(&mut self) {
         while self.area_state() == self.to_build {
+            occt_parallel::tick();
             self.next_area();
         }
         while self.has_area() {
+            occt_parallel::tick();
             if self.wanted() {
                 return self.start_edge();
             }
@@ -294,8 +300,10 @@ impl EdgeBuilder {
         let mut parts = Vec::new();
         self.builds(to_build);
         while self.has_area() {
+            occt_parallel::tick();
             let (mut start, mut end) = (None, None);
             while self.current < 3 {
+                occt_parallel::tick();
                 let Some(at) = (if self.current == 1 { self.left } else { self.right }) else { break };
                 let l = &self.limits[at];
                 // Orientation(): INTERNAL where nothing changes.

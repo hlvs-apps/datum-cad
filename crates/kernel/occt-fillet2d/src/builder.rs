@@ -772,6 +772,7 @@ fn edges_of(s: &Shape) -> Vec<Edge> {
     let mut edges = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         edges.push(Edge::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }

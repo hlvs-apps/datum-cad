@@ -184,6 +184,7 @@ impl<'a> Search<'a> {
         let most = if self.through { FOR_A_CROSSING } else { MOST };
         self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.peek() {
+            occt_parallel::tick();
             if self.is_enough() || pair.least >= self.limit() || self.looks > most {
                 break;
             }

@@ -482,6 +482,7 @@ impl ShapeFixWire {
                         let by = if scld > 0. { -dx } else { dx };
                         let mut k = degn2;
                         loop {
+                            occt_parallel::tick();
                             if k > nb {
                                 k = 1;
                             }
@@ -1224,6 +1225,7 @@ impl ShapeFixWire {
         let mut last = OK;
         let mut i = 1;
         while i <= self.nb_edges() && self.nb_edges() > 2 {
+            occt_parallel::tick();
             let Some((to_remove, param)) = self.analyzer.check_notched_edges(i, self.root.min_tolerance())? else {
                 i += 1;
                 continue;
@@ -1342,6 +1344,7 @@ impl ShapeFixWire {
         let sbwd = self.wire_data();
         let mut i = 1;
         while i <= sbwd.nb_edges() {
+            occt_parallel::tick();
             let e = sbwd.edge(i);
             let s = c.apply(&e);
             if !s.is_equal(&e) {
@@ -1371,6 +1374,7 @@ impl ShapeFixWire {
         let mut ens = [count, 1];
         let mut check_angle = true;
         while count >= 2 && ens[1] <= count {
+            occt_parallel::tick();
             // The last edge may be gone: then the one before it is the last. An edge that stands twice was taken out twice.
             let nb = self.nb_edges();
             if ens[1] > nb {

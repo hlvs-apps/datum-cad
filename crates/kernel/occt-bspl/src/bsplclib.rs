@@ -1905,6 +1905,7 @@ pub fn insert_knots(
     tolerance: f64,
     add: bool,
 ) {
+    occt_parallel::ticks(1 + poles.len() / 16);
     let mut lknots = LocalArray::<64>::new((2 * degree) as usize);
     let mut lpoles = LocalArray::<256>::new((2 * degree as usize + 1) * dim);
     let lknots = lknots.s();
@@ -2072,6 +2073,7 @@ pub fn remove_knot(
     new_mults: &mut [i32],
     tolerance: f64,
 ) -> bool {
+    occt_parallel::ticks(1 + poles.len() / 16);
     let kupper = knots.len() as i32;
     let (first, last) = if periodic {
         (1, kupper)
@@ -2209,6 +2211,7 @@ pub fn increase_degree(
     new_knots: &mut [f64],
     new_mults: &mut [i32],
 ) {
+    occt_parallel::ticks(1 + poles.len() / 16);
     let d = dim as i32;
     let mut pf = 0;
     let mut pl = 0;
@@ -2924,6 +2927,10 @@ fn extrap_setup(u: f64, periodic: bool, derivative_request: i32, extrap_mode: [i
     let (k2, kup1) = (fk[1], fk[fk.len() - 2]);
     if periodic {
         let period = kup1 - k2;
+        // Not in OCCT: beyond so many rounds the loops take for ever, or do not get on at all.
+        if (local_parameter - k2).abs() > 1.0e6 * period {
+            local_parameter = k2 + (local_parameter - k2) % period;
+        }
         while local_parameter > kup1 {
             local_parameter -= period;
         }
@@ -3189,6 +3196,7 @@ pub fn build_bsp_matrix(parameters: &[f64], contact_order: &[i32], flat_knots: &
 /// BSplCLib::FactorBandedMatrix: in-place LU of the banded matrix (row-major, `upper+lower+1` columns). On a
 /// pivot below RealSmall returns the 1-based row index of the problem (OCCT's PivotIndexProblem).
 pub fn factor_banded_matrix(matrix: &mut [f64], upper: i32, lower: i32) -> Result<(), i32> {
+    occt_parallel::ticks(1 + matrix.len() * (lower.max(0) as usize) / 32);
     let band = upper + lower + 1;
     let nc = band as usize;
     let nrows = (matrix.len() / nc) as i32;
@@ -3218,6 +3226,7 @@ pub fn factor_banded_matrix(matrix: &mut [f64], upper: i32, lower: i32) -> Resul
 /// BSplCLib::SolveBandedSystem(Matrix, UpperBandWidth, LowerBandWidth, ArrayDimension, Array): solves in place
 /// with the factored matrix. Returns OCCT's code: 0, or 1 for a diagonal entry at most 1e-16.
 pub fn solve_banded_system(matrix: &[f64], upper: i32, lower: i32, dim: usize, array: &mut [f64]) -> i32 {
+    occt_parallel::ticks(1 + matrix.len() * dim / 32);
     let nc = (upper + lower + 1) as usize;
     let nrows = (matrix.len() / nc) as i32;
     for ii in 2..=nrows {

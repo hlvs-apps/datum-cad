@@ -382,6 +382,7 @@ impl Framework {
         // The new nodes (cut, Vj).
         let mut k = 0;
         while k + 1 < self.nodes.len() {
+            occt_parallel::tick();
             let (prev, next) = (&self.nodes[k], &self.nodes[k + 1]);
             if prev.coord()[0] < cut && next.coord()[0] > cut && prev.coord()[1] == next.coord()[1] {
                 let new_node = Node::new([cut, prev.coord()[1]], prev.u_order(), prev.v_order());
@@ -420,6 +421,7 @@ impl Framework {
         let nb = self.u_constraints.len() + 1;
         let mut start = 0;
         while start < self.nodes.len() && self.nodes[start].coord()[1] < cut {
+            occt_parallel::tick();
             start += nb;
         }
         for i in 0..nb {

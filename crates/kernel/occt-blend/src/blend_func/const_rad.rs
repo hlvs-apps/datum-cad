@@ -241,6 +241,7 @@ impl BlendFuncConstRad {
         let mut my_x_ok = order <= self.my_x_order;
         let mut ii = 1;
         while (ii <= x.length()) && my_x_ok {
+            occt_parallel::tick();
             my_x_ok = x[ii] == self.xval[ii];
             ii += 1;
         }

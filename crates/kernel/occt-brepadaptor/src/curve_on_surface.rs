@@ -130,6 +130,7 @@ fn compare_bounds(lb: &mut [f64; 2], rt: &mut [f64; 2]) {
 fn hunt(arr: &[f64], coord: f64, iloc: &mut i32) -> Result<()> {
     let mut i = 1usize;
     while i <= arr.len() && (coord - arr[i - 1]).abs() > TOL {
+        occt_parallel::tick();
         i += 1;
     }
     if i > arr.len() {
@@ -224,6 +225,7 @@ fn locate1_coord_curve(
     let up = bs.last_u_knot_index();
     let mut i = lo;
     while (kn(arr, i)? - comp1).abs() > TOL && i != up {
+        occt_parallel::tick();
         i += 1;
     }
     let cur = kn(arr, i)?;
@@ -248,6 +250,7 @@ fn locate1_coord_curve(
         let (mut f, mut l) = (0.0, 0.0);
         i = lo;
         while i < up {
+            occt_parallel::tick();
             f = kn(arr, i)?;
             l = kn(arr, i + 1)?;
             if f < comp1 && l > comp1 {
@@ -297,6 +300,7 @@ fn locate1_coord_surf(
     };
     let mut i = down;
     while (kn(arr, i)? - comp1).abs() > TOL && i != up {
+        occt_parallel::tick();
         i += 1;
     }
     let cur = kn(arr, i)?;
@@ -323,6 +327,7 @@ fn locate1_coord_surf(
         i = down;
         if !(comp1 < f) && !(comp1 > l) {
             loop {
+                occt_parallel::tick();
                 f = kn(arr, i)?;
                 let cond = if f >= comp1 {
                     true
@@ -481,6 +486,7 @@ fn add_intervals(params: &mut Vec<f64>, roots: &FunctionRoots, tol: f64) -> Resu
         }
         let mut j = 2;
         while j <= params.len() {
+            occt_parallel::tick();
             let delta = params[j - 1] - param;
             if delta > tol {
                 params.insert(j - 1, param);
