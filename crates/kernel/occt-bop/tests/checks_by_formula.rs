@@ -525,9 +525,9 @@ fn an_edge_without_a_curve_in_space_is_no_crash() {
 }
 
 /// A flat sheet of many poles with one pole pulled up, as the relief of a scan or a letter gives it: the tight box
-/// reaches that pole, wherever it lies. The sheet is linear between its poles. OCCT's boxes are too low as well.
+/// reaches that pole, wherever it lies. The sheet is linear between its poles. `add_optimal` misses 23 of these hills, as
+/// OCCT does: they are smaller than a cell of its grid.
 #[test]
-#[ignore = "fault: AddOptimal misses hills smaller than a cell of its grid (occt-bndbase optimal.rs), as OCCT does"]
 fn tight_boxes_hold_a_narrow_hill() {
     let mut rng = Rng(15);
     let mut wrong = Vec::new();
@@ -543,14 +543,16 @@ fn tight_boxes_hold_a_narrow_hill() {
         let mults = |n: usize| -> Vec<i32> { (0..n).map(|k| if k == 0 || k == n - 1 { 2 } else { 1 }).collect() };
         let s = BSplineSurface::new(&poles, nv, &knots(nu), &knots(nv), &mults(nu), &mults(nv), 1, 1, false, false).unwrap();
         let f = MakeFace::surface(&(Arc::new(s.into()) as HSurface), 1e-7).unwrap().face_result().unwrap().as_shape().clone();
-        let mut b = BndBox::new();
-        add_optimal(&f, &mut b, false, false).unwrap();
-        let top = b.get().unwrap().5;
-        if top < high - 1e-6 {
-            wrong.push(format!("case {case}: {nu} by {nv} poles, the box ends at {top:.3} of {high:.3}"));
+        for (name, add) in [("tight", occt_brepbnd::add_tight as fn(&Shape, &mut BndBox) -> _), ("snug", occt_brepbnd::add_snug)] {
+            let mut b = BndBox::new();
+            add(&f, &mut b).unwrap();
+            let (low, top) = (b.get().unwrap().2, b.get().unwrap().5);
+            if low > 1e-9 || low < -0.05 || top < high || top > high + 0.05 {
+                wrong.push(format!("case {case}: {nu} by {nv} poles, the {name} box goes from {low:.3} to {top:.3}, not 0 to {high:.3}"));
+            }
         }
     }
-    eprintln!("{} of 60 wrong", wrong.len());
+    eprintln!("{} of 120 wrong", wrong.len());
     wrong.iter().take(20).for_each(|w| eprintln!("  {w}"));
     assert!(wrong.is_empty());
 }

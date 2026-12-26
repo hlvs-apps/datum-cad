@@ -50,7 +50,7 @@ const SECTION_PLANE_TOL: f64 = 1e-6;
 /// The box of the geometry of `s`: no mesh and no tolerances in it.
 fn tight_box(s: &Shape) -> Answer<([f64; 3], [f64; 3])> {
     let mut b = BndBox::default();
-    add_optimal(s, &mut b, false, false)?;
+    add_tight(s, &mut b)?;
     if b.is_void() {
         fail!("a solid has an empty bounding box");
     }
