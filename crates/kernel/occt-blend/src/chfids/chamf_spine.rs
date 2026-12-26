@@ -19,6 +19,7 @@ pub struct ChFiDSChamfSpine {
     d2: f64,
     angle: f64,
     m_chamf: ChamfMethod,
+    repaired: bool,
 }
 
 impl Default for ChFiDSChamfSpine {
@@ -44,13 +45,13 @@ impl ChFiDSChamfSpine {
     pub fn new() -> Self {
         let mut spine = ChFiDSSpine::new();
         spine.my_mode = ChamfMode::ClassicChamfer;
-        Self { spine, d1: 0.0, d2: 0.0, angle: 0.0, m_chamf: ChamfMethod::Sym }
+        Self { spine, d1: 0.0, d2: 0.0, angle: 0.0, m_chamf: ChamfMethod::Sym, repaired: false }
     }
 
     pub fn with_tol(tol: f64) -> Self {
         let mut spine = ChFiDSSpine::with_tol(tol);
         spine.my_mode = ChamfMode::ClassicChamfer;
-        Self { spine, d1: 0.0, d2: 0.0, angle: 0.0, m_chamf: ChamfMethod::Sym }
+        Self { spine, d1: 0.0, d2: 0.0, angle: 0.0, m_chamf: ChamfMethod::Sym, repaired: false }
     }
 
     pub fn get_dist(&self) -> Result<f64> {
@@ -103,6 +104,15 @@ impl ChFiDSChamfSpine {
             ChamfMethod::TwoDist => throat * self.d1.max(self.d2),
             ChamfMethod::DistAngle => self.d1 * self.angle.tan().clamp(1.0, 10.0),
         }
+    }
+
+    /// Whether the faults of OCCT that DEPARTURES.md names are left out of the surfaces that `ChFiKPart` makes.
+    pub fn repaired(&self) -> bool {
+        self.repaired
+    }
+
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     pub fn is_chamfer(&self) -> ChamfMethod {

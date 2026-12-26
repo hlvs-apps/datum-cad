@@ -146,7 +146,8 @@ impl Builder {
         let hds = self.hds();
         let dstr = hds.ds();
         let vtx = self.my_v_data_map.find_key(jndex)?;
-        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?)?;
+        let touching = self.repaired.then_some(self.tolapp3d);
+        let mut c = ThreeCorner::new(dstr, &vtx, self.my_v_data_map.find_from_index(jndex)?, touching)?;
 
         // Analysis of the concavities of the 3 chamfers:
         //        - 2 are the same and 1 is the other way round.

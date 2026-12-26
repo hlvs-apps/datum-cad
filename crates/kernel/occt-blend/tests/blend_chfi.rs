@@ -520,6 +520,7 @@ fn differential_blend_chfi() {
             0.0,
             Orientation::Forward,
             true,
+            false,
         )
         .unwrap();
         check_sd(&mut ag, find("ch_pln_con_classic"), ok, &ds, &d);
@@ -608,6 +609,7 @@ fn differential_blend_chfi() {
             Orientation::Forward,
             true,
             true,
+            false,
         )
         .unwrap();
         check_sd(&mut ag, find("chasym_pln_con"), ok, &ds, &d);
@@ -629,6 +631,7 @@ fn differential_blend_chfi() {
             0.0,
             Orientation::Forward,
             true,
+            false,
             false,
         )
         .unwrap();

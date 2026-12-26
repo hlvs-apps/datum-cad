@@ -387,6 +387,17 @@ impl Builder {
         Ok(stored)
     }
 
+    /// Is there a surface that keeps to all sections of a walk?
+    fn can_follow(&self, func: &mut dyn BlendFunction, walked: &Line) -> Result<bool> {
+        let mut line = walked.clone();
+        let mut the_func = AppFunc::new(&mut line, func, self.tolapp3d, 1.0e-5)?;
+        match self.approximation(&mut the_func, walked, 20, 5000) {
+            Err(e @ Error::NotImplemented(_)) => Err(e),
+            Err(_) => Ok(false),
+            Ok(approx) => Ok(approx.is_done() && approx.tol_reached()?.0 <= self.tolapp3d),
+        }
+    }
+
     /// The `BRepBlend_AppSurface` of the three `CompleteData` above.
     fn approximation<'a>(
         &self,
@@ -730,6 +741,7 @@ impl Builder {
         rec_rst: bool,
     ) -> Result<bool> {
         let mut the_walk = SurfRstLineBuilder::new(s1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };
@@ -835,6 +847,7 @@ impl Builder {
     ) -> Result<bool> {
         let mut the_walk =
             RstRstLineBuilder::new(s1.clone(), pc1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };
@@ -1126,6 +1139,24 @@ impl Builder {
         let mut line = the_walk.line()?.clone();
         (*first, *last) = line_bounds(&line)?;
 
+        // Sections at an end in the middle of a face that no surface can follow are left out.
+        let dead = if self.repaired && line.nb_points() > 0 {
+            let start = if reverse && *intf != 0 && deb.dead && *first != sp_first {
+                dead_end(&line, true, end_on_arc(data, true, &deb))?
+            } else {
+                0
+            };
+            let end = if forward && *intl != 0 && fin.dead && *last != sp_last {
+                dead_end(&line, false, end_on_arc(data, false, &fin))?
+            } else {
+                0
+            };
+            let end = end.min(line.nb_points().saturating_sub(start + LEAST_LEFT));
+            if start + end > 0 && !self.can_follow(func, &line)? { [start, end] } else { [0; 2] }
+        } else {
+            [0; 2]
+        };
+
         // ------ Preparation of the extensions by a tangent plane -----
         if reverse && *intf != 0 {
             [*gd1, *gd2] = deb.cas;
@@ -1144,8 +1175,8 @@ impl Builder {
                     let ind = before(&line, sortie)?;
                     cut = Some(if nbpnt as i64 - (ind as i64) < 3 { nbpnt.saturating_sub(3) } else { ind });
                 }
-            } else if self.repaired && deb.dead && *first != sp_first {
-                cut = Some(dead_end(&line, true, end_on_arc(data, true, &deb))?);
+            } else if dead[0] > 0 {
+                cut = Some(dead[0]);
             }
             if let Some(ind) = cut {
                 if ind >= 1 {
@@ -1178,8 +1209,8 @@ impl Builder {
                 if *last - sortie > self.tolesp {
                     cut = Some(after(&line, sortie)?.max(3));
                 }
-            } else if self.repaired && fin.dead && *last != sp_last {
-                cut = Some(nbpnt + 1 - dead_end(&line, false, end_on_arc(data, false, &fin))?);
+            } else if dead[1] > 0 {
+                cut = Some(nbpnt + 1 - dead[1]);
             }
             if let Some(ind) = cut {
                 if ind <= nbpnt {
@@ -1478,12 +1509,14 @@ fn end_on_arc(data: &HSurfData, start: bool, end: &WalkEnd) -> Option<f64> {
     Some(data.get().vertex(start, side as i32 + 1).parameter())
 }
 
+/// So many sections of a walk stay at least.
+const LEAST_LEFT: usize = 5;
+
 /// How many sections to take away at the start or at the end of a walk that ended in the middle of a face. Where the
 /// sections turn into the direction of the lines on the faces, these run faster and faster, and no surface follows them.
 /// The section with the parameter `needed` stays.
 fn dead_end(line: &Line, at_start: bool, needed: Option<f64>) -> Result<usize> {
     const FASTEST: f64 = 30.0;
-    const LEAST_LEFT: usize = 5;
     let nb = line.nb_points();
     let mut away = 0;
     while away + LEAST_LEFT < nb {

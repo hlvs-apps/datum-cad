@@ -4,6 +4,8 @@
 //!
 //! Follow-up: move to `occt-approx2` so other crates can reuse it.
 
+use std::cell::Cell;
+
 use occt_approx2::adv_approx::{
     ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec,
 };
@@ -129,16 +131,26 @@ pub struct SweepApproximation<'a> {
     shortest: f64,
 }
 
-/// Cuts as another tool does, but never into pieces shorter than `shortest`.
+/// Cuts as another tool does, but only so many times into pieces shorter than `shortest`. Where the function has a derivative
+/// without an end, a chain of halves towards that place is enough; where it is not smooth at all, no number of them is.
 struct NotShorter<'a> {
     tool: &'a dyn Cutting,
     shortest: f64,
+    left: Cell<i32>,
 }
+
+/// Enough to halve from 1e-4 down to the 1e-8 of `AdvApprox_PrefAndRec` some times.
+const SHORTER_PIECES: i32 = 64;
 
 impl Cutting for NotShorter<'_> {
     fn value(&self, a: f64, b: f64) -> (bool, f64) {
         let (large, cut) = self.tool.value(a, b);
-        (large && (cut - a).abs() >= self.shortest && (b - cut).abs() >= self.shortest, cut)
+        if !large || (cut - a).abs().min((b - cut).abs()) >= self.shortest {
+            return (large, cut);
+        }
+        let left = self.left.get();
+        self.left.set((left - 1).max(0));
+        (left > 0, cut)
     }
 }
 
@@ -189,7 +201,8 @@ impl<'a> SweepApproximation<'a> {
         }
     }
 
-    /// Takes a piece of this length or twice as long as it comes, however far it is off, where OCCT cuts it a thousand times.
+    /// After some pieces shorter than this one, a piece of up to twice this length is taken as it comes, however far it is off,
+    /// where OCCT cuts it a thousand times.
     pub fn set_shortest_piece(&mut self, length: f64) {
         self.shortest = length;
     }
@@ -386,7 +399,7 @@ impl<'a> SweepApproximation<'a> {
         let num_3dss = self.num_3dss;
         let one_d = if num_1dss > 0 { one_d_tol } else { &[] };
         let two_d = if num_2dss > 0 { two_d_tol } else { &[] };
-        let cut_tool = NotShorter { tool: cut_tool, shortest: self.shortest };
+        let cut_tool = NotShorter { tool: cut_tool, shortest: self.shortest, left: Cell::new(SHORTER_PIECES) };
         let mut ev = SweepEval { tool: self };
         let approx = ApproxAFunction::with_cutting(
             num_1dss as i32,
