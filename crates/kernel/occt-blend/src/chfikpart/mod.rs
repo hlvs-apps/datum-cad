@@ -296,6 +296,7 @@ pub fn compute(
                             wref,
                             or_face1,
                             true,
+                            cspine.repaired(),
                         ),
                         (SurfaceType::Cone, SurfaceType::Plane) => make_chamfer_pln_con(
                             dstr,
@@ -313,6 +314,7 @@ pub fn compute(
                             wref,
                             or_face2,
                             false,
+                            cspine.repaired(),
                         ),
                         _ => Err(Error::NotImplemented("particular case not written")),
                     }
@@ -428,6 +430,7 @@ pub fn compute(
                             wref,
                             or_face1,
                             true,
+                            cspine.repaired(),
                         ),
                         (SurfaceType::Cone, SurfaceType::Plane) => make_chamfer_pln_con(
                             dstr,
@@ -445,6 +448,7 @@ pub fn compute(
                             wref,
                             or_face2,
                             false,
+                            cspine.repaired(),
                         ),
                         _ => Err(Error::NotImplemented("particular case not written")),
                     }
@@ -561,6 +565,7 @@ pub fn compute(
                             or_face1,
                             true,
                             dis_on_p,
+                            cspine.repaired(),
                         ),
                         (SurfaceType::Cone, SurfaceType::Plane) => make_ch_asym_pln_con(
                             dstr,
@@ -578,6 +583,7 @@ pub fn compute(
                             or_face2,
                             false,
                             dis_on_p,
+                            cspine.repaired(),
                         ),
                         _ => Err(Error::NotImplemented("particular case not written")),
                     }
