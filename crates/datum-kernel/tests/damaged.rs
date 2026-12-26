@@ -6,6 +6,15 @@
 //! `cargo test --release -p datum-kernel --features kernel --test damaged -- --ignored --nocapture all_of_them`.
 //! `DAMAGED_CASE="step 17"` (or `"call 17"`) runs one of them here, `DAMAGED_KEEP=<dir>` keeps its file,
 //! `DAMAGED_JOBS` sets how many run at once.
+//!
+//! The whole run of 2026-12-26, 3 at once. Three cases did not end (`step 74`, `step 266`: time; `call 322`:
+//! memory); since the pairs of crossing triangles count, each of the three ends with E0519 (92, 18 and 11 s of
+//! computing). The whole run was not repeated after that.
+//!
+//! | cases | result | error | E0519 | time | memory |
+//! |---|---|---|---|---|---|
+//! | 500 STEP files | 143 | 346 | 9 | 2 | 0 |
+//! | 500 calls | 132 | 359 | 8 | 0 | 1 |
 #![cfg(all(feature = "kernel", target_os = "linux"))]
 // The sizes are on purpose near a full and a quarter turn, not the constants.
 #![allow(clippy::approx_constant)]
