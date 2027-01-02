@@ -9,7 +9,7 @@ use occt_step::step_control::WorkSession;
 use occt_step::step_data::{StepFactors, StepModel, StepWriter};
 use occt_step::step_file::step_file_read;
 use occt_step::Result;
-use occt_topo::{Builder, Shape};
+use occt_topo::{Builder, Explorer, Shape, ShapeEnum};
 
 fn as_it_is(s: &Shape, _: &WorkSession) -> Result<Shape> {
     Ok(s.clone())
@@ -408,15 +408,20 @@ fn a_drawing_has_its_own_units() {
     }
 }
 
+fn without_shape_definition(file: &str) -> String {
+    let (rep, _, _) = brep(file);
+    let definition = file.split_inclusive(';').find(|s| {
+        s.contains(" = SHAPE_DEFINITION_REPRESENTATION(") && s.ends_with(&format!(",{rep});"))
+    }).unwrap();
+    file.replace(definition, "")
+}
+
 /// The first part of a machine has no shape of its own: its occurrence gets the B-rep from a later relationship, `x` beside
 /// the origin.
 fn behind_a_later_relationship(machine: &str, x: f64) -> String {
     let file = with_placement(machine);
     let (rep, _, context) = brep(&file);
-    let definition = file.split_inclusive(';').find(|s| {
-        s.contains(" = SHAPE_DEFINITION_REPRESENTATION(") && s.ends_with(&format!(",{rep});"))
-    }).unwrap();
-    let placement = file.replace(definition, "")
+    let placement = without_shape_definition(&file)
         .replace(&format!("REPRESENTATION_RELATIONSHIP('','',{rep},"), "REPRESENTATION_RELATIONSHIP('','',#9005,")
         .replace("(#9004),#9002", &format!("(#9004),{context}"));
     let (before, after) = placement.rsplit_once("ENDSEC;").unwrap();
@@ -447,6 +452,39 @@ fn an_occurrence_can_get_its_body_from_a_later_relationship() {
     assert!((centre.x() - 105.).abs() < 1e-6, "{}", centre.x());
     let (_, record, context) = brep(&file);
     check_names(&file.replacen(record, &record.replace(context, "#9002"), 1), "#9001");
+}
+
+#[test]
+fn each_occurrence_has_its_own_place_without_a_shape_definition() {
+    // The same plate at x = 0 and x = 40. The relationship adds 100 mm in both places.
+    let plate: Shape = occt_prim::api::MakeBox::new(10., 20., 5.).solid().unwrap().into();
+    let mut at = occt_gp::Trsf::default();
+    at.set_translation(&occt_gp::Vec3::new(40., 0., 0.));
+    let both: Shape = Builder.make_compound().into();
+    Builder.add(&both, &plate).unwrap();
+    Builder.add(&both, &plate.moved(&occt_topo::Location::new(&at))).unwrap();
+    let names = ["machine".into(), "plate 1".into(), "plate 2".into()];
+    let bytes = occt_step::for_datum::write_step_named(&both, &[2, 0, 0], &names, "main.stp").unwrap();
+    let machine = String::from_utf8(bytes).unwrap();
+    let direct = without_shape_definition(&machine);
+    let file = behind_a_later_relationship(&machine, 100.);
+    // The relationship may also come before the two that place the plate.
+    let link = file.split_inclusive(';').find(|s| s.trim_start().starts_with("#9006 = ")).unwrap();
+    let early = file.replace(link, "").replacen("DATA;", &format!("DATA;{link}"), 1);
+    for (text, expected) in [(file, [105., 145.]), (early, [105., 145.]), (direct, [5., 45.])] {
+        let whole = import_step("main.stp", text.clone().into(), &mut as_it_is).unwrap();
+        let solids = Explorer::new(&whole, ShapeEnum::Solid, ShapeEnum::Shape).collect::<Vec<_>>();
+        let tree = StepTree::new("main.stp", text.into(), None).unwrap();
+        let bodies = tree.bodies(&mut as_it_is).unwrap();
+        for parts in [solids, bodies.into_iter().map(|(s, _)| s).collect()] {
+            let mut x: Vec<_> = parts.iter().map(|s| {
+                occt_gprop::volume_properties(s, false, false).unwrap().centre_of_mass().x()
+            }).collect();
+            x.sort_by(f64::total_cmp);
+            assert_eq!(x.len(), 2, "{x:?}");
+            assert!((x[0] - expected[0]).abs() < 1e-6 && (x[1] - expected[1]).abs() < 1e-6, "{x:?}");
+        }
+    }
 }
 
 #[test]

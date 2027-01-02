@@ -97,11 +97,13 @@ fn keep<T>(tp: &mut TransientProcess, start: Ref<T>, shape: Option<Shape>) -> Re
 /// Where an occurrence of a product gets its shape.
 pub(crate) struct ShapeSource {
     link: Ref<ShapeRepresentationRelationship>,
+    /// The representation on the side of the part. It can hold the shape itself.
+    rep: Ref<Representation>,
     /// `CheckSRRReversesNAUO`.
     is_reversed: bool,
     /// The product that has the representation of the occurrence.
     pub product: Handle<ProductDefinition>,
-    /// The last relationship of that representation. It counts where the product gives no shape.
+    /// The last relationship apart from those that place occurrences. It counts where the product gives no shape.
     pub relationship: Handle<ShapeRepresentationRelationship>,
 }
 
@@ -116,10 +118,12 @@ impl ShapeSource {
                 let Some(pds) = model.cast::<ProductDefinitionShape>(sdr.definition) else { continue };
                 product = product.or_else(|| graph.shareds(model, pds).into_iter().find_map(|s| model.cast(s)));
             } else if let Some(found) = model.cast(user) {
-                relationship = Some(found);
+                if !graph.sharings(found).iter().any(|&r| model.is_kind(r, ContextDependentShapeRepresentation::CLASS)) {
+                    relationship = Some(found);
+                }
             }
         }
-        Some(Self { link, is_reversed, product, relationship })
+        Some(Self { link, rep, is_reversed, product, relationship })
     }
 }
 
@@ -517,31 +521,34 @@ impl ActorRead {
         let graph = tp.graph.clone();
         let mut pd: Handle<ProductDefinition> = None;
         let mut srr: Handle<ShapeRepresentationRelationship> = None;
-        let (mut trsf, mut is_reversed, mut is_placed) = (None, false, false);
+        let (mut trsf, mut is_reversed, mut rep) = (None, false, None);
         for &pds in graph.sharings(nauo).iter().filter(|&&u| model.is_kind(u, ProductDefinitionShape::CLASS)) {
             for cdsr in graph.sharings_of::<ContextDependentShapeRepresentation>(model, pds) {
-                is_placed = true;
                 let Some(source) = ShapeSource::of(model, &graph, cdsr) else { continue };
                 is_reversed = source.is_reversed;
                 trsf = self.compute_srrwt(model, source.link.into(), tp, factors)?;
+                rep = model.cast(source.rep);
                 pd = pd.or(source.product);
                 srr = source.relationship.or(srr);
             }
         }
         let mut result = None;
-        if is_placed {
-            if let Some(pd) = pd {
-                let binder = match tp.find(pd) {
-                    Some(found) => Some(found.clone()),
-                    None => self.transfer_product_definition(model, pd, tp, factors, false)?,
-                };
-                result = place(shape_of(binder.as_ref()), trsf.as_ref(), is_reversed)?;
-            }
-            if let Some(srr) = srr.filter(|&srr| result.is_none() && tp.find(srr).is_none()) {
-                result = shape_of(self.transfer_srr(model, srr, tp, factors, 0, false)?.as_ref());
-            }
+        if let Some(pd) = pd {
+            let binder = match tp.find(pd) {
+                Some(found) => Some(found.clone()),
+                None => self.transfer_product_definition(model, pd, tp, factors, false)?,
+            };
+            result = shape_of(binder.as_ref());
         }
-        keep(tp, nauo, result)
+        if result.is_none() {
+            let binder = match srr {
+                Some(srr) if tp.is_bound(srr) => tp.find(srr).cloned(),
+                Some(srr) => self.transfer_srr(model, srr, tp, factors, 0, false)?,
+                None => self.representation(model, rep, tp, factors, false)?,
+            };
+            result = shape_of(binder.as_ref());
+        }
+        keep(tp, nauo, place(result, trsf.as_ref(), is_reversed)?)
     }
 
     /// `STEPControl_ActorRead::TransferEntity(StepShape_ShapeRepresentation)`. With the result: whether some of its items

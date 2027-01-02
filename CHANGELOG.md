@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.59.0.1] - 2027-01-02
+
+### Fixed
+
+- **Every copy of a part in a STEP assembly is read where it stands, also when the part has no shape definition of its own** (#713). When its body came only
+  from a later relationship, `datum inspect` and `import_geometry` read one copy, without its placement, and left the others out without a word. If the
+  relationship stood earlier in the file, none was found. By @facelessdevhack (#726).
+
 ## [0.59.0.0] - 2027-01-01
 
 ### Added
